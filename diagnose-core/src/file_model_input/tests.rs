@@ -156,7 +156,7 @@ pub(crate) fn metadata_session(files: &[&str], truncated: bool) -> PersistedAgen
 fn source_types_are_restored_from_verified_results_and_hidden_in_all_views() {
     let session = metadata_session(&["notes.txt"], false);
     for tool in [
-        "inspect_word_file",
+        "inspect_document_file",
         "inspect_spreadsheets",
         "preview_document",
         "convert_document",
@@ -385,7 +385,7 @@ fn file_reads_require_explicit_file_sources_before_approval() {
     for tool in [
         "read_text_file",
         "inspect_spreadsheets",
-        "inspect_word_file",
+        "inspect_document_file",
     ] {
         assert!(
             crate::provider_preflight::text_file::validate_read_permission_input(

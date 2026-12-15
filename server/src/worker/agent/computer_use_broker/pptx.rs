@@ -1,18 +1,18 @@
 //! File-only PowerPoint observation behind the shared broker's object authority.
 use super::*;
 use desk_agent_protocol::computer_use::{
-    LiveDocumentInspectOutput, LiveDocumentInspectParams, LiveDocumentProjection, office_batch,
+    DocumentFileInspectParams, LiveDocumentInspectOutput, LiveDocumentProjection, office_batch,
 };
 
 pub(super) fn readiness(
     ceiling: &ComputerUseSettings,
-    session_ready: bool,
-    session_reason: Option<ComputerUseReadinessReason>,
+    _session_ready: bool,
+    _session_reason: Option<ComputerUseReadinessReason>,
 ) -> ComputerUseCapabilityReadiness {
     let enabled = ceiling.observation_enabled() && ceiling.office_semantic;
-    let ready = enabled && session_ready;
+    let ready = enabled;
     ComputerUseCapabilityReadiness {
-        capability: Capability::PresentationLiveInspect,
+        capability: Capability::PresentationCopyInspect,
         adapter: ComputerUseAdapterRef {
             kind: ComputerUseAdapterKind::OfficePowerPoint,
             version: office_batch::PPTX_ADAPTER_VERSION.into(),
@@ -21,8 +21,6 @@ pub(super) fn readiness(
         ready,
         reason: if !enabled {
             Some(ComputerUseReadinessReason::DisabledByLocalCeiling)
-        } else if !session_ready {
-            Some(session_reason.unwrap_or(ComputerUseReadinessReason::NoInteractiveSession))
         } else {
             None
         },
@@ -35,7 +33,7 @@ pub(super) fn mutation_readiness(
     session_reason: Option<ComputerUseReadinessReason>,
 ) -> ComputerUseCapabilityReadiness {
     let mut report = readiness(ceiling, session_ready, session_reason);
-    report.capability = Capability::PresentationLivePatchConfirmed;
+    report.capability = Capability::PresentationCopyPatchConfirmed;
     report
 }
 
@@ -45,15 +43,19 @@ impl ComputerUseBroker {
     pub(crate) fn publish_powerpoint_copy_with_lease(
         &self,
         target: &ObjectRef,
-        batch: &desk_agent_protocol::computer_use::PresentationLiveBatchPatchAction,
+        batch: &desk_agent_protocol::computer_use::PresentationCopyPatchAction,
         ceiling: &ComputerUseSettings,
         generation: &str,
     ) -> Result<
         super::super::file_reference_store::CreatedTextArtifact,
-        super::super::file_reference_store::windows_publish::PublishFailure,
+        super::super::file_reference_store::office_publish::PublishFailure,
     > {
-        self.publish_powerpoint_copy_checked(target, batch, ceiling, || {
-            self.require_writer_lease(generation).map(|_| ())
+        self.publish_powerpoint_copy_checked(target, batch, ceiling, |claim| {
+            if claim {
+                self.writer_lease.claim_file_commit(generation)
+            } else {
+                self.require_writer_lease(generation).map(|_| ())
+            }
         })
     }
 
@@ -61,27 +63,27 @@ impl ComputerUseBroker {
     fn publish_powerpoint_copy(
         &self,
         target: &ObjectRef,
-        batch: &desk_agent_protocol::computer_use::PresentationLiveBatchPatchAction,
+        batch: &desk_agent_protocol::computer_use::PresentationCopyPatchAction,
         ceiling: &ComputerUseSettings,
     ) -> Result<
         super::super::file_reference_store::CreatedTextArtifact,
-        super::super::file_reference_store::windows_publish::PublishFailure,
+        super::super::file_reference_store::office_publish::PublishFailure,
     > {
-        self.publish_powerpoint_copy_checked(target, batch, ceiling, || Ok(()))
+        self.publish_powerpoint_copy_checked(target, batch, ceiling, |_| Ok(()))
     }
 
     fn publish_powerpoint_copy_checked(
         &self,
         target: &ObjectRef,
-        batch: &desk_agent_protocol::computer_use::PresentationLiveBatchPatchAction,
+        batch: &desk_agent_protocol::computer_use::PresentationCopyPatchAction,
         ceiling: &ComputerUseSettings,
-        guard: impl Fn() -> Result<(), AgentError>,
+        guard: impl Fn(bool) -> Result<(), AgentError>,
     ) -> Result<
         super::super::file_reference_store::CreatedTextArtifact,
-        super::super::file_reference_store::windows_publish::PublishFailure,
+        super::super::file_reference_store::office_publish::PublishFailure,
     > {
-        use super::super::file_reference_store::windows_publish::{self, PublishFailure};
-        guard().map_err(PublishFailure::NotCreated)?;
+        use super::super::file_reference_store::office_publish::{self, PublishFailure};
+        guard(false).map_err(PublishFailure::NotCreated)?;
         if batch.output.destination_parent.object_kind != ObjectKind::Directory
             || !office_batch::valid_pptx_leaf(&batch.output.native_file_name)
         {
@@ -95,13 +97,15 @@ impl ComputerUseBroker {
             .prepare_powerpoint_copy(target, batch.action.clone(), ceiling)
             .map_err(PublishFailure::NotCreated)?;
         let _source = prepared.pin_source().map_err(PublishFailure::NotCreated)?;
-        guard().map_err(PublishFailure::NotCreated)?;
-        let published = windows_publish::publish_pptx(
+        let published = office_publish::publish_pptx(
             &batch.output.destination_parent,
             &batch.output.native_file_name,
             prepared.bytes(),
+            || {
+                prepared.revalidate_source()?;
+                guard(true)
+            },
         )?;
-        guard().map_err(PublishFailure::OutcomeUnknown)?;
         Ok(published)
     }
 
@@ -112,7 +116,7 @@ impl ComputerUseBroker {
         target: &ObjectRef,
         action: desk_agent_protocol::computer_use::PresentationLivePatchAction,
         ceiling: &ComputerUseSettings,
-    ) -> Result<super::super::windows_office_batch::PreparedPresentation, AgentError> {
+    ) -> Result<super::super::office_files::PreparedPresentation, AgentError> {
         ensure_observation_enabled(ceiling)?;
         if !ceiling.office_semantic || target.object_kind != ObjectKind::Slide {
             return Err(error(
@@ -142,11 +146,8 @@ impl ComputerUseBroker {
                 false,
             )
         })?;
-        let observed = super::super::windows_office_batch::observe_presentation(
-            source_file,
-            slide_number,
-            16_384,
-        )?;
+        let observed =
+            super::super::office_files::observe_presentation(source_file, slide_number, 16_384)?;
         let source = observed.source();
         if source.sha256 != *source_sha256 || source.byte_len != *source_byte_len {
             return Err(error(
@@ -168,7 +169,7 @@ impl ComputerUseBroker {
 
     pub(crate) fn inspect_powerpoint_batch(
         &self,
-        params: &LiveDocumentInspectParams,
+        params: &DocumentFileInspectParams,
         ceiling: &ComputerUseSettings,
     ) -> Result<LiveDocumentInspectOutput, AgentError> {
         ensure_observation_enabled(ceiling)?;
@@ -179,8 +180,10 @@ impl ComputerUseBroker {
                 false,
             ));
         }
-        if params.target.is_some()
-            || params.batch_file.is_none()
+        if params
+            .file
+            .as_ref()
+            .is_none_or(|file| file.object_kind != ObjectKind::File)
             || !(1024..=MAX_COMPUTER_USE_INSPECT_BYTES).contains(&params.max_bytes)
         {
             return Err(error(
@@ -189,17 +192,21 @@ impl ComputerUseBroker {
                 false,
             ));
         }
-        let desktop = observe_interactive_desktop()?;
-        let incarnation = format!(
-            "{}:{}",
-            desktop.session_id,
-            self.current_incarnation_nonce()
-        );
-        let file = params.batch_file.as_ref().expect("checked selected file");
-        // The shared inspection contract selects the first slide for file reads.
-        let observed = super::super::windows_office_batch::observe_presentation(
+        let incarnation = self.current_incarnation_nonce();
+        let file = params.file.as_ref().expect("checked selected file");
+        let slide_number = params
+            .slide_number
+            .filter(|n| (1..=10000).contains(n))
+            .ok_or_else(|| {
+                error(
+                    AgentErrorKind::InvalidInput,
+                    "Choose an explicit slide number",
+                    false,
+                )
+            })?;
+        let observed = super::super::office_files::observe_presentation(
             file,
-            1,
+            slide_number as usize,
             (params.max_bytes as usize).min(16_384),
         )?;
         let source = observed.source();
@@ -211,19 +218,20 @@ impl ComputerUseBroker {
                 false,
             )
         })?;
-        let resolved = ResolvedObject::PowerPointBatch {
-            source_file: file.clone(),
-            source_sha256: source.sha256.clone(),
-            source_byte_len: source.byte_len,
-            slide_number,
+        let resolved = if observed.read_only() {
+            ResolvedObject::ReadOnlyDocument
+        } else {
+            ResolvedObject::PowerPointBatch {
+                source_file: file.clone(),
+                source_sha256: source.sha256.clone(),
+                source_byte_len: source.byte_len,
+                slide_number,
+            }
         };
-        let after = observe_interactive_desktop()?;
-        if after.session_id != desktop.session_id
-            || incarnation != format!("{}:{}", after.session_id, self.current_incarnation_nonce())
-        {
+        if incarnation != self.current_incarnation_nonce() {
             return Err(error(
                 AgentErrorKind::PermissionDenied,
-                "interactive session changed during PowerPoint observation",
+                "file worker changed during PowerPoint observation",
                 false,
             ));
         }
@@ -239,7 +247,12 @@ impl ComputerUseBroker {
             snapshot_id,
             adapter: ComputerUseAdapterRef {
                 kind: ComputerUseAdapterKind::OfficePowerPoint,
-                version: office_batch::PPTX_ADAPTER_VERSION.into(),
+                version: if observed.read_only() {
+                    "file-keynote-read/v1"
+                } else {
+                    office_batch::PPTX_ADAPTER_VERSION
+                }
+                .into(),
             },
             projection: LiveDocumentProjection::Presentation {
                 presentation,
@@ -273,7 +286,7 @@ mod tests {
     use super::super::super::file_reference_store;
     use super::*;
     #[test]
-    fn pptx_readiness_requires_local_consent_and_current_session() {
+    fn pptx_readiness_requires_local_consent_without_a_session() {
         for enabled in [false, true] {
             for observe in [false, true] {
                 for office_semantic in [false, true] {
@@ -288,17 +301,14 @@ mod tests {
                         let mutation = mutation_readiness(&ceiling, session_ready, None);
                         assert_eq!(
                             mutation.capability,
-                            Capability::PresentationLivePatchConfirmed
+                            Capability::PresentationCopyPatchConfirmed
                         );
                         assert_eq!(mutation.ready, report.ready);
                         assert_eq!(mutation.reason, report.reason);
                         assert!(office_batch::is_pptx(&mutation.adapter));
                         assert!(report.supported);
                         assert!(office_batch::is_pptx(&report.adapter));
-                        assert_eq!(
-                            report.ready,
-                            enabled && observe && office_semantic && session_ready
-                        );
+                        assert_eq!(report.ready, enabled && observe && office_semantic);
                         assert_eq!(report.reason.is_none(), report.ready);
                         if !enabled || !observe || !office_semantic {
                             assert_eq!(
@@ -330,9 +340,10 @@ mod tests {
             office_semantic: true,
             ..Default::default()
         };
-        let mut params: LiveDocumentInspectParams =
-            serde_json::from_value(serde_json::json!({"batch_file":source,"max_bytes":16384}))
-                .unwrap();
+        let mut params: DocumentFileInspectParams = serde_json::from_value(
+            serde_json::json!({"file":source,"slide_number":1,"max_bytes":16384}),
+        )
+        .unwrap();
         let readiness = broker.readiness(&ceiling, false, false);
         let output = broker.inspect_powerpoint_batch(&params, &ceiling).unwrap();
         assert_eq!(output.batch_source.as_ref().unwrap().file, source);
@@ -366,7 +377,7 @@ mod tests {
             desk_office_batch::pptx_inspect::inspect(prepared.bytes(), 1, 16384).unwrap();
         assert_eq!(readback.title.as_deref(), Some("Updated title"));
         let output_dir = tempfile::tempdir().unwrap();
-        let batch = desk_agent_protocol::computer_use::PresentationLiveBatchPatchAction {
+        let batch = desk_agent_protocol::computer_use::PresentationCopyPatchAction {
             output: desk_agent_protocol::computer_use::BatchDocumentOutput {
                 destination_parent: file_reference_store::issue(output_dir.path()).unwrap(),
                 native_file_name: "copy.pptx".into(),
@@ -375,12 +386,12 @@ mod tests {
         };
         assert!(matches!(
             broker.publish_powerpoint_copy_with_lease(slide, &batch, &ceiling, "no-active-lease"),
-            Err(file_reference_store::windows_publish::PublishFailure::NotCreated(_))
+            Err(file_reference_store::office_publish::PublishFailure::NotCreated(_))
         ));
         assert!(!output_dir.path().join("copy.pptx").exists());
         broker
             .acquire_writer_lease(WriterLeaseRequest {
-                scope: WriterLeaseScope::InteractiveSession,
+                scope: WriterLeaseScope::FileWorker,
                 work_id: "pptx-work".into(),
                 action_request_id: "pptx-call".into(),
                 execution_generation: "pptx-generation".into(),
@@ -391,7 +402,7 @@ mod tests {
             .unwrap();
         assert!(matches!(
             broker.publish_powerpoint_copy_with_lease(slide, &batch, &ceiling, "other-generation"),
-            Err(file_reference_store::windows_publish::PublishFailure::NotCreated(_))
+            Err(file_reference_store::office_publish::PublishFailure::NotCreated(_))
         ));
         assert!(!output_dir.path().join("copy.pptx").exists());
         let published = broker
@@ -407,15 +418,15 @@ mod tests {
                 &ceiling,
                 "pptx-generation"
             ),
-            Err(file_reference_store::windows_publish::PublishFailure::NotCreated(_))
+            Err(file_reference_store::office_publish::PublishFailure::NotCreated(_))
         ));
         assert!(!output_dir.path().join("released.pptx").exists());
-        for fail_at in 1..=3 {
+        for fail_at in 1..=2 {
             let mut guarded_batch = batch.clone();
             guarded_batch.output.native_file_name = format!("guard-{fail_at}.pptx");
             let calls = std::cell::Cell::new(0);
             let result =
-                broker.publish_powerpoint_copy_checked(slide, &guarded_batch, &ceiling, || {
+                broker.publish_powerpoint_copy_checked(slide, &guarded_batch, &ceiling, |_| {
                     calls.set(calls.get() + 1);
                     if calls.get() == fail_at {
                         Err(error(AgentErrorKind::PermissionDenied, "lease lost", false))
@@ -423,20 +434,16 @@ mod tests {
                         Ok(())
                     }
                 });
-            assert_eq!(
-                matches!(
-                    result,
-                    Err(file_reference_store::windows_publish::PublishFailure::OutcomeUnknown(_))
-                ),
-                fail_at == 3
-            );
-            assert!(result.is_err());
-            assert_eq!(
-                output_dir
+            assert!(matches!(
+                result,
+                Err(file_reference_store::office_publish::PublishFailure::NotCreated(_))
+            ));
+            assert_eq!(calls.get(), fail_at, "{result:?}");
+            assert!(
+                !output_dir
                     .path()
                     .join(&guarded_batch.output.native_file_name)
-                    .exists(),
-                fail_at == 3
+                    .exists()
             );
         }
         let published_bytes =
@@ -451,21 +458,23 @@ mod tests {
         );
         assert!(matches!(
             broker.publish_powerpoint_copy(slide, &batch, &ceiling),
-            Err(file_reference_store::windows_publish::PublishFailure::NotCreated(_))
+            Err(file_reference_store::office_publish::PublishFailure::NotCreated(_))
         ));
-        assert_eq!(std::fs::read_dir(output_dir.path()).unwrap().count(), 2);
-        let receipt = super::super::super::windows_office_batch::publication_receipt(
+        let names = std::fs::read_dir(output_dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect::<Vec<_>>();
+        assert_eq!(names, [std::ffi::OsString::from("copy.pptx")]);
+        let receipt = super::super::super::office_files::publication_receipt(
             "work".into(),
             "call".into(),
             "generation".into(),
             Ok(published),
         );
         let batch_action =
-            desk_agent_protocol::computer_use::ComputerActionKind::PresentationLiveBatch(
-                batch.clone(),
-            );
+            desk_agent_protocol::computer_use::ComputerActionKind::PresentationCopy(batch.clone());
         let now = jiff::Timestamp::now().as_millisecond() as u64;
-        super::super::super::windows_office_batch::validate_pptx_receipt(
+        super::super::super::office_files::validate_pptx_receipt(
             &output.adapter,
             &batch_action,
             &receipt,
@@ -473,12 +482,12 @@ mod tests {
         )
         .unwrap();
         for failure in [
-            file_reference_store::windows_publish::PublishFailure::NotCreated(error(
+            file_reference_store::office_publish::PublishFailure::NotCreated(error(
                 AgentErrorKind::InvalidInput,
                 "collision",
                 false,
             )),
-            file_reference_store::windows_publish::PublishFailure::OutcomeUnknown(error(
+            file_reference_store::office_publish::PublishFailure::OutcomeUnknown(error(
                 AgentErrorKind::Internal,
                 "private native detail",
                 false,
@@ -486,9 +495,9 @@ mod tests {
         ] {
             let unknown = matches!(
                 failure,
-                file_reference_store::windows_publish::PublishFailure::OutcomeUnknown(_)
+                file_reference_store::office_publish::PublishFailure::OutcomeUnknown(_)
             );
-            let receipt = super::super::super::windows_office_batch::publication_receipt(
+            let receipt = super::super::super::office_files::publication_receipt(
                 "work".into(),
                 "call".into(),
                 "generation".into(),
@@ -507,7 +516,7 @@ mod tests {
                     .unwrap()
                     .contains("private native detail")
             );
-            super::super::super::windows_office_batch::validate_pptx_receipt(
+            super::super::super::office_files::validate_pptx_receipt(
                 &output.adapter,
                 &batch_action,
                 &receipt,
@@ -525,7 +534,7 @@ mod tests {
         stale_batch.output.native_file_name = "stale.pptx".into();
         assert!(matches!(
             broker.publish_powerpoint_copy(slide, &stale_batch, &ceiling),
-            Err(file_reference_store::windows_publish::PublishFailure::NotCreated(_))
+            Err(file_reference_store::office_publish::PublishFailure::NotCreated(_))
         ));
         assert!(!output_dir.path().join("stale.pptx").exists());
         assert!(
@@ -542,9 +551,9 @@ mod tests {
                 .is_err()
         );
         assert!(broker.inspect_powerpoint_batch(&params, &disabled).is_err());
-        params.target = Some(slide.clone());
+        params.file = Some(slide.clone());
         assert!(broker.inspect_powerpoint_batch(&params, &ceiling).is_err());
-        params.batch_file = None;
+        params.file = None;
         assert!(broker.inspect_powerpoint_batch(&params, &ceiling).is_err());
         broker.reset_worker_incarnation();
         assert!(broker.resolve_ref(slide).is_err());

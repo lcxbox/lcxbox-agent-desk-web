@@ -17,22 +17,15 @@ use std::{
 };
 const S: &[u8] = b"http://schemas.openxmlformats.org/spreadsheetml/2006/main";
 
-pub fn merge(
-    prepared: &[u8],
-    native: &[u8],
-    readback: &[CalculationReadback],
-) -> PackageResult<Vec<u8>> {
+pub fn merge(prepared: &[u8], readback: &[CalculationReadback]) -> PackageResult<Vec<u8>> {
     if readback.len() > 4096 {
         return Err("native result count exceeds bound".into());
     }
-    xlsx_native_inputs::validate(prepared, native)?;
-    xlsx_workbook_result::compare(prepared, native, readback)?;
     let mut parts = ooxml_package::read(prepared)?;
     let mut sheets: BTreeMap<String, BTreeMap<String, &Scalar>> = BTreeMap::new();
     for cell in readback {
-        let selected = xlsx_parts::locate(&parts, &cell.sheet)?;
         if sheets
-            .entry(selected.worksheet)
+            .entry(cell.sheet.clone())
             .or_default()
             .insert(cell.address.clone(), &cell.value)
             .is_some()
@@ -41,7 +34,8 @@ pub fn merge(
         }
     }
     for (sheet, cells) in sheets {
-        parts.insert(sheet.clone(), replace_caches(&parts[&sheet], &cells)?);
+        let path = xlsx_parts::locate(&parts, &sheet)?.worksheet;
+        parts.insert(path.clone(), replace_caches(&parts[&path], &cells)?);
     }
     let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
     for (name, bytes) in &parts {
@@ -57,6 +51,7 @@ pub fn merge(
         return Err("merged package readback mismatch".into());
     }
     xlsx_workbook_result::compare(prepared, &output, readback)?;
+    xlsx_native_inputs::validate(prepared, &output)?;
     xlsx_native_preservation::validate(prepared, &output)?;
     Ok(output)
 }

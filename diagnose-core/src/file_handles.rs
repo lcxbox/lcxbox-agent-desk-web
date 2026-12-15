@@ -908,20 +908,6 @@ impl UiReferenceState {
             self.files.handles.get_mut(&id).unwrap().listing = Some(message.into());
             return Ok(vec![id]);
         }
-        if crate::document_model_ids::copy_tool(tool)
-            && completion.result == ComputerActionResultClass::Verified
-            && let Some(ComputerActionOutput::BatchDocumentArtifact(batch)) = &completion.output
-            && crate::agent_loop::artifact_registry::valid_batch_artifact(batch, 0)
-        {
-            let id =
-                self.ensure_handle(false, &call.device, &call.directory, Some(&batch.file_name))?;
-            let b = self.files.handles.get_mut(&id).unwrap();
-            // Native batch packages carry a device reference but no ContentRef.
-            // A later listing may qualify the file for a separately approved read.
-            b.created = None;
-            b.version = None;
-            return Ok(vec![id]);
-        }
         if creation_tool(tool)
             && let Some(a) = crate::result_model_ids::created_artifact(tool, completion)
         {

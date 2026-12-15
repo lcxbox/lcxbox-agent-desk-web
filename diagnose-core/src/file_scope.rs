@@ -180,15 +180,7 @@ pub fn requires_directory_scope(tool_name: &str) -> bool {
     crate::provider_preflight::ArtifactCallPreflight::supports(tool_name)
         || tool_name == crate::tool_names::MATERIALIZE_SKILL_BUNDLE
         || crate::provider_preflight::text_file::TextMutationPreflight::supports(tool_name)
-        || matches!(
-            tool_name,
-            "patch_numbers_copy"
-                | "replace_pages_copy_body"
-                | "patch_keynote_copy"
-                | "patch_powerpoint_copy"
-                | "replace_word_copy_body"
-                | "patch_excel_copy"
-        )
+        || crate::document_model_ids::copy_tool(tool_name)
 }
 
 /// Resolve an output selector only against durable, approved conversation roots.
@@ -278,15 +270,7 @@ pub fn validate_device_artifact_scope(
     {
         1
     } else if crate::provider_preflight::text_file::TextMutationPreflight::supports(tool_name)
-        || matches!(
-            tool_name,
-            "patch_numbers_copy"
-                | "replace_pages_copy_body"
-                | "patch_keynote_copy"
-                | "patch_powerpoint_copy"
-                | "replace_word_copy_body"
-                | "patch_excel_copy"
-        )
+        || crate::document_model_ids::copy_tool(tool_name)
     {
         // The other exact reference is the selected source file/live target.
         // Its independent preflight still owns source identity validation.

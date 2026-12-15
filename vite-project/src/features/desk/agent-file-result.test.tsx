@@ -5,13 +5,10 @@ import { AgentCommandResult, parseFileSearchSummary, parseReadWindow } from './a
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 const mutation = (verified = true, operation = 'delete') => ({ result: verified ? 'verified' : 'outcome_unknown', output: { kind: 'text_file_mutation', value: { operation, original_file_name: 'notes.txt', original_size_bytes: 3, original_sha256: 'a'.repeat(64), recovery: { recovery_id: 'b'.repeat(64), created_at_unix_ms: 1, expires_at_unix_ms: 1000, cleanup_pending: false }, verified, updated_file: null } } });
 describe('native file receipts', () => {
-    it('presents Windows and macOS batch copies through the same file receipt', () => {
-        for (const fileName of ['copy.pptx', 'copy.docx', `${'a'.repeat(250)}.DOCX`, 'copy.xlsx', `${'a'.repeat(250)}.XLSX`, 'copy.key', 'copy.pages', 'copy.numbers']) {
-            const fileOnly = /\.(pptx|docx|xlsx)$/i.test(fileName);
-            const value = fileOnly
-                ? { file_name: fileName, size_bytes: 123, digest_sha256: 'a'.repeat(64) }
-                : { file_name: fileName, byte_len: 123, sha256: 'a'.repeat(64), validation_byte_len: 32, validation_sha256: 'b'.repeat(64) };
-            const output = { kind: fileOnly ? 'file_artifact' : 'batch_document_artifact', value };
+    it('presents verified document copies through the same file receipt', () => {
+        for (const fileName of ['copy.pptx', 'copy.docx', `${'a'.repeat(250)}.DOCX`, 'copy.xlsx', `${'a'.repeat(250)}.XLSX`]) {
+            const value = { file_name: fileName, size_bytes: 123, digest_sha256: 'a'.repeat(64) };
+            const output = { kind: 'file_artifact', value };
             expect(parseFileReceipt(JSON.stringify({ result: 'verified', output }))).toEqual({
                 operation: 'create', verified: true, fileName, bytes: 123, digest: 'a'.repeat(64),
             });
@@ -19,9 +16,9 @@ describe('native file receipts', () => {
                 expect(parseFileReceipt(JSON.stringify({ result, output }))).toBeNull();
             }
         }
-        const value = { file_name: 'copy.key', byte_len: 123, sha256: 'a'.repeat(64), validation_byte_len: 32, validation_sha256: 'b'.repeat(64) };
-        for (const changed of [{ byte_len: -1 }, { validation_byte_len: 0 }, { validation_sha256: 'bad' }, { file_name: '' }]) {
-            expect(parseFileReceipt(JSON.stringify({ result: 'verified', output: { kind: 'batch_document_artifact', value: { ...value, ...changed } } }))).toBeNull();
+        const value = { file_name: 'copy.xlsx', size_bytes: 123, digest_sha256: 'a'.repeat(64) };
+        for (const changed of [{ size_bytes: -1 }, { size_bytes: 1.5 }, { digest_sha256: 'bad' }, { file_name: '' }]) {
+            expect(parseFileReceipt(JSON.stringify({ result: 'verified', output: { kind: 'file_artifact', value: { ...value, ...changed } } }))).toBeNull();
         }
     });
     it('shows the creation backup and issues an artifact only after verification', () => {

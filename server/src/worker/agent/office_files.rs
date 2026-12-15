@@ -1,5 +1,5 @@
-//! Windows file-only Office observation, copy execution and publication receipts.
-use super::file_reference_store::windows_batch::{self, Format, Snapshot};
+//! Cross-platform file-only Office observation, copy execution and publication receipts.
+use super::file_reference_store::office_source::{self, Format, Snapshot};
 use desk_agent_protocol::{
     AgentError, AgentErrorKind,
     computer_use::{BatchDocumentSourceProjection, ObjectRef, PresentationLivePatchAction},
@@ -12,6 +12,20 @@ use sha2::{Digest, Sha256};
 
 use super::computer_use_writer::spawn_writer_task as spawn_publication;
 
+#[test]
+fn document_capacity_is_shared_by_reads_and_writes_on_one_worker() {
+    use super::computer_use_broker::ComputerUseBroker;
+    let broker = ComputerUseBroker::new();
+    let permit = broker.try_document_slot().unwrap();
+    assert_eq!(
+        broker.try_document_slot().unwrap_err().kind,
+        AgentErrorKind::HostAtCapacity
+    );
+    assert!(ComputerUseBroker::new().try_document_slot().is_ok());
+    drop(permit);
+    assert!(broker.try_document_slot().is_ok());
+}
+
 pub(crate) fn preflight(
     broker: &super::computer_use_broker::ComputerUseBroker,
     plan: &desk_agent_protocol::computer_use::SealedComputerActionPlan,
@@ -21,26 +35,34 @@ pub(crate) fn preflight(
     let [step] = plan.actions.as_slice() else {
         return Err(format_error("invalid Office batch plan"));
     };
-    match &step.action {
-        ComputerActionKind::SpreadsheetLiveBatch(batch) if office_batch::is_xlsx(&plan.adapter) => {
-            broker
-                .prepare_excel_copy(&step.target, &batch.action, ceiling)
-                .map(|_| ())
-        }
-        ComputerActionKind::PresentationLiveBatch(batch)
-            if office_batch::is_pptx(&plan.adapter) =>
-        {
-            broker
-                .prepare_powerpoint_copy(&step.target, batch.action.clone(), ceiling)
-                .map(|_| ())
-        }
-        ComputerActionKind::DocumentLiveBatch(batch) if office_batch::is_docx(&plan.adapter) => {
-            broker
-                .prepare_word_copy(&step.target, batch.action.clone(), ceiling)
-                .map(|_| ())
-        }
+    use super::computer_use_broker::ResolvedObject;
+    use desk_agent_protocol::computer_use::ObjectKind;
+    if !ceiling.observation_enabled() || !ceiling.office_semantic {
+        return Err(format_error("Document file access is disabled"));
+    }
+    // Reopen, check the pinned source and calculate exactly once in the blocking writer.
+    match (
+        &step.action,
+        step.target.object_kind,
+        broker.resolve_ref(&step.target)?,
+    ) {
+        (
+            ComputerActionKind::SpreadsheetCopy(_),
+            ObjectKind::Range,
+            ResolvedObject::ExcelBatch { .. },
+        ) if office_batch::is_xlsx(&plan.adapter) => Ok(()),
+        (
+            ComputerActionKind::PresentationCopy(_),
+            ObjectKind::Slide,
+            ResolvedObject::PowerPointBatch { .. },
+        ) if office_batch::is_pptx(&plan.adapter) => Ok(()),
+        (
+            ComputerActionKind::DocumentCopy(_),
+            ObjectKind::Document,
+            ResolvedObject::WordBatch { .. },
+        ) if office_batch::is_docx(&plan.adapter) => Ok(()),
         _ => Err(format_error(
-            "the requested Office batch adapter or action is unavailable",
+            "File action does not match the observed target or adapter",
         )),
     }
 }
@@ -50,7 +72,7 @@ pub(crate) async fn execute_admitted(
     plan: desk_agent_protocol::computer_use::SealedComputerActionPlan,
     ceiling: crate::model::settings::ComputerUseSettings,
 ) -> desk_agent_protocol::computer_use::ComputerActionCompleted {
-    use super::file_reference_store::windows_publish::PublishFailure;
+    use super::file_reference_store::office_publish::PublishFailure;
     use desk_agent_protocol::computer_use::{ComputerActionKind, office_batch};
     let work_id = plan.work_id.clone();
     let call_id = plan.action_request_id.clone();
@@ -62,8 +84,22 @@ pub(crate) async fn execute_admitted(
     } else {
         office_batch::PPTX_MEDIA_TYPE
     };
+    let permit = match broker.try_document_slot() {
+        Ok(permit) => permit,
+        Err(error) => {
+            broker.release_writer_lease(&generation);
+            return publication_receipt_for(
+                media_type,
+                work_id,
+                call_id,
+                generation,
+                Err(PublishFailure::NotCreated(error)),
+            );
+        }
+    };
     let worker = broker.clone();
     let result = spawn_publication(broker, generation.clone(), move || {
+        let _permit = permit;
         if plan.actions.len() != 1 {
             return Err(PublishFailure::NotCreated(format_error(
                 "invalid Office batch plan",
@@ -71,9 +107,7 @@ pub(crate) async fn execute_admitted(
         }
         let step = &plan.actions[0];
         match &step.action {
-            ComputerActionKind::SpreadsheetLiveBatch(batch)
-                if office_batch::is_xlsx(&plan.adapter) =>
-            {
+            ComputerActionKind::SpreadsheetCopy(batch) if office_batch::is_xlsx(&plan.adapter) => {
                 worker.publish_excel_copy_with_lease(
                     &step.target,
                     batch,
@@ -81,9 +115,7 @@ pub(crate) async fn execute_admitted(
                     &plan.execution_generation,
                 )
             }
-            ComputerActionKind::PresentationLiveBatch(batch)
-                if office_batch::is_pptx(&plan.adapter) =>
-            {
+            ComputerActionKind::PresentationCopy(batch) if office_batch::is_pptx(&plan.adapter) => {
                 worker.publish_powerpoint_copy_with_lease(
                     &step.target,
                     batch,
@@ -91,9 +123,7 @@ pub(crate) async fn execute_admitted(
                     &plan.execution_generation,
                 )
             }
-            ComputerActionKind::DocumentLiveBatch(batch)
-                if office_batch::is_docx(&plan.adapter) =>
-            {
+            ComputerActionKind::DocumentCopy(batch) if office_batch::is_docx(&plan.adapter) => {
                 worker.publish_word_copy_with_lease(
                     &step.target,
                     batch,
@@ -124,7 +154,7 @@ pub(crate) fn publication_receipt(
     execution_generation: String,
     result: Result<
         super::file_reference_store::CreatedTextArtifact,
-        super::file_reference_store::windows_publish::PublishFailure,
+        super::file_reference_store::office_publish::PublishFailure,
     >,
 ) -> desk_agent_protocol::computer_use::ComputerActionCompleted {
     publication_receipt_for(
@@ -160,10 +190,10 @@ fn publication_receipt_for(
     execution_generation: String,
     result: Result<
         super::file_reference_store::CreatedTextArtifact,
-        super::file_reference_store::windows_publish::PublishFailure,
+        super::file_reference_store::office_publish::PublishFailure,
     >,
 ) -> desk_agent_protocol::computer_use::ComputerActionCompleted {
-    use super::file_reference_store::windows_publish::PublishFailure;
+    use super::file_reference_store::office_publish::PublishFailure;
     use desk_agent_protocol::computer_use::{
         ComputerActionCompleted, ComputerActionOutput, ComputerActionResultClass as Class,
         ComputerActionStepFact, CreatedFileArtifactOutput,
@@ -208,7 +238,7 @@ fn publication_receipt_for(
             tracing::warn!(reason = %cause.message.chars().take(512).collect::<String>(),
                 "Office batch stopped before creating the output file");
             (
-                Class::DefinitelyNotStarted,
+                Class::Failed,
                 false,
                 None,
                 Some("Office file copy was not created".into()),
@@ -232,7 +262,7 @@ fn publication_receipt_for(
             verified: class == Class::Verified,
             summary: match class {
                 Class::Verified => "Created and verified Office file copy",
-                Class::DefinitelyNotStarted => "No Office file copy created",
+                Class::Failed => "No Office file copy created",
                 _ => "Office file copy outcome unknown",
             }
             .into(),
@@ -255,7 +285,10 @@ pub struct PreparedPresentation {
 }
 
 impl PreparedPresentation {
-    pub fn pin_source(&self) -> Result<windows_batch::PinnedSource, AgentError> {
+    pub fn revalidate_source(&self) -> Result<(), AgentError> {
+        self.source.revalidate()
+    }
+    pub fn pin_source(&self) -> Result<office_source::PinnedSource, AgentError> {
         self.source.pin()
     }
     pub fn bytes(&self) -> &[u8] {
@@ -271,9 +304,13 @@ pub fn observe_presentation(
     slide_number: usize,
     max_text_bytes: usize,
 ) -> Result<PresentationObservation, AgentError> {
-    let snapshot = windows_batch::capture(source, Format::Presentation)?;
-    let projection = pptx_inspect::inspect(snapshot.bytes(), slide_number, max_text_bytes)
-        .map_err(format_error)?;
+    let snapshot = office_source::capture(source, Format::Presentation)?;
+    let projection = if snapshot.iwork {
+        desk_office_batch::iwork_read::keynote(snapshot.bytes(), slide_number, max_text_bytes)
+    } else {
+        pptx_inspect::inspect(snapshot.bytes(), slide_number, max_text_bytes)
+    }
+    .map_err(format_error)?;
     snapshot.revalidate()?;
     Ok(PresentationObservation {
         snapshot: std::sync::Arc::new(snapshot),
@@ -282,6 +319,9 @@ pub fn observe_presentation(
 }
 
 impl PresentationObservation {
+    pub fn read_only(&self) -> bool {
+        self.snapshot.iwork
+    }
     pub fn source(&self) -> BatchDocumentSourceProjection {
         self.snapshot.projection()
     }
@@ -397,12 +437,16 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), b"changed after approval");
     }
 
-    #[tokio::test]
-    async fn admitted_copy_executor_publishes_verified_receipt_and_releases_every_path() {
+    #[test]
+    fn admitted_copy_executor_publishes_verified_receipt_and_releases_every_path() {
         use super::super::computer_use_broker::ComputerUseBroker;
         use super::super::computer_use_writer::{WriterLeaseRequest, WriterLeaseScope};
         use crate::model::settings::ComputerUseSettings;
         use desk_agent_protocol::computer_use::*;
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
         let _guard = file_reference_store::file_store_test_lock();
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("source.pptx");
@@ -428,8 +472,8 @@ mod tests {
             let source = file_reference_store::issue(&path).unwrap();
             let broker = std::sync::Arc::new(ComputerUseBroker::new());
             let readiness = broker.readiness(&ceiling, false, false);
-            let params: LiveDocumentInspectParams = serde_json::from_value(
-                serde_json::json!({"batch_file": source, "max_bytes": 16384}),
+            let params: DocumentFileInspectParams = serde_json::from_value(
+                serde_json::json!({"file": source, "slide_number":1,"max_bytes": 16384}),
             )
             .unwrap();
             let observed = broker.inspect_powerpoint_batch(&params, &ceiling).unwrap();
@@ -453,18 +497,15 @@ mod tests {
                 timeout_ms: 30_000,
                 actions: vec![ComputerActionStep {
                     target: slide,
-                    action: ComputerActionKind::PresentationLiveBatch(
-                        PresentationLiveBatchPatchAction {
-                            output: BatchDocumentOutput {
-                                destination_parent: file_reference_store::issue(temp.path())
-                                    .unwrap(),
-                                native_file_name: file_name.clone(),
-                            },
-                            action: PresentationLivePatchAction::ReplaceSlideTitle {
-                                text: "Approved title".into(),
-                            },
+                    action: ComputerActionKind::PresentationCopy(PresentationCopyPatchAction {
+                        output: BatchDocumentOutput {
+                            destination_parent: file_reference_store::issue(temp.path()).unwrap(),
+                            native_file_name: file_name.clone(),
                         },
-                    ),
+                        action: PresentationLivePatchAction::ReplaceSlideTitle {
+                            text: "Approved title".into(),
+                        },
+                    }),
                     before_summary: "Original title".into(),
                     after_intent: "Create reviewed copy".into(),
                     verification: "Read back title and unchanged notes".into(),
@@ -472,7 +513,7 @@ mod tests {
             };
             plan.validate().unwrap();
             let lease = WriterLeaseRequest {
-                scope: WriterLeaseScope::InteractiveSession,
+                scope: WriterLeaseScope::FileWorker,
                 work_id: plan.work_id.clone(),
                 action_request_id: plan.action_request_id.clone(),
                 execution_generation: scenario.into(),
@@ -486,7 +527,11 @@ mod tests {
             if scenario == "changed-source" {
                 std::fs::write(&path, b"external change").unwrap();
             }
-            let receipt = execute_admitted(broker.clone(), plan.clone(), ceiling.clone()).await;
+            let receipt = runtime.block_on(execute_admitted(
+                broker.clone(),
+                plan.clone(),
+                ceiling.clone(),
+            ));
             assert_eq!(receipt.work_id, plan.work_id);
             assert_eq!(receipt.action_request_id, plan.action_request_id);
             assert_eq!(receipt.execution_generation, plan.execution_generation);
@@ -516,10 +561,7 @@ mod tests {
                 );
                 assert_eq!(std::fs::read(&path).unwrap(), FIXTURE);
             } else {
-                assert_eq!(
-                    receipt.result,
-                    ComputerActionResultClass::DefinitelyNotStarted
-                );
+                assert_eq!(receipt.result, ComputerActionResultClass::Failed);
                 assert!(receipt.output.is_none());
                 assert!(!temp.path().join(&file_name).exists());
             }

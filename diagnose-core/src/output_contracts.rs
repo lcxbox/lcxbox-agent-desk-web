@@ -279,11 +279,6 @@ catalog!(
         InlineBackgroundOrAttachment
     ),
     (
-        "inspect_office_selection",
-        "ReadContext.OfficeDocumentInspect",
-        InlineOrAttachment
-    ),
-    (
         "inspect_live_spreadsheet",
         "ReadContext.SpreadsheetLiveInspect",
         InlineOrAttachment
@@ -314,63 +309,33 @@ catalog!(
         InlineBackgroundOrAttachment
     ),
     (
-        "inspect_numbers_file",
-        "ReadContext.SpreadsheetLiveInspect",
+        "inspect_spreadsheet_cell",
+        "ReadContext.SpreadsheetCopyInspect",
         InlineOrAttachment
     ),
     (
-        "inspect_pages_file",
-        "ReadContext.DocumentLiveInspect",
+        "inspect_document_file",
+        "ReadContext.DocumentCopyInspect",
         InlineOrAttachment
     ),
     (
-        "inspect_keynote_file",
-        "ReadContext.PresentationLiveInspect",
+        "inspect_presentation_file",
+        "ReadContext.PresentationCopyInspect",
         InlineOrAttachment
     ),
     (
-        "patch_numbers_copy",
-        "ComputerActionCompleted<BatchDocumentArtifact>",
+        "patch_spreadsheet_copy",
+        "ComputerActionCompleted<CreatedFileArtifactOutput>",
         InlineBackgroundOrAttachment
     ),
     (
-        "replace_pages_copy_body",
-        "ComputerActionCompleted<BatchDocumentArtifact>",
+        "replace_document_copy_body",
+        "ComputerActionCompleted<CreatedFileArtifactOutput>",
         InlineBackgroundOrAttachment
     ),
     (
-        "patch_keynote_copy",
-        "ComputerActionCompleted<BatchDocumentArtifact>",
-        InlineBackgroundOrAttachment
-    ),
-    (
-        "inspect_excel_cell",
-        "ReadContext.SpreadsheetLiveInspect",
-        InlineOrAttachment
-    ),
-    (
-        "inspect_word_file",
-        "ReadContext.DocumentLiveInspect",
-        InlineOrAttachment
-    ),
-    (
-        "inspect_powerpoint_file",
-        "ReadContext.PresentationLiveInspect",
-        InlineOrAttachment
-    ),
-    (
-        "patch_excel_copy",
-        "ComputerActionCompleted<BatchDocumentArtifact>",
-        InlineBackgroundOrAttachment
-    ),
-    (
-        "replace_word_copy_body",
-        "ComputerActionCompleted<BatchDocumentArtifact>",
-        InlineBackgroundOrAttachment
-    ),
-    (
-        "patch_powerpoint_copy",
-        "ComputerActionCompleted<BatchDocumentArtifact>",
+        "patch_presentation_copy",
+        "ComputerActionCompleted<CreatedFileArtifactOutput>",
         InlineBackgroundOrAttachment
     ),
     ("fetch_public_web_page", "FetchOutput", InlineOrAttachment),
@@ -476,7 +441,7 @@ mod tests {
         ] {
             assert!(for_tool(builtin).is_some());
         }
-        assert_eq!(ALL.len(), 94);
+        assert_eq!(ALL.len(), 87);
     }
 
     #[test]

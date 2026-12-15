@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    ai_agent::windows_word,
+    ai_agent::docx,
     chat::{ChatMessage, ChatRole, ToolCallRef},
     file_scope::{DirectoryConsentSource, DirectoryProposal},
 };
@@ -19,12 +19,12 @@ fn word_approval_requires_authenticated_read_selected_source_and_current_directo
     let original = ReadContextSelection {
         external_issues: Vec::new(),
         external_issue_sources: Vec::new(),
-        tool_names: vec![windows_word::INSPECT_TOOL.into()],
+        tool_names: vec![docx::INSPECT_TOOL.into()],
         expires_at: None,
         object_attachments: vec![],
         live_targets: vec![],
     };
-    let call = ToolCall { id: "copy".into(), name: windows_word::PATCH_TOOL.into(), arguments_json: serde_json::json!({
+    let call = ToolCall { id: "copy".into(), name: docx::PATCH_TOOL.into(), arguments_json: serde_json::json!({
         "target": document, "output": {"destination_parent": directory, "native_file_name":"copy.docx"}, "text":"approved body"
     }).to_string() };
     let registry = ai_agent_provider_registry();
@@ -95,19 +95,19 @@ fn word_approval_requires_authenticated_read_selected_source_and_current_directo
         },
     };
     let text = serde_json::to_string(&desk_agent_protocol::OperationOutput::ReadContext(
-        desk_agent_protocol::ReadContextOutput::DocumentLiveInspect(output),
+        desk_agent_protocol::ReadContextOutput::DocumentCopyInspect(output),
     ))
     .unwrap();
     let mut proposal = ChatMessage::text("proposal", ChatRole::Assistant, "");
     proposal.tool_calls.push(ToolCallRef {
         id: "read".into(),
-        name: windows_word::INSPECT_TOOL.into(),
+        name: docx::INSPECT_TOOL.into(),
         arguments_json: "{}".into(),
     });
     let mut receipt = ChatMessage::tool_result("receipt", "read", text.clone());
     let mut envelope = envelope("read", &file);
-    envelope.provenance.source_provider_id = windows_word::PROVIDER_ID.into();
-    envelope.provenance.source_tool_name = windows_word::INSPECT_TOOL.into();
+    envelope.provenance.source_provider_id = docx::PROVIDER_ID.into();
+    envelope.provenance.source_tool_name = docx::INSPECT_TOOL.into();
     envelope.content = ContentRef::EphemeralObservation {
         observation_id: "read".into(),
         size_bytes: text.len() as u64,

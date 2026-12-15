@@ -4050,7 +4050,7 @@ mod tests {
             ),
             (
                 "iwork_discovery",
-                "inspect_pages_file",
+                "inspect_document_file",
                 "The user explicitly selected a Pages document and asks you to inspect it with Pages. Start the capability protocol now; do not answer in prose.",
             ),
             (
@@ -4080,7 +4080,7 @@ mod tests {
             }));
         }
 
-        let target = "replace_pages_copy_body";
+        let target = "replace_document_copy_body";
         let mut state = CapabilityDisclosureState::default();
         let synthetic_load = ToolCall {
             id: "eval-load".into(),
@@ -4510,7 +4510,7 @@ mod tests {
             "permission_attempts": 0,
         }));
 
-        let target = "replace_pages_copy_body";
+        let target = "replace_document_copy_body";
         let target_tool = all_tools.iter().find(|tool| tool.name() == target).unwrap();
         let mut disclosure = CapabilityDisclosureState::default();
         apply_load_call(

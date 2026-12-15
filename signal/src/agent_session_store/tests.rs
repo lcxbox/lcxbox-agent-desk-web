@@ -1114,7 +1114,7 @@ async fn capability_disclosure_survives_sqlite_reopen_and_save_cas() {
     session.capability_disclosure.focus_input_revision = 7;
     session.capability_disclosure.updated_input_revision = 7;
     session.capability_disclosure.loaded_tool_names =
-        vec!["inspect_pages_file".into(), "read_system_info".into()];
+        vec!["inspect_document_file".into(), "read_system_info".into()];
     session.finish_turn(
         TurnState::Idle,
         desk_utils::datetime::rfc3339(jiff::Timestamp::now()),
@@ -1138,7 +1138,7 @@ async fn capability_disclosure_survives_sqlite_reopen_and_save_cas() {
     assert_eq!(restored.focus_epoch.input_revision, 7);
     assert_eq!(
         restored.capability_disclosure.loaded_tool_names,
-        ["inspect_pages_file", "read_system_info"]
+        ["inspect_document_file", "read_system_info"]
     );
 
     let stale = SignalAgentSessionStore::new(reopened_db.clone()).with_client_metadata(

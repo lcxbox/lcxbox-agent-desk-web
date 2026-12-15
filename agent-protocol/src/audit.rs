@@ -732,11 +732,6 @@ pub fn summarize_output(output: &OperationOutput) -> String {
                 o.nodes.len(),
                 if o.truncated { " (truncated)" } else { "" }
             ),
-            R::OfficeDocumentInspect(o) => format!(
-                "office.document.inspect: snapshot {}{}",
-                o.snapshot_id,
-                if o.truncated { " (truncated)" } else { "" }
-            ),
             R::SpreadsheetLiveInspect(o) => {
                 format!("spreadsheet.live.inspect: snapshot {}", o.snapshot_id)
             }
@@ -745,6 +740,15 @@ pub fn summarize_output(output: &OperationOutput) -> String {
             }
             R::PresentationLiveInspect(o) => {
                 format!("presentation.live.inspect: snapshot {}", o.snapshot_id)
+            }
+            R::SpreadsheetCopyInspect(o) => {
+                format!("spreadsheet.copy.inspect: snapshot {}", o.snapshot_id)
+            }
+            R::DocumentCopyInspect(o) => {
+                format!("document.copy.inspect: snapshot {}", o.snapshot_id)
+            }
+            R::PresentationCopyInspect(o) => {
+                format!("presentation.copy.inspect: snapshot {}", o.snapshot_id)
             }
             R::FileMetadataInspect(o) => format!(
                 "file.metadata.read: {} selected, {} directory entries{}",
@@ -838,10 +842,12 @@ impl Capability {
             Capability::ScreenCaptureCurrent => "screen.capture.current",
             Capability::DesktopSessionInspect => "desktop.session.inspect",
             Capability::DesktopUiInspect => "desktop.ui.inspect",
-            Capability::OfficeDocumentInspect => "office.document.inspect",
             Capability::SpreadsheetLiveInspect => "spreadsheet.live.inspect",
+            Capability::SpreadsheetCopyInspect => "spreadsheet.copy.inspect",
             Capability::DocumentLiveInspect => "document.live.inspect",
+            Capability::DocumentCopyInspect => "document.copy.inspect",
             Capability::PresentationLiveInspect => "presentation.live.inspect",
+            Capability::PresentationCopyInspect => "presentation.copy.inspect",
             Capability::FileMetadataRead => "file.metadata.read",
             Capability::FileContentRead => "file.content.read",
             Capability::SpreadsheetFileInspect => "spreadsheet.file.inspect",
@@ -863,11 +869,12 @@ impl Capability {
             Capability::DesktopBackgroundInputConfirmed => "desktop.input.background.confirmed",
             Capability::DesktopInputFallbackConfirmed => "desktop.input.fallback.confirmed",
             Capability::DesktopOutputInputConfirmed => "desktop.output.input.confirmed",
-            Capability::OfficeExcelPatchConfirmed => "office.excel.patch.confirmed",
-            Capability::OfficePowerPointPatchConfirmed => "office.powerpoint.patch.confirmed",
             Capability::SpreadsheetLivePatchConfirmed => "spreadsheet.live.patch.confirmed",
+            Capability::SpreadsheetCopyPatchConfirmed => "spreadsheet.copy.patch.confirmed",
             Capability::DocumentLivePatchConfirmed => "document.live.patch.confirmed",
+            Capability::DocumentCopyPatchConfirmed => "document.copy.patch.confirmed",
             Capability::PresentationLivePatchConfirmed => "presentation.live.patch.confirmed",
+            Capability::PresentationCopyPatchConfirmed => "presentation.copy.patch.confirmed",
             Capability::FilePatchConfirmed => "file.patch.confirmed",
             Capability::FileCopyConfirmed => "file.copy.confirmed",
             Capability::WorkDirectoryCreateConfirmed => "file.work_directory.create.confirmed",

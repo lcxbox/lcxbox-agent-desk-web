@@ -36,8 +36,14 @@ describe('local Computer Use switches', () => {
     });
     it('shows only the switches that take effect on this platform', async () => {
         await open();
-        expect(screen.getByRole('checkbox', { name: /Office documents/ })).toBeInTheDocument();
+        expect(screen.getByRole('checkbox', { name: /Office and iWork files/ })).toBeInTheDocument();
         expect(screen.queryByRole('checkbox', { name: /iWork documents/ })).not.toBeInTheDocument();
+    });
+    it.each(['macos', 'linux'])('separates file access from live document control on %s', async (platform) => {
+        api.load.mockResolvedValueOnce({ data: { ...switches, platform } });
+        await open();
+        expect(screen.getByRole('checkbox', { name: /Office and iWork files/ })).toBeInTheDocument();
+        expect(Boolean(screen.queryByRole('checkbox', { name: /iWork documents/ }))).toBe(platform === 'macos');
     });
     it('disables the capabilities while the master switch is off', async () => {
         await open();

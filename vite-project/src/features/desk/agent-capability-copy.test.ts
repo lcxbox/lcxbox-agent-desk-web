@@ -18,9 +18,9 @@ describe('capability inventory copy', () => {
                 .map(name => readFileSync(join(moduleRoot, name), 'utf8'))].join('\n');
         const keys = [...new Set([...source.matchAll(/"(agent\.capability\.[A-Za-z]+)"/g)].map((match) => match[1]))];
         expect(keys.length).toBeGreaterThan(0);
-        expect(keys).toContain('agent.capability.wordBatchInspect');
-        expect(keys).toContain('agent.capability.wordBatchPatch');
-        expect(keys).toContain('agent.capability.powerpointBatchInspect');
+        expect(keys).toContain('agent.capability.documentCopyInspect');
+        expect(keys).toContain('agent.capability.documentCopyPatch');
+        expect(keys).toContain('agent.capability.presentationCopyInspect');
         for (const key of keys) {
             for (const locale of [zh, en]) {
                 const copy = locale as Record<string, string>;

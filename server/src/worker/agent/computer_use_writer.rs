@@ -62,6 +62,7 @@ impl WriterLeaseScope {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum WriterLeaseStatus {
     Active,
+    Publishing,
     Preempted(InputPreemptionSource),
     Cancelled,
 }
@@ -163,6 +164,11 @@ impl WriterLeaseCoordinator {
         }
         match state.status {
             WriterLeaseStatus::Active => Ok(state.clone()),
+            WriterLeaseStatus::Publishing => Err(error(
+                AgentErrorKind::InvalidInput,
+                "file publication was already claimed",
+                false,
+            )),
             WriterLeaseStatus::Preempted(_) => Err(error(
                 AgentErrorKind::Cancelled,
                 "Computer Use writer lease was preempted by user input",
@@ -174,6 +180,29 @@ impl WriterLeaseCoordinator {
                 false,
             )),
         }
+    }
+
+    /// Linearize cancellation and create-new publication. Never hold this
+    /// mutex across a filesystem operation.
+    pub(crate) fn claim_file_commit(&self, generation: &str) -> Result<(), AgentError> {
+        let mut slot = self.state.lock().map_err(|_| unavailable())?;
+        let state = slot
+            .as_mut()
+            .filter(|state| {
+                state.status == WriterLeaseStatus::Active
+                    && state.request.scope == WriterLeaseScope::FileWorker
+                    && state.request.execution_generation == generation
+                    && state.request.expires_at > jiff::Timestamp::now()
+            })
+            .ok_or_else(|| {
+                error(
+                    AgentErrorKind::Cancelled,
+                    "file publication no longer available",
+                    false,
+                )
+            })?;
+        state.status = WriterLeaseStatus::Publishing;
+        Ok(())
     }
 
     pub fn preempt(&self, source: InputPreemptionSource) {
@@ -223,7 +252,8 @@ impl WriterLeaseCoordinator {
         let Some(state) = slot.as_mut() else {
             return false;
         };
-        if state.request.execution_generation != cancel.execution_generation
+        if state.status == WriterLeaseStatus::Publishing
+            || state.request.execution_generation != cancel.execution_generation
             || state.request.work_id != cancel.work_id
             || state.request.action_request_id != cancel.action_request_id
             || state.request.approved_actor_id != approved_actor_id
@@ -318,6 +348,35 @@ mod tests {
             approved_actor_id: "7".into(),
             interactive_session_incarnation: "session-1:worker-1".into(),
             expires_at: jiff::Timestamp::now() + jiff::SignedDuration::from_secs(30),
+        }
+    }
+
+    #[test]
+    fn cancellation_and_commit_claim_are_mutually_exclusive() {
+        for cancel_first in [true, false] {
+            let leases = WriterLeaseCoordinator::new();
+            let mut owner = request("publish");
+            owner.scope = WriterLeaseScope::FileWorker;
+            leases.acquire(owner.clone(), 0).unwrap();
+            let cancel = || {
+                leases.cancel(
+                    &desk_agent_protocol::computer_use::ComputerActionCancel {
+                        work_id: owner.work_id.clone(),
+                        action_request_id: owner.action_request_id.clone(),
+                        execution_generation: owner.execution_generation.clone(),
+                        reason: "stop".into(),
+                    },
+                    &owner.approved_actor_id,
+                )
+            };
+            assert!(leases.claim_file_commit("stale").is_err());
+            if cancel_first {
+                assert!(cancel());
+            }
+            assert_eq!(leases.claim_file_commit("publish").is_ok(), !cancel_first);
+            assert!(leases.claim_file_commit("publish").is_err());
+            assert_eq!(cancel(), cancel_first);
+            assert!(leases.release("publish"));
         }
     }
 

@@ -190,7 +190,7 @@ AI inference is centrally orchestrated, while the controlled device is a thin ev
 - **`capture-engine` / `input-injection` / `ipc-protocol` / `wayland-portal`**: Capture and encoding, input injection, daemon-worker IPC, and Linux Wayland portal persistence.
 - **`file-recovery` / `office-batch` / `document-conversion`**: Content-addressed backup/restore for AI file mutations, bounded in-memory Office transforms, and sandboxed document conversion.
 - **`tauri-app`**: Desktop GUI shell and local integrations such as Privacy Screen and Whiteboard.
-- **`vite-project` / `browser-extension` / `office-addin`**: React web console & remote-control client, Chrome Manifest V3 browser provider, and standalone Office add-in bridge.
+- **`vite-project` / `browser-extension`**: React web console & remote-control client, Chrome Manifest V3 browser provider.
 
 > For each module's responsibilities and dependency edges see [Module Map](docs/reference/modules.md), for the HTTP surface see [REST API](docs/reference/api.md), and for module-level build and platform details see the [Development Guide](DEVELOPMENT.md).
 

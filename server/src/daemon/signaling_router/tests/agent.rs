@@ -37,11 +37,7 @@ fn two_phase_parse_accepts_known_read_kind() {
 
 #[test]
 fn two_phase_parse_accepts_read_only_computer_use_kinds() {
-    for kind in [
-        "desktop_session_inspect",
-        "desktop_ui_inspect",
-        "office_document_inspect",
-    ] {
+    for kind in ["desktop_session_inspect", "desktop_ui_inspect"] {
         let raw = serde_json::json!({
             "operation": {
                 "input": {
@@ -108,8 +104,8 @@ fn authorize_respects_granted_set() {
         Capability::DesktopUiInspect,
         &default_read_scope().granted
     ));
-    assert!(authorize(
-        Capability::OfficeDocumentInspect,
+    assert!(!authorize(
+        Capability::DocumentCopyInspect,
         &default_read_scope().granted
     ));
     assert!(!authorize(

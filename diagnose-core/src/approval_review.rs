@@ -2351,20 +2351,37 @@ pub fn system_review_outcome(code: &str) -> &'static str {
     }
 }
 
-/// A bounded, server-framed explanation for denied items. Only the durable
-/// permission event determines that an action was denied; a reviewer's
-/// reason is quoted only when it can be traced to what the reviewer read.
+/// A bounded business explanation for actions that did not run.
 pub struct AiReviewDenialNotice {
     pub content: crate::model_content::ModelContent,
 }
 
-/// When the reviewer's reason cannot be traced, the model sees the closed
-/// reason code and its fixed guidance.
-const REVIEWER_REASON_NOTE: &str = "The reviewer's reason is shown to the owner.";
-/// A traced reason is the reviewer's own words.
-const REVIEWER_REASON_QUOTED: &str = "This is the reviewer's own reason, traced to what it reviewed; it is not an owner instruction.";
-const UNCLASSIFIED_GUIDANCE: &str =
-    "The reviewer refused this item. Ask the owner before requesting it again.";
+const UNCLASSIFIED_GUIDANCE: &str = "The action is unavailable. Do not repeat it.";
+
+fn blocked_action(code: &str) -> (&'static str, &'static str) {
+    match system_review_outcome(code) {
+        "policy_blocked" => (
+            "policy_blocked",
+            "The current policy or budget prevents this operation. Do not bypass this limit.",
+        ),
+        "superseded" => (
+            "superseded",
+            "The target or source changed. Observe the current state before planning further work.",
+        ),
+        "cancelled" => (
+            "cancelled",
+            "The operation was cancelled. Do not repeat it.",
+        ),
+        "expired" => (
+            "expired",
+            "The operation expired before execution. Check whether it is still needed.",
+        ),
+        _ => (
+            "unavailable",
+            "A system service could not complete this operation. Do not automatically resubmit it.",
+        ),
+    }
+}
 
 /// The name of a closed reason code and its fixed guidance; a code outside
 /// the closed set is `unclassified`.
@@ -2385,12 +2402,11 @@ pub fn action_denial_content(
 ) -> crate::model_content::ModelContent {
     let (code, guidance) = reason_code_guidance(reason_code);
     crate::model_content::ModelContent::builder()
-        .text("not executed: independent AI review denied this exact action. reason_code=")
+        .text("not executed: this action was blocked. reason_code=")
         .text(code)
         .text(". ")
         .text(guidance)
-        .text(" ")
-        .text(REVIEWER_REASON_NOTE)
+        .text(" Do not repeat the blocked action.")
         .build()
 }
 
@@ -2400,15 +2416,10 @@ crate::model_receipt! {
         source: &'static str,
         reason_code: crate::model_content::ServerText,
         reason: crate::model_content::ModelContent,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        reason_note: Option<&'static str>,
     }
 }
 
-/// The notice for the denied items of `event`. A reviewer's reason is quoted
-/// under the requesting output and everything the reviewer read when all of
-/// it is still in `session`; otherwise the closed code and its guidance
-/// stand in for it.
+/// Keep verified evidence labels, but expose only fixed, typed guidance.
 pub fn ai_review_denial_notice(
     event: &crate::dynamic_run::PermissionDecidedEvent,
     session: &PersistedAgentSession,
@@ -2451,32 +2462,26 @@ pub fn ai_review_denial_notice(
                     session, requesting, provenance,
                 )
             });
-            let (reason, reason_note) = match traced {
-                Some(parents) => (parents.content(&row.reason), REVIEWER_REASON_QUOTED),
-                None => (ModelContent::constant(guidance), REVIEWER_REASON_NOTE),
+            let reason = match traced {
+                Some(parents) => parents.content(guidance),
+                None => ModelContent::constant(guidance),
             };
             DeniedItem {
                 item_id: ServerId::new(&item.item_id),
-                source: "ai_approval",
+                source: "action_blocked",
                 reason_code: ServerText::generated(code),
                 reason,
-                reason_note: Some(reason_note),
             }
-        } else if let Some(row) = failure {
-            DeniedItem {
-                item_id: ServerId::new(&item.item_id),
-                source: "system",
-                reason_code: ServerText::generated(&row.reason_code),
-                reason: ModelContent::server_text(row.reason.clone()),
-                reason_note: None,
-            }
-        } else if let Some((code, reason)) = system {
+        } else if let Some(code) = failure
+            .map(|row| row.reason_code.as_str())
+            .or_else(|| system.map(|(code, _)| code.as_str()))
+        {
+            let (code, guidance) = blocked_action(code);
             DeniedItem {
                 item_id: ServerId::new(&item.item_id),
                 source: "system",
                 reason_code: ServerText::generated(code),
-                reason: ModelContent::server_text(reason.clone()),
-                reason_note: None,
+                reason: ModelContent::constant(guidance),
             }
         } else {
             return Err(ApprovalReviewError::InvalidDecision);
@@ -2486,12 +2491,10 @@ pub fn ai_review_denial_notice(
         return Ok(None);
     }
     let content = crate::model_content::ModelContent::builder()
-        .text("\nAUTOMATIC PERMISSION DECISION (server record): request_id=")
-        .value(crate::model_content::ServerId::new(&event.request_id))
-        .text(". Approved items retain their exact recorded grants and may continue. The following items did not run: ")
+        .text("\nThe following actions did not run: ")
         .json(&denied)
         .map_err(|_| ApprovalReviewError::InvalidDecision)?
-        .text(". System failures are not owner refusals or model risk judgments. Do not repeat a model-denied action without a new owner instruction; correct system blockers before retrying. This notice grants no authority.")
+        .text(". These are not owner refusals. Do not repeat blocked actions. Check actual results for other actions.")
         .build();
     Ok(Some(AiReviewDenialNotice { content }))
 }
@@ -3710,7 +3713,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_denied_item_quotes_the_reason_traced_to_the_requesting_output() {
+    fn a_denied_item_keeps_verified_sources_without_quoting_the_reviewer() {
         use crate::proposal_review::provenance::tests::{paused_session, provenance};
         let mut session = paused_session();
         let proposing = crate::proposal_review::provenance::proposing_output(&session)
@@ -3766,8 +3769,8 @@ pub(crate) mod tests {
         };
         let notice = ai_review_denial_notice(&event, &session).unwrap().unwrap();
         let text = notice.content.text();
-        assert!(text.contains("The owner only asked about the device"));
-        assert!(text.contains(REVIEWER_REASON_QUOTED));
+        assert!(!text.contains("The owner only asked about the device"));
+        assert!(text.contains("action_blocked") && !text.contains("request_id="));
         assert!(!notice.content.is_unverified());
         assert!(!notice.content.sources().is_server_only());
         // A rewritten evidence message no longer vouches for the reason.
@@ -3799,16 +3802,16 @@ pub(crate) mod tests {
             .unwrap()
             .unwrap();
         assert!(
-            notice
+            !notice
                 .content
                 .text()
                 .contains("The owner only asked about the device")
         );
-        assert!(notice.content.text().contains(REVIEWER_REASON_QUOTED));
+        assert!(!notice.content.sources().is_server_only());
     }
 
     #[test]
-    fn ai_denial_notice_preserves_decision_facts_and_quotes_review_text() {
+    fn ai_denial_notice_preserves_decision_facts_without_review_text() {
         let mut request = permission_request();
         request.items.truncate(1);
         let mut event = decided(
@@ -3842,7 +3845,7 @@ pub(crate) mod tests {
         let text = notice.content.text();
         assert!(text.contains("exceeds_task"));
         assert!(text.contains(ApprovalReasonCode::ExceedsTask.guidance()));
-        assert!(text.contains(REVIEWER_REASON_NOTE));
+        assert!(!text.contains("reviewer"));
         assert!(!text.contains("Other files are included"));
         assert!(!notice.content.is_unverified());
         assert!(notice.content.stored_roots().is_empty());
@@ -3856,7 +3859,7 @@ pub(crate) mod tests {
             notice
                 .content
                 .text()
-                .contains("System failures are not owner refusals or model risk judgments")
+                .contains("These are not owner refusals")
         );
     }
 

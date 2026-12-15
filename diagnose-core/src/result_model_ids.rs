@@ -661,7 +661,8 @@ pub(crate) fn project_runtime_registry(
     let Ok(mut value) = serde_json::from_str::<Value>(payload) else {
         return;
     };
-    for field in ["artifacts", "batch_document_artifacts"] {
+    {
+        let field = "artifacts";
         if let Some(artifacts) = value.get_mut(field).and_then(Value::as_array_mut) {
             for artifact in artifacts {
                 let alias = artifact["receipt"]
@@ -817,14 +818,6 @@ pub(crate) fn project_result_message(
         message.replace_identifiers(value.to_string());
         return;
     }
-    if crate::document_model_ids::copy_tool(source)
-        && let Some(artifact) = value
-            .pointer_mut("/output/value")
-            .and_then(Value::as_object_mut)
-    {
-        artifact.remove("validation_sha256");
-        artifact.remove("validation_byte_len");
-    }
     let created = artifact(&original);
     // These are typed artifact metadata paths, never user-authored content JSON.
     for path in [
@@ -876,16 +869,10 @@ pub(crate) fn project_result_message(
         || source == crate::tool_names::INSPECT_SPREADSHEETS
         || matches!(
             source.as_str(),
-            "inspect_numbers_file"
-                | "inspect_pages_file"
-                | "inspect_keynote_file"
-                | "inspect_excel_cell"
-                | "inspect_word_file"
-                | "inspect_powerpoint_file"
+            "inspect_spreadsheet_cell" | "inspect_document_file" | "inspect_presentation_file"
         )
         || source == crate::tool_names::PREVIEW_SPREADSHEET_MERGE
         || source.starts_with("inspect_live_")
-        || source.starts_with("inspect_office_")
     {
         hide_internal(&mut value);
     }

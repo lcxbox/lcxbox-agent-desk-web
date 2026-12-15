@@ -39,7 +39,7 @@ fn real_excel_save_passes_publication_validators() {
     })
     .collect::<Vec<_>>();
     xlsx_workbook_result::compare(&before, &after, &readback).expect("native cache proof");
-    let merged = desk_office_batch::xlsx_native_merge::merge(&before, &after, &readback)
+    let merged = desk_office_batch::xlsx_native_merge::merge(&before, &readback)
         .expect("original package cache merge");
     xlsx_native_preservation::validate(&before, &merged).expect("nonformula preservation proof");
     xlsx_workbook_result::compare(&before, &merged, &readback).expect("merged cache proof");

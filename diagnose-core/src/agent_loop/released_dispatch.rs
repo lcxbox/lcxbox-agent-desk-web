@@ -10,11 +10,13 @@ use super::phases::LoopState;
 use super::*;
 
 /// Closed result when the approval no longer covers the released call.
-const NOT_COVERED: &str = "not executed: the approval no longer covers this call (it expired, was used up, or its target changed); call it again if still needed";
+const NOT_COVERED: &str = "not executed: this operation or target is no longer valid. Check current resources and task scope before continuing.";
 /// Closed result of a call whose request ended without a decision.
-const EXPIRED_OR_WITHDRAWN: &str = "not executed: the approval request expired or was withdrawn before a decision; call it again if still needed";
+const EXPIRED_OR_WITHDRAWN: &str =
+    "not executed: this operation expired or was withdrawn. Do not automatically resubmit it.";
 /// Closed result of the step's calls once its issuing data has expired.
-const ENVELOPE_EXPIRED: &str = "not executed: the approval wait outlasted this step's data lifetime; call it again if still needed";
+const ENVELOPE_EXPIRED: &str =
+    "not executed: the data for this step expired. Obtain fresh observations before continuing.";
 
 /// Turn-local inputs of the resume iteration that the continued step needs.
 pub(super) struct Continuation<'s, 'a> {

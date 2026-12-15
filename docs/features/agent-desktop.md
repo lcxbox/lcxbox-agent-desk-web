@@ -2,17 +2,19 @@
 
 ## Enable desktop actions on the host
 
-Sign in as owner to the controlled device's own web console (from the device or another computer, for example `http://<device>:8081`) and open **Local AI Policy → Computer Use**. It holds the master switch and the desktop and application capabilities: observing the screen and application interfaces, Office documents (Windows), iWork documents (macOS), generic interface actions, and keyboard and mouse fallback (Windows).
+Sign in as owner to the controlled device's own web console (from the device or another computer, for example `http://<device>:8081`) and open **Local AI Policy → Computer Use**. It holds the master switch and the desktop and application capabilities: observing the screen and application interfaces, saved Office and iWork files, open iWork documents (macOS), generic interface actions, and keyboard and mouse fallback (Windows).
 
 Only the switches that take effect on the device are shown, and the capabilities have no effect while the master switch is off. Generic interface actions, input fallback and Office/iWork document actions also need observation. New devices start with the master switch, the desktop capabilities above, and browser extension control on; each action still needs its own authorization, and the message draft switch below stays off. A device that already saved a switch off keeps it off.
 
-While generic interface actions, input fallback, Office, iWork, the browser extension or message drafts (Windows) are on, the device starts watching local keyboard and mouse input when the AI reads the interface or performs an interface action, so the agent yields when you use the device; watching stops once that authorization expires, and with all of these switches off it does not happen. On macOS this needs the Input Monitoring permission; without it, generic interface actions show a missing permission.
+While generic interface actions, input fallback, live iWork control, the browser extension or message drafts (Windows) are on, the device starts watching local keyboard and mouse input when the AI reads the interface or performs an interface action, so the agent yields when you use the device; watching stops once that authorization expires, and with all of these switches off it does not happen. On macOS this needs the Input Monitoring permission; without it, generic interface actions show a missing permission.
 
 Saving follows the same rules as the draft permissions below and also invalidates approved device actions that have not run yet, which must then be confirmed again. File operations and undoing a command's file changes do not depend on any of these switches.
 
 Sign in as owner to the controlled device's own web console and open **Local AI Policy → Browser extension and draft permissions**. Read the current policy, explicitly choose the browser extension and draft preparation switches, then save. They take effect only while the Computer Use master switch is on. Saving requires the device worker to acknowledge the same policy revision; capability listings then refresh with the device heartbeat. A conflict or uncertain application requires a new read, without automatic retries.
 
 Only an owner session on the device's own web console can change them; Manager and access-code sessions cannot. Disabling them blocks later undispatched operations; it does not undo actions already submitted to the browser or an app. To automate web apps such as Gmail Web or Slack Web, use the built-in `gmail-web` and `slack-web` platform skills alongside generic browser tools (`browser_open_page`, `browser_navigate_page`, `browser_take_snapshot`, `browser_wait_for`, `browser_fill_form`, `browser_upload_file`, and `browser_activate_element`).
+
+The agent suggests Gmail or Slack skills when a selected device can both inspect and interact with web pages. You can also select a skill yourself. Skills provide instructions and grant no device access. When an action needs approval, the system saves it and resumes it after approval. A denied action does not run.
 
 ## Wait for a control and check the result
 
@@ -24,9 +26,9 @@ If preflight rejects a batch, none of its steps ran. If execution stopped partwa
 
 ## Select a window or web page
 
-To read a live document, open **Context**, choose the device if the conversation has more than one, and select the available Excel, Numbers, Pages, or Keynote context. The device must have the corresponding adapter ready. Selecting context does not approve a read. Numbers, Pages and Keynote read the document in front when you approve; Excel reads the paired workbook. The request then keeps using that document, and changing it requires reading it first.
+To work with an open document on macOS, choose the device in **Context** and select Numbers, Pages or Keynote. Check which document is in front before the read takes place. If you switch documents, read the intended one again before requesting a change.
 
-Without an open document, or with the add-in not paired, the read fails; fix that and send the request again. The device accesses your documents only when the agent actually reads them.
+If an app is unavailable, check whether it is running, whether macOS allows Automation and whether the app version is supported. On Windows, explicitly request interaction with a window to use desktop controls or keyboard and mouse input. A failed file operation never switches to window control automatically.
 
 For a web page on a controlled device, ensure the supported browser extension is installed and connected via Chrome Native Messaging on that device first. The agent can request permission to open the URL on a selected device and then inspect that page. Page and profile references remain tied to the device that returned them. Browser navigation, form input, message drafts and sending retain the corresponding tool’s approval and account scope.
 
@@ -91,25 +93,23 @@ A headless `desk-server` is a pure thin edge: it has **no embedded signaling ser
 
 ## Work with Office and iWork files
 
-Windows PowerPoint and Word file batches require a single `.pptx` or `.docx` output name of at most 255 UTF-8 bytes; non-ASCII characters may occupy multiple bytes. Paths, reserved device names, and stream names are rejected. Copies are saved in the selected and authorized output directory without overwriting an existing name. Other file artifacts retain their own name limits. This file-batch feature is available for trial use.
+In the device’s local AI policy, enable observation and **Allow working with saved Office and iWork files**. Grant access to the directory in the conversation and identify the file. On Windows, macOS and Linux, the agent reads supported files without opening an office application. Only saved content is available.
 
-Test a copy and inspect its content and formatting; available operations depend on capabilities reported by the current device.
+| File | What to specify | Available copy edits |
+|---|---|---|
+| DOCX, Pages | The document body | Replace the entire DOCX body with plain text. This replaces the original body formatting, tables and images |
+| PPTX, Keynote | A slide number starting at 1 | Change a supported PPTX title or presenter notes |
+| XLSX, Numbers | A sheet name and cell address such as B2 | Change one XLSX value or a supported formula |
 
-Word batch processing reads stored text from one selected DOCX and can create a copy with approved plain text replacing its body. Original body formatting, tables and images in the copy are replaced; section settings and other package parts are preserved. The source is unchanged. Fields are not evaluated, and tracked changes or imported body content are rejected. This uses file processing without opening Word or a Live session.
+A Numbers sheet must have a single table. You can read existing text, numbers and Boolean values. Cached formula results can be stale. If recalculation is unreliable, the agent stops before creating a copy. iWork file access is limited to reading. Directory packages, encrypted files and some complex documents may be unavailable.
 
-Enable local observation and Office permissions and select an output directory before requesting a copy; the copy still requires action approval.
-
-Verified Windows PPTX and macOS iWork batch copies use the same file result card, showing the file name, size, and SHA-256. The result remains visible after refreshing the conversation. Unknown or unverified receipts are not presented as verified new files. The card records execution; it does not authorize another read or modification.
-
-When you explicitly name a previously verified PPTX or iWork batch copy in a new message, the Agent can reuse its recorded file reference while it remains valid. Expired references require selecting the file again. This does not repeat creation or grant permission for another operation.
+For example, ask “Read B2 on the Sales sheet in Report.xlsx, set it to the number 100 and save Report-revised.xlsx in the output directory.” Choose an authorized directory and a new name of at most 255 UTF-8 bytes. Existing files are preserved. If the outcome is unknown, check the output directory before trying again.
 
 When a new request names a historical artifact, the agent restores its file reference only while it remains valid with enough time for model-request preparation. An expired reference does not delete the historical result or regenerate the file automatically. Select the file again on the controlled device and continue under the current permissions.
 
 The current Windows batch-file path requires local NTFS storage and rejects UNC network paths and reparse points. A drive root can be identity-checked as a directory, never as an input file. Actual reads and writes remain subject to the approved scope and Windows access permissions; the agent does not elevate automatically.
 
 For a manually selected Windows local directory, adding only the `\\?\` prefix to the otherwise identical resolved path no longer requires an extra confirmation. Other resolution changes still require review. This confirms only the directory selection, not permission to read, export, or modify files.
-
-When reading a selected Numbers, Pages or Keynote document, the agent uses the document in front when you approve, so switching the front document before approval changes what is read; Excel reads the paired workbook, and using another workbook requires pairing again. Select the document again after it closes or the selection expires.
 
 Open-source Signal also revalidates the original input, current grant and readiness around each non-browser read. Grant limits narrow the typed request sent to the host and bound the complete returned payload, including error text and image metadata; oversized content is replaced by a fixed error and is never labeled for model use. A result label is bound to the exact validated bytes and expires no later than the original grant or selected data.
 

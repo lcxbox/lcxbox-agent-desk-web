@@ -21,23 +21,6 @@ fn main() -> ExitCode {
     if let Some(code) = lcxbox_agent_desk_server::windows_application_host::run_if_requested() {
         return ExitCode::from(code as u8);
     }
-    #[cfg(windows)]
-    {
-        let mut args = std::env::args_os();
-        let _ = args.next();
-        if args.next().as_deref()
-            == Some(std::ffi::OsStr::new(
-                lcxbox_agent_desk_server::windows_office_helper::MODE,
-            ))
-        {
-            if args.next().is_some() {
-                return ExitCode::from(2);
-            }
-            return ExitCode::from(
-                lcxbox_agent_desk_server::windows_office_helper::run_stdio() as u8
-            );
-        }
-    }
     let run_result = lcxbox_agent_desk_tauri::run();
     match run_result {
         Ok(_) => {

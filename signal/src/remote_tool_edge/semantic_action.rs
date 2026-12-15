@@ -801,7 +801,7 @@ impl SignalAiAgentTools {
                 }))
             })
             .await?,
-            "patch_numbers_copy" | "patch_excel_copy" => {
+            "patch_spreadsheet_copy" => {
                 desk_diagnose_core::future::boxed(|| async {
                     Ok::<_, AgentError>(Box::new({
                         let args: SpreadsheetBatchActionArgs =
@@ -811,14 +811,12 @@ impl SignalAiAgentTools {
                         (
                             args.target,
                             authority_refs,
-                            ComputerActionKind::SpreadsheetLiveBatch(
-                                SpreadsheetLiveBatchPatchAction {
-                                    output: args.output,
-                                    action: args.action,
-                                },
-                            ),
+                            ComputerActionKind::SpreadsheetCopy(SpreadsheetCopyPatchAction {
+                                output: args.output,
+                                action: args.action,
+                            }),
                             desk_agent_protocol::Capability::SpreadsheetLivePatchConfirmed,
-                            if call.name == "patch_excel_copy" {
+                            if call.name == "patch_spreadsheet_copy" {
                                 ComputerUseAdapterKind::OfficeExcel
                             } else {
                                 ComputerUseAdapterKind::IworkNumbers
@@ -829,7 +827,7 @@ impl SignalAiAgentTools {
                 })
                 .await?
             }
-            "replace_pages_copy_body" | "replace_word_copy_body" => {
+            "replace_document_copy_body" => {
                 desk_diagnose_core::future::boxed(|| async {
                     Ok::<_, AgentError>(Box::new({
                         let args: DocumentBatchActionArgs =
@@ -839,14 +837,14 @@ impl SignalAiAgentTools {
                         (
                             args.target,
                             authority_refs,
-                            ComputerActionKind::DocumentLiveBatch(DocumentLiveBatchPatchAction {
+                            ComputerActionKind::DocumentCopy(DocumentCopyPatchAction {
                                 output: args.output,
                                 action: DocumentLivePatchAction::ReplaceBodyText {
                                     text: args.text,
                                 },
                             }),
                             desk_agent_protocol::Capability::DocumentLivePatchConfirmed,
-                            if call.name == "replace_word_copy_body" {
+                            if call.name == "replace_document_copy_body" {
                                 ComputerUseAdapterKind::OfficeWord
                             } else {
                                 ComputerUseAdapterKind::IworkPages
@@ -857,7 +855,7 @@ impl SignalAiAgentTools {
                 })
                 .await?
             }
-            "patch_keynote_copy" | "patch_powerpoint_copy" => {
+            "patch_presentation_copy" => {
                 desk_diagnose_core::future::boxed(|| async {
                     Ok::<_, AgentError>(Box::new({
                         let args: PresentationBatchActionArgs =
@@ -867,14 +865,12 @@ impl SignalAiAgentTools {
                         (
                             args.target,
                             authority_refs,
-                            ComputerActionKind::PresentationLiveBatch(
-                                PresentationLiveBatchPatchAction {
-                                    output: args.output,
-                                    action: args.action,
-                                },
-                            ),
+                            ComputerActionKind::PresentationCopy(PresentationCopyPatchAction {
+                                output: args.output,
+                                action: args.action,
+                            }),
                             desk_agent_protocol::Capability::PresentationLivePatchConfirmed,
-                            if call.name == "patch_powerpoint_copy" {
+                            if call.name == "patch_presentation_copy" {
                                 ComputerUseAdapterKind::OfficePowerPoint
                             } else {
                                 ComputerUseAdapterKind::IworkKeynote
@@ -970,14 +966,13 @@ impl SignalAiAgentTools {
                 },
                 |binding| binding.resource_scope(),
             );
-            let operation_scope = vec![
-                if shared_launch.is_some() {
-                    "launch_application"
-                } else {
-                    "use_selected_object"
-                }
-                .to_string(),
-            ];
+            let operation_scope = if shared_launch.is_some() {
+                vec!["launch_application".to_string()]
+            } else if let Some(preflight) = shared_iwork.as_ref() {
+                preflight.operation_scope().to_vec()
+            } else {
+                vec!["use_selected_object".to_string()]
+            };
             let risk_tier = Self::capability_risk(capability, call)?;
             let server_call_id = desk_diagnose_core::native_ids::background_action(
                 &self.run_id,
@@ -1304,7 +1299,7 @@ impl SignalAiAgentTools {
             .readiness
             .capabilities
             .iter()
-            .find(|item| item.capability == required_capability && item.supported && item.ready)
+            .find(|item| item.capability == required_capability && item.supported && item.ready && desk_agent_protocol::computer_use::office_batch::matches_capability(required_capability,&item.adapter))
             .map(|item| item.adapter.clone())
             .ok_or_else(|| {
                 error(

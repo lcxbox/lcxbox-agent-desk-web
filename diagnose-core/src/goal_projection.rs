@@ -276,7 +276,7 @@ pub fn clarification_message(
         goal_text: Stored::new(text, root),
         state: goal.status_code(),
         reply_received,
-        instruction: "The goal is stopped. Clarify the owner's intent. Do not use device tools. If a later owner reply makes an exact goal revision appropriate, call request_goal with the new complete text; the owner or enabled approval AI must approve it before work resumes.",
+        instruction: "The goal is stopped. Clarify the owner's intent. Do not use device tools. If a later owner reply makes an exact goal revision appropriate, call request_goal with the new complete text. Wait for the goal to become active before resuming.",
     })?;
     message(
         format!("goal-clarification-{}-{}", goal.goal_id, goal.state_version),

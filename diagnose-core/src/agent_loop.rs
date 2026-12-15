@@ -2648,14 +2648,11 @@ fn requested_artifact_registry_projection(
 
     let mut seen_tokens = HashSet::new();
     let mut selected = Vec::new();
-    let mut selected_batch = Vec::new();
     let mut completed_text_file_operations = Vec::new();
     let mut source_envelopes = Vec::new();
     for message in conversation.iter().rev() {
         let message = message.trusted_tool_result();
-        if selected.len() + selected_batch.len() + completed_text_file_operations.len()
-            >= MAX_REQUESTED_ARTIFACTS
-        {
+        if selected.len() + completed_text_file_operations.len() >= MAX_REQUESTED_ARTIFACTS {
             break;
         }
         if !matches!(message.role, ChatRole::Tool | ChatRole::UntrustedOutput) {
@@ -2729,19 +2726,6 @@ fn requested_artifact_registry_projection(
             }
             continue;
         }
-        if let Some(ComputerActionOutput::BatchDocumentArtifact(artifact)) = &completion.output {
-            if artifact_registry::valid_batch_artifact(artifact, now_unix_ms)
-                && latest_user.text.contains(&artifact.file_name)
-                && seen_tokens.insert(artifact.file.token.clone())
-            {
-                selected_batch.push(serde_json::json!({
-                    "receipt": message.message_id, "file_name": artifact.file_name,
-                    "size_bytes": artifact.byte_len,
-                }));
-                source_envelopes.push(source.clone());
-            }
-            continue;
-        }
         let Some(
             ComputerActionOutput::FileArtifact(artifact)
             | ComputerActionOutput::TextCreate(desk_agent_protocol::computer_use::TextCreateOutput {
@@ -2765,18 +2749,15 @@ fn requested_artifact_registry_projection(
         }));
         source_envelopes.push(source.clone());
     }
-    if selected.is_empty() && selected_batch.is_empty() && completed_text_file_operations.is_empty()
-    {
+    if selected.is_empty() && completed_text_file_operations.is_empty() {
         return Ok(None);
     }
     selected.reverse();
-    selected_batch.reverse();
 
     let payload = serde_json::to_string(&serde_json::json!({
         "schema_version": 1,
         "kind": "requested_artifact_registry",
         "artifacts": selected,
-        "batch_document_artifacts": selected_batch,
         "completed_text_file_operations": completed_text_file_operations,
     }))
     .map_err(|error| AgentError {
@@ -3704,18 +3685,12 @@ pub(crate) fn bind_tool_input_envelopes(
                 | crate::tool_names::CREATE_TEXT_FILE
                 | crate::tool_names::INSPECT_SPREADSHEETS
                 | crate::tool_names::PREVIEW_SPREADSHEET_MERGE
-                | "inspect_numbers_file"
-                | "patch_numbers_copy"
-                | "inspect_pages_file"
-                | "replace_pages_copy_body"
-                | "inspect_keynote_file"
-                | "patch_keynote_copy"
-                | "inspect_excel_cell"
-                | "patch_excel_copy"
-                | "inspect_word_file"
-                | "replace_word_copy_body"
-                | "inspect_powerpoint_file"
-                | "patch_powerpoint_copy"
+                | "inspect_spreadsheet_cell"
+                | "patch_spreadsheet_copy"
+                | "inspect_document_file"
+                | "replace_document_copy_body"
+                | "inspect_presentation_file"
+                | "patch_presentation_copy"
         )
     {
         source_ids.extend(

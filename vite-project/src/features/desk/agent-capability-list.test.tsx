@@ -17,28 +17,28 @@ const entry = (id: string, ready: boolean, reason: CapabilityInventoryEntry['rea
 
 describe('complete device capability inventory', () => {
     it('shows Word batch names, replacement limits and unavailable state without starting an action', () => {
-        const read = entry('office.docx.batch.inspect', true, null);
-        read.provider_id = 'office.docx.batch';
-        read.capability.display_name_key = 'agent.capability.wordBatchInspect';
-        read.capability.tool_name = 'inspect_word_file';
+        const read = entry('document.copy.inspect', true, null);
+        read.provider_id = 'document.copy';
+        read.capability.display_name_key = 'agent.capability.documentCopyInspect';
+        read.capability.tool_name = 'inspect_document_file';
         read.capability.effect = 'read_file';
-        const write = entry('office.docx.batch.patch', false, 'permission_missing');
-        write.provider_id = 'office.docx.batch';
-        write.capability.display_name_key = 'agent.capability.wordBatchPatch';
-        write.capability.tool_name = 'replace_word_copy_body';
+        const write = entry('document.copy.patch', false, 'permission_missing');
+        write.provider_id = 'document.copy';
+        write.capability.display_name_key = 'agent.capability.documentCopyPatch';
+        write.capability.tool_name = 'replace_document_copy_body';
         write.capability.effect = 'mutate_application';
         write.context_selectable = false;
         const refresh = vi.fn();
         render(<AgentCapabilityList entries={[read, write]} loading={false} error={false} refreshDisabled={false} onRefresh={refresh} />);
-        expect(screen.getByText(zh['agent.capability.wordBatchInspect'])).toBeTruthy();
-        expect(screen.getByText(zh['agent.capability.wordBatchPatch'])).toBeTruthy();
-        expect(screen.getByText(zh['agent.capabilityDescription.wordBatchPatch'])).toBeTruthy();
+        expect(screen.getByText(zh['agent.capability.documentCopyInspect'])).toBeTruthy();
+        expect(screen.getByText(zh['agent.capability.documentCopyPatch'])).toBeTruthy();
+        expect(screen.getByText(zh['agent.capabilityDescription.documentCopyPatch'])).toBeTruthy();
         expect(screen.getByText('permission_missing')).toBeTruthy();
         expect(screen.queryAllByRole('checkbox')).toHaveLength(0);
         expect(refresh).not.toHaveBeenCalled();
         fireEvent.change(screen.getByRole('textbox'), { target: { value: '图片' } });
-        expect(screen.getByText('office.docx.batch.patch')).toBeTruthy();
-        expect(screen.queryByText('office.docx.batch.inspect')).toBeNull();
+        expect(screen.getByText('document.copy.patch')).toBeTruthy();
+        expect(screen.queryByText('document.copy.inspect')).toBeNull();
     });
     it('shows the original key alongside localized name and searchable description', () => {
         const command = entry('system.command.execute', true, null);

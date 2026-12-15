@@ -73,8 +73,7 @@ fn add_byte_budgets(schema: &mut Value, tool: &str) {
                         "execute_ui_actions"
                             | "send_background_input"
                             | "patch_live_spreadsheet_cell"
-                            | "patch_numbers_copy"
-                            | "patch_excel_copy"
+                            | "patch_spreadsheet_copy"
                     ) =>
                 {
                     Some(16384)
@@ -82,7 +81,7 @@ fn add_byte_budgets(schema: &mut Value, tool: &str) {
                 "formula"
                     if matches!(
                         tool,
-                        "patch_live_spreadsheet_cell" | "patch_numbers_copy" | "patch_excel_copy"
+                        "patch_live_spreadsheet_cell" | "patch_spreadsheet_copy"
                     ) =>
                 {
                     Some(4096)
@@ -91,11 +90,9 @@ fn add_byte_budgets(schema: &mut Value, tool: &str) {
                     if matches!(
                         tool,
                         "replace_live_document_body"
-                            | "replace_pages_copy_body"
-                            | "replace_word_copy_body"
+                            | "replace_document_copy_body"
                             | "patch_live_presentation_slide"
-                            | "patch_keynote_copy"
-                            | "patch_powerpoint_copy"
+                            | "patch_presentation_copy"
                     ) =>
                 {
                     Some(65536)

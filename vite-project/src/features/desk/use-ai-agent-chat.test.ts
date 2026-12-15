@@ -836,8 +836,8 @@ describe('useAiAgentChat', () => {
     });
     it('selects live resources on the requested device and freezes only admitted attachments', async () => {
         const liveAttachment = (deviceRef: string) => ({
-            id: `live-${deviceRef}`, deviceRef, kind: 'interactive_session', providerId: 'office.document',
-            capabilityId: 'office.document.inspect', displaySummary: 'live document', state: 'active',
+            id: `live-${deviceRef}`, deviceRef, kind: 'interactive_session', providerId: 'document.live',
+            capabilityId: 'document.live.inspect', displaySummary: 'live document', state: 'active',
             createdAtUnixMs: 1, expiresAtUnixMs: Date.now() + 60_000,
         });
         stubSnapshotFetch(async () => ({ ok: true, json: async () => ({ data: {
@@ -850,11 +850,11 @@ describe('useAiAgentChat', () => {
             initialConversationId: 'account-conversation', targetRefs: ['device-b'], connected: true,
             subscribe: handler => { subscriber = handler; return () => undefined; }, sendMessage }));
         await waitFor(() => expect(result.current.attachments).toHaveLength(2));
-        act(() => { expect(result.current.updateContext(['office.document.inspect'], 'device-b')).toBe(true); });
+        act(() => { expect(result.current.updateContext(['document.live.inspect'], 'device-b')).toBe(true); });
         const payload = sendMessage.mock.calls.find(call => call[0] === SIGNALING_TYPE_CODE_UPDATE_AI_AGENT_CONTEXT)?.[1] as
             { conversation_id: string; client_request_id: string };
         expect(sendMessage).toHaveBeenCalledWith(SIGNALING_TYPE_CODE_UPDATE_AI_AGENT_CONTEXT,
-            expect.objectContaining({ conversation_target: 'selectable_devices', selected_capability_ids: ['office.document.inspect'] }), 'device-b');
+            expect.objectContaining({ conversation_target: 'selectable_devices', selected_capability_ids: ['document.live.inspect'] }), 'device-b');
         act(() => subscriber?.({ signaling_type: SIGNALING_TYPE_CODE_AI_AGENT_CONTEXT_UPDATED, request_id: 'context-wire',
             signaling_data: { ...payload, changed: true } }));
         act(() => { expect(result.current.start('Read the open document')).toBe(true); });
@@ -1757,8 +1757,8 @@ describe('useAiAgentChat', () => {
             backgroundTasks: [{
                 taskId: 'task-1',
                 callId: 'call-1',
-                providerId: 'office.document',
-                capabilityId: 'office.document.inspect',
+                providerId: 'document.live',
+                capabilityId: 'document.live.inspect',
                 toolName: 'inspect_excel_selection',
                 effect: 'read_device',
                 state: 'running',
@@ -1804,8 +1804,8 @@ describe('useAiAgentChat', () => {
             backgroundTasks: [{
                 taskId: 'task-1',
                 callId: 'call-1',
-                providerId: 'office.document',
-                capabilityId: 'office.document.inspect',
+                providerId: 'document.live',
+                capabilityId: 'document.live.inspect',
                 toolName: 'inspect_excel_selection',
                 effect: 'read_device',
                 state: 'succeeded',
@@ -2881,14 +2881,12 @@ describe('useAiAgentChat', () => {
 });
 
 it.each([
-    ['file_artifact', 'patch_powerpoint_copy', 'copy.pptx'],
-    ['file_artifact', 'replace_word_copy_body', `${'a'.repeat(250)}.DOCX`],
-    ['batch_document_artifact', 'patch_keynote_copy', 'copy.key'],
+    ['file_artifact', 'patch_presentation_copy', 'copy.pptx'],
+    ['file_artifact', 'patch_spreadsheet_copy', 'copy.xlsx'],
+    ['file_artifact', 'replace_document_copy_body', `${'a'.repeat(250)}.DOCX`],
 ])('restores %s from %s as a visible file result after refresh', async (kind, tool, fileName) => {
     localStorage.setItem('ai-agent-conversation:copy-device', 'copy-conversation');
-    const value = kind === 'file_artifact'
-        ? { file_name: fileName, size_bytes: 123, digest_sha256: 'a'.repeat(64) }
-        : { file_name: fileName, byte_len: 123, sha256: 'a'.repeat(64), validation_byte_len: 32, validation_sha256: 'b'.repeat(64) };
+    const value = { file_name: fileName, size_bytes: 123, digest_sha256: 'a'.repeat(64) };
     const text = JSON.stringify({ result: 'verified', output: { kind, value } });
     vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => ({ data: {
         ...snapshotFields,

@@ -29,10 +29,6 @@ pub struct LiveReadTarget {
 
 pub fn target_kind(name: &str) -> Option<(Capability, ObjectKind)> {
     Some(match name {
-        "inspect_office_selection" => (
-            Capability::OfficeDocumentInspect,
-            ObjectKind::OfficeDocument,
-        ),
         "inspect_live_spreadsheet" => (Capability::SpreadsheetLiveInspect, ObjectKind::Range),
         "inspect_live_document" => (Capability::DocumentLiveInspect, ObjectKind::Document),
         "inspect_live_presentation" => (Capability::PresentationLiveInspect, ObjectKind::Slide),
@@ -448,17 +444,10 @@ pub fn bind(
         return Err(invalid("live read operation mismatch"));
     };
     match (call.name.as_str(), kind) {
-        ("inspect_office_selection", ContextKind::OfficeDocumentInspect(params)) => {
-            params.document = Some(original.object_ref.clone());
-            params.selection_only = true;
-            params.max_objects = params.max_objects.min(16);
-            params.max_bytes = params.max_bytes.min(256 * 1024);
-        }
         ("inspect_live_spreadsheet", ContextKind::SpreadsheetLiveInspect(params))
         | ("inspect_live_document", ContextKind::DocumentLiveInspect(params))
         | ("inspect_live_presentation", ContextKind::PresentationLiveInspect(params)) => {
             params.target = Some(original.object_ref.clone());
-            params.batch_file = None;
             params.max_bytes = params.max_bytes.min(256 * 1024);
         }
         _ => return Err(invalid("live read operation mismatch")),
@@ -492,9 +481,6 @@ pub(super) fn label(
         binding.now_unix_ms,
     )?;
     let bytes = match input {
-        OperationInput::ReadContext(ReadContextInput {
-            kind: ContextKind::OfficeDocumentInspect(p),
-        }) => p.max_bytes,
         OperationInput::ReadContext(ReadContextInput {
             kind:
                 ContextKind::SpreadsheetLiveInspect(p)

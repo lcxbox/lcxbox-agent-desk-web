@@ -8,7 +8,7 @@ use quick_xml::{
 };
 const S: &[u8] = b"http://schemas.openxmlformats.org/spreadsheetml/2006/main";
 
-fn position(address: &str) -> PackageResult<(u32, u32)> {
+pub(crate) fn position(address: &str) -> PackageResult<(u32, u32)> {
     xlsx_cells::validate_address(address)?;
     let split = address.bytes().take_while(u8::is_ascii_uppercase).count();
     let column = address[..split]

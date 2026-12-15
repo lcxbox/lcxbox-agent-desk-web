@@ -12,20 +12,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(code) = lcxbox_agent_desk_server::windows_application_host::run_if_requested() {
         std::process::exit(code);
     }
-    #[cfg(windows)]
-    {
-        let mut args = std::env::args_os().skip(1);
-        if args.next().as_deref()
-            == Some(std::ffi::OsStr::new(
-                lcxbox_agent_desk_server::windows_office_helper::MODE,
-            ))
-        {
-            if args.next().is_some() {
-                std::process::exit(2);
-            }
-            std::process::exit(lcxbox_agent_desk_server::windows_office_helper::run_stdio());
-        }
-    }
     run()
 }
 

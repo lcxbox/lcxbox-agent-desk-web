@@ -380,8 +380,18 @@ pub enum Capability {
     DesktopSessionInspect,
     #[serde(rename = "desktop.ui.inspect")]
     DesktopUiInspect,
-    #[serde(rename = "office.document.inspect")]
-    OfficeDocumentInspect,
+    #[serde(rename = "spreadsheet.copy.inspect")]
+    SpreadsheetCopyInspect,
+    #[serde(rename = "spreadsheet.copy.patch.confirmed")]
+    SpreadsheetCopyPatchConfirmed,
+    #[serde(rename = "document.copy.inspect")]
+    DocumentCopyInspect,
+    #[serde(rename = "document.copy.patch.confirmed")]
+    DocumentCopyPatchConfirmed,
+    #[serde(rename = "presentation.copy.inspect")]
+    PresentationCopyInspect,
+    #[serde(rename = "presentation.copy.patch.confirmed")]
+    PresentationCopyPatchConfirmed,
     #[serde(rename = "spreadsheet.live.inspect")]
     SpreadsheetLiveInspect,
     #[serde(rename = "document.live.inspect")]
@@ -432,10 +442,6 @@ pub enum Capability {
     DesktopBackgroundInputConfirmed,
     #[serde(rename = "desktop.input.fallback.confirmed")]
     DesktopInputFallbackConfirmed,
-    #[serde(rename = "office.excel.patch.confirmed")]
-    OfficeExcelPatchConfirmed,
-    #[serde(rename = "office.powerpoint.patch.confirmed")]
-    OfficePowerPointPatchConfirmed,
     #[serde(rename = "spreadsheet.live.patch.confirmed")]
     SpreadsheetLivePatchConfirmed,
     #[serde(rename = "document.live.patch.confirmed")]
@@ -537,10 +543,11 @@ impl OperationInput {
                 ContextKind::ScreenCaptureCurrent(_) => Capability::ScreenCaptureCurrent,
                 ContextKind::DesktopSessionInspect(_) => Capability::DesktopSessionInspect,
                 ContextKind::DesktopUiInspect(_) => Capability::DesktopUiInspect,
-                ContextKind::OfficeDocumentInspect(_) => Capability::OfficeDocumentInspect,
                 ContextKind::SpreadsheetLiveInspect(_) => Capability::SpreadsheetLiveInspect,
-                ContextKind::SpreadsheetBatchInspect(_) => Capability::SpreadsheetLiveInspect,
+                ContextKind::SpreadsheetCopyInspect(_) => Capability::SpreadsheetCopyInspect,
+                ContextKind::DocumentCopyInspect(_) => Capability::DocumentCopyInspect,
                 ContextKind::DocumentLiveInspect(_) => Capability::DocumentLiveInspect,
+                ContextKind::PresentationCopyInspect(_) => Capability::PresentationCopyInspect,
                 ContextKind::PresentationLiveInspect(_) => Capability::PresentationLiveInspect,
                 ContextKind::FileMetadataInspect(_) => Capability::FileMetadataRead,
                 ContextKind::FileDirectoryResolve(_) => Capability::FileMetadataRead,
@@ -604,10 +611,11 @@ pub enum ContextKind {
     ScreenCaptureCurrent(ScreenCaptureParams),
     DesktopSessionInspect(computer_use::DesktopSessionInspectParams),
     DesktopUiInspect(computer_use::UiInspectParams),
-    OfficeDocumentInspect(computer_use::OfficeInspectParams),
     SpreadsheetLiveInspect(computer_use::LiveDocumentInspectParams),
     DocumentLiveInspect(computer_use::LiveDocumentInspectParams),
+    DocumentCopyInspect(computer_use::DocumentFileInspectParams),
     PresentationLiveInspect(computer_use::LiveDocumentInspectParams),
+    PresentationCopyInspect(computer_use::DocumentFileInspectParams),
     FileMetadataInspect(computer_use::FileMetadataInspectParams),
     FileDirectoryResolve(computer_use::FileDirectoryResolveParams),
     FileContentRead(computer_use::FileContentReadParams),
@@ -615,7 +623,7 @@ pub enum ContextKind {
     SpreadsheetMergePreview(computer_use::SpreadsheetMergePreviewParams),
     TerminalOutputInspect(computer_use::TerminalOutputInspectParams),
     // Append only: preserve all previous wincode discriminants.
-    SpreadsheetBatchInspect(computer_use::SpreadsheetBatchInspectParams),
+    SpreadsheetCopyInspect(computer_use::SpreadsheetCopyInspectParams),
     ApplicationList(application_launch::ListApplicationsRequest),
     ApplicationLaunchResolve(application_launch::LaunchApplicationRequest),
     DocumentPreview(document_conversion::DocumentPreviewParams),
@@ -636,9 +644,11 @@ pub enum ReadContextOutput {
     DesktopSessionInspect(computer_use::DesktopSessionInspectOutput),
     DesktopUiInspect(computer_use::UiInspectOutput),
     DesktopUiWaitUnmatched(computer_use::UiWaitReport),
-    OfficeDocumentInspect(computer_use::OfficeInspectOutput),
     SpreadsheetLiveInspect(computer_use::LiveDocumentInspectOutput),
     DocumentLiveInspect(computer_use::LiveDocumentInspectOutput),
+    SpreadsheetCopyInspect(computer_use::LiveDocumentInspectOutput),
+    DocumentCopyInspect(computer_use::LiveDocumentInspectOutput),
+    PresentationCopyInspect(computer_use::LiveDocumentInspectOutput),
     PresentationLiveInspect(computer_use::LiveDocumentInspectOutput),
     FileMetadataInspect(computer_use::FileMetadataInspectOutput),
     FileDirectoryResolve(computer_use::FileDirectoryResolveOutput),
@@ -1448,15 +1458,6 @@ mod tests {
                     max_bytes: 65_536,
                 }),
                 Capability::DesktopUiInspect,
-            ),
-            (
-                ContextKind::OfficeDocumentInspect(computer_use::OfficeInspectParams {
-                    document: None,
-                    selection_only: true,
-                    max_objects: 256,
-                    max_bytes: 65_536,
-                }),
-                Capability::OfficeDocumentInspect,
             ),
             (
                 ContextKind::FileMetadataInspect(computer_use::FileMetadataInspectParams {

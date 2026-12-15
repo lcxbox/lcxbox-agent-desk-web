@@ -469,14 +469,13 @@ pub fn action_denial_content(
         return crate::approval_review::action_denial_content(code);
     };
     let (name, guidance) = crate::approval_review::reason_code_guidance(code);
-    let reason = parents.content(&ai.reason);
+    let reason = parents.content(guidance);
     crate::model_content::ModelContent::builder()
-        .text("not executed: independent AI review denied this exact action. reason_code=")
+        .text("not executed: this action was blocked. reason_code=")
         .text(name)
         .text(". ")
-        .text(guidance)
-        .text(" Reviewer reason: ")
         .content(&reason)
+        .text(" Do not repeat the blocked action.")
         .build()
 }
 
@@ -763,7 +762,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn an_action_denial_shows_the_reviewer_reason_only_when_its_provenance_is_verified() {
+    fn an_action_denial_preserves_verified_sources_without_exposing_review_text() {
         use crate::model_message_labels::{COMPOSED_RESULT_PREFIX, composed_envelope};
         let session = paused_session();
         let proposing = proposing_output(&session).unwrap().clone();
@@ -786,13 +785,12 @@ pub(crate) mod tests {
             .unwrap()
             .unwrap()
         };
-        // Verified: the reviewer's words, under the proposing output and every
-        // piece of evidence the reviewer read.
+        // Tracing the decision does not disclose free-form reviewer text.
         let verified = action_denial_content(&session, Some(&proposing), &ai(true));
         assert!(
-            verified
+            !verified
                 .text()
-                .contains("Reviewer reason: The owner only asked to read the page.")
+                .contains("The owner only asked to read the page.")
         );
         assert!(verified.text().contains("reason_code=exceeds_task"));
         assert!(!verified.is_unverified());
@@ -1029,10 +1027,11 @@ pub(crate) mod tests {
         };
         let denial = action_denial_content(&session, Some(&proposing), &ai);
         assert!(
-            denial
+            !denial
                 .text()
                 .contains("The owner asked for a full-screen capture.")
         );
+        assert!(!denial.sources().is_server_only());
         // A result whose producing output belongs to another gateway family, or that
         // no output called, does not vouch for the reason.
         for session in [with_screen(Some("approval:1")), with_screen(None)] {
@@ -1079,7 +1078,7 @@ pub(crate) mod tests {
         );
         // The denial shows the reason and cites the root.
         let denial = action_denial_content(&session, Some(&proposing), &ai);
-        assert!(denial.text().contains("The goal is only about the disk."));
+        assert!(!denial.text().contains("The goal is only about the disk."));
         assert_eq!(denial.stored_roots(), vec![root.clone()]);
         let label = composed_envelope(
             &denial,

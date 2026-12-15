@@ -90,7 +90,6 @@ pub(super) fn default_read_scope() -> AgentScope {
             Capability::ScreenCaptureCurrent,
             Capability::DesktopSessionInspect,
             Capability::DesktopUiInspect,
-            Capability::OfficeDocumentInspect,
         ],
         expires_at: None,
         policy_name: None,

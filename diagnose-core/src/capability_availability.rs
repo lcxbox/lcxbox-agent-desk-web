@@ -534,7 +534,7 @@ mod tests {
     fn mismatched_adapter_fails_closed() {
         let registry = ai_agent_provider_registry();
         let mut report = ready_ui();
-        report.adapter_id = Some("office.excel.addin".into());
+        report.adapter_id = Some("unsupported.adapter".into());
         assert!(matches!(
             project_capability_availability(
                 &registry,

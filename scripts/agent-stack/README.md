@@ -8,6 +8,8 @@
 
 ```bash
 python3 -m unittest discover -s scripts/agent-stack -p test_report.py
+python3 scripts/agent-stack/run.py --package desk-office-batch --output target/agent-stack/office-debug.json
+python3 scripts/agent-stack/run.py --package desk-office-batch --profile release --output target/agent-stack/office-release.json
 python3 scripts/agent-stack/run.py --package desk-agent-protocol --output target/agent-stack/protocol-debug.json
 python3 scripts/agent-stack/run.py --package desk-agent-protocol --profile release --output target/agent-stack/protocol-release.json
 python3 scripts/agent-stack/run.py --package desk-diagnose-core --output target/agent-stack/core-debug.json

@@ -82,25 +82,18 @@
 | `create_word_report` | `ComputerActionCompleted<CreatedFileArtifactOutput>` | 1 | inline | background_completion | externalized_attachment |
 | `preview_document` | `ReadContext.DocumentPreview` | 1 | inline | externalized_attachment |
 | `convert_document` | `ComputerActionCompleted<DocumentArtifactOutput>` | 1 | inline | background_completion | externalized_attachment |
-| `inspect_office_selection` | `ReadContext.OfficeDocumentInspect` | 1 | inline | externalized_attachment |
 | `inspect_live_spreadsheet` | `ReadContext.SpreadsheetLiveInspect` | 1 | inline | externalized_attachment |
 | `inspect_live_document` | `ReadContext.DocumentLiveInspect` | 1 | inline | externalized_attachment |
 | `inspect_live_presentation` | `ReadContext.PresentationLiveInspect` | 1 | inline | externalized_attachment |
 | `patch_live_spreadsheet_cell` | `ComputerActionCompleted` | 1 | inline | background_completion | externalized_attachment |
 | `replace_live_document_body` | `ComputerActionCompleted` | 1 | inline | background_completion | externalized_attachment |
 | `patch_live_presentation_slide` | `ComputerActionCompleted` | 1 | inline | background_completion | externalized_attachment |
-| `inspect_numbers_file` | `ReadContext.SpreadsheetLiveInspect` | 1 | inline | externalized_attachment |
-| `inspect_pages_file` | `ReadContext.DocumentLiveInspect` | 1 | inline | externalized_attachment |
-| `inspect_keynote_file` | `ReadContext.PresentationLiveInspect` | 1 | inline | externalized_attachment |
-| `patch_numbers_copy` | `ComputerActionCompleted<BatchDocumentArtifact>` | 1 | inline | background_completion | externalized_attachment |
-| `replace_pages_copy_body` | `ComputerActionCompleted<BatchDocumentArtifact>` | 1 | inline | background_completion | externalized_attachment |
-| `patch_keynote_copy` | `ComputerActionCompleted<BatchDocumentArtifact>` | 1 | inline | background_completion | externalized_attachment |
-| `inspect_excel_cell` | `ReadContext.SpreadsheetLiveInspect` | 1 | inline | externalized_attachment |
-| `inspect_word_file` | `ReadContext.DocumentLiveInspect` | 1 | inline | externalized_attachment |
-| `inspect_powerpoint_file` | `ReadContext.PresentationLiveInspect` | 1 | inline | externalized_attachment |
-| `patch_excel_copy` | `ComputerActionCompleted<BatchDocumentArtifact>` | 1 | inline | background_completion | externalized_attachment |
-| `replace_word_copy_body` | `ComputerActionCompleted<BatchDocumentArtifact>` | 1 | inline | background_completion | externalized_attachment |
-| `patch_powerpoint_copy` | `ComputerActionCompleted<BatchDocumentArtifact>` | 1 | inline | background_completion | externalized_attachment |
+| `inspect_spreadsheet_cell` | `ReadContext.SpreadsheetCopyInspect` | 1 | inline | externalized_attachment |
+| `inspect_document_file` | `ReadContext.DocumentCopyInspect` | 1 | inline | externalized_attachment |
+| `inspect_presentation_file` | `ReadContext.PresentationCopyInspect` | 1 | inline | externalized_attachment |
+| `patch_spreadsheet_copy` | `ComputerActionCompleted<CreatedFileArtifactOutput>` | 1 | inline | background_completion | externalized_attachment |
+| `replace_document_copy_body` | `ComputerActionCompleted<CreatedFileArtifactOutput>` | 1 | inline | background_completion | externalized_attachment |
+| `patch_presentation_copy` | `ComputerActionCompleted<CreatedFileArtifactOutput>` | 1 | inline | background_completion | externalized_attachment |
 | `fetch_public_web_page` | `FetchOutput` | 1 | inline | externalized_attachment |
 | `search_public_web` | `SearchOutput` | 1 | inline | externalized_attachment |
 | `create_local_message_draft` | `ComputerActionCompleted<CreatedFileArtifactOutput>` | 1 | inline | background_completion | externalized_attachment |

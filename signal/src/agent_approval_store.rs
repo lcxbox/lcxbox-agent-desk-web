@@ -3053,7 +3053,7 @@ pub async fn deny_goal_unavailable(
         candidate_id,
         action_sha256,
         source: PermissionDecisionSource::SystemDecision {
-            reason_code: "goal_review_unavailable".into(),
+            reason_code: desk_diagnose_core::goal_review::failure_code(reason_category).into(),
             reason: reason.clone(),
         },
         reason,

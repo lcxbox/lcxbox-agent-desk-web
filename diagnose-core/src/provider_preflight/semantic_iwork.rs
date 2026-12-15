@@ -3,9 +3,9 @@
 use super::*;
 use crate::input_read_context::{ReadContextSelection, live_read};
 use desk_agent_protocol::computer_use::{
-    BatchDocumentOutput, ComputerUseAdapterKind, DocumentLiveBatchPatchAction,
-    DocumentLivePatchAction, PresentationLiveBatchPatchAction, PresentationLivePatchAction,
-    SpreadsheetLiveBatchPatchAction, SpreadsheetLivePatchAction,
+    BatchDocumentOutput, ComputerUseAdapterKind, DocumentCopyPatchAction, DocumentLivePatchAction,
+    PresentationCopyPatchAction, PresentationLivePatchAction, SpreadsheetCopyPatchAction,
+    SpreadsheetLivePatchAction,
 };
 
 fn unavailable() -> AgentError {
@@ -136,12 +136,9 @@ impl IworkCallPreflight {
             "patch_live_spreadsheet_cell"
                 | "replace_live_document_body"
                 | "patch_live_presentation_slide"
-                | "patch_numbers_copy"
-                | "replace_pages_copy_body"
-                | "patch_keynote_copy"
-                | "patch_powerpoint_copy"
-                | "replace_word_copy_body"
-                | "patch_excel_copy"
+                | "patch_presentation_copy"
+                | "replace_document_copy_body"
+                | "patch_spreadsheet_copy"
         )
     }
 
@@ -186,7 +183,6 @@ impl IworkCallPreflight {
             None,
             None,
             None,
-            None,
             Some(device_id),
         )
     }
@@ -198,24 +194,15 @@ impl IworkCallPreflight {
         target: &ObjectRef,
         action: &ComputerActionKind,
     ) -> Result<Vec<String>, AgentError> {
-        if matches!(
-            call.name.as_str(),
-            "patch_excel_copy" | "patch_numbers_copy"
-        ) {
+        if matches!(call.name.as_str(), "patch_spreadsheet_copy") {
             let args: SpreadsheetBatchActionArgs =
                 serde_json::from_str(&call.arguments_json).map_err(|_| unavailable())?;
-            let expected =
-                ComputerActionKind::SpreadsheetLiveBatch(SpreadsheetLiveBatchPatchAction {
-                    output: args.output.clone(),
-                    action: args.action,
-                });
+            let expected = ComputerActionKind::SpreadsheetCopy(SpreadsheetCopyPatchAction {
+                output: args.output.clone(),
+                action: args.action,
+            });
             if &args.target != target
-                || target.object_kind
-                    != if call.name == "patch_numbers_copy" {
-                        ObjectKind::File
-                    } else {
-                        ObjectKind::Range
-                    }
+                || target.object_kind != ObjectKind::Range
                 || args.output.destination_parent.object_kind != ObjectKind::Directory
                 || &expected != action
             {
@@ -226,23 +213,15 @@ impl IworkCallPreflight {
                 args.output.destination_parent,
             ]));
         }
-        if matches!(
-            call.name.as_str(),
-            "replace_word_copy_body" | "replace_pages_copy_body"
-        ) {
+        if matches!(call.name.as_str(), "replace_document_copy_body") {
             let args: DocumentBatchActionArgs =
                 serde_json::from_str(&call.arguments_json).map_err(|_| unavailable())?;
-            let expected = ComputerActionKind::DocumentLiveBatch(DocumentLiveBatchPatchAction {
+            let expected = ComputerActionKind::DocumentCopy(DocumentCopyPatchAction {
                 output: args.output.clone(),
                 action: DocumentLivePatchAction::ReplaceBodyText { text: args.text },
             });
             if &args.target != target
-                || target.object_kind
-                    != if call.name == "replace_pages_copy_body" {
-                        ObjectKind::File
-                    } else {
-                        ObjectKind::Document
-                    }
+                || target.object_kind != ObjectKind::Document
                 || args.output.destination_parent.object_kind != ObjectKind::Directory
                 || &expected != action
             {
@@ -253,19 +232,15 @@ impl IworkCallPreflight {
                 args.output.destination_parent,
             ]));
         }
-        if !matches!(
-            call.name.as_str(),
-            "patch_keynote_copy" | "patch_powerpoint_copy"
-        ) {
+        if !matches!(call.name.as_str(), "patch_presentation_copy") {
             return Err(unavailable());
         }
         let args: PresentationBatchActionArgs =
             serde_json::from_str(&call.arguments_json).map_err(|_| unavailable())?;
-        let expected =
-            ComputerActionKind::PresentationLiveBatch(PresentationLiveBatchPatchAction {
-                output: args.output.clone(),
-                action: args.action,
-            });
+        let expected = ComputerActionKind::PresentationCopy(PresentationCopyPatchAction {
+            output: args.output.clone(),
+            action: args.action,
+        });
         if &args.target != target
             || target.object_kind != ObjectKind::Slide
             || args.output.destination_parent.object_kind != ObjectKind::Directory
@@ -313,10 +288,7 @@ impl IworkCallPreflight {
         interactive_session_incarnation: &str,
         now_unix_ms: u64,
     ) -> Result<Self, AgentError> {
-        let binding = if matches!(
-            call.name.as_str(),
-            "patch_keynote_copy" | "patch_powerpoint_copy"
-        ) {
+        let binding = if matches!(call.name.as_str(), "patch_presentation_copy") {
             original.validate()?;
             let args: PresentationBatchActionArgs =
                 serde_json::from_str(&call.arguments_json).map_err(|_| unavailable())?;
@@ -326,7 +298,7 @@ impl IworkCallPreflight {
             let files = super::text_file::batch_source_files_on_device(
                 session,
                 device_id,
-                &["inspect_keynote_file", "inspect_powerpoint_file"],
+                &["inspect_presentation_file"],
                 now_unix_ms,
             );
             let mut bindings = files.iter().filter_map(|file| {
@@ -348,7 +320,7 @@ impl IworkCallPreflight {
         } else {
             None
         };
-        let word = if call.name == crate::ai_agent::windows_word::PATCH_TOOL {
+        let word = if call.name == crate::ai_agent::docx::PATCH_TOOL {
             original.validate()?;
             let args: DocumentBatchActionArgs =
                 serde_json::from_str(&call.arguments_json).map_err(|_| unavailable())?;
@@ -358,7 +330,7 @@ impl IworkCallPreflight {
             let files = super::text_file::batch_source_files_on_device(
                 session,
                 device_id,
-                &[crate::ai_agent::windows_word::INSPECT_TOOL],
+                &[crate::ai_agent::docx::INSPECT_TOOL],
                 now_unix_ms,
             );
             let mut bindings = files.iter().filter_map(|file| {
@@ -380,7 +352,7 @@ impl IworkCallPreflight {
         } else {
             None
         };
-        let excel = if call.name == crate::ai_agent::windows_excel::PATCH_TOOL {
+        let excel = if call.name == crate::ai_agent::xlsx::PATCH_TOOL {
             original.validate()?;
             let args: SpreadsheetBatchActionArgs =
                 serde_json::from_str(&call.arguments_json).map_err(|_| unavailable())?;
@@ -390,7 +362,7 @@ impl IworkCallPreflight {
             let files = super::text_file::batch_source_files_on_device(
                 session,
                 device_id,
-                &[crate::ai_agent::windows_excel::INSPECT_TOOL],
+                &[crate::ai_agent::xlsx::INSPECT_TOOL],
                 now_unix_ms,
             );
             let mut bindings = files.iter().filter_map(|file| {
@@ -412,23 +384,6 @@ impl IworkCallPreflight {
         } else {
             None
         };
-        let source_file = if matches!(
-            call.name.as_str(),
-            "patch_numbers_copy" | "replace_pages_copy_body"
-        ) {
-            let args: serde_json::Value =
-                serde_json::from_str(&call.arguments_json).map_err(|_| unavailable())?;
-            let target: ObjectRef =
-                serde_json::from_value(args["target"].clone()).map_err(|_| unavailable())?;
-            Some(super::text_file::directory_file_target_on_device(
-                session,
-                device_id,
-                &target,
-                now_unix_ms,
-            )?)
-        } else {
-            None
-        };
         let directories = if crate::file_scope::requires_directory_scope(&call.name) {
             crate::file_scope::approved_device_directories(session, device_id, now_unix_ms)
                 .map_err(|_| unavailable())?
@@ -445,7 +400,6 @@ impl IworkCallPreflight {
             binding.as_ref(),
             word.as_ref(),
             excel.as_ref(),
-            source_file.as_ref(),
             Some(device_id),
         )
     }
@@ -472,7 +426,6 @@ impl IworkCallPreflight {
             None,
             None,
             None,
-            None,
         )
     }
 
@@ -487,7 +440,6 @@ impl IworkCallPreflight {
         presentation: Option<&super::batch_document::PresentationReadBinding>,
         word: Option<&super::word_read_binding::WordReadBinding>,
         excel: Option<&super::excel_read_binding::ExcelReadBinding>,
-        source_file: Option<&ObjectRef>,
         device_id: Option<&str>,
     ) -> Result<Self, AgentError> {
         original.validate()?;
@@ -595,45 +547,7 @@ impl IworkCallPreflight {
                     expiry,
                 )
             }
-            "patch_numbers_copy" => {
-                let args: SpreadsheetBatchActionArgs =
-                    serde_json::from_str(&call.arguments_json).map_err(|_| unavailable())?;
-                if source_file != Some(&args.target) {
-                    return Err(unavailable());
-                }
-                validate_destination(&args.output.destination_parent)?;
-                let refs = vec![args.target.clone(), args.output.destination_parent.clone()];
-                (
-                    args.target,
-                    refs,
-                    ComputerActionKind::SpreadsheetLiveBatch(SpreadsheetLiveBatchPatchAction {
-                        output: args.output,
-                        action: args.action,
-                    }),
-                    ComputerUseAdapterKind::IworkNumbers,
-                    u64::MAX,
-                )
-            }
-            "replace_pages_copy_body" => {
-                let args: DocumentBatchActionArgs =
-                    serde_json::from_str(&call.arguments_json).map_err(|_| unavailable())?;
-                if source_file != Some(&args.target) {
-                    return Err(unavailable());
-                }
-                validate_destination(&args.output.destination_parent)?;
-                let refs = vec![args.target.clone(), args.output.destination_parent.clone()];
-                (
-                    args.target,
-                    refs,
-                    ComputerActionKind::DocumentLiveBatch(DocumentLiveBatchPatchAction {
-                        output: args.output,
-                        action: DocumentLivePatchAction::ReplaceBodyText { text: args.text },
-                    }),
-                    ComputerUseAdapterKind::IworkPages,
-                    u64::MAX,
-                )
-            }
-            "patch_excel_copy" => {
+            "patch_spreadsheet_copy" => {
                 let args: SpreadsheetBatchActionArgs =
                     serde_json::from_str(&call.arguments_json).map_err(|_| unavailable())?;
                 let binding = excel.ok_or_else(unavailable)?;
@@ -652,7 +566,7 @@ impl IworkCallPreflight {
                 (
                     args.target,
                     refs,
-                    ComputerActionKind::SpreadsheetLiveBatch(SpreadsheetLiveBatchPatchAction {
+                    ComputerActionKind::SpreadsheetCopy(SpreadsheetCopyPatchAction {
                         output: args.output,
                         action: args.action,
                     }),
@@ -660,7 +574,7 @@ impl IworkCallPreflight {
                     binding.valid_until_unix_ms(),
                 )
             }
-            "replace_word_copy_body" => {
+            "replace_document_copy_body" => {
                 let args: DocumentBatchActionArgs =
                     serde_json::from_str(&call.arguments_json).map_err(|_| unavailable())?;
                 let binding = word.ok_or_else(unavailable)?;
@@ -673,7 +587,7 @@ impl IworkCallPreflight {
                 (
                     args.target,
                     refs,
-                    ComputerActionKind::DocumentLiveBatch(DocumentLiveBatchPatchAction {
+                    ComputerActionKind::DocumentCopy(DocumentCopyPatchAction {
                         output: args.output,
                         action: DocumentLivePatchAction::ReplaceBodyText { text: args.text },
                     }),
@@ -681,16 +595,12 @@ impl IworkCallPreflight {
                     binding.valid_until_unix_ms(),
                 )
             }
-            "patch_keynote_copy" | "patch_powerpoint_copy" => {
+            "patch_presentation_copy" => {
                 let args: PresentationBatchActionArgs =
                     serde_json::from_str(&call.arguments_json).map_err(|_| unavailable())?;
                 let binding = presentation.ok_or_else(unavailable)?;
-                let adapter = if call.name == "patch_powerpoint_copy" {
-                    ComputerUseAdapterKind::OfficePowerPoint
-                } else {
-                    ComputerUseAdapterKind::IworkKeynote
-                };
-                if binding.adapter().kind != adapter {
+                let adapter = ComputerUseAdapterKind::OfficePowerPoint;
+                if !desk_agent_protocol::computer_use::office_batch::is_pptx(binding.adapter()) {
                     return Err(unavailable());
                 }
                 binding.validate_target(&args.target, now_unix_ms)?;
@@ -699,7 +609,7 @@ impl IworkCallPreflight {
                 (
                     args.target,
                     refs,
-                    ComputerActionKind::PresentationLiveBatch(PresentationLiveBatchPatchAction {
+                    ComputerActionKind::PresentationCopy(PresentationCopyPatchAction {
                         output: args.output,
                         action: args.action,
                     }),
@@ -787,6 +697,10 @@ impl IworkCallPreflight {
 
     pub fn valid_until_unix_ms(&self) -> u64 {
         self.valid_until_unix_ms
+    }
+
+    pub fn operation_scope(&self) -> &[String] {
+        &self.operation_scope
     }
 
     pub fn resource_scope(&self) -> &[String] {

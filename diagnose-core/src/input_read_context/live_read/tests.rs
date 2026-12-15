@@ -4,11 +4,10 @@ use desk_agent_protocol::computer_use::{
     ComputerUseCapabilityReadiness, ComputerUseContextReference,
 };
 
-const TOOLS: [&str; 4] = [
+const TOOLS: [&str; 3] = [
     "inspect_live_document",
     "inspect_live_presentation",
     "inspect_live_spreadsheet",
-    "inspect_office_selection",
 ];
 
 fn readiness() -> ComputerUseReadiness {
@@ -34,8 +33,12 @@ fn readiness() -> ComputerUseReadiness {
             .map(|name| ComputerUseCapabilityReadiness {
                 capability: target_kind(name).unwrap().0,
                 adapter: ComputerUseAdapterRef {
-                    kind: ComputerUseAdapterKind::OfficeExcel,
-                    version: "test".into(),
+                    kind: match *name {
+                        "inspect_live_document" => ComputerUseAdapterKind::IworkPages,
+                        "inspect_live_spreadsheet" => ComputerUseAdapterKind::IworkNumbers,
+                        _ => ComputerUseAdapterKind::IworkKeynote,
+                    },
+                    version: crate::ai_agent::IWORK_ADAPTER_VERSION.into(),
                 },
                 supported: true,
                 ready: true,
@@ -80,7 +83,16 @@ fn captured() -> ReadContextSelection {
 
 #[test]
 fn captures_only_exposed_live_reads_and_never_batch_file_targets() {
-    let mut input = selection(&["inspect_live_document", "inspect_pages_file"]);
+    assert!(
+        capture(
+            &selection(&["inspect_live_document", "inspect_document_file"]),
+            "device",
+            Some(&readiness()),
+            now()
+        )
+        .is_err()
+    );
+    let mut input = selection(&["inspect_live_document"]);
     input.live_targets = capture(&input, "device", Some(&readiness()), now()).unwrap();
     assert_eq!(input.live_targets.len(), 1);
     assert_eq!(input.live_targets[0].tool_name, "inspect_live_document");
@@ -102,7 +114,7 @@ fn captures_only_exposed_live_reads_and_never_batch_file_targets() {
         )
         .is_err()
     );
-    assert_eq!(captured().live_targets.len(), 4);
+    assert_eq!(captured().live_targets.len(), 3);
 }
 
 #[test]
@@ -322,11 +334,7 @@ fn actual_read_binding_ignores_model_targets_and_preserves_original_source_and_d
             .clone();
         forged.token = "model-supplied-other-target".into();
         let mut arguments = serde_json::json!({"max_bytes":1024});
-        arguments[if name == "inspect_office_selection" {
-            "document"
-        } else {
-            "target"
-        }] = serde_json::to_value(forged).unwrap();
+        arguments["target"] = serde_json::to_value(forged).unwrap();
         let call = ToolCall {
             id: "read".into(),
             name: name.into(),
@@ -336,20 +344,12 @@ fn actual_read_binding_ignores_model_targets_and_preserves_original_source_and_d
         binding.bind(&call, &mut operation).unwrap();
         let reference = match operation {
             OperationInput::ReadContext(ReadContextInput {
-                kind: ContextKind::OfficeDocumentInspect(p),
-            }) => {
-                assert!(p.selection_only);
-                assert_eq!(p.max_bytes, 1024);
-                p.document.unwrap()
-            }
-            OperationInput::ReadContext(ReadContextInput {
                 kind:
                     ContextKind::SpreadsheetLiveInspect(p)
                     | ContextKind::DocumentLiveInspect(p)
                     | ContextKind::PresentationLiveInspect(p),
             }) => {
                 assert_eq!(p.max_bytes, 1024);
-                assert!(p.batch_file.is_none());
                 p.target.unwrap()
             }
             _ => panic!("unexpected live operation"),

@@ -132,6 +132,7 @@ pub(super) fn enumerate_directory_from(
                     .is_some();
             if display_name != "."
                 && display_name != ".."
+                && !is_artifact_stage(&display_name)
                 && !reparse
                 && !credential
                 && exact_name_matches

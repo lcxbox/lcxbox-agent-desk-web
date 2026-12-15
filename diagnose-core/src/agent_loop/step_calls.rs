@@ -266,7 +266,7 @@ pub(super) async fn run<M: FnMut() -> String>(
                     call,
                     parent_envelope,
                     format!(
-                        "tool_not_advertised: tool `{}` is not advertised in this request. This does not by itself mean permission was denied. Load it with describe_tools if it appears in the capability index and describe_tools is advertised; calling a loaded tool asks for approval when needed. Currently advertised tools: {}",
+                        "tool_not_advertised: tool `{}` is not advertised in this request. This does not by itself mean permission was denied. Load it with describe_tools if it appears in the capability index and describe_tools is advertised. Loading a definition cannot change a blocked prerequisite. Currently advertised tools: {}",
                         call.name,
                         exposed
                             .iter()
@@ -299,7 +299,7 @@ pub(super) async fn run<M: FnMut() -> String>(
                         session.input_revision,
                     ) {
                         format!(
-                            "permission_denied: the latest permission request for `{}` was denied, so this call was not dispatched. Do not retry or rename the same denied action. If the independent AI reviewer denied it, use its recorded reason to plan a materially different, narrower action and request that action separately; if the owner denied it, wait for a new owner instruction before requesting it again.",
+                            "permission_denied: `{}` was not dispatched. Respect the recorded constraint. Do not repeat or rename a blocked action or bypass an owner refusal.",
                             call.name
                         )
                     } else {

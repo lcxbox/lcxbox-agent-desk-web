@@ -1,15 +1,15 @@
 //! Selected DOCX observation and publication under the shared broker authority.
 use super::super::{
+    docx_file,
     file_reference_store::{
         CreatedTextArtifact,
-        windows_publish::{self, PublishFailure},
+        office_publish::{self, PublishFailure},
     },
-    windows_word_batch,
 };
 use super::*;
 use desk_agent_protocol::computer_use::{
-    DocumentLiveBatchPatchAction, DocumentLivePatchAction, LiveDocumentInspectOutput,
-    LiveDocumentInspectParams, LiveDocumentProjection, office_batch,
+    DocumentCopyPatchAction, DocumentFileInspectParams, DocumentLivePatchAction,
+    LiveDocumentInspectOutput, LiveDocumentProjection, office_batch,
 };
 
 pub(super) fn readiness(
@@ -17,8 +17,8 @@ pub(super) fn readiness(
     session_ready: bool,
     session_reason: Option<ComputerUseReadinessReason>,
 ) -> ComputerUseCapabilityReadiness {
-    let mut report = super::windows_office::readiness(ceiling, session_ready, session_reason);
-    report.capability = Capability::DocumentLiveInspect;
+    let mut report = super::pptx::readiness(ceiling, session_ready, session_reason);
+    report.capability = Capability::DocumentCopyInspect;
     report.adapter = ComputerUseAdapterRef {
         kind: ComputerUseAdapterKind::OfficeWord,
         version: office_batch::DOCX_ADAPTER_VERSION.into(),
@@ -32,62 +32,64 @@ pub(super) fn mutation_readiness(
     session_reason: Option<ComputerUseReadinessReason>,
 ) -> ComputerUseCapabilityReadiness {
     let mut report = readiness(ceiling, session_ready, session_reason);
-    report.capability = Capability::DocumentLivePatchConfirmed;
+    report.capability = Capability::DocumentCopyPatchConfirmed;
     report
 }
 
 impl ComputerUseBroker {
     pub(crate) fn inspect_word_batch(
         &self,
-        params: &LiveDocumentInspectParams,
+        params: &DocumentFileInspectParams,
         ceiling: &ComputerUseSettings,
     ) -> Result<LiveDocumentInspectOutput, AgentError> {
         ensure_observation_enabled(ceiling)?;
         if !ceiling.office_semantic {
             return Err(word_error("Office batch observation is disabled"));
         }
-        if params.target.is_some()
-            || params.batch_file.is_none()
+        if params.slide_number.is_some()
+            || params
+                .file
+                .as_ref()
+                .is_none_or(|file| file.object_kind != ObjectKind::File)
             || !(1024..=MAX_COMPUTER_USE_INSPECT_BYTES).contains(&params.max_bytes)
         {
             return Err(word_error(
                 "Word batch observation requires a selected file and bounded output",
             ));
         }
-        let desktop = observe_interactive_desktop()?;
-        let incarnation = format!(
-            "{}:{}",
-            desktop.session_id,
-            self.current_incarnation_nonce()
-        );
-        let file = params.batch_file.as_ref().expect("checked selected file");
+        let incarnation = self.current_incarnation_nonce();
+        let file = params.file.as_ref().expect("checked selected file");
         let observed =
-            windows_word_batch::observe_document(file, (params.max_bytes as usize).min(64 * 1024))?;
+            docx_file::observe_document(file, (params.max_bytes as usize).min(64 * 1024))?;
         let source = observed.source();
-        let after = observe_interactive_desktop()?;
-        if after.session_id != desktop.session_id
-            || incarnation != format!("{}:{}", after.session_id, self.current_incarnation_nonce())
-        {
-            return Err(word_error(
-                "interactive session changed during Word observation",
-            ));
+        if incarnation != self.current_incarnation_nonce() {
+            return Err(word_error("file worker changed during Word observation"));
         }
         let snapshot_id = self.next_snapshot_id();
         let document = self.issue_ref(
             &snapshot_id,
             &incarnation,
             ObjectKind::Document,
-            ResolvedObject::WordBatch {
-                source_file: file.clone(),
-                source_sha256: source.sha256.clone(),
-                source_byte_len: source.byte_len,
+            if observed.read_only() {
+                ResolvedObject::ReadOnlyDocument
+            } else {
+                ResolvedObject::WordBatch {
+                    source_file: file.clone(),
+                    source_sha256: source.sha256.clone(),
+                    source_byte_len: source.byte_len,
+                }
             },
         )?;
         let output = LiveDocumentInspectOutput {
             snapshot_id,
             adapter: ComputerUseAdapterRef {
                 kind: ComputerUseAdapterKind::OfficeWord,
-                version: office_batch::DOCX_ADAPTER_VERSION.into(),
+                version: if observed.read_only() {
+                    "file-pages-read/v1"
+                } else {
+                    office_batch::DOCX_ADAPTER_VERSION
+                }
+                .into(),
             },
             projection: LiveDocumentProjection::Document {
                 document,
@@ -113,7 +115,7 @@ impl ComputerUseBroker {
         target: &ObjectRef,
         action: DocumentLivePatchAction,
         ceiling: &ComputerUseSettings,
-    ) -> Result<windows_word_batch::PreparedDocument, AgentError> {
+    ) -> Result<docx_file::PreparedDocument, AgentError> {
         ensure_observation_enabled(ceiling)?;
         if !ceiling.office_semantic || target.object_kind != ObjectKind::Document {
             return Err(word_error(
@@ -131,7 +133,7 @@ impl ComputerUseBroker {
                 "Word copy target is not a batch file observation",
             ));
         };
-        let observed = windows_word_batch::observe_document(source_file, 64 * 1024)?;
+        let observed = docx_file::observe_document(source_file, 64 * 1024)?;
         let source = observed.source();
         if source.sha256 != *source_sha256 || source.byte_len != *source_byte_len {
             return Err(word_error("selected Word source changed after observation"));
@@ -147,7 +149,7 @@ impl ComputerUseBroker {
     pub(crate) fn publish_word_copy_with_lease(
         &self,
         target: &ObjectRef,
-        batch: &DocumentLiveBatchPatchAction,
+        batch: &DocumentCopyPatchAction,
         ceiling: &ComputerUseSettings,
         generation: &str,
     ) -> Result<CreatedTextArtifact, PublishFailure> {
@@ -166,13 +168,15 @@ impl ComputerUseBroker {
         let _source = prepared.pin_source().map_err(PublishFailure::NotCreated)?;
         self.require_writer_lease(generation)
             .map_err(PublishFailure::NotCreated)?;
-        let published = windows_publish::publish_docx(
+        let published = office_publish::publish_docx(
             &batch.output.destination_parent,
             &batch.output.native_file_name,
             prepared.bytes(),
+            || {
+                prepared.revalidate_source()?;
+                self.writer_lease.claim_file_commit(generation)
+            },
         )?;
-        self.require_writer_lease(generation)
-            .map_err(PublishFailure::OutcomeUnknown)?;
         Ok(published)
     }
 }
@@ -185,7 +189,7 @@ fn word_error(message: &str) -> AgentError {
 mod tests {
     use super::*;
     #[test]
-    fn word_readiness_requires_consent_and_session_without_live_targets() {
+    fn word_readiness_requires_consent_without_live_targets() {
         for enabled in [false, true] {
             for observe in [false, true] {
                 for office_semantic in [false, true] {
@@ -199,10 +203,7 @@ mod tests {
                         let read = readiness(&ceiling, session_ready, None);
                         let write = mutation_readiness(&ceiling, session_ready, None);
                         assert!(read.supported && write.supported);
-                        assert_eq!(
-                            read.ready,
-                            enabled && observe && office_semantic && session_ready
-                        );
+                        assert_eq!(read.ready, enabled && observe && office_semantic);
                         assert_eq!(write.ready, read.ready);
                         assert_eq!(read.reason, write.reason);
                         assert_eq!(read.reason.is_none(), read.ready);
@@ -210,18 +211,15 @@ mod tests {
                             office_batch::is_docx(&read.adapter)
                                 && office_batch::is_docx(&write.adapter)
                         );
-                        assert_eq!(read.capability, Capability::DocumentLiveInspect);
-                        assert_eq!(write.capability, Capability::DocumentLivePatchConfirmed);
+                        assert_eq!(read.capability, Capability::DocumentCopyInspect);
+                        assert_eq!(write.capability, Capability::DocumentCopyPatchConfirmed);
                         if !enabled || !observe || !office_semantic {
                             assert_eq!(
                                 read.reason,
                                 Some(ComputerUseReadinessReason::DisabledByLocalCeiling)
                             );
                         } else if !session_ready {
-                            assert_eq!(
-                                read.reason,
-                                Some(ComputerUseReadinessReason::NoInteractiveSession)
-                            );
+                            assert!(read.ready && write.ready);
                         }
                     }
                 }
@@ -237,19 +235,25 @@ mod tests {
         let reports = desk_diagnose_core::ai_agent::provider_readiness_reports(&report).unwrap();
         let word = reports
             .iter()
-            .filter(|entry| {
-                entry.provider_id == desk_diagnose_core::ai_agent::windows_word::PROVIDER_ID
-            })
+            .filter(|entry| entry.provider_id == desk_diagnose_core::ai_agent::docx::PROVIDER_ID)
             .collect::<Vec<_>>();
         assert_eq!(word.len(), 2);
         assert!(word.iter().all(|entry| !entry.ready && !entry.enabled));
         assert!(
-            reports.iter().all(|entry| entry.provider_id
+            word.iter().all(|entry| entry.provider_id
                 != desk_diagnose_core::ai_agent::DOCUMENT_LIVE_PROVIDER_ID)
+        );
+        assert!(
+            reports
+                .iter()
+                .filter(|entry| entry.provider_id
+                    == desk_diagnose_core::ai_agent::DOCUMENT_LIVE_PROVIDER_ID)
+                .all(|entry| entry.adapter_id.as_deref()
+                    != Some(desk_diagnose_core::ai_agent::docx::ADAPTER_ID))
         );
         assert!(report.context_references.iter().all(|entry| !matches!(
             entry.capability,
-            Capability::DocumentLiveInspect | Capability::DocumentLivePatchConfirmed
+            Capability::DocumentCopyInspect | Capability::DocumentCopyPatchConfirmed
         )));
     }
 }

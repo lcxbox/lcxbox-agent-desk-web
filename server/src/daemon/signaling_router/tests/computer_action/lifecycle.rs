@@ -342,13 +342,18 @@ async fn locked_cancel_and_terminal_list_settle_their_own_socket_and_keep_the_ac
         manager.try_recv().is_err() && other.try_recv().is_err() && action_link.try_recv().is_err()
     );
 
-    let output = ComputerActionOutput::BatchDocumentArtifact(BatchDocumentArtifact {
+    let output = ComputerActionOutput::FileArtifact(CreatedFileArtifactOutput {
         file: p.actions[0].target.clone(),
         file_name: "private-output-marker.xlsx".into(),
-        byte_len: 12,
-        sha256: "a".repeat(64),
-        validation_byte_len: 12,
-        validation_sha256: "b".repeat(64),
+        media_type: office_batch::XLSX_MEDIA_TYPE.into(),
+        size_bytes: 12,
+        digest_sha256: "a".repeat(64),
+        content: desk_agent_protocol::data_lineage::ContentRef::Artifact {
+            artifact_id: p.actions[0].target.clone().token,
+            sha256: "a".repeat(64),
+            size_bytes: 12,
+            media_type: office_batch::XLSX_MEDIA_TYPE.into(),
+        },
     });
     let completed = ComputerActionCompleted {
         work_id: p.work_id,

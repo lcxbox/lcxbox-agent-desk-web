@@ -67,11 +67,18 @@ pub fn compare(
         worksheets.insert(sheet, selected.worksheet);
     }
     let mut matches = Vec::with_capacity(expected.len());
+    let mut current = String::new();
+    let mut cells = BTreeMap::new();
     for ((sheet, address), digest) in expected {
         let path = worksheets
             .get(&sheet)
             .ok_or("missing calculated worksheet")?;
-        let cell = xlsx_cells::read_stored(&parts[path], &address, 65536)?
+        if current != sheet {
+            cells = xlsx_cells::read_all(&parts[path], 65536)?;
+            current.clone_from(&sheet);
+        }
+        let cell = cells
+            .remove(&address)
             .ok_or("missing calculated formula cell")?;
         let actual = xlsx_result::scalar(
             &cell.storage_type,

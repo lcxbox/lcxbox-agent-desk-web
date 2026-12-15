@@ -15,12 +15,12 @@ pub use linux_input_control::LinuxInputControlReceipt;
 mod ui_platform;
 mod ui_wait;
 use crate::user_home;
-#[cfg(windows)]
-mod windows_excel;
-#[cfg(windows)]
-mod windows_office;
-#[cfg(windows)]
-mod windows_word;
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+mod docx;
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+mod pptx;
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+mod xlsx;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -34,19 +34,18 @@ use desk_agent_protocol::browser_control::{
 use desk_agent_protocol::communication::{
     CommunicationDraftHandoff, OutlookNewComposeHandoffRequest,
 };
-#[cfg(target_os = "macos")]
-use desk_agent_protocol::computer_use::{
-    BatchDocumentArtifact, BatchDocumentSourceProjection, ComputerActionKind,
-    LiveDocumentInspectOutput, LiveDocumentInspectParams, LiveDocumentProjection,
-};
 use desk_agent_protocol::computer_use::{
     COMPUTER_USE_SCHEMA_VERSION, ComputerActionOutput, ComputerUseAdapterKind,
     ComputerUseAdapterRef, ComputerUseCapabilityReadiness, ComputerUseContextReference,
     ComputerUseReadiness, ComputerUseReadinessReason, DesktopSessionInspectOutput,
     DesktopSessionInspectParams, MAX_COMPUTER_USE_INSPECT_BYTES, MAX_COMPUTER_USE_INSPECT_NODES,
-    ObjectKind, ObjectRef, OfficeInspectOutput, OfficeInspectParams, OfficeSelectionProjection,
-    RawInputAction, UiInspectOutput, UiInspectParams, UiNodeProjection, UiSemanticAction,
-    UiWindowProjection,
+    ObjectKind, ObjectRef, RawInputAction, UiInspectOutput, UiInspectParams, UiNodeProjection,
+    UiSemanticAction, UiWindowProjection,
+};
+#[cfg(target_os = "macos")]
+use desk_agent_protocol::computer_use::{
+    ComputerActionKind, LiveDocumentInspectOutput, LiveDocumentInspectParams,
+    LiveDocumentProjection,
 };
 use desk_agent_protocol::exec::{ExecIdentity, ExecSandboxSupport};
 use desk_agent_protocol::{AgentError, AgentErrorKind, Capability, ScreenCaptureParams};
@@ -58,10 +57,9 @@ use desk_diagnose_core::ai_agent::MACOS_ACCESSIBILITY_ADAPTER_ID;
 use desk_diagnose_core::ai_agent::WINDOWS_UIA_ADAPTER_ID;
 use desk_diagnose_core::ai_agent::{
     CURRENT_SCREEN_ADAPTER_ID, DESKTOP_SESSION_ADAPTER_ID, FILE_ARTIFACT_ADAPTER_ID,
-    FILE_WORKSPACE_ADAPTER_ID, IWORK_ADAPTER_VERSION, OFFICE_EXCEL_ADAPTER_ID,
-    OUTLOOK_NEW_MAILTO_ADAPTER_VERSION, SPREADSHEET_FILE_ADAPTER_ID, SYSTEM_COMMAND_ADAPTER_ID,
-    SYSTEM_DIAGNOSTICS_ADAPTER_ID, TERMINAL_OUTPUT_ADAPTER_ID, WINDOWS_RAW_INPUT_ADAPTER_ID,
-    ai_agent_edge_adapter_registry,
+    FILE_WORKSPACE_ADAPTER_ID, IWORK_ADAPTER_VERSION, OUTLOOK_NEW_MAILTO_ADAPTER_VERSION,
+    SPREADSHEET_FILE_ADAPTER_ID, SYSTEM_COMMAND_ADAPTER_ID, SYSTEM_DIAGNOSTICS_ADAPTER_ID,
+    TERMINAL_OUTPUT_ADAPTER_ID, WINDOWS_RAW_INPUT_ADAPTER_ID, ai_agent_edge_adapter_registry,
 };
 
 use crate::model::settings::ComputerUseSettings;
@@ -106,8 +104,7 @@ thread_local! {
     static USER_DOCUMENT_ACCESSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// Tests count every entry point that reads or writes a user document, or
-/// asks the Office bridge which workbook is paired, on the calling thread.
+/// Count each access to user documents on the calling thread.
 #[cfg(test)]
 pub(crate) fn note_user_document_access() {
     USER_DOCUMENT_ACCESSES.with(|count| count.set(count.get() + 1));
@@ -127,7 +124,9 @@ pub(crate) enum ResolvedObject {
     LaunchTarget {
         identity: desk_agent_protocol::application_launch::ResolvedApplicationIdentity,
     },
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+    ReadOnlyDocument,
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     ExcelBatch {
         source_file: ObjectRef,
         source_sha256: String,
@@ -135,13 +134,13 @@ pub(crate) enum ResolvedObject {
         sheet_name: String,
         cell_address: String,
     },
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     WordBatch {
         source_file: ObjectRef,
         source_sha256: String,
         source_byte_len: u64,
     },
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     PowerPointBatch {
         source_file: ObjectRef,
         source_sha256: String,
@@ -167,13 +166,7 @@ pub(crate) enum ResolvedObject {
         image_path: String,
         fingerprint: String,
     },
-    OfficeDocument {
-        document_url_hash: String,
-    },
-    Worksheet {
-        document_url_hash: String,
-        name: String,
-    },
+    #[cfg(test)]
     Range {
         document_url_hash: String,
         address: String,
@@ -204,41 +197,11 @@ pub(crate) enum ResolvedObject {
         title_before_sha256: String,
         notes_before_sha256: String,
     },
-    #[cfg_attr(target_os = "linux", allow(dead_code))]
-    IworkNumbersBatch {
-        source_file: ObjectRef,
-        source_sha256: String,
-        source_byte_len: u64,
-        document_identity_sha256: String,
-        sheet_name: String,
-        table_name: String,
-        cell_address: String,
-        before_sha256: String,
-    },
-    #[cfg_attr(target_os = "linux", allow(dead_code))]
-    IworkPagesBatch {
-        source_file: ObjectRef,
-        source_sha256: String,
-        source_byte_len: u64,
-        document_identity_sha256: String,
-        before_sha256: String,
-    },
-    #[cfg_attr(target_os = "linux", allow(dead_code))]
-    IworkKeynoteBatch {
-        source_file: ObjectRef,
-        source_sha256: String,
-        source_byte_len: u64,
-        document_identity_sha256: String,
-        slide_number: i64,
-        title_before_sha256: String,
-        notes_before_sha256: String,
-    },
 }
 
 /// The application whose document a placeholder reference stands for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FrontDocumentApplication {
-    Excel,
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     Numbers,
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -248,10 +211,9 @@ pub(crate) enum FrontDocumentApplication {
 }
 
 struct DocumentPlaceholders {
-    office: Option<ObjectRef>,
-    numbers: (Option<ObjectRef>, Option<AgentErrorKind>),
-    pages: (Option<ObjectRef>, Option<AgentErrorKind>),
-    keynote: (Option<ObjectRef>, Option<AgentErrorKind>),
+    numbers: (Option<ObjectRef>, Option<ComputerUseReadinessReason>),
+    pages: (Option<ObjectRef>, Option<ComputerUseReadinessReason>),
+    keynote: (Option<ObjectRef>, Option<ComputerUseReadinessReason>),
 }
 
 #[derive(Clone)]
@@ -261,6 +223,21 @@ struct StoredObject {
     expires_at: jiff::Timestamp,
     incarnation: String,
     resolved: ResolvedObject,
+}
+
+impl StoredObject {
+    fn is_file_observation(&self) -> bool {
+        #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+        return matches!(
+            self.resolved,
+            ResolvedObject::ReadOnlyDocument
+                | ResolvedObject::ExcelBatch { .. }
+                | ResolvedObject::WordBatch { .. }
+                | ResolvedObject::PowerPointBatch { .. }
+        );
+        #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+        false
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -290,6 +267,8 @@ struct ScreenCaptureGateState {
 }
 
 pub struct ComputerUseBroker {
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+    document_slot: Arc<tokio::sync::Semaphore>,
     #[cfg(target_os = "linux")]
     wayland_frame: Mutex<Option<super::collectors::screen_capture::wayland::CachedFrame>>,
     #[cfg(target_os = "linux")]
@@ -345,10 +324,25 @@ impl Default for ComputerUseBroker {
 }
 
 impl ComputerUseBroker {
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+    pub(crate) fn try_document_slot(
+        &self,
+    ) -> Result<tokio::sync::OwnedSemaphorePermit, AgentError> {
+        self.document_slot.clone().try_acquire_owned().map_err(|_| {
+            error(
+                AgentErrorKind::HostAtCapacity,
+                "Document processing is busy on this worker",
+                true,
+            )
+        })
+    }
+
     #[must_use]
     pub fn new() -> Self {
         let readiness_changed = Arc::new(tokio::sync::Notify::new());
         Self {
+            #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+            document_slot: Arc::new(tokio::sync::Semaphore::new(1)),
             #[cfg(target_os = "linux")]
             wayland_frame: Mutex::new(None),
             #[cfg(target_os = "linux")]
@@ -1384,11 +1378,6 @@ impl ComputerUseBroker {
             .adapter(LINUX_ATSPI_ADAPTER_ID)
             .expect("compiled Linux AT-SPI adapter is registered");
         let ui_adapter_version = ui_adapter.adapter_version.clone();
-        let office_adapter_version = edge_registry
-            .adapter(OFFICE_EXCEL_ADAPTER_ID)
-            .expect("compiled Office Excel adapter is registered")
-            .adapter_version
-            .clone();
         let file_adapter_version = edge_registry
             .adapter(FILE_WORKSPACE_ADAPTER_ID)
             .expect("compiled file workspace adapter is registered")
@@ -1486,7 +1475,6 @@ impl ComputerUseBroker {
         // per-operation approval, never the local Computer Use ceiling.
         let artifact_reason =
             (!file_provider_supported).then_some(ComputerUseReadinessReason::UnsupportedPlatform);
-        let office_provider_supported = cfg!(windows);
         let iwork_provider_supported = cfg!(target_os = "macos");
         let outlook_provider_supported = cfg!(windows);
         let browser_provider_supported =
@@ -1550,20 +1538,12 @@ impl ComputerUseBroker {
         let ui_ready = session_ready && macos_accessibility_ready && application_reason.is_none();
         #[cfg(target_os = "linux")]
         let ui_ready = session_ready && super::linux_desktop::atspi::lifetime::ready();
-        let office_configured = super::office_bridge_observer::configured();
         let DocumentPlaceholders {
-            office: office_document_ref,
             numbers: (numbers_ref, numbers_error),
             pages: (pages_ref, pages_error),
             keynote: (keynote_ref, keynote_error),
-        } = self.document_placeholders(
-            ceiling,
-            session_ready,
-            &interactive_session_incarnation,
-            office_configured,
-        );
-        let office_ready = office_document_ref.is_some();
-        let iwork_reason = |ready: bool, failure: Option<AgentErrorKind>| {
+        } = self.document_placeholders(ceiling, session_ready, &interactive_session_incarnation);
+        let iwork_reason = |ready: bool, failure: Option<ComputerUseReadinessReason>| {
             (!ready).then_some(
                 if !ceiling.observation_enabled() || !ceiling.iwork_semantic {
                     ComputerUseReadinessReason::DisabledByLocalCeiling
@@ -1572,22 +1552,7 @@ impl ComputerUseBroker {
                 } else if !session_ready {
                     session_reason.unwrap_or(ComputerUseReadinessReason::NoInteractiveSession)
                 } else {
-                    match failure {
-                        Some(AgentErrorKind::PermissionDenied) => {
-                            ComputerUseReadinessReason::PermissionMissing
-                        }
-                        Some(AgentErrorKind::SessionUnavailable) => {
-                            ComputerUseReadinessReason::NoActiveDocument
-                        }
-                        Some(AgentErrorKind::TargetOffline)
-                        | Some(AgentErrorKind::UnsupportedCapability)
-                        | Some(AgentErrorKind::TransportError)
-                        | Some(AgentErrorKind::Timeout)
-                        | Some(AgentErrorKind::Internal) => {
-                            ComputerUseReadinessReason::AdapterUnavailable
-                        }
-                        _ => ComputerUseReadinessReason::NoActiveDocument,
-                    }
+                    failure.unwrap_or(ComputerUseReadinessReason::AdapterUnavailable)
                 },
             )
         };
@@ -1979,30 +1944,9 @@ impl ComputerUseBroker {
                                 .unwrap_or(ComputerUseReadinessReason::NoInteractiveSession)
                         }),
                 },
-                ComputerUseCapabilityReadiness {
-                    capability: Capability::OfficeDocumentInspect,
-                    adapter: ComputerUseAdapterRef {
-                        kind: ComputerUseAdapterKind::OfficeExcel,
-                        version: office_adapter_version,
-                    },
-                    supported: office_provider_supported,
-                    ready: office_ready,
-                    reason: (!office_ready).then_some(
-                        if !ceiling.observation_enabled() || !ceiling.office_semantic {
-                            ComputerUseReadinessReason::DisabledByLocalCeiling
-                        } else if !office_provider_supported {
-                            ComputerUseReadinessReason::UnsupportedPlatform
-                        } else if !session_ready {
-                            session_reason
-                                .unwrap_or(ComputerUseReadinessReason::NoInteractiveSession)
-                        } else {
-                            ComputerUseReadinessReason::AdapterUnavailable
-                        },
-                    ),
-                },
-                #[cfg(windows)]
-                windows_excel::readiness(ceiling, session_ready, session_reason),
-                #[cfg(not(windows))]
+                #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+                xlsx::readiness(ceiling, session_ready, session_reason),
+                #[cfg(target_os = "macos")]
                 ComputerUseCapabilityReadiness {
                     capability: Capability::SpreadsheetLiveInspect,
                     adapter: ComputerUseAdapterRef {
@@ -2013,9 +1957,9 @@ impl ComputerUseBroker {
                     ready: numbers_ref.is_some(),
                     reason: iwork_reason(numbers_ref.is_some(), numbers_error),
                 },
-                #[cfg(windows)]
-                windows_excel::mutation_readiness(ceiling, session_ready, session_reason),
-                #[cfg(not(windows))]
+                #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+                xlsx::mutation_readiness(ceiling, session_ready, session_reason),
+                #[cfg(target_os = "macos")]
                 ComputerUseCapabilityReadiness {
                     capability: Capability::SpreadsheetLivePatchConfirmed,
                     adapter: ComputerUseAdapterRef {
@@ -2026,9 +1970,9 @@ impl ComputerUseBroker {
                     ready: numbers_ref.is_some(),
                     reason: iwork_reason(numbers_ref.is_some(), numbers_error),
                 },
-                #[cfg(windows)]
-                windows_word::readiness(ceiling, session_ready, session_reason),
-                #[cfg(not(windows))]
+                #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+                docx::readiness(ceiling, session_ready, session_reason),
+                #[cfg(target_os = "macos")]
                 ComputerUseCapabilityReadiness {
                     capability: Capability::DocumentLiveInspect,
                     adapter: ComputerUseAdapterRef {
@@ -2039,9 +1983,9 @@ impl ComputerUseBroker {
                     ready: pages_ref.is_some(),
                     reason: iwork_reason(pages_ref.is_some(), pages_error),
                 },
-                #[cfg(windows)]
-                windows_word::mutation_readiness(ceiling, session_ready, session_reason),
-                #[cfg(not(windows))]
+                #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+                docx::mutation_readiness(ceiling, session_ready, session_reason),
+                #[cfg(target_os = "macos")]
                 ComputerUseCapabilityReadiness {
                     capability: Capability::DocumentLivePatchConfirmed,
                     adapter: ComputerUseAdapterRef {
@@ -2052,9 +1996,9 @@ impl ComputerUseBroker {
                     ready: pages_ref.is_some(),
                     reason: iwork_reason(pages_ref.is_some(), pages_error),
                 },
-                #[cfg(windows)]
-                windows_office::readiness(ceiling, session_ready, session_reason),
-                #[cfg(not(windows))]
+                #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+                pptx::readiness(ceiling, session_ready, session_reason),
+                #[cfg(target_os = "macos")]
                 ComputerUseCapabilityReadiness {
                     capability: Capability::PresentationLiveInspect,
                     adapter: ComputerUseAdapterRef {
@@ -2065,9 +2009,9 @@ impl ComputerUseBroker {
                     ready: keynote_ref.is_some(),
                     reason: iwork_reason(keynote_ref.is_some(), keynote_error),
                 },
-                #[cfg(windows)]
-                windows_office::mutation_readiness(ceiling, session_ready, session_reason),
-                #[cfg(not(windows))]
+                #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+                pptx::mutation_readiness(ceiling, session_ready, session_reason),
+                #[cfg(target_os = "macos")]
                 ComputerUseCapabilityReadiness {
                     capability: Capability::PresentationLivePatchConfirmed,
                     adapter: ComputerUseAdapterRef {
@@ -2299,16 +2243,12 @@ impl ComputerUseBroker {
                     reason: browser_reason,
                 },
             ],
-            context_references: office_document_ref
+            context_references: ui_session
                 .into_iter()
                 .map(|object_ref| ComputerUseContextReference {
-                    capability: Capability::OfficeDocumentInspect,
-                    object_ref,
-                })
-                .chain(ui_session.map(|object_ref| ComputerUseContextReference {
                     capability: Capability::DesktopUiInspect,
                     object_ref,
-                }))
+                })
                 .chain(numbers_ref.into_iter().flat_map(|object_ref| {
                     [
                         Capability::SpreadsheetLiveInspect,
@@ -2366,19 +2306,15 @@ impl ComputerUseBroker {
         readiness
     }
 
-    /// Issue the live-document context references without touching any
-    /// document. Each is a placeholder for the document the first approved
-    /// read binds: the front iWork document at that moment, or the paired
-    /// Excel workbook. Readiness checks only the switches, the session, the
-    /// product's bridge configuration and the iWork contract and Automation
-    /// permission.
     fn document_placeholders(
         &self,
         ceiling: &ComputerUseSettings,
         session_ready: bool,
         incarnation: &str,
-        office_configured: bool,
     ) -> DocumentPlaceholders {
+        #[cfg(not(target_os = "macos"))]
+        let _ = (ceiling, session_ready, incarnation);
+        #[cfg(target_os = "macos")]
         let placeholder = |application, object_kind| {
             let snapshot_id = self.next_snapshot_id();
             self.issue_ref(
@@ -2388,28 +2324,21 @@ impl ComputerUseBroker {
                 ResolvedObject::FrontDocument { application },
             )
         };
-        let office = (cfg!(windows)
-            && session_ready
-            && ceiling.office_semantic
-            && office_configured)
-            .then(|| placeholder(FrontDocumentApplication::Excel, ObjectKind::OfficeDocument).ok())
-            .flatten();
         #[cfg(target_os = "macos")]
         let iwork = |application, object_kind| {
             if !session_ready || !ceiling.iwork_semantic {
                 return (None, None);
             }
-            split_iwork_readiness(
-                super::macos_iwork_adapter::available(application)
-                    .and_then(|()| {
-                        placeholder(front_document_application(application), object_kind)
-                    })
-                    .map(Some),
-            )
+            match super::macos_iwork_adapter::available(application).and_then(|()| {
+                placeholder(front_document_application(application), object_kind)
+                    .map_err(|_| ComputerUseReadinessReason::AdapterUnavailable)
+            }) {
+                Ok(reference) => (Some(reference), None),
+                Err(reason) => (None, Some(reason)),
+            }
         };
         #[cfg(target_os = "macos")]
         return DocumentPlaceholders {
-            office,
             numbers: iwork(
                 super::macos_iwork_adapter::IworkApplication::Numbers,
                 ObjectKind::Range,
@@ -2425,7 +2354,6 @@ impl ComputerUseBroker {
         };
         #[cfg(not(target_os = "macos"))]
         DocumentPlaceholders {
-            office,
             numbers: (None, None),
             pages: (None, None),
             keynote: (None, None),
@@ -2537,38 +2465,9 @@ impl ComputerUseBroker {
                 false,
             ));
         }
-        if params.target.is_some() && params.batch_file.is_some() {
-            return Err(error(
-                AgentErrorKind::InvalidInput,
-                "interactive and batch iWork targets are mutually exclusive",
-                false,
-            ));
-        }
-        let (observed, resolved, batch_source) = if let Some(file) = &params.batch_file {
-            let verified = super::file_reference_store::resolve_verified_native_file(
-                file,
-                iwork_native_extensions(application),
-                128 * 1024 * 1024,
-            )?;
-            let observed = super::macos_iwork_adapter::observe_batch(application, &verified.path)?;
-            super::file_reference_store::revalidate_verified_native_file(
-                file,
-                &verified,
-                128 * 1024 * 1024,
-            )?;
-            let resolved = iwork_batch_resolved(file, &verified, &observed);
-            let source = BatchDocumentSourceProjection {
-                file: file.clone(),
-                display_name: verified.display_name,
-                byte_len: verified.byte_len,
-                sha256: verified.sha256,
-            };
-            (observed, resolved, Some(source))
-        } else {
-            let observed = super::macos_iwork_adapter::observe(application)?;
-            let resolved = iwork_resolved_object(&observed);
-            (observed, resolved, None)
-        };
+        let observed = super::macos_iwork_adapter::observe(application)?;
+        let resolved = iwork_resolved_object(&observed);
+        let batch_source = None;
         if let Some(expected) = &params.target
             && self.resolve_front_document(expected, |bound| {
                 if bound == front_document_application(application) {
@@ -2726,15 +2625,6 @@ impl ComputerUseBroker {
             ) | (
                 ResolvedObject::IworkKeynoteSlide { .. },
                 ComputerActionKind::PresentationLive(_)
-            ) | (
-                ResolvedObject::IworkNumbersBatch { .. },
-                ComputerActionKind::SpreadsheetLiveBatch(_)
-            ) | (
-                ResolvedObject::IworkPagesBatch { .. },
-                ComputerActionKind::DocumentLiveBatch(_)
-            ) | (
-                ResolvedObject::IworkKeynoteBatch { .. },
-                ComputerActionKind::PresentationLiveBatch(_)
             )
         );
         if !compatible {
@@ -2757,19 +2647,6 @@ impl ComputerUseBroker {
                     },
                 ),
             ) => Some((sheet_name, cell_address, formula)),
-            (
-                ResolvedObject::IworkNumbersBatch {
-                    sheet_name,
-                    cell_address,
-                    ..
-                },
-                ComputerActionKind::SpreadsheetLiveBatch(batch),
-            ) => match &batch.action {
-                desk_agent_protocol::computer_use::SpreadsheetLivePatchAction::SetCellFormula {
-                    formula,
-                } => Some((sheet_name, cell_address, formula)),
-                _ => None,
-            },
             _ => None,
         };
         if let Some((sheet_name, cell_address, formula)) = formula_context {
@@ -2787,82 +2664,6 @@ impl ComputerUseBroker {
                 )
             })?;
         }
-        let batch_output = match action {
-            ComputerActionKind::SpreadsheetLiveBatch(action) => Some(&action.output),
-            ComputerActionKind::DocumentLiveBatch(action) => Some(&action.output),
-            ComputerActionKind::PresentationLiveBatch(action) => Some(&action.output),
-            _ => None,
-        };
-        if let Some(output) = batch_output {
-            if !ceiling.enabled {
-                return Err(error(
-                    AgentErrorKind::PermissionDenied,
-                    "iWork batch output requires the host-local artifact creation ceiling",
-                    false,
-                ));
-            }
-            if output.destination_parent.object_kind != ObjectKind::Directory
-                || output.native_file_name.is_empty()
-                || output.native_file_name.len() > 200
-            {
-                return Err(error(
-                    AgentErrorKind::InvalidInput,
-                    "iWork batch output requires a fresh directory and bounded native file name",
-                    false,
-                ));
-            }
-        }
-        match (&resolved, action) {
-            (
-                ResolvedObject::IworkNumbersBatch {
-                    source_file,
-                    source_sha256,
-                    source_byte_len,
-                    ..
-                },
-                ComputerActionKind::SpreadsheetLiveBatch(batch),
-            ) => {
-                verify_batch_source(source_file, &[".numbers"], source_sha256, *source_byte_len)?;
-                super::file_reference_store::validate_native_artifact_destination(
-                    &batch.output.destination_parent,
-                    &batch.output.native_file_name,
-                    ".numbers",
-                )?;
-            }
-            (
-                ResolvedObject::IworkPagesBatch {
-                    source_file,
-                    source_sha256,
-                    source_byte_len,
-                    ..
-                },
-                ComputerActionKind::DocumentLiveBatch(batch),
-            ) => {
-                verify_batch_source(source_file, &[".pages"], source_sha256, *source_byte_len)?;
-                super::file_reference_store::validate_native_artifact_destination(
-                    &batch.output.destination_parent,
-                    &batch.output.native_file_name,
-                    ".pages",
-                )?;
-            }
-            (
-                ResolvedObject::IworkKeynoteBatch {
-                    source_file,
-                    source_sha256,
-                    source_byte_len,
-                    ..
-                },
-                ComputerActionKind::PresentationLiveBatch(batch),
-            ) => {
-                verify_batch_source(source_file, &[".key"], source_sha256, *source_byte_len)?;
-                super::file_reference_store::validate_native_artifact_destination(
-                    &batch.output.destination_parent,
-                    &batch.output.native_file_name,
-                    ".key",
-                )?;
-            }
-            _ => {}
-        }
         Ok(())
     }
 
@@ -2878,14 +2679,6 @@ impl ComputerUseBroker {
     ) -> Result<SemanticActionResult, AgentError> {
         self.preflight_iwork_action(target, action, ceiling)?;
         let resolved = self.resolve_ref(target)?;
-        if matches!(
-            action,
-            ComputerActionKind::SpreadsheetLiveBatch(_)
-                | ComputerActionKind::DocumentLiveBatch(_)
-                | ComputerActionKind::PresentationLiveBatch(_)
-        ) {
-            return self.execute_iwork_batch_action(resolved, action, ceiling);
-        }
         let result = match (resolved, action) {
             (
                 ResolvedObject::IworkNumbersCell {
@@ -2953,371 +2746,6 @@ impl ComputerUseBroker {
             summary: result.summary,
             output: None,
         })
-    }
-
-    #[cfg(target_os = "macos")]
-    fn execute_iwork_batch_action(
-        &self,
-        resolved: ResolvedObject,
-        action: &ComputerActionKind,
-        ceiling: &ComputerUseSettings,
-    ) -> Result<SemanticActionResult, AgentError> {
-        use super::macos_iwork_adapter::{IworkBatchExportFormat, IworkBatchOutput};
-
-        if !ceiling.enabled || !ceiling.iwork_semantic {
-            return Err(error(
-                AgentErrorKind::PermissionDenied,
-                "Computer Use or iWork is disabled on the device",
-                false,
-            ));
-        }
-
-        let (result, published) = match (resolved, action) {
-            (
-                ResolvedObject::IworkNumbersBatch {
-                    source_file,
-                    source_sha256,
-                    source_byte_len,
-                    document_identity_sha256,
-                    sheet_name,
-                    table_name,
-                    cell_address,
-                    before_sha256,
-                },
-                ComputerActionKind::SpreadsheetLiveBatch(batch),
-            ) => {
-                let verified = verify_batch_source(
-                    &source_file,
-                    &[".numbers"],
-                    &source_sha256,
-                    source_byte_len,
-                )?;
-                let stage = super::file_reference_store::prepare_native_artifact_stage(
-                    &batch.output.destination_parent,
-                    &batch.output.native_file_name,
-                    ".numbers",
-                    ".xlsx",
-                )?;
-                let result = super::macos_iwork_adapter::apply_numbers_batch(
-                    &verified.path,
-                    &IworkBatchOutput {
-                        native_path: &stage.native_path,
-                        export: Some((
-                            IworkBatchExportFormat::MicrosoftOffice,
-                            &stage.validation_path,
-                        )),
-                    },
-                    &super::macos_iwork_adapter::NumbersCellLocator {
-                        document_identity_sha256,
-                        sheet_name,
-                        table_name,
-                        cell_address,
-                        before_sha256,
-                    },
-                    &batch.action,
-                )?;
-                super::file_reference_store::revalidate_verified_native_file(
-                    &source_file,
-                    &verified,
-                    128 * 1024 * 1024,
-                )?;
-                let published = result
-                    .verified
-                    .then(|| stage.publish(b"PK\x03\x04", b"PK\x03\x04"))
-                    .transpose()?;
-                (result, published)
-            }
-            (
-                ResolvedObject::IworkPagesBatch {
-                    source_file,
-                    source_sha256,
-                    source_byte_len,
-                    document_identity_sha256,
-                    before_sha256,
-                },
-                ComputerActionKind::DocumentLiveBatch(batch),
-            ) => {
-                let verified = verify_batch_source(
-                    &source_file,
-                    &[".pages"],
-                    &source_sha256,
-                    source_byte_len,
-                )?;
-                let stage = super::file_reference_store::prepare_native_artifact_stage(
-                    &batch.output.destination_parent,
-                    &batch.output.native_file_name,
-                    ".pages",
-                    ".pdf",
-                )?;
-                let result = super::macos_iwork_adapter::apply_pages_batch(
-                    &verified.path,
-                    &IworkBatchOutput {
-                        native_path: &stage.native_path,
-                        export: Some((IworkBatchExportFormat::Pdf, &stage.validation_path)),
-                    },
-                    &super::macos_iwork_adapter::PagesDocumentLocator {
-                        document_identity_sha256,
-                        before_sha256,
-                    },
-                    &batch.action,
-                )?;
-                super::file_reference_store::revalidate_verified_native_file(
-                    &source_file,
-                    &verified,
-                    128 * 1024 * 1024,
-                )?;
-                let published = result
-                    .verified
-                    .then(|| stage.publish(b"PK\x03\x04", b"%PDF"))
-                    .transpose()?;
-                (result, published)
-            }
-            (
-                ResolvedObject::IworkKeynoteBatch {
-                    source_file,
-                    source_sha256,
-                    source_byte_len,
-                    document_identity_sha256,
-                    slide_number,
-                    title_before_sha256,
-                    notes_before_sha256,
-                },
-                ComputerActionKind::PresentationLiveBatch(batch),
-            ) => {
-                let verified =
-                    verify_batch_source(&source_file, &[".key"], &source_sha256, source_byte_len)?;
-                let stage = super::file_reference_store::prepare_native_artifact_stage(
-                    &batch.output.destination_parent,
-                    &batch.output.native_file_name,
-                    ".key",
-                    ".pdf",
-                )?;
-                let result = super::macos_iwork_adapter::apply_keynote_batch(
-                    &verified.path,
-                    &IworkBatchOutput {
-                        native_path: &stage.native_path,
-                        export: Some((IworkBatchExportFormat::Pdf, &stage.validation_path)),
-                    },
-                    &super::macos_iwork_adapter::KeynoteSlideLocator {
-                        document_identity_sha256,
-                        slide_number,
-                        title_before_sha256,
-                        notes_before_sha256,
-                    },
-                    &batch.action,
-                )?;
-                super::file_reference_store::revalidate_verified_native_file(
-                    &source_file,
-                    &verified,
-                    128 * 1024 * 1024,
-                )?;
-                let published = result
-                    .verified
-                    .then(|| stage.publish(b"PK\x03\x04", b"%PDF"))
-                    .transpose()?;
-                (result, published)
-            }
-            _ => {
-                return Err(error(
-                    AgentErrorKind::InvalidInput,
-                    "the iWork batch action target became incompatible",
-                    false,
-                ));
-            }
-        };
-        let output = published.map(|published| {
-            ComputerActionOutput::BatchDocumentArtifact(BatchDocumentArtifact {
-                file: published.object_ref,
-                file_name: published.file_name,
-                byte_len: published.byte_len,
-                sha256: published.sha256,
-                validation_byte_len: published.validation_byte_len,
-                validation_sha256: published.validation_sha256,
-            })
-        });
-        Ok(SemanticActionResult {
-            changed: result.changed,
-            verified: result.verified,
-            summary: result.summary,
-            output,
-        })
-    }
-
-    pub(crate) fn office_document_filter(
-        &self,
-        params: &OfficeInspectParams,
-        ceiling: &ComputerUseSettings,
-    ) -> Result<Option<String>, AgentError> {
-        ensure_observation_enabled(ceiling)?;
-        if !ceiling.office_semantic {
-            return Err(error(
-                AgentErrorKind::PermissionDenied,
-                "Office semantic observation is disabled in device-local settings",
-                false,
-            ));
-        }
-        if !params.selection_only
-            || params.max_objects == 0
-            || params.max_objects > 16
-            || params.max_bytes < 1024
-            || params.max_bytes > 256 * 1024
-        {
-            return Err(error(
-                AgentErrorKind::InvalidInput,
-                "Office selection inspection bounds exceed the device ceiling",
-                false,
-            ));
-        }
-        match params.document.as_ref() {
-            None => Ok(None),
-            Some(reference) if reference.object_kind == ObjectKind::OfficeDocument => {
-                // The placeholder binds to the paired workbook, read through
-                // the local bridge only now.
-                let bound = self.resolve_front_document(reference, |application| {
-                    if application != FrontDocumentApplication::Excel {
-                        return Err(error(
-                            AgentErrorKind::InvalidInput,
-                            "Office document reference has an incompatible target",
-                            false,
-                        ));
-                    }
-                    super::office_bridge_observer::current_excel_document_hash()
-                        .map(|document_url_hash| ResolvedObject::OfficeDocument {
-                            document_url_hash,
-                        })
-                        .ok_or_else(|| {
-                            error(
-                                AgentErrorKind::SessionUnavailable,
-                                "no paired Excel workbook is available; open the add-in task pane in Excel and pair the workbook",
-                                true,
-                            )
-                        })
-                })?;
-                match bound {
-                    ResolvedObject::OfficeDocument { document_url_hash } => {
-                        Ok(Some(document_url_hash))
-                    }
-                    _ => Err(error(
-                        AgentErrorKind::InvalidInput,
-                        "Office document reference has an incompatible target",
-                        false,
-                    )),
-                }
-            }
-            Some(_) => Err(error(
-                AgentErrorKind::InvalidInput,
-                "Office inspection requires an Office document reference",
-                false,
-            )),
-        }
-    }
-
-    pub(crate) fn project_excel_selection(
-        &self,
-        params: &OfficeInspectParams,
-        ceiling: &ComputerUseSettings,
-        observed: super::office_bridge_observer::ExcelSelectionObservation,
-    ) -> Result<OfficeInspectOutput, AgentError> {
-        let expected_document = self.office_document_filter(params, ceiling)?;
-        if expected_document
-            .as_deref()
-            .is_some_and(|expected| expected != observed.document_url_hash)
-        {
-            return Err(error(
-                AgentErrorKind::InvalidInput,
-                "the paired Excel document changed during observation",
-                false,
-            ));
-        }
-        let desktop = self.observe_desktop()?;
-        let snapshot_id = self.next_snapshot_id();
-        let incarnation = format!(
-            "{}:{}",
-            desktop.session_id,
-            self.current_incarnation_nonce()
-        );
-        let worksheet_name = observed
-            .address
-            .split_once('!')
-            .map(|(worksheet, _)| worksheet.trim_matches('\'').to_string())
-            .filter(|name| !name.is_empty())
-            .ok_or_else(|| {
-                error(
-                    AgentErrorKind::TransportError,
-                    "the Excel selection address has no worksheet identity",
-                    true,
-                )
-            })?;
-        let document = self.issue_ref(
-            &snapshot_id,
-            &incarnation,
-            ObjectKind::OfficeDocument,
-            ResolvedObject::OfficeDocument {
-                document_url_hash: observed.document_url_hash.clone(),
-            },
-        )?;
-        let worksheet = self.issue_ref(
-            &snapshot_id,
-            &incarnation,
-            ObjectKind::Worksheet,
-            ResolvedObject::Worksheet {
-                document_url_hash: observed.document_url_hash.clone(),
-                name: worksheet_name,
-            },
-        )?;
-        let range = self.issue_ref(
-            &snapshot_id,
-            &incarnation,
-            ObjectKind::Range,
-            ResolvedObject::Range {
-                document_url_hash: observed.document_url_hash,
-                address: observed.address.clone(),
-            },
-        )?;
-        let has_formulas = observed.cells.iter().any(|cell| cell.formula.is_some());
-        let mut output = OfficeInspectOutput {
-            snapshot_id,
-            adapter: ComputerUseAdapterRef {
-                kind: ComputerUseAdapterKind::OfficeExcel,
-                version: "office-js-bridge-read/v1".into(),
-            },
-            selection: OfficeSelectionProjection::Excel {
-                document,
-                worksheet,
-                range,
-                address: observed.address,
-                row_count: observed.row_count,
-                column_count: observed.column_count,
-                has_formulas,
-                cells: observed.cells,
-            },
-            truncated: false,
-        };
-        loop {
-            let encoded_len = serde_json::to_vec(&output)
-                .map_err(|_| {
-                    error(
-                        AgentErrorKind::Internal,
-                        "cannot encode the Excel selection projection",
-                        true,
-                    )
-                })?
-                .len();
-            if encoded_len <= params.max_bytes as usize {
-                return Ok(output);
-            }
-            let OfficeSelectionProjection::Excel { cells, .. } = &mut output.selection else {
-                unreachable!("the Windows Office bridge only projects Excel here")
-            };
-            if cells.pop().is_none() {
-                return Err(error(
-                    AgentErrorKind::OutputLimitExceeded,
-                    "the Excel selection byte budget is too small for its response envelope",
-                    false,
-                ));
-            }
-            output.truncated = true;
-        }
     }
 
     pub fn inspect_desktop_ui(
@@ -3791,9 +3219,7 @@ impl ComputerUseBroker {
                 // An unread document placeholder holds no content.
                 if matches!(
                     &object.resolved,
-                    ResolvedObject::OfficeDocument { .. }
-                        | ResolvedObject::LaunchTarget { .. }
-                        | ResolvedObject::FrontDocument { .. }
+                    ResolvedObject::LaunchTarget { .. } | ResolvedObject::FrontDocument { .. }
                 ) {
                     return true;
                 }
@@ -3809,15 +3235,7 @@ impl ComputerUseBroker {
                 {
                     return true;
                 }
-                #[cfg(windows)]
-                if keep_identity_checked
-                    && matches!(
-                        &object.resolved,
-                        ResolvedObject::ExcelBatch { .. }
-                            | ResolvedObject::WordBatch { .. }
-                            | ResolvedObject::PowerPointBatch { .. }
-                    )
-                {
+                if object.is_file_observation() {
                     return true;
                 }
                 // Native semantic targets are process-bound identities, not coordinates.
@@ -3887,7 +3305,7 @@ impl ComputerUseBroker {
         self.writer_lease
             .preempt(InputPreemptionSource::SessionChanged);
         if let Ok(mut objects) = self.objects.lock() {
-            objects.clear();
+            objects.retain(|_, object| object.is_file_observation());
         }
     }
 
@@ -4507,82 +3925,6 @@ fn front_document_application(
     }
 }
 
-#[cfg(target_os = "macos")]
-fn iwork_native_extensions(
-    application: super::macos_iwork_adapter::IworkApplication,
-) -> &'static [&'static str] {
-    match application {
-        super::macos_iwork_adapter::IworkApplication::Numbers => &[".numbers"],
-        super::macos_iwork_adapter::IworkApplication::Pages => &[".pages"],
-        super::macos_iwork_adapter::IworkApplication::Keynote => &[".key"],
-    }
-}
-
-#[cfg(target_os = "macos")]
-fn verify_batch_source(
-    source_file: &ObjectRef,
-    extensions: &[&str],
-    expected_sha256: &str,
-    expected_byte_len: u64,
-) -> Result<super::file_reference_store::VerifiedNativeFile, AgentError> {
-    let verified = super::file_reference_store::resolve_verified_native_file(
-        source_file,
-        extensions,
-        128 * 1024 * 1024,
-    )?;
-    if verified.sha256 != expected_sha256 || verified.byte_len != expected_byte_len {
-        Err(error(
-            AgentErrorKind::InvalidInput,
-            "selected iWork batch source changed after preview",
-            false,
-        ))
-    } else {
-        Ok(verified)
-    }
-}
-
-#[cfg(target_os = "macos")]
-fn iwork_batch_resolved(
-    source_file: &ObjectRef,
-    source: &super::file_reference_store::VerifiedNativeFile,
-    observed: &super::macos_iwork_adapter::IworkObservation,
-) -> ResolvedObject {
-    match observed {
-        super::macos_iwork_adapter::IworkObservation::Numbers { locator, .. } => {
-            ResolvedObject::IworkNumbersBatch {
-                source_file: source_file.clone(),
-                source_sha256: source.sha256.clone(),
-                source_byte_len: source.byte_len,
-                document_identity_sha256: locator.document_identity_sha256.clone(),
-                sheet_name: locator.sheet_name.clone(),
-                table_name: locator.table_name.clone(),
-                cell_address: locator.cell_address.clone(),
-                before_sha256: locator.before_sha256.clone(),
-            }
-        }
-        super::macos_iwork_adapter::IworkObservation::Pages { locator, .. } => {
-            ResolvedObject::IworkPagesBatch {
-                source_file: source_file.clone(),
-                source_sha256: source.sha256.clone(),
-                source_byte_len: source.byte_len,
-                document_identity_sha256: locator.document_identity_sha256.clone(),
-                before_sha256: locator.before_sha256.clone(),
-            }
-        }
-        super::macos_iwork_adapter::IworkObservation::Keynote { locator, .. } => {
-            ResolvedObject::IworkKeynoteBatch {
-                source_file: source_file.clone(),
-                source_sha256: source.sha256.clone(),
-                source_byte_len: source.byte_len,
-                document_identity_sha256: locator.document_identity_sha256.clone(),
-                slide_number: locator.slide_number,
-                title_before_sha256: locator.title_before_sha256.clone(),
-                notes_before_sha256: locator.notes_before_sha256.clone(),
-            }
-        }
-    }
-}
-
 fn application_readiness_reason(
     ceiling: &ComputerUseSettings,
     foreground_path: Option<&str>,
@@ -4593,16 +3935,6 @@ fn application_readiness_reason(
             Some(ComputerUseReadinessReason::DisabledByLocalCeiling)
         }
         Some(_) => None,
-    }
-}
-
-#[cfg(target_os = "macos")]
-fn split_iwork_readiness(
-    result: Result<Option<ObjectRef>, AgentError>,
-) -> (Option<ObjectRef>, Option<AgentErrorKind>) {
-    match result {
-        Ok(object_ref) => (object_ref, None),
-        Err(error) => (None, Some(error.kind)),
     }
 }
 
@@ -5540,9 +4872,12 @@ mod tests {
             .issue_ref(
                 &broker.next_snapshot_id(),
                 "test-incarnation",
-                ObjectKind::OfficeDocument,
-                ResolvedObject::OfficeDocument {
-                    document_url_hash: "document-hash".into(),
+                ObjectKind::Application,
+                ResolvedObject::Application {
+                    window_handle: 2,
+                    process_id: 7,
+                    image_path: "app".into(),
+                    process_started_at: None,
                 },
             )
             .unwrap();
@@ -5693,9 +5028,12 @@ mod tests {
             .issue_ref(
                 &broker.next_snapshot_id(),
                 "session-a",
-                ObjectKind::OfficeDocument,
-                ResolvedObject::OfficeDocument {
-                    document_url_hash: "document-a".into(),
+                ObjectKind::Application,
+                ResolvedObject::Application {
+                    window_handle: 2,
+                    process_id: 7,
+                    image_path: "app".into(),
+                    process_started_at: None,
                 },
             )
             .unwrap();
@@ -5903,30 +5241,6 @@ mod tests {
         assert!(broker.resolve_ref(&reference).is_err());
     }
 
-    #[test]
-    fn human_input_preserves_readonly_office_document_identity() {
-        let broker = ComputerUseBroker::new();
-        let reference = broker
-            .issue_ref(
-                &broker.next_snapshot_id(),
-                "test-incarnation",
-                ObjectKind::OfficeDocument,
-                ResolvedObject::OfficeDocument {
-                    document_url_hash: "document-hash".into(),
-                },
-            )
-            .unwrap();
-
-        broker.note_external_input();
-
-        assert_eq!(
-            broker.resolve_ref(&reference).unwrap(),
-            ResolvedObject::OfficeDocument {
-                document_url_hash: "document-hash".into(),
-            }
-        );
-    }
-
     #[cfg(target_os = "macos")]
     #[test]
     fn numbers_live_formula_uses_the_frozen_ast_allowlist() {
@@ -5967,69 +5281,6 @@ mod tests {
                 .kind,
             AgentErrorKind::InvalidInput
         );
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn batch_preflight_rejects_source_drift_before_may_have_started() {
-        let root =
-            std::env::temp_dir().join(format!("lad-iwork-preflight-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir(&root).unwrap();
-        let source_path = root.join("source.numbers");
-        std::fs::write(&source_path, b"PK\x03\x04AAAA").unwrap();
-        let source_file = super::super::file_reference_store::issue(&source_path).unwrap();
-        let destination = super::super::file_reference_store::issue(&root).unwrap();
-        let verified = super::super::file_reference_store::resolve_verified_native_file(
-            &source_file,
-            &[".numbers"],
-            128 * 1024 * 1024,
-        )
-        .unwrap();
-        let broker = ComputerUseBroker::new();
-        let target = broker
-            .issue_ref(
-                &broker.next_snapshot_id(),
-                "batch-incarnation",
-                ObjectKind::Range,
-                ResolvedObject::IworkNumbersBatch {
-                    source_file,
-                    source_sha256: verified.sha256,
-                    source_byte_len: verified.byte_len,
-                    document_identity_sha256: "document".into(),
-                    sheet_name: "Sheet 1".into(),
-                    table_name: "Table 1".into(),
-                    cell_address: "A1".into(),
-                    before_sha256: "before".into(),
-                },
-            )
-            .unwrap();
-        let action = ComputerActionKind::SpreadsheetLiveBatch(
-            desk_agent_protocol::computer_use::SpreadsheetLiveBatchPatchAction {
-                output: desk_agent_protocol::computer_use::BatchDocumentOutput {
-                    destination_parent: destination,
-                    native_file_name: "copy.numbers".into(),
-                },
-                action:
-                    desk_agent_protocol::computer_use::SpreadsheetLivePatchAction::SetCellValue {
-                        value: "42".into(),
-                    },
-            },
-        );
-        let mut ceiling = enabled();
-        ceiling.iwork_semantic = true;
-        broker
-            .preflight_iwork_action(&target, &action, &ceiling)
-            .unwrap();
-
-        std::fs::write(&source_path, b"PK\x03\x04BBBB").unwrap();
-        let error = broker
-            .preflight_iwork_action(&target, &action, &ceiling)
-            .unwrap_err();
-        assert_eq!(error.kind, AgentErrorKind::InvalidInput);
-        assert!(!error.retryable);
-
-        std::fs::remove_file(source_path).unwrap();
-        std::fs::remove_dir(root).unwrap();
     }
 
     #[cfg(target_os = "macos")]
@@ -6109,7 +5360,7 @@ mod tests {
         let observed = desk_utils::datetime::parse_rfc3339(&readiness.observed_at).unwrap();
         let expires = desk_utils::datetime::parse_rfc3339(&readiness.expires_at).unwrap();
         assert_eq!((expires - observed).as_secs(), 60);
-        assert_eq!(readiness.capabilities.len(), 42);
+        assert_eq!(readiness.capabilities.len(), 47);
         assert!(readiness.capabilities.iter().all(|entry| {
             if matches!(
                 entry.capability,
@@ -6167,13 +5418,18 @@ mod tests {
                     | Capability::DesktopBackgroundInputConfirmed
                     | Capability::DesktopInputFallbackConfirmed
                     | Capability::DesktopOutputInputConfirmed
-                    | Capability::OfficeDocumentInspect
                     | Capability::SpreadsheetLiveInspect
                     | Capability::SpreadsheetLivePatchConfirmed
                     | Capability::DocumentLiveInspect
                     | Capability::DocumentLivePatchConfirmed
                     | Capability::PresentationLiveInspect
                     | Capability::PresentationLivePatchConfirmed
+                    | Capability::SpreadsheetCopyInspect
+                    | Capability::SpreadsheetCopyPatchConfirmed
+                    | Capability::DocumentCopyInspect
+                    | Capability::DocumentCopyPatchConfirmed
+                    | Capability::PresentationCopyInspect
+                    | Capability::PresentationCopyPatchConfirmed
                     | Capability::FileMetadataRead
                     | Capability::FileContentRead
                     | Capability::SpreadsheetFileInspect

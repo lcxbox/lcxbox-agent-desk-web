@@ -347,7 +347,6 @@ impl SignalAiAgentTools {
             None,
             None,
             None,
-            None,
             Vec::new(),
             None,
             None,

@@ -547,7 +547,7 @@ pub(crate) async fn decide_on(
             &mut session,
             &request,
             &decision.event.event_id,
-            review,
+            &review.source,
         )
         .map_err(|_| invalid())?;
     }

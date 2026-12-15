@@ -222,7 +222,7 @@ fn live_metadata_uses_matching_edge_reference_expiry_beyond_readiness_heartbeat(
         },
     }];
     let selection = build(
-        &[crate::ai_agent::PRESENTATION_BATCH_INSPECT_CAPABILITY_ID.into()],
+        &[crate::ai_agent::PRESENTATION_LIVE_INSPECT_CAPABILITY_ID.into()],
         Some(&readiness),
         true,
     )

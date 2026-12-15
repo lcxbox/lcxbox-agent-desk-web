@@ -474,41 +474,18 @@ fn live_iwork_calls_reject_untrusted_derived_targets() {
 }
 
 #[test]
-fn batch_iwork_calls_require_the_exact_selected_file_and_directory() {
+fn file_copy_calls_require_the_exact_selected_file_and_directory() {
     let mut file = reference(ObjectKind::File);
     file.token = "selected-file".into();
     let mut directory = reference(ObjectKind::Directory);
     directory.token = "selected-directory".into();
-    let cases = [
-        (
-            "patch_numbers_copy",
-            "inspect_numbers_file",
-            "copy.numbers",
-            serde_json::json!({"action":{"kind":"set_cell_value","params":{"value":"42"}}}),
-            Capability::SpreadsheetLivePatchConfirmed,
-        ),
-        (
-            "replace_pages_copy_body",
-            "inspect_pages_file",
-            "copy.pages",
-            serde_json::json!({"text":"replacement"}),
-            Capability::DocumentLivePatchConfirmed,
-        ),
-        (
-            "patch_keynote_copy",
-            "inspect_keynote_file",
-            "copy.key",
-            serde_json::json!({"action":{"kind":"replace_slide_title","params":{"text":"Title"}}}),
-            Capability::PresentationLivePatchConfirmed,
-        ),
-    ];
-    let cases = cases.into_iter().chain(std::iter::once((
-        "patch_powerpoint_copy",
-        "inspect_powerpoint_file",
+    let cases = [(
+        "patch_presentation_copy",
+        "inspect_presentation_file",
         "copy.pptx",
         serde_json::json!({"action":{"kind":"replace_slide_title","params":{"text":"Title"}}}),
-        Capability::PresentationLivePatchConfirmed,
-    )));
+        Capability::PresentationCopyPatchConfirmed,
+    )];
     for (tool, read_tool, file_name, extra, capability) in cases {
         use super::super::batch_document::PresentationReadBinding;
         use desk_agent_protocol::computer_use::{
@@ -516,7 +493,7 @@ fn batch_iwork_calls_require_the_exact_selected_file_and_directory() {
             LiveDocumentProjection,
         };
         let slide = derived_reference(ObjectKind::Slide);
-        let binding = if matches!(tool, "patch_keynote_copy" | "patch_powerpoint_copy") {
+        let binding = if matches!(tool, "patch_presentation_copy") {
             let mut presentation = derived_reference(ObjectKind::Presentation);
             presentation.token = "presentation".into();
             Some(
@@ -526,8 +503,8 @@ fn batch_iwork_calls_require_the_exact_selected_file_and_directory() {
                     &LiveDocumentInspectOutput {
                         snapshot_id: slide.snapshot_id.clone(),
                         adapter: ComputerUseAdapterRef {
-                            kind: if tool == "patch_powerpoint_copy" { ComputerUseAdapterKind::OfficePowerPoint } else { ComputerUseAdapterKind::IworkKeynote },
-                            version: if tool == "patch_powerpoint_copy" { desk_agent_protocol::computer_use::office_batch::PPTX_ADAPTER_VERSION } else { crate::ai_agent::IWORK_ADAPTER_VERSION }.into(),
+                            kind: if tool == "patch_presentation_copy" { ComputerUseAdapterKind::OfficePowerPoint } else { ComputerUseAdapterKind::IworkKeynote },
+                            version: if tool == "patch_presentation_copy" { desk_agent_protocol::computer_use::office_batch::PPTX_ADAPTER_VERSION } else { crate::ai_agent::IWORK_ADAPTER_VERSION }.into(),
                         },
                         projection: LiveDocumentProjection::Presentation {
                             presentation,
@@ -581,7 +558,6 @@ fn batch_iwork_calls_require_the_exact_selected_file_and_directory() {
             binding.as_ref(),
             None,
             None,
-            Some(&file),
             None,
         )
         .unwrap();
@@ -644,7 +620,7 @@ fn batch_iwork_calls_require_the_exact_selected_file_and_directory() {
                 },
             };
             let text = serde_json::to_string(&desk_agent_protocol::OperationOutput::ReadContext(
-                desk_agent_protocol::ReadContextOutput::PresentationLiveInspect(output),
+                desk_agent_protocol::ReadContextOutput::PresentationCopyInspect(output),
             ))
             .unwrap();
             let mut proposal = ChatMessage::text("proposal", ChatRole::Assistant, "");
@@ -740,7 +716,6 @@ fn batch_iwork_calls_require_the_exact_selected_file_and_directory() {
                 binding.as_ref(),
                 None,
                 None,
-                Some(&file),
                 None,
             )
             .is_err()
@@ -761,7 +736,6 @@ fn batch_iwork_calls_require_the_exact_selected_file_and_directory() {
                 binding.as_ref(),
                 None,
                 None,
-                Some(&file),
                 None,
             )
             .is_err()

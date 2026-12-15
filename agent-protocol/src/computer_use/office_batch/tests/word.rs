@@ -7,12 +7,12 @@ fn word_draft(name: &str) -> ComputerActionDraft {
         version: DOCX_ADAPTER_VERSION.into(),
     };
     draft.actions[0].target.object_kind = ObjectKind::Document;
-    let ComputerActionKind::PresentationLiveBatch(batch) = &draft.actions[0].action else {
+    let ComputerActionKind::PresentationCopy(batch) = &draft.actions[0].action else {
         unreachable!()
     };
     let mut output = batch.output.clone();
     output.native_file_name = name.into();
-    draft.actions[0].action = ComputerActionKind::DocumentLiveBatch(DocumentLiveBatchPatchAction {
+    draft.actions[0].action = ComputerActionKind::DocumentCopy(DocumentCopyPatchAction {
         output,
         action: DocumentLivePatchAction::ReplaceBodyText {
             text: "Reviewed body".into(),
@@ -26,7 +26,7 @@ fn word_batch_accepts_only_its_exact_adapter_and_copy_action() {
     let good = word_draft("reviewed.DOCX");
     good.validate().unwrap();
     for (kind, version) in [
-        (ComputerUseAdapterKind::OfficeWord, "office-docx-batch/v2"),
+        (ComputerUseAdapterKind::OfficeWord, "file-docx/v99"),
         (ComputerUseAdapterKind::OfficeWord, "live/v1"),
         (ComputerUseAdapterKind::IworkPages, DOCX_ADAPTER_VERSION),
         (

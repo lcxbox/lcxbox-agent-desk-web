@@ -67,6 +67,21 @@ class Reports(unittest.TestCase):
                 data['frames'][name] = report.HARD_FRAME_LIMIT + 1
                 self.assertTrue(report.check_ceiling(data, report.HARD_FRAME_LIMIT, []))
 
+    def test_office_broker_methods_are_protected_as_concrete_impls(self):
+        required = [p for p in gate.required_patterns('lcxbox-agent-desk-server', 'debug')
+                    if 'ComputerUseBroker' in p]
+        self.assertEqual(len(required), 6)
+        broker = '<lcxbox_agent_desk_server::worker::agent::computer_use_broker::ComputerUseBroker>::'
+        frames = {broker + method: 512 for app in ('word', 'excel', 'powerpoint')
+                  for method in (f'inspect_{app}_batch', f'publish_{app}_copy_with_lease')}
+        self.assertTrue(all(consumer.protected(name) for name in frames))
+        names = [symbols.execution_name(frame) for frame in frames]
+        data = {'frames': frames, 'execution_names': names}
+        self.assertFalse(report.check_ceiling(data, report.HARD_FRAME_LIMIT, required))
+        for method in names:
+            data['execution_names'] = [name for name in names if name != method] + [method + '::_{{closure}}']
+            self.assertTrue(report.check_ceiling(data, report.HARD_FRAME_LIMIT, required))
+
     def test_worker_version_check_requires_the_platform_body(self):
         package = 'lcxbox-agent-desk-server'
         prefix = 'lcxbox_agent_desk_server::worker::agent::file_reference_store::text_mutation::'

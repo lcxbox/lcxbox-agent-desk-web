@@ -75,12 +75,9 @@ pub(crate) fn permission_input_mode(capability: &CapabilityDescriptor) -> &'stat
                 | crate::ai_agent::SPREADSHEET_LIVE_PATCH_CAPABILITY_ID
                 | crate::ai_agent::DOCUMENT_LIVE_PATCH_CAPABILITY_ID
                 | crate::ai_agent::PRESENTATION_LIVE_PATCH_CAPABILITY_ID
-                | crate::ai_agent::SPREADSHEET_BATCH_PATCH_CAPABILITY_ID
-                | crate::ai_agent::DOCUMENT_BATCH_PATCH_CAPABILITY_ID
-                | crate::ai_agent::PRESENTATION_BATCH_PATCH_CAPABILITY_ID
-                | crate::ai_agent::windows_excel::PATCH_CAPABILITY_ID
-                | crate::ai_agent::windows_word::PATCH_CAPABILITY_ID
-                | crate::ai_agent::windows_office::PATCH_CAPABILITY_ID
+                | crate::ai_agent::xlsx::PATCH_CAPABILITY_ID
+                | crate::ai_agent::docx::PATCH_CAPABILITY_ID
+                | crate::ai_agent::pptx::PATCH_CAPABILITY_ID
         )
     {
         "exact_input"
@@ -745,12 +742,9 @@ pub fn build_permission_request(
                     | crate::ai_agent::SPREADSHEET_LIVE_PATCH_CAPABILITY_ID
                     | crate::ai_agent::DOCUMENT_LIVE_PATCH_CAPABILITY_ID
                     | crate::ai_agent::PRESENTATION_LIVE_PATCH_CAPABILITY_ID
-                    | crate::ai_agent::SPREADSHEET_BATCH_PATCH_CAPABILITY_ID
-                    | crate::ai_agent::DOCUMENT_BATCH_PATCH_CAPABILITY_ID
-                    | crate::ai_agent::PRESENTATION_BATCH_PATCH_CAPABILITY_ID
-                    | crate::ai_agent::windows_excel::PATCH_CAPABILITY_ID
-                    | crate::ai_agent::windows_word::PATCH_CAPABILITY_ID
-                    | crate::ai_agent::windows_office::PATCH_CAPABILITY_ID
+                    | crate::ai_agent::xlsx::PATCH_CAPABILITY_ID
+                    | crate::ai_agent::docx::PATCH_CAPABILITY_ID
+                    | crate::ai_agent::pptx::PATCH_CAPABILITY_ID
             );
         let exact_semantic_refs = if exact_semantic_action {
             #[derive(Deserialize)]
@@ -771,13 +765,15 @@ pub fn build_permission_request(
                 Capability::DesktopInputFallbackConfirmed => {
                     desk_agent_protocol::computer_use::ObjectKind::Application
                 }
-                Capability::SpreadsheetLivePatchConfirmed => {
+                Capability::SpreadsheetLivePatchConfirmed
+                | Capability::SpreadsheetCopyPatchConfirmed => {
                     desk_agent_protocol::computer_use::ObjectKind::Range
                 }
-                Capability::DocumentLivePatchConfirmed => {
+                Capability::DocumentLivePatchConfirmed | Capability::DocumentCopyPatchConfirmed => {
                     desk_agent_protocol::computer_use::ObjectKind::Document
                 }
-                Capability::PresentationLivePatchConfirmed => {
+                Capability::PresentationLivePatchConfirmed
+                | Capability::PresentationCopyPatchConfirmed => {
                     desk_agent_protocol::computer_use::ObjectKind::Slide
                 }
                 _ => unreachable!(),
@@ -814,12 +810,9 @@ pub fn build_permission_request(
             }
             let is_batch = matches!(
                 capability.wire.capability_id.as_str(),
-                crate::ai_agent::SPREADSHEET_BATCH_PATCH_CAPABILITY_ID
-                    | crate::ai_agent::DOCUMENT_BATCH_PATCH_CAPABILITY_ID
-                    | crate::ai_agent::PRESENTATION_BATCH_PATCH_CAPABILITY_ID
-                    | crate::ai_agent::windows_excel::PATCH_CAPABILITY_ID
-                    | crate::ai_agent::windows_word::PATCH_CAPABILITY_ID
-                    | crate::ai_agent::windows_office::PATCH_CAPABILITY_ID
+                crate::ai_agent::xlsx::PATCH_CAPABILITY_ID
+                    | crate::ai_agent::docx::PATCH_CAPABILITY_ID
+                    | crate::ai_agent::pptx::PATCH_CAPABILITY_ID
             );
             let mut refs = vec![input.target];
             if is_batch {
@@ -1501,7 +1494,7 @@ mod tests {
             ("create_formula_workbook", "exact_input"),
             ("create_text_file", "exact_input"),
             (crate::work_directory::TOOL, "exact_input"),
-            ("patch_numbers_copy", "exact_input"),
+            ("patch_spreadsheet_copy", "exact_input"),
             ("update_text_file", "exact_input"),
             ("inspect_files", "contextual_exact_input"),
             ("read_current_screen", "optional_exact_input"),
@@ -2672,9 +2665,9 @@ mod tests {
     }
 
     #[test]
-    fn batch_iwork_permission_binds_target_and_selected_output_directory() {
+    fn batch_file_permission_binds_target_and_selected_output_directory() {
         let registry = crate::ai_agent::ai_agent_provider_registry();
-        let missing = r#"{"items":[{"item_id":"numbers-batch","provider_id":"spreadsheet.live","tool_name":"patch_numbers_copy","expected_effect":"mutate_application","suggested_ttl_seconds":60,"suggested_max_uses":3,"reason":"Create the requested Numbers copy"}]}"#;
+        let missing = r#"{"items":[{"item_id":"numbers-batch","provider_id":"spreadsheet.copy","tool_name":"patch_spreadsheet_copy","expected_effect":"write_artifact","suggested_ttl_seconds":60,"suggested_max_uses":3,"reason":"Create the requested XLSX copy"}]}"#;
         assert!(
             build_permission_request(
                 &call(missing),
@@ -2688,7 +2681,7 @@ mod tests {
             .contains("requires exact_input")
         );
 
-        let exact = r#"{"items":[{"item_id":"numbers-batch","provider_id":"spreadsheet.live","tool_name":"patch_numbers_copy","expected_effect":"mutate_application","exact_input":{"target":{"token":"cell-token","snapshot_id":"batch-snapshot","object_kind":"range","expires_at":"2026-08-28T00:01:00Z"},"output":{"destination_parent":{"token":"directory-token","snapshot_id":"directory-snapshot","object_kind":"directory","expires_at":"2026-08-28T00:01:00Z"},"native_file_name":"reviewed-copy.numbers"},"action":{"kind":"set_cell_value","params":{"value":"42"}}},"suggested_ttl_seconds":60,"suggested_max_uses":3,"reason":"Create the requested Numbers copy"}]}"#;
+        let exact = r#"{"items":[{"item_id":"numbers-batch","provider_id":"spreadsheet.copy","tool_name":"patch_spreadsheet_copy","expected_effect":"write_artifact","exact_input":{"target":{"token":"cell-token","snapshot_id":"batch-snapshot","object_kind":"range","expires_at":"2026-08-28T00:01:00Z"},"output":{"destination_parent":{"token":"directory-token","snapshot_id":"directory-snapshot","object_kind":"directory","expires_at":"2026-08-28T00:01:00Z"},"native_file_name":"reviewed-copy.xlsx"},"action":{"kind":"set_cell_value","params":{"value":"42"}}},"suggested_ttl_seconds":60,"suggested_max_uses":3,"reason":"Create the requested XLSX copy"}]}"#;
         let request = build_permission_request(
             &call(exact),
             &registry,
@@ -2699,7 +2692,7 @@ mod tests {
         .unwrap();
         let item = &request.items[0];
         assert_eq!(item.suggested_max_uses, 1);
-        assert_eq!(item.operation_scope, vec!["use_selected_object"]);
+        assert_eq!(item.operation_scope, vec!["create_new_artifact"]);
         assert_eq!(item.resource_scope.len(), 2);
         assert!(
             item.resource_scope
@@ -2710,7 +2703,7 @@ mod tests {
     }
 
     #[test]
-    fn windows_excel_batch_permission_seals_range_and_output() {
+    fn spreadsheet_copy_permission_seals_range_and_output() {
         let registry = crate::ai_agent::ai_agent_provider_registry();
         let reference = |token, kind| {
             serde_json::json!({
@@ -2719,8 +2712,8 @@ mod tests {
             })
         };
         let mut args = serde_json::json!({"items":[{
-            "item_id":"excel", "provider_id":"office.xlsx.batch",
-            "tool_name":"patch_excel_copy", "expected_effect":"mutate_application",
+            "item_id":"excel", "provider_id":"spreadsheet.copy",
+            "tool_name":"patch_spreadsheet_copy", "expected_effect":"write_artifact",
             "exact_input": {"target":reference("cell", "range"),
                 "output":{"destination_parent":reference("output", "directory"), "native_file_name":"copy.xlsx"},
                 "action":{"kind":"set_cell_number","params":{"value":"84"}}},
@@ -2793,7 +2786,7 @@ mod tests {
             .capability(crate::ai_agent::DESKTOP_SESSION_CAPABILITY_ID)
             .unwrap();
         let office = registry
-            .capability(crate::ai_agent::OFFICE_DOCUMENT_CAPABILITY_ID)
+            .capability(crate::ai_agent::DOCUMENT_LIVE_INSPECT_CAPABILITY_ID)
             .unwrap();
         let inventory = vec![
             CapabilityAvailability {
@@ -2807,14 +2800,14 @@ mod tests {
                 reason: None,
             },
             CapabilityAvailability {
-                provider_id: crate::ai_agent::OFFICE_DOCUMENT_PROVIDER_ID.into(),
+                provider_id: crate::ai_agent::DOCUMENT_LIVE_PROVIDER_ID.into(),
                 capability_id: office.wire.capability_id.clone(),
                 tool_name: office.tool_spec.name.clone(),
                 compiled: true,
                 enabled: true,
                 connected: true,
                 ready: false,
-                reason: Some(CapabilityBlockedReason::OfficeBridgeNotPaired),
+                reason: Some(CapabilityBlockedReason::AdapterUnavailable),
             },
         ];
         let entries =
@@ -2825,10 +2818,10 @@ mod tests {
             .unwrap();
         let office_entry = entries
             .iter()
-            .find(|entry| entry["tool_name"] == "inspect_office_selection")
+            .find(|entry| entry["tool_name"] == "inspect_live_document")
             .unwrap();
         assert_eq!(desktop_entry["callable_now"], true);
-        assert_eq!(office_entry["blocked_reason"], "office_bridge_not_paired");
+        assert_eq!(office_entry["blocked_reason"], "adapter_unavailable");
         assert!(desktop_entry.get("input_schema").is_some());
         assert!(office_entry.get("input_schema").is_none());
         assert!(office_entry.get("description").is_none());
@@ -2848,7 +2841,7 @@ mod tests {
             .unwrap();
         let office_entry = entries
             .iter()
-            .find(|entry| entry["tool_name"] == "inspect_office_selection")
+            .find(|entry| entry["tool_name"] == "inspect_live_document")
             .unwrap();
         assert_eq!(desktop_entry["callable_now"], false);
         assert_eq!(desktop_entry["permission_requestable_now"], true);
@@ -2857,7 +2850,7 @@ mod tests {
 
         let request = build_permission_request(
             &call(
-                r#"{"items":[{"item_id":"office","provider_id":"office.document","tool_name":"inspect_office_selection","expected_effect":"read_device","suggested_ttl_seconds":300,"suggested_max_uses":1,"reason":"Inspect the active workbook"}]}"#,
+                r#"{"items":[{"item_id":"office","provider_id":"document.live","tool_name":"inspect_live_document","expected_effect":"read_device","suggested_ttl_seconds":300,"suggested_max_uses":1,"reason":"Inspect the active workbook"}]}"#,
             ),
             &registry,
             "permission-office".into(),

@@ -1,10 +1,10 @@
 //! Excel range references bind file snapshots and explicit worksheet/cell selection.
 //! Batch publication retains the writer lease through native calculation and output creation.
-use super::super::windows_excel_batch::{self, CellObservation, PreparedSpreadsheet};
+use super::super::xlsx_file::{self, CellObservation, PreparedSpreadsheet};
 use super::*;
 use desk_agent_protocol::computer_use::{
-    LiveDocumentInspectOutput, LiveDocumentProjection, SpreadsheetBatchInspectParams,
-    SpreadsheetLiveBatchPatchAction, SpreadsheetLivePatchAction, office_batch,
+    LiveDocumentInspectOutput, LiveDocumentProjection, SpreadsheetCopyInspectParams,
+    SpreadsheetCopyPatchAction, SpreadsheetLivePatchAction, office_batch,
 };
 use desk_office_batch::xlsx_edit::Value;
 
@@ -13,8 +13,8 @@ pub(super) fn readiness(
     session_ready: bool,
     session_reason: Option<ComputerUseReadinessReason>,
 ) -> ComputerUseCapabilityReadiness {
-    let mut report = super::windows_office::readiness(ceiling, session_ready, session_reason);
-    report.capability = Capability::SpreadsheetLiveInspect;
+    let mut report = super::pptx::readiness(ceiling, session_ready, session_reason);
+    report.capability = Capability::SpreadsheetCopyInspect;
     report.adapter = ComputerUseAdapterRef {
         kind: ComputerUseAdapterKind::OfficeExcel,
         version: office_batch::XLSX_ADAPTER_VERSION.into(),
@@ -28,11 +28,7 @@ pub(super) fn mutation_readiness(
     session_reason: Option<ComputerUseReadinessReason>,
 ) -> ComputerUseCapabilityReadiness {
     let mut report = readiness(ceiling, session_ready, session_reason);
-    report.capability = Capability::SpreadsheetLivePatchConfirmed;
-    if report.ready && !crate::windows_office_helper::available() {
-        report.ready = false;
-        report.reason = Some(ComputerUseReadinessReason::AdapterUnavailable);
-    }
+    report.capability = Capability::SpreadsheetCopyPatchConfirmed;
     report
 }
 
@@ -79,14 +75,14 @@ impl ComputerUseBroker {
     pub(crate) fn publish_excel_copy_with_lease(
         &self,
         target: &ObjectRef,
-        batch: &SpreadsheetLiveBatchPatchAction,
+        batch: &SpreadsheetCopyPatchAction,
         ceiling: &ComputerUseSettings,
         generation: &str,
     ) -> Result<
         super::super::file_reference_store::CreatedTextArtifact,
-        super::super::file_reference_store::windows_publish::PublishFailure,
+        super::super::file_reference_store::office_publish::PublishFailure,
     > {
-        use super::super::file_reference_store::windows_publish::{self, PublishFailure};
+        use super::super::file_reference_store::office_publish::{self, PublishFailure};
         self.require_writer_lease(generation)
             .map_err(PublishFailure::NotCreated)?;
         if batch.output.destination_parent.object_kind != ObjectKind::Directory
@@ -100,43 +96,30 @@ impl ComputerUseBroker {
             .prepare_excel_copy(target, &batch.action, ceiling)
             .map_err(PublishFailure::NotCreated)?;
         let _source = prepared.pin_source().map_err(PublishFailure::NotCreated)?;
-        let calculated = if !prepared.formulas().formulas.is_empty()
-            || !prepared.formulas().rule_formulas.is_empty()
-        {
-            let (saved, readback) =
-                crate::windows_office_helper::calculate(prepared.bytes(), || {
-                    self.require_writer_lease(generation)
-                        .map_err(|e| anyhow::anyhow!(e.message))?;
-                    self.resolve_ref(target)
-                        .map_err(|e| anyhow::anyhow!(e.message))?;
-                    Ok(())
-                })
-                .map_err(|e| {
-                    PublishFailure::NotCreated(excel_error(&format!("Excel calculation: {e}")))
-                })?;
-            prepared
-                .compare_calculated_formulas(&saved, &readback)
-                .map_err(PublishFailure::NotCreated)?;
-            Some(saved)
-        } else {
-            None
-        };
+        let calculated = desk_office_batch::xlsx_calculate::calculate(prepared.bytes(), || {
+            self.require_writer_lease(generation).is_err()
+        })
+        .map_err(|error| {
+            PublishFailure::NotCreated(excel_error(&format!("XLSX calculation: {error}")))
+        })?;
         self.require_writer_lease(generation)
             .map_err(PublishFailure::NotCreated)?;
         self.resolve_ref(target)
             .map_err(PublishFailure::NotCreated)?;
-        let published = windows_publish::publish_xlsx(
+        let published = office_publish::publish_xlsx(
             &batch.output.destination_parent,
             &batch.output.native_file_name,
-            calculated.as_deref().unwrap_or_else(|| prepared.bytes()),
+            &calculated,
+            || {
+                prepared.revalidate_source()?;
+                self.writer_lease.claim_file_commit(generation)
+            },
         )?;
-        self.require_writer_lease(generation)
-            .map_err(PublishFailure::OutcomeUnknown)?;
         Ok(published)
     }
     pub(crate) fn inspect_excel_batch(
         &self,
-        params: &SpreadsheetBatchInspectParams,
+        params: &SpreadsheetCopyInspectParams,
         ceiling: &ComputerUseSettings,
     ) -> Result<LiveDocumentInspectOutput, AgentError> {
         params.validate_selection().map_err(excel_error)?;
@@ -144,7 +127,7 @@ impl ComputerUseBroker {
             .file
             .as_ref()
             .ok_or_else(|| excel_error("Excel requires an owner-selected file"))?;
-        let observed = self.inspect_excel_cell(
+        let observed = self.inspect_spreadsheet_cell(
             file,
             &params.sheet_name,
             &params.address,
@@ -154,12 +137,7 @@ impl ComputerUseBroker {
         let range = observed.range;
         let snapshot_id = range.snapshot_id.clone();
         let resolved = self.resolve_ref(&range)?;
-        let desktop = observe_interactive_desktop()?;
-        let incarnation = format!(
-            "{}:{}",
-            desktop.session_id,
-            self.current_incarnation_nonce()
-        );
+        let incarnation = self.current_incarnation_nonce();
         let document = self.issue_ref(
             &snapshot_id,
             &incarnation,
@@ -184,14 +162,19 @@ impl ComputerUseBroker {
             snapshot_id,
             adapter: ComputerUseAdapterRef {
                 kind: ComputerUseAdapterKind::OfficeExcel,
-                version: office_batch::XLSX_ADAPTER_VERSION.into(),
+                version: if observed.observation.table_name.is_some() {
+                    "file-numbers-read/v1"
+                } else {
+                    office_batch::XLSX_ADAPTER_VERSION
+                }
+                .into(),
             },
             projection: LiveDocumentProjection::Spreadsheet {
                 document,
                 worksheet,
                 range: range.clone(),
                 sheet_name: params.sheet_name.clone(),
-                table_name: String::new(),
+                table_name: observed.observation.table_name.clone().unwrap_or_default(),
                 address: params.address.clone(),
                 value,
                 formula,
@@ -213,7 +196,7 @@ impl ComputerUseBroker {
         self.resolve_ref(&range)?;
         Ok(output)
     }
-    pub(crate) fn inspect_excel_cell(
+    pub(crate) fn inspect_spreadsheet_cell(
         &self,
         file: &ObjectRef,
         sheet: &str,
@@ -227,38 +210,28 @@ impl ComputerUseBroker {
                 "Excel observation requires a bounded output budget",
             ));
         }
-        let desktop = observe_interactive_desktop()?;
-        let incarnation = format!(
-            "{}:{}",
-            desktop.session_id,
-            self.current_incarnation_nonce()
-        );
-        let observation = windows_excel_batch::observe_cell(
-            file,
-            sheet,
-            address,
-            (limit as usize).min(64 * 1024),
-        )?;
+        let incarnation = self.current_incarnation_nonce();
+        let observation =
+            xlsx_file::observe_cell(file, sheet, address, (limit as usize).min(64 * 1024))?;
         let source = observation.source();
-        let after = observe_interactive_desktop()?;
-        if after.session_id != desktop.session_id
-            || incarnation != format!("{}:{}", after.session_id, self.current_incarnation_nonce())
-        {
-            return Err(excel_error(
-                "interactive session changed during Excel observation",
-            ));
+        if incarnation != self.current_incarnation_nonce() {
+            return Err(excel_error("file worker changed during Excel observation"));
         }
         let snapshot = self.next_snapshot_id();
         let range = self.issue_ref(
             &snapshot,
             &incarnation,
             ObjectKind::Range,
-            ResolvedObject::ExcelBatch {
-                source_file: file.clone(),
-                source_sha256: source.sha256,
-                source_byte_len: source.byte_len,
-                sheet_name: sheet.to_owned(),
-                cell_address: address.to_owned(),
+            if observation.table_name.is_some() {
+                ResolvedObject::ReadOnlyDocument
+            } else {
+                ResolvedObject::ExcelBatch {
+                    source_file: file.clone(),
+                    source_sha256: source.sha256,
+                    source_byte_len: source.byte_len,
+                    sheet_name: sheet.to_owned(),
+                    cell_address: address.to_owned(),
+                }
             },
         )?;
         Ok(ExcelObservation { range, observation })
@@ -309,8 +282,7 @@ impl ComputerUseBroker {
         else {
             return Err(excel_error("Excel target is not a batch cell observation"));
         };
-        let observed =
-            windows_excel_batch::observe_cell(source_file, sheet_name, cell_address, 64 * 1024)?;
+        let observed = xlsx_file::observe_cell(source_file, sheet_name, cell_address, 64 * 1024)?;
         let source = observed.source();
         if source.sha256 != *source_sha256 || source.byte_len != *source_byte_len {
             return Err(excel_error("selected Excel file changed after observation"));
@@ -340,11 +312,11 @@ mod tests {
     use super::*;
     mod native;
     #[test]
-    fn windows_excel_broker_binds_cell_and_rejects_source_policy_and_worker_changes() {
+    fn xlsx_broker_binds_cell_and_rejects_source_policy_and_worker_changes() {
         let _guard = file_reference_store::file_store_test_lock();
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("源.xlsx");
-        let original = windows_excel_batch::tests::fixture("A1*2");
+        let original = xlsx_file::tests::fixture("A1*2");
         std::fs::write(&path, &original).unwrap();
         let file = file_reference_store::issue(&path).unwrap();
         let broker = ComputerUseBroker::default();
@@ -355,7 +327,7 @@ mod tests {
             ..Default::default()
         };
         let observed = broker
-            .inspect_excel_cell(&file, "数据", "C3", 4096, &ceiling)
+            .inspect_spreadsheet_cell(&file, "数据", "C3", 4096, &ceiling)
             .unwrap();
         assert_eq!(observed.range.object_kind, ObjectKind::Range);
         assert_eq!(observed.observation.address(), "C3");
@@ -400,7 +372,7 @@ mod tests {
         );
         assert!(
             broker
-                .inspect_excel_cell(&file, "数据", "C3", 4096, &disabled)
+                .inspect_spreadsheet_cell(&file, "数据", "C3", 4096, &disabled)
                 .is_err()
         );
         std::fs::write(&path, b"changed source").unwrap();

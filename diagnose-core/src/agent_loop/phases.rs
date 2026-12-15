@@ -988,16 +988,6 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
             stable_system.clone()
         };
 
-        if !policy_read_names.is_empty() {
-            // Registry tool names only.
-            crate::runtime_context::append(
-                &mut system_prompt,
-                &crate::model_content::ModelContent::server_text(format!(
-                    "\nPOLICY-ELIGIBLE READS: {}. These existing read policies can issue authority at invocation. Load missing parameter details and call them directly; sensitive arguments can still require approval, which the call itself requests.",
-                    policy_read_names.join(", ")
-                )),
-            );
-        }
         let mut shown_directories = std::collections::BTreeSet::new();
         if session.surface == crate::session::AgentSessionSurface::AiAgent {
             crate::runtime_context::append(
@@ -1078,14 +1068,15 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                 safe_for_model: false,
                 error_code: None,
             })?;
-            let projection = crate::capability_disclosure::project_capability_disclosure(
+            let advertised = exposed.iter().map(|tool| tool.name()).collect();
+            let mut projection = crate::capability_disclosure::project_advertised(
                 providers,
                 inventory,
                 &raw_provider_exposed,
                 permission_candidates,
                 deferred_builtin_tools,
-                &[],
                 &session.capability_disclosure,
+                &advertised,
                 pinned_context.max_context_bytes,
             )
             .map_err(|error| AgentError {
@@ -1095,24 +1086,7 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                 safe_for_model: true,
                 error_code: None,
             })?;
-            let advertised = exposed.iter().map(|tool| tool.name()).collect();
-            // The index and details come from the server's registry and
-            // readiness state.
-            let mut index = crate::capability_disclosure::capability_name_index_prompt(
-                providers,
-                inventory,
-                &raw_provider_exposed,
-                permission_candidates,
-                deferred_builtin_tools,
-                &advertised,
-            )
-            .map_err(|error| AgentError {
-                kind: AgentErrorKind::InvalidInput,
-                message: format!("capability state exceeds budget: {error:?}"),
-                retryable: false,
-                safe_for_model: true,
-                error_code: None,
-            })?;
+            let mut index = std::mem::take(&mut projection.index_prompt);
             if allow_device_reads && !adjustment {
                 index.push_str(&crate::request_devices::prerequisite_hints(
                     &request_devices,
@@ -1138,6 +1112,8 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                     )),
                 );
             }
+            projection.index_utf8_bytes = index.len();
+            projection.index_prompt = index;
             disclosure_projection = Some(projection);
         }
         if !request_devices.is_empty() {
@@ -1163,7 +1139,7 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                 ),
             );
         }
-        // AI denial notices quote reasons traced in this session.
+        // Project fixed business guidance and retain the verified evidence labels.
         for event in std::mem::take(&mut system_prompt.denial_notices) {
             let notice =
                 crate::approval_review::ai_review_denial_notice(&event, session).map_err(|_| {
@@ -1222,11 +1198,41 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
             .then(|| u64::try_from(session.policy_revision).ok())
             .flatten()
             .map(|rev| (session.actor_id.as_str(), rev));
-            messages.extend(session.skills.project(
+            let available = |name: &str| {
+                exposed
+                    .iter()
+                    .copied()
+                    .chain(deferred_builtin_tools)
+                    .any(|tool| tool.name() == name)
+            };
+            let recommendations = crate::skills::Recommendations {
+                issue_read: available(crate::external_tools::TOOL_NAME),
+                issue_reply: available(crate::issue_reply::PREPARE_TOOL_NAME),
+                web_devices: request_devices
+                    .iter()
+                    .filter(|device| {
+                        allow_device_reads
+                            && !adjustment
+                            && device.online
+                            && device.read_target.is_some()
+                            && crate::skills::Recommendations::browser_ready(
+                                &device.ready_provider_ids,
+                            )
+                    })
+                    .filter_map(|device| {
+                        session
+                            .ui_references
+                            .device_alias(&device.target_ref)
+                            .map(str::to_owned)
+                    })
+                    .collect(),
+            };
+            messages.extend(session.skills.project_for_request(
                 session.input_revision,
                 owner_proof,
                 &policy.destination,
                 &skill_catalog,
+                &recommendations,
             )?);
         }
         if session.surface == AgentSessionSurface::AiAgent
@@ -1401,7 +1407,7 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                 "runtime-empty-end-turn-retry-{turn_id}-{}",
                 state.empty_end_turn_retries
             );
-            let marker_text = "RUNTIME RECOVERY NOTICE (server authoritative): the previous provider response contained reasoning but no agent text or tool call. Continue the same requirement now with either a visible answer or a valid exposed tool call. This notice grants no permission; a call without authorization asks for approval when made.";
+            let marker_text = "RUNTIME RECOVERY NOTICE (server authoritative): the previous provider response contained reasoning but no agent text or tool call. Continue the same requirement now with either a visible answer or a valid exposed tool call. This notice grants no permission.";
             let parent = crate::permission_resume::latest_user_requirement(&session.conversation)
                 .and_then(|message| message.data_envelope.as_ref());
             messages.push(runtime_notice(

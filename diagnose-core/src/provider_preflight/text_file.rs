@@ -132,13 +132,13 @@ pub fn registered_tools() -> Vec<crate::registry::RegisteredTool> {
     vec![
         tool(
             UPDATE_TEXT_TOOL,
-            "Update exactly one verified UTF-8 text file of up to 16 MiB on the controlled device. change is either write (complete new content) or edit: 1 to 32 exact edits applied in order to the result of the previous edit, all or nothing. Each old_text must match exactly once unless replace_all=true; a failure reports the failing edit and its match count and writes nothing. Requires a currently approved conversation directory and one exact server approval, from the owner or a valid delegated approval AI decision. Use the observed file handle. The server freezes the verified version from a successful creation, read or update. Windowed and search reads also establish a usable version. If the content needed for the edit is already known, request this update directly; do not list the directory or read again merely to obtain a version. The device checks the original identity and full SHA-256, saves the previous version so restore_changes can undo the change, and reports the filesystem operation result without rereading the written bytes. Conflict means read again and request new approval, never retry automatically.",
+            "Update exactly one verified UTF-8 text file of up to 16 MiB on the controlled device. change is either write (complete new content) or edit: 1 to 32 exact edits applied in order to the result of the previous edit, all or nothing. Each old_text must match exactly once unless replace_all=true; a failure reports the failing edit and its match count and writes nothing. Use a directory currently available to this conversation. Use the observed file handle. The server freezes the verified version from a successful creation, read or update. Windowed and search reads also establish a usable version. If the content needed for the edit is already known, request this update directly; do not list the directory or read again merely to obtain a version. The device checks the original identity and full SHA-256, saves the previous version so restore_changes can undo the change, and reports the filesystem operation result without rereading the written bytes. Conflict means read again and request new approval, never retry automatically.",
             version(false),
             Capability::FilePatchConfirmed,
         ),
         tool(
             DELETE_TEXT_TOOL,
-            "Delete exactly one verified text file of up to 16 MiB on the controlled device after saving its previous content in device-private backup storage; restore_changes can recreate it. Requires a currently approved conversation directory and one exact server approval, from the owner or a valid delegated approval AI decision. Use the observed file handle from a verified creation, read or update; a separate read is not required just to obtain a version. Bounded UTF-8 text files only, not installers or arbitrary binary files. Never recursive, never permanent deletion. Preserve the recovery receipt; an unknown result must not be retried.",
+            "Delete exactly one verified text file of up to 16 MiB on the controlled device after saving its previous content in device-private backup storage; restore_changes can recreate it. Use a directory currently available to this conversation. Use the observed file handle from a verified creation, read or update; a separate read is not required just to obtain a version. Bounded UTF-8 text files only, not installers or arbitrary binary files. Never recursive, never permanent deletion. Preserve the recovery receipt; an unknown result must not be retried.",
             version(true),
             Capability::FileDeleteConfirmed,
         ),
@@ -1046,47 +1046,6 @@ pub(super) fn batch_source_files_on_device(
     files
 }
 
-/// Resolve a file target from authenticated directory observations, never from
-/// an owner attachment or a model-supplied native path.
-pub(super) fn directory_file_target_on_device(
-    session: &crate::session::PersistedAgentSession,
-    device_id: &str,
-    target: &ObjectRef,
-    now: u64,
-) -> Result<ObjectRef, AgentError> {
-    for message in &session.conversation {
-        let Some(id) = &message.tool_call_id else {
-            continue;
-        };
-        let Ok(desk_agent_protocol::OperationOutput::ReadContext(
-            desk_agent_protocol::ReadContextOutput::FileMetadataInspect(output),
-        )) = serde_json::from_str(&message.trusted_tool_result().text)
-        else {
-            continue;
-        };
-        for entry in &output.directory_entries {
-            if entry.object_ref.as_ref() != Some(target) {
-                continue;
-            }
-            let Some(name) = entry.exact_name.as_deref() else {
-                continue;
-            };
-            let read = ToolCall {
-                id: "source-resolution".into(),
-                name: crate::tool_names::READ_TEXT_FILE.into(),
-                arguments_json: serde_json::json!({"file_result_call_id":id,"entry_name":name})
-                    .to_string(),
-            };
-            if let Ok(file) = batch_source_file_on_device(session, device_id, &read, now)
-                && &file == target
-            {
-                return Ok(file);
-            }
-        }
-    }
-    Err(unavailable())
-}
-
 impl ResultFileRead {
     pub fn build(
         session: &crate::session::PersistedAgentSession,
@@ -1373,15 +1332,13 @@ impl ResultFileRead {
                 ContextKind::DocumentPreview(params) => {
                     params.file = self.file.clone();
                 }
-                ContextKind::SpreadsheetBatchInspect(params) => {
+                ContextKind::SpreadsheetCopyInspect(params) => {
                     params.file = Some(self.file.clone());
                     params.max_bytes = params.max_bytes.min(32 * 1024);
                 }
-                ContextKind::SpreadsheetLiveInspect(params)
-                | ContextKind::DocumentLiveInspect(params)
-                | ContextKind::PresentationLiveInspect(params) => {
-                    params.target = None;
-                    params.batch_file = Some(self.file.clone());
+                ContextKind::DocumentCopyInspect(params)
+                | ContextKind::PresentationCopyInspect(params) => {
+                    params.file = Some(self.file.clone());
                     params.max_bytes = params.max_bytes.min(32 * 1024);
                 }
                 _ => return Err(unavailable()),
@@ -1478,15 +1435,13 @@ impl ResultFileRead {
                 {
                     return Ok(());
                 }
-                ("inspect_numbers_file" | "inspect_excel_cell", SpreadsheetLiveInspect(result))
-                | ("inspect_pages_file" | "inspect_word_file", DocumentLiveInspect(result))
-                | (
-                    "inspect_keynote_file" | "inspect_powerpoint_file",
-                    PresentationLiveInspect(result),
-                ) if result
-                    .batch_source
-                    .as_ref()
-                    .is_some_and(|source| source.file == self.file) =>
+                ("inspect_spreadsheet_cell", SpreadsheetCopyInspect(result))
+                | ("inspect_document_file", DocumentCopyInspect(result))
+                | ("inspect_presentation_file", PresentationCopyInspect(result))
+                    if result
+                        .batch_source
+                        .as_ref()
+                        .is_some_and(|source| source.file == self.file) =>
                 {
                     return Ok(());
                 }
@@ -2868,9 +2823,12 @@ mod tests {
         } else {
             args["source"] = selector;
         }
-        if name == "inspect_excel_cell" {
+        if name == "inspect_spreadsheet_cell" {
             args["sheet_name"] = "Sheet1".into();
             args["address"] = "A1".into();
+        }
+        if name == "inspect_presentation_file" {
+            args["slide_number"] = 1.into();
         }
         if name == "preview_spreadsheet_merge" {
             args["columns"] =
@@ -2885,12 +2843,9 @@ mod tests {
         file: &ObjectRef,
     ) {
         for name in [
-            "inspect_numbers_file",
-            "inspect_pages_file",
-            "inspect_keynote_file",
-            "inspect_powerpoint_file",
-            "inspect_word_file",
-            "inspect_excel_cell",
+            "inspect_presentation_file",
+            "inspect_document_file",
+            "inspect_spreadsheet_cell",
             "inspect_spreadsheets",
             "preview_spreadsheet_merge",
         ] {
@@ -3129,7 +3084,7 @@ mod tests {
         );
         let artifact_read = ToolCall {
             id: "artifact-read".into(),
-            name: "inspect_word_file".into(),
+            name: "inspect_document_file".into(),
             arguments_json: serde_json::json!({
                 "source":{"kind":"artifact_result","file_result_call_id":"read-call"},
                 "max_bytes":4096

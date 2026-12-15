@@ -49,26 +49,6 @@ impl SignalAiAgentTools {
             .map_err(Into::into);
         }
         let (capability, mut input) = build_read_operation(call)?;
-        if capability == desk_agent_protocol::Capability::OfficeDocumentInspect
-            && self.selected_device_fence.is_none()
-        {
-            let document = self.selected_office_document.clone().ok_or_else(|| {
-                error(
-                    AgentErrorKind::PermissionDenied,
-                    "no exact paired Excel document was selected for this turn",
-                    false,
-                    true,
-                )
-            })?;
-            input = OperationInput::ReadContext(ReadContextInput {
-                kind: ContextKind::OfficeDocumentInspect(OfficeInspectParams {
-                    document: Some(document),
-                    selection_only: true,
-                    max_objects: 16,
-                    max_bytes: 256 * 1024,
-                }),
-            });
-        }
         let live_target = match capability {
             desk_agent_protocol::Capability::SpreadsheetLiveInspect => {
                 self.selected_live_spreadsheet.clone()
@@ -105,21 +85,18 @@ impl SignalAiAgentTools {
                     desk_agent_protocol::Capability::SpreadsheetLiveInspect => {
                         ContextKind::SpreadsheetLiveInspect(LiveDocumentInspectParams {
                             target: Some(target),
-                            batch_file: None,
                             max_bytes: 256 * 1024,
                         })
                     }
                     desk_agent_protocol::Capability::DocumentLiveInspect => {
                         ContextKind::DocumentLiveInspect(LiveDocumentInspectParams {
                             target: Some(target),
-                            batch_file: None,
                             max_bytes: 256 * 1024,
                         })
                     }
                     desk_agent_protocol::Capability::PresentationLiveInspect => {
                         ContextKind::PresentationLiveInspect(LiveDocumentInspectParams {
                             target: Some(target),
-                            batch_file: None,
                             max_bytes: 256 * 1024,
                         })
                     }

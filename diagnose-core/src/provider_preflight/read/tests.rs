@@ -109,7 +109,6 @@ fn live_read_authority_uses_original_targets_on_both_surfaces() {
     let now = 1_788_134_401_000;
     let destination = destination();
     for name in [
-        "inspect_office_selection",
         "inspect_live_spreadsheet",
         "inspect_live_document",
         "inspect_live_presentation",
@@ -521,19 +520,22 @@ fn terminal_authority_uses_only_original_attachment_refs() {
             destination: &destination,
             now_unix_ms: 1000,
         };
-        if name == "inspect_powerpoint_file" {
+        if name == "inspect_presentation_file" {
             let (_, mut input) = crate::read_tools::build_read_operation(&call).unwrap();
             binding.bind(&call, &mut input).unwrap();
             let desk_agent_protocol::OperationInput::ReadContext(
                 desk_agent_protocol::ReadContextInput {
-                    kind: desk_agent_protocol::ContextKind::PresentationLiveInspect(params),
+                    kind: desk_agent_protocol::ContextKind::PresentationCopyInspect(params),
                 },
             ) = input
             else {
                 panic!("expected file-bound presentation read")
             };
-            assert_eq!(params.batch_file.as_ref(), Some(&reference));
-            assert!(params.target.is_none());
+            assert_eq!(params.file.as_ref(), Some(&reference));
+            assert_eq!(
+                reference.object_kind,
+                desk_agent_protocol::computer_use::ObjectKind::File
+            );
         }
         for surface in [
             ProductSurface::OssPersonalOwner,
@@ -636,7 +638,7 @@ fn unselected_desktop_preflight_requires_explicit_r1_authority_on_both_surfaces(
             );
         }
         for name in [
-            "inspect_office_selection",
+            "inspect_live_document",
             "inspect_files",
             "read_terminal_output",
         ] {

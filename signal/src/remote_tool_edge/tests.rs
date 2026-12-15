@@ -118,7 +118,6 @@ async fn office_batch_preflight_requires_a_recorded_source() {
         None,
         None,
         None,
-        None,
         vec![],
         None,
         None,
@@ -132,14 +131,14 @@ async fn office_batch_preflight_requires_a_recorded_source() {
     );
     for (name, arguments) in [
         (
-            "inspect_excel_cell",
+            "inspect_spreadsheet_cell",
             r#"{"sheet_name":"Sheet1","address":"B2","max_bytes":4096}"#,
         ),
-        ("inspect_word_file", r#"{"max_bytes":4096}"#),
-        ("inspect_powerpoint_file", r#"{"max_bytes":4096}"#),
-        ("inspect_numbers_file", r#"{"max_bytes":4096}"#),
-        ("inspect_pages_file", r#"{"max_bytes":4096}"#),
-        ("inspect_keynote_file", r#"{"max_bytes":4096}"#),
+        ("inspect_document_file", r#"{"max_bytes":4096}"#),
+        (
+            "inspect_presentation_file",
+            r#"{"slide_number":1,"max_bytes":4096}"#,
+        ),
     ] {
         let call = ToolCall {
             id: "read".into(),
@@ -188,7 +187,6 @@ async fn web_fetch_preflight_allows_task_urls_without_message_provenance() {
         "host".into(),
         "device".into(),
         "owner".into(),
-        None,
         None,
         None,
         None,
@@ -338,7 +336,7 @@ fn failed_preview_uses_identical_provider_and_history_bytes_without_bypassing_la
 #[test]
 fn batch_document_mutation_targets_the_source_file() {
     let destination = object_ref("destination", ObjectKind::Directory);
-    let action = ComputerActionKind::DocumentLiveBatch(DocumentLiveBatchPatchAction {
+    let action = ComputerActionKind::DocumentCopy(DocumentCopyPatchAction {
         output: BatchDocumentOutput {
             destination_parent: destination,
             native_file_name: "copy.pages".into(),
@@ -352,7 +350,7 @@ fn batch_document_mutation_targets_the_source_file() {
 
 #[test]
 fn presentation_batch_targets_observed_slide_not_source_file() {
-    let action = ComputerActionKind::PresentationLiveBatch(PresentationLiveBatchPatchAction {
+    let action = ComputerActionKind::PresentationCopy(PresentationCopyPatchAction {
         output: desk_agent_protocol::computer_use::BatchDocumentOutput {
             destination_parent: object_ref("destination", ObjectKind::Directory),
             native_file_name: "copy.pptx".into(),
@@ -421,7 +419,7 @@ fn provider_risk_classifies_bounded_diagnostics_and_sensitive_reads() {
         .capability(desk_diagnose_core::ai_agent::DESKTOP_SESSION_CAPABILITY_ID)
         .unwrap();
     let office = registry
-        .capability(desk_diagnose_core::ai_agent::OFFICE_DOCUMENT_CAPABILITY_ID)
+        .capability(desk_diagnose_core::ai_agent::DOCUMENT_LIVE_INSPECT_CAPABILITY_ID)
         .unwrap();
     let file = registry
         .capability(desk_diagnose_core::ai_agent::FILE_METADATA_CAPABILITY_ID)
@@ -450,8 +448,7 @@ fn provider_risk_classifies_bounded_diagnostics_and_sensitive_reads() {
         CapabilityRiskTier::R1
     );
     assert_eq!(
-        SignalAiAgentTools::capability_risk(office, &call("inspect_office_selection", "{}"))
-            .unwrap(),
+        SignalAiAgentTools::capability_risk(office, &call("inspect_live_document", "{}")).unwrap(),
         CapabilityRiskTier::R1
     );
     assert_eq!(

@@ -2,19 +2,14 @@
 use super::*;
 
 pub fn supports(name: &str) -> bool {
-    matches!(
-        name,
-        "inspect_numbers_file"
-            | "inspect_pages_file"
-            | "inspect_keynote_file"
-            | "inspect_powerpoint_file"
-            | "inspect_word_file"
-            | "inspect_excel_cell"
-            | crate::tool_names::INSPECT_SPREADSHEETS
-            | crate::tool_names::PREVIEW_SPREADSHEET_MERGE
-            | crate::tool_names::PREVIEW_DOCUMENT
-            | crate::tool_names::CONVERT_DOCUMENT
-    )
+    crate::input_read_context::object_read::is_batch_document_read(name)
+        || matches!(
+            name,
+            crate::tool_names::INSPECT_SPREADSHEETS
+                | crate::tool_names::PREVIEW_SPREADSHEET_MERGE
+                | crate::tool_names::PREVIEW_DOCUMENT
+                | crate::tool_names::CONVERT_DOCUMENT
+        )
 }
 
 pub fn multiple(name: &str) -> bool {

@@ -258,7 +258,7 @@ fn capacity_status_and_preview_do_not_imply_business_completion() {
 #[test]
 fn native_completion_keeps_business_hash_and_false_verification() {
     use desk_agent_protocol::computer_use::*;
-    let artifact = BatchDocumentArtifact {
+    let artifact = CreatedFileArtifactOutput {
         file: ObjectRef {
             token: "file-token".into(),
             snapshot_id: "snapshot".into(),
@@ -266,10 +266,21 @@ fn native_completion_keeps_business_hash_and_false_verification() {
             expires_at: "2099-01-01T00:00:00Z".into(),
         },
         file_name: "report.xlsx".into(),
-        byte_len: 42,
-        sha256: "a".repeat(64),
-        validation_byte_len: 100,
-        validation_sha256: "b".repeat(64),
+        media_type: office_batch::XLSX_MEDIA_TYPE.into(),
+        size_bytes: 42,
+        digest_sha256: "a".repeat(64),
+        content: desk_agent_protocol::data_lineage::ContentRef::Artifact {
+            artifact_id: ObjectRef {
+                token: "file-token".into(),
+                snapshot_id: "snapshot".into(),
+                object_kind: ObjectKind::File,
+                expires_at: "2099-01-01T00:00:00Z".into(),
+            }
+            .token,
+            sha256: "a".repeat(64),
+            size_bytes: 42,
+            media_type: office_batch::XLSX_MEDIA_TYPE.into(),
+        },
     };
     let completed = ComputerActionCompleted {
         work_id: "native-work".into(),
@@ -283,17 +294,12 @@ fn native_completion_keeps_business_hash_and_false_verification() {
             summary: "Saved but not verified".into(),
         }],
         message: None,
-        output: Some(ComputerActionOutput::BatchDocumentArtifact(
-            artifact.clone(),
-        )),
+        output: Some(ComputerActionOutput::FileArtifact(artifact.clone())),
     };
     for tool in [
-        "patch_numbers_copy",
-        "replace_pages_copy_body",
-        "patch_keynote_copy",
-        "patch_excel_copy",
-        "replace_word_copy_body",
-        "patch_powerpoint_copy",
+        "patch_spreadsheet_copy",
+        "replace_document_copy_body",
+        "patch_presentation_copy",
     ] {
         let view = project(tool, json!(completed));
         for key in ["work_id", "action_request_id", "execution_generation"] {
@@ -301,14 +307,17 @@ fn native_completion_keeps_business_hash_and_false_verification() {
         }
         assert_eq!(view["result"], "changed_but_unverified");
         assert_eq!(view["facts"][0]["verified"], false);
-        assert_eq!(view["output"]["value"]["sha256"], artifact.sha256);
+        assert_eq!(
+            view["output"]["value"]["digest_sha256"],
+            artifact.digest_sha256
+        );
         assert!(view["output"]["value"].get("validation_sha256").is_none());
         assert!(view["output"]["value"].get("validation_byte_len").is_none());
     }
 }
 
 #[test]
-fn typed_office_selection_and_live_sheet_references_roundtrip() {
+fn typed_live_sheet_references_roundtrip() {
     use desk_agent_protocol::{OperationOutput, ReadContextOutput, computer_use::*};
     let reference = |token: &str, object_kind: ObjectKind| ObjectRef {
         token: token.into(),
@@ -320,32 +329,8 @@ fn typed_office_selection_and_live_sheet_references_roundtrip() {
     let worksheet = reference("native-sheet", ObjectKind::Worksheet);
     let range = reference("native-range", ObjectKind::Range);
     let adapter = ComputerUseAdapterRef {
-        kind: ComputerUseAdapterKind::OfficeExcel,
-        version: "1".into(),
-    };
-    let business = OfficeCellValue::Text(
-        r#"{"sha256":"user data","schema_version":0,"verified":false}"#.into(),
-    );
-    let office = OfficeInspectOutput {
-        snapshot_id: "observation".into(),
-        adapter: adapter.clone(),
-        selection: OfficeSelectionProjection::Excel {
-            document: doc.clone(),
-            worksheet: worksheet.clone(),
-            range: range.clone(),
-            address: "A1".into(),
-            row_count: 1,
-            column_count: 1,
-            has_formulas: false,
-            cells: vec![ExcelCellProjection {
-                row_offset: 0,
-                column_offset: 0,
-                formula: None,
-                value: business,
-                number_format: None,
-            }],
-        },
-        truncated: false,
+        kind: ComputerUseAdapterKind::IworkNumbers,
+        version: crate::ai_agent::IWORK_ADAPTER_VERSION.into(),
     };
     let sheet = LiveDocumentInspectOutput {
         snapshot_id: "observation".into(),
@@ -363,81 +348,31 @@ fn typed_office_selection_and_live_sheet_references_roundtrip() {
         },
         batch_source: None,
     };
-    let presentation = OfficeInspectOutput {
-        snapshot_id: "observation".into(),
-        adapter: ComputerUseAdapterRef {
-            kind: ComputerUseAdapterKind::OfficePowerPoint,
-            version: "1".into(),
-        },
-        selection: OfficeSelectionProjection::PowerPoint {
-            document: reference("native-document", ObjectKind::Document),
-            slides: vec![reference("native-slide", ObjectKind::Slide)],
-            shapes: vec![reference("native-shape", ObjectKind::Shape)],
-        },
-        truncated: false,
+    let tool = "inspect_live_spreadsheet";
+    let output = ReadContextOutput::SpreadsheetLiveInspect(sheet);
+    let path = "/ReadContext/SpreadsheetLiveInspect/projection/data";
+    let original = json!(OperationOutput::ReadContext(output));
+    let messages = history(tool, original.clone());
+    let mut refs = crate::ui_references::UiReferenceState::default();
+    refs.observe(&messages).unwrap();
+    let mut request = ModelRequest::text_only(messages.clone(), ResponseFormatSpec::None);
+    request.ui_references = Some(refs.clone());
+    let projected = project_request(&request);
+    let view: Value = serde_json::from_str(&projected.messages.last().unwrap().text).unwrap();
+    let data = view.pointer(path).unwrap();
+    assert_eq!(data["document"]["id"], "doc1");
+    assert_eq!(data["range"]["id"], "r1");
+    assert_eq!(data["worksheet"]["id"], "ws1");
+    let call = crate::chat::ToolCall {
+        id: "next".into(),
+        name: tool.into(),
+        arguments_json: json!({"target_id":"r1","max_bytes":1024}).to_string(),
     };
-    for (tool, output, path) in [
-        (
-            "inspect_office_selection",
-            ReadContextOutput::OfficeDocumentInspect(office),
-            "/ReadContext/OfficeDocumentInspect/selection/data",
-        ),
-        (
-            "inspect_live_spreadsheet",
-            ReadContextOutput::SpreadsheetLiveInspect(sheet),
-            "/ReadContext/SpreadsheetLiveInspect/projection/data",
-        ),
-        (
-            "inspect_office_selection",
-            ReadContextOutput::OfficeDocumentInspect(presentation),
-            "/ReadContext/OfficeDocumentInspect/selection/data",
-        ),
-    ] {
-        let original = json!(OperationOutput::ReadContext(output));
-        let messages = history(tool, original.clone());
-        let mut refs = crate::ui_references::UiReferenceState::default();
-        refs.observe(&messages).unwrap();
-        let mut request = ModelRequest::text_only(messages.clone(), ResponseFormatSpec::None);
-        request.ui_references = Some(refs.clone());
-        let projected = project_request(&request);
-        let view: Value = serde_json::from_str(&projected.messages.last().unwrap().text).unwrap();
-        let data = view.pointer(path).unwrap();
-        assert_eq!(data["document"]["id"], "doc1");
-        let range = data.get("range").is_some();
-        if range {
-            assert_eq!(data["range"]["id"], "r1");
-            assert_eq!(data["worksheet"]["id"], "ws1");
-        } else {
-            assert_eq!(data["slides"][0]["id"], "sl1");
-            assert_eq!(data["shapes"][0]["id"], "sh1");
-        }
-        if let Some(cells) = data.get("cells") {
-            assert_eq!(Some(cells), original.pointer(path).unwrap().get("cells"));
-        }
-        let call = crate::chat::ToolCall {
-            id: "next".into(),
-            name: if range {
-                "inspect_live_spreadsheet"
-            } else {
-                "inspect_live_document"
-            }
-            .into(),
-            arguments_json: json!({"target_id":if range { "r1" } else { "doc1" },"max_bytes":1024})
-                .to_string(),
-        };
-        let (expanded, expected) = refs.expand_call(&call).unwrap();
-        let resolved = resolve_call_with_references(&expanded, &messages, 1, &expected).unwrap();
-        crate::ui_references::UiReferenceState::validate_resolved(&expected, &resolved).unwrap();
-        let native: Value = serde_json::from_str(&resolved.arguments_json).unwrap();
-        assert_eq!(
-            native["target"]["token"],
-            if range {
-                "native-range"
-            } else {
-                "native-document"
-            }
-        );
-    }
+    let (expanded, expected) = refs.expand_call(&call).unwrap();
+    let resolved = resolve_call_with_references(&expanded, &messages, 1, &expected).unwrap();
+    crate::ui_references::UiReferenceState::validate_resolved(&expected, &resolved).unwrap();
+    let native: Value = serde_json::from_str(&resolved.arguments_json).unwrap();
+    assert_eq!(native["target"]["token"], "native-range");
 }
 
 #[test]

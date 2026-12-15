@@ -1378,7 +1378,7 @@ mod tests {
                     std::str::from_utf8(observation).unwrap(),
                     Some(envelope(
                         "read-envelope",
-                        "inspect_office_selection",
+                        "inspect_live_document",
                         observation,
                         Sensitivity::Sensitive,
                         Vec::new(),
@@ -1387,7 +1387,7 @@ mod tests {
             ],
             ResponseFormatSpec::None,
         );
-        let policy = policy(&["inspect_office_selection"]);
+        let policy = policy(&["inspect_live_document"]);
         let authorized = policy.authorize_request(request).unwrap();
         assert_eq!(authorized.audit.envelope_ids.len(), 3);
         let inputs =
@@ -1613,7 +1613,7 @@ mod tests {
             ResponseFormatSpec::None,
         );
 
-        let authorized = policy(&["inspect_office_selection"])
+        let authorized = policy(&["inspect_live_document"])
             .authorize_request(request)
             .unwrap();
         let message_ids = authorized
@@ -1884,7 +1884,7 @@ mod tests {
         let destination = destination();
         let mut expired_observation = envelope(
             "expired-current-envelope",
-            "inspect_office_selection",
+            "inspect_live_document",
             b"current Office observation",
             Sensitivity::Sensitive,
             vec![destination.clone()],
@@ -1917,7 +1917,7 @@ mod tests {
             ResponseFormatSpec::None,
         );
 
-        let authorized = policy(&["inspect_office_selection"])
+        let authorized = policy(&["inspect_live_document"])
             .authorize_request(request)
             .unwrap();
         assert_eq!(authorized.request.messages.len(), 3);

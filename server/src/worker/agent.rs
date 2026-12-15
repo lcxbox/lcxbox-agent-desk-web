@@ -33,6 +33,8 @@ pub use linux_desktop::local_control::{
     InputControlCancellation, InputControlReport, NativeInputControlClient,
     run_cli as run_linux_input_control_cli,
 };
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+pub mod docx_file;
 #[cfg(target_os = "macos")]
 pub mod macos_accessibility_observer;
 #[cfg(target_os = "macos")]
@@ -42,23 +44,20 @@ pub mod macos_input_ownership;
 #[cfg(target_os = "macos")]
 pub mod macos_iwork_adapter;
 pub(crate) mod native_ui_identity;
-pub mod office_bridge_observer;
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+pub mod office_files;
 pub mod outlook_new_handoff;
 pub mod spreadsheet_file;
 pub(crate) mod staged_payload_store;
 pub mod terminal_reference_store;
-#[cfg(target_os = "windows")]
-pub mod windows_excel_batch;
 #[cfg(windows)]
 pub mod windows_input_ownership;
-#[cfg(windows)]
-pub mod windows_office_batch;
 #[cfg(windows)]
 pub mod windows_raw_input;
 #[cfg(windows)]
 pub mod windows_uia_observer;
-#[cfg(windows)]
-pub mod windows_word_batch;
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+pub mod xlsx_file;
 
 /// Minimum lifetime for an edge-issued object that may cross a model-driven
 /// permission round trip. A five-minute token can expire while a reasoning
@@ -345,7 +344,6 @@ fn uses_input_window(kind: &ContextKind) -> bool {
         ContextKind::DesktopUiInspect(_)
             | ContextKind::DesktopSessionInspect(_)
             | ContextKind::ScreenCaptureCurrent(_)
-            | ContextKind::OfficeDocumentInspect(_)
             | ContextKind::SpreadsheetLiveInspect(_)
             | ContextKind::DocumentLiveInspect(_)
             | ContextKind::PresentationLiveInspect(_)
@@ -565,27 +563,6 @@ async fn dispatch_read_context(
                 ReadContextOutput::DesktopUiInspect(output),
             ))
         }
-        ContextKind::OfficeDocumentInspect(params) => {
-            let Some(settings) = settings else {
-                return Err(unsupported("Office observation requires a session context"));
-            };
-            let ceiling = settings.read().await.computer_use.clone();
-            let output = run_blocking(move || {
-                ensure_read_unexpired(read_expiry)?;
-                let expected_document =
-                    computer_use_broker.office_document_filter(&params, &ceiling)?;
-                let observed = office_bridge_observer::inspect_excel_selection(
-                    expected_document.as_deref(),
-                    params.max_objects,
-                    params.max_bytes,
-                )?;
-                computer_use_broker.project_excel_selection(&params, &ceiling, observed)
-            })
-            .await??;
-            Ok(OperationOutput::ReadContext(
-                ReadContextOutput::OfficeDocumentInspect(output),
-            ))
-        }
         ContextKind::SpreadsheetLiveInspect(params) => {
             #[cfg(target_os = "macos")]
             {
@@ -616,8 +593,8 @@ async fn dispatch_read_context(
                 ))
             }
         }
-        ContextKind::SpreadsheetBatchInspect(params) => {
-            #[cfg(windows)]
+        ContextKind::SpreadsheetCopyInspect(params) => {
+            #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
             {
                 let Some(settings) = settings else {
                     return Err(unsupported(
@@ -625,16 +602,18 @@ async fn dispatch_read_context(
                     ));
                 };
                 let ceiling = settings.read().await.computer_use.clone();
+                let permit = computer_use_broker.try_document_slot()?;
                 let output = run_blocking(move || {
+                    let _permit = permit;
                     ensure_read_unexpired(read_expiry)?;
                     computer_use_broker.inspect_excel_batch(&params, &ceiling)
                 })
                 .await??;
                 Ok(OperationOutput::ReadContext(
-                    ReadContextOutput::SpreadsheetLiveInspect(output),
+                    ReadContextOutput::SpreadsheetCopyInspect(output),
                 ))
             }
-            #[cfg(not(windows))]
+            #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
             {
                 let _ = params;
                 Err(unsupported(
@@ -642,8 +621,8 @@ async fn dispatch_read_context(
                 ))
             }
         }
-        ContextKind::DocumentLiveInspect(params) => {
-            #[cfg(windows)]
+        ContextKind::DocumentCopyInspect(params) => {
+            #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
             {
                 let Some(settings) = settings else {
                     return Err(unsupported(
@@ -651,15 +630,24 @@ async fn dispatch_read_context(
                     ));
                 };
                 let ceiling = settings.read().await.computer_use.clone();
+                let permit = computer_use_broker.try_document_slot()?;
                 let output = run_blocking(move || {
+                    let _permit = permit;
                     ensure_read_unexpired(read_expiry)?;
                     computer_use_broker.inspect_word_batch(&params, &ceiling)
                 })
                 .await??;
                 Ok(OperationOutput::ReadContext(
-                    ReadContextOutput::DocumentLiveInspect(output),
+                    ReadContextOutput::DocumentCopyInspect(output),
                 ))
             }
+            #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+            {
+                let _ = params;
+                Err(unsupported("document file inspection unavailable"))
+            }
+        }
+        ContextKind::DocumentLiveInspect(params) => {
             #[cfg(target_os = "macos")]
             {
                 let Some(settings) = settings else {
@@ -681,7 +669,7 @@ async fn dispatch_read_context(
                     ReadContextOutput::DocumentLiveInspect(output),
                 ))
             }
-            #[cfg(not(any(target_os = "macos", windows)))]
+            #[cfg(not(target_os = "macos"))]
             {
                 let _ = params;
                 Err(unsupported(
@@ -689,8 +677,8 @@ async fn dispatch_read_context(
                 ))
             }
         }
-        ContextKind::PresentationLiveInspect(params) => {
-            #[cfg(windows)]
+        ContextKind::PresentationCopyInspect(params) => {
+            #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
             {
                 let Some(settings) = settings else {
                     return Err(unsupported(
@@ -698,15 +686,24 @@ async fn dispatch_read_context(
                     ));
                 };
                 let ceiling = settings.read().await.computer_use.clone();
+                let permit = computer_use_broker.try_document_slot()?;
                 let output = run_blocking(move || {
+                    let _permit = permit;
                     ensure_read_unexpired(read_expiry)?;
                     computer_use_broker.inspect_powerpoint_batch(&params, &ceiling)
                 })
                 .await??;
                 Ok(OperationOutput::ReadContext(
-                    ReadContextOutput::PresentationLiveInspect(output),
+                    ReadContextOutput::PresentationCopyInspect(output),
                 ))
             }
+            #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+            {
+                let _ = params;
+                Err(unsupported("document file inspection unavailable"))
+            }
+        }
+        ContextKind::PresentationLiveInspect(params) => {
             #[cfg(target_os = "macos")]
             {
                 let Some(settings) = settings else {
@@ -728,7 +725,7 @@ async fn dispatch_read_context(
                     ReadContextOutput::PresentationLiveInspect(output),
                 ))
             }
-            #[cfg(not(any(target_os = "macos", windows)))]
+            #[cfg(not(target_os = "macos"))]
             {
                 let _ = params;
                 Err(unsupported(
@@ -1039,22 +1036,12 @@ mod tests {
         settings.computer_use.observe = true;
         settings.computer_use.office_semantic = true;
         settings.computer_use.iwork_semantic = true;
-        let mut reads = vec![OperationInput::ReadContext(ReadContextInput {
-            kind: ContextKind::OfficeDocumentInspect(
-                desk_agent_protocol::computer_use::OfficeInspectParams {
-                    document: None,
-                    selection_only: true,
-                    max_objects: 4,
-                    max_bytes: 4096,
-                },
-            ),
-        })];
+        let mut reads = vec![desktop_session()];
         if cfg!(target_os = "macos") {
             reads.push(OperationInput::ReadContext(ReadContextInput {
                 kind: ContextKind::SpreadsheetLiveInspect(
                     desk_agent_protocol::computer_use::LiveDocumentInspectParams {
                         target: None,
-                        batch_file: None,
                         max_bytes: 4096,
                     },
                 ),

@@ -82,6 +82,9 @@ pub fn inspect_stored(
 
 /// Strict canonical A1 identity within Excel's row and column bounds.
 pub fn validate_address(address: &str) -> PackageResult<()> {
+    coordinates(address).map(|_| ())
+}
+pub(crate) fn coordinates(address: &str) -> PackageResult<(usize, usize)> {
     let split = address.bytes().take_while(u8::is_ascii_uppercase).count();
     if split == 0 || split > 3 || split == address.len() {
         return Err("invalid cell address".into());
@@ -97,7 +100,7 @@ pub fn validate_address(address: &str) -> PackageResult<()> {
     if column > 16_384 || row > 1_048_576 {
         return Err("cell address exceeds worksheet bounds".into());
     }
-    Ok(())
+    Ok(((row - 1) as usize, (column - 1) as usize))
 }
 
 /// Called only after `ooxml_package::read` and `xlsx_parts::locate`.

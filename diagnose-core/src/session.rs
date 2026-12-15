@@ -41,7 +41,7 @@ use crate::context_attachment::{
 use crate::model_context::{ContextNotice, MAX_CONTEXT_NOTICES, ModelContextState};
 use crate::replay::{ReplayDisposition, ReplayUnavailableReason};
 
-pub const CONVERSATION_SCHEMA_VERSION: u16 = 60;
+pub const CONVERSATION_SCHEMA_VERSION: u16 = 61;
 /// Opaque replay is bounded independently from visible transcript text.
 pub const MAX_REPLAY_ENVELOPE_BYTES: usize = 256 * 1024;
 pub const MAX_SESSION_REPLAY_BYTES: usize = 2 * 1024 * 1024;
@@ -2368,7 +2368,7 @@ impl PersistedAgentSession {
             return Err("a subagent's input arrives through its mailbox");
         }
         self.close_awaiting_permission(
-            "not executed: a new owner message replaced this request before approval; call it again if still needed",
+            "not executed: a new owner message superseded this operation. Follow the updated request.",
         )
         .map_err(|_| "paused permission call is missing")?;
         if self.surface == AgentSessionSurface::AiAgent {
@@ -5131,8 +5131,8 @@ mod tests {
             object_ref: AttachmentObjectRef {
                 opaque_token: format!("token-{id}"),
                 object_incarnation: format!("document-{id}"),
-                source_provider_id: "office.document".into(),
-                source_capability_id: "office.document.inspect".into(),
+                source_provider_id: "document.live".into(),
+                source_capability_id: "document.live.inspect".into(),
             },
             bounds: AttachmentBounds {
                 max_bytes: 1024,
@@ -5151,8 +5151,8 @@ mod tests {
                     media_type: "application/json".into(),
                 },
                 provenance: DataProvenance {
-                    source_provider_id: "office.document".into(),
-                    source_tool_name: "inspect_office_document".into(),
+                    source_provider_id: "document.live".into(),
+                    source_tool_name: "inspect_live_document".into(),
                     source_object_id: Some(id.into()),
                     source_envelope_ids: Vec::new(),
                 },
