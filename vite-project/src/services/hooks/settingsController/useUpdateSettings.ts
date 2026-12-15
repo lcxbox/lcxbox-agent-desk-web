@@ -26,7 +26,6 @@ export function updateSettingsMutationOptions<TContext = unknown>(config: Partia
 }
 
 /**
- * @summary Update settings
  * {@link /api/desk/settings}
  */
 export function useUpdateSettings<TContext>(options: 

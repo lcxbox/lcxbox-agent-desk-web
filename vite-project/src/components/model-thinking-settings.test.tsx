@@ -38,3 +38,25 @@ describe('model thinking settings', () => {
         expect(JSON.parse(result)).toEqual({ reasoning_effort: 'max', thinking: { type: 'disabled' } });
     });
 });
+
+it('sends explicit false and removes the optional OpenAI fields without changing thinking.type', async () => {
+    function OpenAi() {
+        const [value, setValue] = useState('{"thinking":{"type":"enabled"}}');
+        return <><ModelThinkingSettings protocol="open_ai_chat_completions" contract="openai_chat" prefixBinding={false}
+            value={value} onChange={setValue} onContractChange={() => {}} onPrefixBindingChange={() => {}} />
+            <output data-testid="options">{value}</output></>;
+    }
+    render(<OpenAi />);
+    const mode = screen.getByRole('combobox', { name: 'Thinking (enable_thinking)' });
+    const budget = screen.getByRole('spinbutton', { name: 'Thinking budget (thinking_budget)' });
+    fireEvent.click(mode);
+    fireEvent.click(await screen.findByRole('option', { name: 'Off' }));
+    fireEvent.change(budget, { target: { value: '300' } });
+    expect(JSON.parse(screen.getByTestId('options').textContent!)).toEqual({
+        thinking: { type: 'enabled' }, enable_thinking: false, thinking_budget: 300,
+    });
+    fireEvent.click(mode);
+    fireEvent.click(await screen.findByRole('option', { name: 'Provider default' }));
+    fireEvent.change(budget, { target: { value: '' } });
+    expect(JSON.parse(screen.getByTestId('options').textContent!)).toEqual({ thinking: { type: 'enabled' } });
+});

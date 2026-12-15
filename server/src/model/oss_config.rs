@@ -14,15 +14,13 @@ struct FileSettings {
 
 #[async_trait]
 impl ConfigPersistence for FileSettings {
-    async fn persist(&self, global: &GlobalConfig) -> Result<(), DbErr> {
-        let mut live = self.settings.write().await;
-        let mut candidate = live.clone();
-        candidate.global_config = global.clone();
-        candidate
-            .save()
-            .map_err(|_| DbErr::Custom("OSS settings could not be saved".into()))?;
-        *live = candidate;
-        Ok(())
+    async fn persist(&self, global: &GlobalConfig) -> Result<std::io::Result<()>, DbErr> {
+        super::settings_coordinator::SettingsCoordinator::commit_global(
+            self.settings.clone(),
+            global.clone(),
+        )
+        .await
+        .map_err(|_| DbErr::Custom("OSS settings could not be saved".into()))
     }
 }
 

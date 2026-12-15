@@ -10,10 +10,13 @@ use std::{sync::Arc, time::Duration};
 struct SettingsFile(std::path::PathBuf);
 #[async_trait::async_trait]
 impl ConfigPersistence for SettingsFile {
-    async fn persist(&self, settings: &GlobalConfig) -> Result<(), sea_orm::DbErr> {
+    async fn persist(
+        &self,
+        settings: &GlobalConfig,
+    ) -> Result<std::io::Result<()>, sea_orm::DbErr> {
         let contents =
             toml::to_string(settings).map_err(|error| sea_orm::DbErr::Custom(error.to_string()))?;
-        desk_utils::durable_file::durable_atomic_write(
+        desk_utils::durable_file::durable_atomic_write_with_status(
             &self.0,
             contents.as_bytes(),
             desk_utils::durable_file::FileMode::Preserve,
@@ -57,7 +60,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let mut global = GlobalConfig::default();
         global.initialize_metadata()?;
         let persistence = Arc::new(SettingsFile(directory.join("config.toml")));
-        persistence.persist(&global).await?;
+        persistence.persist(&global).await??;
         let configuration = ConfigContext::new(global, persistence)?;
         let db = DatabaseConnection::new(Database::connect(options).await?, configuration);
         let result = async {

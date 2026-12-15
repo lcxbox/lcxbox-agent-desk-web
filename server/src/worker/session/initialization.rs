@@ -16,6 +16,7 @@ pub(super) async fn settings(
             // so set the mode explicitly to satisfy DeskServer-specific checks
             // (e.g. TURN ICE server inclusion in signaling.rs).
             s.args.startup_mode = StartupMode::DeskServer;
+            s.desk.enable_d3d_debug = s.enable_d3d_debug.unwrap_or(s.desk.enable_d3d_debug);
             s
         }
         Err(e) => {

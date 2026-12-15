@@ -76,6 +76,7 @@ use std::sync::{Arc, Mutex as StdMutex};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use crate::model::settings::encoder_overrides::EncoderOverrides;
 use desk_capture_engine::audio_capture::audio_capture_factory::{
     create_audio_capture, list_audio_capture,
 };
@@ -212,7 +213,7 @@ impl Drop for ConnectionTask {
 /// capture + encode pipelines and a single `MediaSender` shared across
 /// them.
 pub struct MediaProducer {
-    desk_settings: DeskSettings,
+    settings: Arc<PipelineSettings>,
     media_sender: Arc<dyn MediaSender>,
     /// Worker→daemon error reporting channel. Surfaces
     /// `WorkerToService::Error` (e.g. `MediaTransportStuck`) so the
@@ -291,38 +292,56 @@ impl Drop for CaptureKeyGuard {
     }
 }
 
+/// Immutable worker snapshot shared by all capture and encoder threads.
+struct PipelineSettings {
+    desk: DeskSettings,
+    encoders: EncoderOverrides,
+}
+
 impl MediaProducer {
     pub fn new(
         desk_settings: DeskSettings,
+        encoders: EncoderOverrides,
         media_sender: Arc<dyn MediaSender>,
         error_tx: mpsc::UnboundedSender<WorkerToService>,
     ) -> Self {
         #[cfg(target_os = "linux")]
         {
-            Self::new_impl(desk_settings, media_sender, error_tx, None)
+            Self::new_impl(desk_settings, encoders, media_sender, error_tx, None)
         }
         #[cfg(not(target_os = "linux"))]
-        Self::new_impl(desk_settings, media_sender, error_tx)
+        Self::new_impl(desk_settings, encoders, media_sender, error_tx)
     }
 
     #[cfg(target_os = "linux")]
     pub fn new_with_portal(
         desk_settings: DeskSettings,
+        encoders: EncoderOverrides,
         media_sender: Arc<dyn MediaSender>,
         error_tx: mpsc::UnboundedSender<WorkerToService>,
         portal_broker: Arc<WaylandPortalBroker>,
     ) -> Self {
-        Self::new_impl(desk_settings, media_sender, error_tx, Some(portal_broker))
+        Self::new_impl(
+            desk_settings,
+            encoders,
+            media_sender,
+            error_tx,
+            Some(portal_broker),
+        )
     }
 
     fn new_impl(
         desk_settings: DeskSettings,
+        encoders: EncoderOverrides,
         media_sender: Arc<dyn MediaSender>,
         error_tx: mpsc::UnboundedSender<WorkerToService>,
         #[cfg(target_os = "linux")] portal_broker: Option<Arc<WaylandPortalBroker>>,
     ) -> Self {
         Self {
-            desk_settings,
+            settings: Arc::new(PipelineSettings {
+                desk: desk_settings,
+                encoders,
+            }),
             media_sender,
             error_tx,
             capture_registry: {
@@ -585,7 +604,7 @@ impl MediaProducer {
         }
         let mut video_handle = if payload.start_video {
             Some(spawn_video_pipeline_thread(
-                self.desk_settings.clone(),
+                self.settings.clone(),
                 payload.clone(),
                 Arc::clone(&self.media_sender),
                 self.error_tx.clone(),
@@ -615,7 +634,7 @@ impl MediaProducer {
         // current-thread Tokio runtime is the right shape).
         let mut audio_handle = if payload.audio.is_some() {
             Some(spawn_audio_pipeline_thread(
-                self.desk_settings.clone(),
+                self.settings.clone(),
                 payload,
                 Arc::clone(&self.media_sender),
                 self.error_tx.clone(),
@@ -696,7 +715,7 @@ impl MediaProducer {
             task.keyframe_requested.store(true, Ordering::Relaxed);
             drop(task.video_handle.take());
             task.video_handle = Some(spawn_video_pipeline_thread(
-                self.desk_settings.clone(),
+                self.settings.clone(),
                 task.start_payload.clone(),
                 Arc::clone(&self.media_sender),
                 self.error_tx.clone(),
@@ -972,7 +991,7 @@ impl MediaProducer {
                 task.keyframe_requested = Arc::clone(&keyframe_requested);
                 task.video_state = Arc::clone(&video_state);
                 task.video_handle = Some(spawn_video_pipeline_thread(
-                    self.desk_settings.clone(),
+                    self.settings.clone(),
                     next,
                     Arc::clone(&self.media_sender),
                     self.error_tx.clone(),
@@ -1000,7 +1019,7 @@ impl MediaProducer {
                 task.start_payload.audio_generation = next.audio_generation;
                 if next.audio.is_some() {
                     task.audio_handle = Some(spawn_audio_pipeline_thread(
-                        self.desk_settings.clone(),
+                        self.settings.clone(),
                         next,
                         Arc::clone(&self.media_sender),
                         self.error_tx.clone(),

@@ -1,7 +1,8 @@
 import { useTranslation } from "react-i18next"
 import { Loader2, Copy } from "lucide-react"
 
-import { useQuerySettings } from "@/services/hooks/settingsController/useQuerySettings"
+import { useState } from "react"
+import { querySignalToken } from "@/services/clients"
 
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
@@ -18,8 +19,14 @@ export function SignalTokenSettings() {
     const { t } = useTranslation()
     const { toast } = useToast()
 
-    const { data: settingsResponse, isLoading } = useQuerySettings()
-    const token = settingsResponse?.data?.local_signaling_token ?? null
+    const [token, setToken] = useState<string | null>(null)
+    const [isLoading, setLoading] = useState(false)
+    const show = async () => {
+        setLoading(true)
+        try { setToken((await querySignalToken()).data ?? '') }
+        catch { toast({ variant: 'destructive', title: t('settings.choice.load') }) }
+        finally { setLoading(false) }
+    }
 
     const onCopy = async () => {
         if (!token) return
@@ -59,7 +66,7 @@ export function SignalTokenSettings() {
                     <CardDescription>{t("pages.signalToken.configuration.description")}</CardDescription>
                 </CardHeader>
                 <CardContent className="space-y-4">
-                    {token ? (
+                    {token === null ? <Button type="button" onClick={() => void show()}>{t("settings.choice.view")}</Button> : token ? (
                         <div className="flex items-center gap-2">
                             <Input readOnly value={token} className="font-mono" />
                             <Button type="button" variant="outline" onClick={onCopy}>

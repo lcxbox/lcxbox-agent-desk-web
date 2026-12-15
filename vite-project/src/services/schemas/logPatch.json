@@ -1,0 +1,1 @@
+{"type":"object","properties":{"log_cleanup_interval_hours":{"type":"integer","format":"int32","minimum":0},"log_cleanup_threshold_percent":{"type":"integer","format":"int32","minimum":0},"log_level":{"type":"string"},"log_retention_days":{"type":"integer","format":"int32","minimum":0},"traceback":{"type":"boolean"}},"additionalProperties":false,"x-readme-ref-name":"LogPatch"}

@@ -1,0 +1,1 @@
+{"type":"object","required":["enabled","exclusive","prompt_ms"],"properties":{"enabled":{"type":"boolean"},"exclusive":{"type":"boolean"},"prompt_ms":{"type":"integer","format":"int32","minimum":0}},"x-readme-ref-name":"VirtualDisplayView"}

@@ -1,9 +1,10 @@
 import { useTranslation } from "react-i18next";
+import { canOpenSetting } from "./settings-access";
 import { Link } from "react-router-dom";
 import { useQueryServerInfo } from "@/services/hooks/systemController/useQueryServerInfo";
 import { startupModeEnum } from "@/services/types";
 import { Card, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { Settings, FileText, Server, Key, Shield, ShieldCheck, Network, Monitor, KeyRound, Link2, Search, CalendarClock, Target, Layers3, EyeOff, Repeat, Globe, BarChart3, BookOpen, Database } from "lucide-react";
+import { SlidersHorizontal, Settings, FileText, Server, Key, Shield, ShieldCheck, Network, Monitor, KeyRound, Link2, Search, CalendarClock, Target, Layers3, EyeOff, Repeat, Globe, BarChart3, BookOpen, Database } from "lucide-react";
 import { AiAgentIcon } from '@/components/ai-agent-icon';
 
 export function SettingsOverview() {
@@ -17,10 +18,7 @@ export function SettingsOverview() {
 
     const isDeskServer = serverInfo.startup_mode === startupModeEnum["desk-server"];
     const isSignaling = serverInfo.startup_mode === startupModeEnum.signaling;
-    const hasModelProvider = serverInfo.startup_mode === startupModeEnum.default || isSignaling;
-    // macOS-only ServerInfo field; non-null only on macOS. The IDD virtual
-    // display is Windows-only, so its entry is hidden on macOS.
-    const isMac = serverInfo.background_start != null;
+    const hasTurn = canOpenSetting(serverInfo, "turn");
 
     return (
         <div className="flex flex-col gap-8 p-6 max-w-6xl mx-auto w-full">
@@ -38,6 +36,30 @@ export function SettingsOverview() {
                                 </div>
                                 <CardDescription className="mt-2 line-clamp-2">
                                     {t('pages.system.settings.description')}
+                                </CardDescription>
+                            </CardHeader>
+                        </Card>
+                    </Link>
+                    <Link to="/system/flags" className="block outline-none">
+                        <Card className="hover:bg-muted/50 transition-colors h-full">
+                            <CardHeader>
+                                <div className="flex items-center gap-2">
+                                    <SlidersHorizontal className="h-5 w-5 text-primary" />
+                                    <CardTitle className="text-lg">{t('flags.title')}</CardTitle>
+                                </div>
+                                <CardDescription>{t('flags.search')}</CardDescription>
+                            </CardHeader>
+                        </Card>
+                    </Link>
+                    <Link to="/system/ai-policy" className="block outline-none">
+                        <Card className="hover:bg-muted/50 transition-colors h-full cursor-pointer">
+                            <CardHeader>
+                                <div className="flex items-center gap-2">
+                                    <ShieldCheck className="h-5 w-5 text-primary" />
+                                    <CardTitle className="text-lg">{t('menu.settings.aiPolicy')}</CardTitle>
+                                </div>
+                                <CardDescription className="mt-2 line-clamp-2">
+                                    {t(isSignaling ? 'pages.aiPolicy.aiAgent.description' : 'pages.aiPolicy.settings.description')}
                                 </CardDescription>
                             </CardHeader>
                         </Card>
@@ -64,7 +86,7 @@ export function SettingsOverview() {
                         {t('pages.settings.category.signal')}
                     </h2>
                     <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                        <Link to="/system/turn" className="block outline-none">
+                        {hasTurn && <Link to="/system/turn" className="block outline-none">
                             <Card className="hover:bg-muted/50 transition-colors h-full cursor-pointer">
                                 <CardHeader>
                                     <div className="flex items-center gap-2">
@@ -76,7 +98,7 @@ export function SettingsOverview() {
                                     </CardDescription>
                                 </CardHeader>
                             </Card>
-                        </Link>
+                        </Link>}
                         <Link to="/system/signal-token" className="block outline-none">
                             <Card className="hover:bg-muted/50 transition-colors h-full cursor-pointer">
                                 <CardHeader>
@@ -116,7 +138,7 @@ export function SettingsOverview() {
                                 </CardHeader>
                             </Card>
                         </Link>
-                        {hasModelProvider && <Link to="/system/approval-model" className="block outline-none">
+                        <Link to="/system/approval-model" className="block outline-none">
                             <Card className="hover:bg-muted/50 transition-colors h-full cursor-pointer">
                                 <CardHeader>
                                     <div className="flex items-center gap-2">
@@ -126,7 +148,7 @@ export function SettingsOverview() {
                                     <CardDescription className="mt-2 line-clamp-2">{t('pages.approvalModel.overview')}</CardDescription>
                                 </CardHeader>
                             </Card>
-                        </Link>}
+                        </Link>
                         <Link to="/system/model-metrics-settings" className="block outline-none">
                             <Card className="hover:bg-muted/50 transition-colors h-full cursor-pointer">
                                 <CardHeader>
@@ -313,20 +335,7 @@ export function SettingsOverview() {
                                 </CardHeader>
                             </Card>
                         </Link>
-                        <Link to="/system/ai-policy" className="block outline-none">
-                            <Card className="hover:bg-muted/50 transition-colors h-full cursor-pointer">
-                                <CardHeader>
-                                    <div className="flex items-center gap-2">
-                                        <ShieldCheck className="h-5 w-5 text-primary" />
-                                        <CardTitle className="text-lg">{t('menu.settings.aiPolicy')}</CardTitle>
-                                    </div>
-                                    <CardDescription className="mt-2 line-clamp-2">
-                                        {t('pages.aiPolicy.settings.description')}
-                                    </CardDescription>
-                                </CardHeader>
-                            </Card>
-                        </Link>
-                        {!isMac && (
+                        {canOpenSetting(serverInfo, "virtual-display") && (
                             <Link to="/system/virtual-display" className="block outline-none">
                                 <Card className="hover:bg-muted/50 transition-colors h-full cursor-pointer">
                                     <CardHeader>

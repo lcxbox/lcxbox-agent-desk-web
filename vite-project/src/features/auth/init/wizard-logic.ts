@@ -17,7 +17,7 @@ export const SECURITY_CAPABILITIES = [
 ] as const
 
 export type SecurityCapability = (typeof SECURITY_CAPABILITIES)[number]
-export type SecurityToggles = Record<SecurityCapability, boolean>
+export type SecurityToggles = Record<SecurityCapability, boolean | null>
 
 export type InitRequirementsState = {
     loading: boolean
@@ -80,15 +80,11 @@ export function isInsecureTransportRefused(
     return result?.error_code === deskErrorCodeEnum.CONNECTION_INSECURE_TRANSPORT
 }
 
-/**
- * Build the `SecuritySettings` payload from the per-capability toggles: ON =
- * auto-allow (`true`), OFF = prompt each time (`null`). `approval_timeout` is left
- * `null`; the backend normalizes an unset timeout to its 30s default.
- */
+// Keep the three decisions distinct. An unset timeout uses the host default.
 export function buildSecurityPayload(toggles: SecurityToggles): SecuritySettings {
     const payload: Record<string, boolean | null> = {}
     for (const cap of SECURITY_CAPABILITIES) {
-        payload[cap] = toggles[cap] ? true : null
+        payload[cap] = toggles[cap]
     }
     payload.approval_timeout = null
     return payload as SecuritySettings

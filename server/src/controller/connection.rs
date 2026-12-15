@@ -48,6 +48,7 @@ const SIGNALING_PATH: &str = "/api/desk/signaling";
 const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Serialize, Deserialize, ToSchema, Clone, Debug)]
+#[serde(deny_unknown_fields)]
 pub struct ConnectionVerifyParams {
     /// Which link is being verified: `"signaling"` (a bare remote signaling
     /// server) or `"manager"` (also checks the console origin is reachable).
@@ -55,7 +56,9 @@ pub struct ConnectionVerifyParams {
     /// Either a bare `host[:port]` (the wizard's domain field — the backend then
     /// resolves `wss`→`ws`) or a full `ws(s)://host[:port]/path` URL (advanced /
     /// desk-connection settings — probed as-is with no fallback).
-    pub input: String,
+    pub input: Option<String>,
+    /// Probe the configured target and token together when supplied.
+    pub expected_revision: Option<String>,
     /// API token to authenticate the probe. Omitted during pure scheme resolution
     /// (domain-field blur), supplied when checking whether the token is accepted.
     pub token: Option<String>,
@@ -487,7 +490,7 @@ pub async fn verify_connection(
     rate_limiter: web::Data<Arc<AuthRateLimiter>>,
     session: Session,
 ) -> Result<HttpResponse, AWError> {
-    let params = request_json.into_inner();
+    let mut params = request_json.into_inner();
 
     // Self-authentication + SSRF posture. This endpoint dials the host's own
     // signaling server / manager, which is legitimately reached over a private /
@@ -499,18 +502,56 @@ pub async fn verify_connection(
     // orthogonal: before the system is initialized the onboarding wizard runs with
     // no account so the endpoint is open; once initialized it requires a logged-in
     // session.
-    let (initialized, require_secure_signaling) = {
+    let (initialized, require_secure_signaling, input) = {
         let s = settings.read().await;
-        (
-            s.user.login_password_hash.is_some(),
-            s.system.require_secure_signaling,
-        )
+        let initialized = s.user.login_password_hash.is_some();
+        if initialized && session.get_current_user::<CurrentUser>()?.is_none() {
+            return Err(actix_web::error::ErrorUnauthorized("Unauthorized"));
+        }
+        super::settings::applicable(super::settings::has_host(&s.args.startup_mode))?;
+        let manager = match params.target.as_str() {
+            "manager" => true,
+            "signaling" => false,
+            _ => {
+                return Err(crate::error::DeskError::new_custom_error(
+                    DeskErrorCode::INVALID_PARAMS,
+                    "Unknown connection target",
+                )
+                .into());
+            }
+        };
+        let input = if let Some(revision) = &params.expected_revision {
+            if !initialized || params.input.is_some() || params.token.is_some() {
+                return Err(crate::error::DeskError::new_custom_error(
+                    DeskErrorCode::INVALID_PARAMS,
+                    "Saved credentials require a configured target only",
+                )
+                .into());
+            }
+            if *revision != s.outbound_versions.revision(manager) {
+                return Err(crate::error::DeskError::new_custom_error(
+                    DeskErrorCode::REVISION_CONFLICT,
+                    "Connection changed",
+                )
+                .into());
+            }
+            let (url, token) = if manager {
+                (&s.system.manager_url, &s.system.manager_api_token)
+            } else {
+                (&s.system.signaling_url, &s.system.signaling_token)
+            };
+            params.token = token.clone();
+            url.as_deref().unwrap_or_default().trim().to_string()
+        } else {
+            params
+                .input
+                .as_deref()
+                .unwrap_or_default()
+                .trim()
+                .to_string()
+        };
+        (initialized, s.system.require_secure_signaling, input)
     };
-    if initialized && session.get_current_user::<CurrentUser>()?.is_none() {
-        return Err(actix_web::error::ErrorUnauthorized("Unauthorized"));
-    }
-
-    let input = params.input.trim().to_string();
     if input.is_empty() {
         return Ok(HttpResponse::Ok().json(
             RestResponse::<ConnectionVerifyResult>::failed_with_data(
@@ -934,6 +975,94 @@ mod tests {
     }
 
     #[actix_web::test]
+    async fn saved_probe_requires_owner_target_and_current_revision() {
+        use actix_session::{SessionMiddleware, storage::CookieSessionStore};
+        use actix_web::{App, cookie::Key, test};
+        use serde_json::{Value, json};
+        let (bootstrap, client_ip, limiter) = verify_auth_data();
+        let settings = settings_for_verify(false);
+        let app = test::init_service(
+            App::new()
+                .app_data(settings.clone())
+                .app_data(bootstrap)
+                .app_data(client_ip)
+                .app_data(limiter)
+                .wrap(SessionMiddleware::new(
+                    CookieSessionStore::default(),
+                    Key::generate(),
+                ))
+                .route(
+                    "/owner",
+                    web::post().to(|session: Session| async move {
+                        session
+                            .set_current_user(&CurrentUser::new_admin("owner"))
+                            .unwrap();
+                        HttpResponse::Ok().finish()
+                    }),
+                )
+                .service(verify_connection),
+        )
+        .await;
+        let verify = |body: Value| {
+            test::TestRequest::post()
+                .uri("/api/connection/verify")
+                .peer_addr("192.0.2.1:1234".parse().unwrap())
+                .set_json(body)
+        };
+        let manager = settings.read().await.outbound_versions.revision(true);
+        let saved = json!({"target":"manager","expected_revision":manager});
+        let result: Value =
+            test::call_and_read_body_json(&app, verify(saved.clone()).to_request()).await;
+        assert_eq!(result["code"], DeskErrorCode::INVALID_PARAMS.code());
+        {
+            let mut s = settings.write().await;
+            s.args.startup_mode = crate::model::settings::StartupMode::Signaling;
+        }
+        let result: Value = test::call_and_read_body_json(
+            &app,
+            verify(json!({"target":"manager","input":"localhost"})).to_request(),
+        )
+        .await;
+        assert_eq!(result["code"], DeskErrorCode::PRECONDITION_FAILED.code());
+        {
+            let mut s = settings.write().await;
+            s.args.startup_mode = crate::model::settings::StartupMode::Default;
+            s.user.login_password_hash = Some("initialized".into());
+            s.system.manager_url = Some("wss://169.254.169.254".into());
+            s.system.manager_api_token = Some("saved-secret".into());
+        }
+        let login =
+            test::call_service(&app, test::TestRequest::post().uri("/owner").to_request()).await;
+        let cookie = login.response().cookies().next().unwrap().into_owned();
+        for (body, code) in [
+            (
+                json!({"target":"manager","expected_revision":manager,"input":"localhost"}),
+                DeskErrorCode::INVALID_PARAMS,
+            ),
+            (
+                json!({"target":"manager","expected_revision":manager,"token":"other"}),
+                DeskErrorCode::INVALID_PARAMS,
+            ),
+            (
+                json!({"target":"signaling","expected_revision":manager}),
+                DeskErrorCode::REVISION_CONFLICT,
+            ),
+            (
+                json!({"target":"manager","expected_revision":"old:0"}),
+                DeskErrorCode::REVISION_CONFLICT,
+            ),
+        ] {
+            let result: Value = test::call_and_read_body_json(
+                &app,
+                verify(body).cookie(cookie.clone()).to_request(),
+            )
+            .await;
+            assert_eq!(result["code"], code.code(), "{result}");
+            assert!(!result.to_string().contains("saved-secret"));
+        }
+    }
+
+    #[actix_web::test]
     async fn verify_requires_session_once_initialized() {
         use actix_session::{SessionMiddleware, storage::CookieSessionStore};
         use actix_web::{App, cookie::Key, test};
@@ -955,7 +1084,8 @@ mod tests {
         // outbound probe.
         let params = ConnectionVerifyParams {
             target: "signaling".to_string(),
-            input: "1.2.3.4".to_string(),
+            input: Some("1.2.3.4".to_string()),
+            expected_revision: None,
             token: None,
             bootstrap_token: None,
         };
@@ -994,7 +1124,8 @@ mod tests {
         // it is never reached.
         let params = ConnectionVerifyParams {
             target: "signaling".to_string(),
-            input: "169.254.169.254".to_string(),
+            input: Some("169.254.169.254".to_string()),
+            expected_revision: None,
             token: None,
             bootstrap_token: None,
         };
@@ -1033,7 +1164,8 @@ mod tests {
         .await;
         let params = ConnectionVerifyParams {
             target: "signaling".to_string(),
-            input: "169.254.169.254".to_string(),
+            input: Some("169.254.169.254".to_string()),
+            expected_revision: None,
             token: None,
             bootstrap_token: Some("wrong-token".to_string()),
         };
@@ -1077,7 +1209,8 @@ mod tests {
         // past the SSRF guard (Relaxed), which is the regression this guards.
         let params = ConnectionVerifyParams {
             target: "manager".to_string(),
-            input: "ws://127.0.0.1:9/api/desk/signaling".to_string(),
+            input: Some("ws://127.0.0.1:9/api/desk/signaling".to_string()),
+            expected_revision: None,
             token: None,
             bootstrap_token: None,
         };

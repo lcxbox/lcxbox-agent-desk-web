@@ -29,6 +29,7 @@ describe("isAccountStepValid", () => {
 const allOff: SecurityToggles = {
     allow_remote_control: false,
     allow_clipboard_sync: false,
+    allow_system_audio_capture: false,
     allow_private_screen: false,
     allow_whiteboard: false,
     allow_terminal: false,
@@ -115,8 +116,8 @@ describe("isInsecureTransportRefused", () => {
 })
 
 describe("buildSecurityPayload", () => {
-    it("maps ON to true and OFF to null, with an unset timeout", () => {
-        const payload = buildSecurityPayload({ ...allOff, allow_terminal: true, allow_remote_control: true })
+    it("preserves allow, ask and deny, with an unset timeout", () => {
+        const payload = buildSecurityPayload({ ...allOff, allow_clipboard_sync: null, allow_terminal: true, allow_remote_control: true })
         expect(payload.allow_terminal).toBe(true)
         expect(payload.allow_remote_control).toBe(true)
         expect(payload.allow_clipboard_sync).toBeNull()
@@ -124,10 +125,10 @@ describe("buildSecurityPayload", () => {
         expect(payload.approval_timeout).toBeNull()
     })
 
-    it("emits null for every capability when all toggles are off", () => {
+    it("emits false for every capability when all toggles are off", () => {
         const payload = buildSecurityPayload(allOff)
         for (const cap of SECURITY_CAPABILITIES) {
-            expect(payload[cap]).toBeNull()
+            expect(payload[cap]).toBe(false)
         }
     })
 })

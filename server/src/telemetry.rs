@@ -259,7 +259,7 @@ async fn init_telemetry_inner(
 
     #[cfg(tokio_unstable)]
     let registry = {
-        if log_settings.tokio_console_enabled {
+        if log_settings.tokio_console_enabled.unwrap_or(false) {
             let port: u16 = match startup_mode {
                 StartupMode::ServiceDaemon => 6670,
                 StartupMode::SessionWorker => 6671,

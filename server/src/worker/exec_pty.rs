@@ -1643,7 +1643,12 @@ mod platform {
             let spawn_helper =
                 "(trap '' HUP; exec sleep 30) & echo $! > helper.pid; echo $$ > leader.pid;";
             let (script, timeout_ms) = match ending {
-                Ending::LeaderExits => (format!("{spawn_helper} printf 'READY\\n'"), 5_000),
+                // Keep the leader alive until the test observes the group.
+                // Otherwise cleanup can finish before getpgid is called.
+                Ending::LeaderExits => (
+                    format!("{spawn_helper} printf 'READY\\n'; read -r done"),
+                    5_000,
+                ),
                 Ending::Cancelled | Ending::TimedOut => (
                     format!("{spawn_helper} printf 'READY\\n'; sleep 30"),
                     if matches!(ending, Ending::TimedOut) {
@@ -1662,6 +1667,9 @@ mod platform {
             let helper = read_pid(&scratch.root.join("helper.pid"));
             let leader = read_pid(&scratch.root.join("leader.pid"));
             assert_eq!(unsafe { libc::getpgid(helper) }, leader, "{ending:?}");
+            if matches!(ending, Ending::LeaderExits) {
+                session.input(b"\n");
+            }
             if matches!(ending, Ending::Cancelled) {
                 session.cancel();
             }

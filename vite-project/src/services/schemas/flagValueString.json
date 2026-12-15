@@ -1,0 +1,1 @@
+{"type":"object","required":["invalid"],"properties":{"default":{"type":"string"},"invalid":{"type":"boolean"},"override":{"type":"string"}},"x-readme-ref-name":"FlagValue_String"}

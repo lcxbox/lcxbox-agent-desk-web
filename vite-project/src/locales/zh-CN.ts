@@ -1,3 +1,4 @@
+import flags from './zh-CN/flags';
 import component from './zh-CN/component';
 import schedules from './zh-CN/schedules';
 import globalHeader from './zh-CN/globalHeader';
@@ -8,6 +9,7 @@ import settingDrawer from './zh-CN/settingDrawer';
 import settings from './zh-CN/settings';
 
 export default {
+  ...flags,
   ...schedules,
   'navBar.lang': '语言',
   'layout.user.link.help': '帮助',

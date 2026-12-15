@@ -9,6 +9,12 @@ The project has connection paths with **different authentication mechanisms** th
 | Desk Server → Manager | `?token=<settings.system.manager_api_token>` in the WebSocket URL |
 | Browser → Signaling / Manager | **No token parameter.** Uses Actix-Session cookie authentication only. |
 
+## Change an outbound address or token
+
+The outbound connection editor shows whether a token is configured. Check the destination before changing a signaling or manager address. To reuse the saved token, confirm and save the address before testing the new destination with that token. Testing a newly entered token uses the value you entered.
+
+If the connection settings have changed elsewhere, review the latest address and confirm your draft again. Keep each token with its intended destination. You can turn off the manager link and keep its saved address and token.
+
 ## Role adjudication
 
 The signaling server decides each connection's `remote_desk_type` itself — a client's self-reported role is never trusted:

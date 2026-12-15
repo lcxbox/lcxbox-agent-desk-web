@@ -5,7 +5,7 @@ vi.mock("react-i18next", () => import("@/test-utils/i18n-mock").then((m) => m.re
 
 const h = vi.hoisted(() => ({
     initSystem: vi.fn(async (_request: { data: Record<string, unknown> }) => ({ success: true })),
-    navigate: vi.fn(),
+    navigate: vi.fn(), hostRequired: true,
 }))
 
 vi.mock("react-router-dom", () => ({ useNavigate: () => h.navigate }))
@@ -24,7 +24,7 @@ vi.mock("@/services/hooks/systemController/useInitSystem", () => ({
 }))
 vi.mock("@/services/hooks/systemController/useInitRequirements", () => ({
     useInitRequirements: () => ({
-        data: { data: { bootstrap_token_required: false } },
+        data: { data: { bootstrap_token_required: false, host_required: h.hostRequired } },
         isLoading: false,
         isError: false,
         refetch: vi.fn(),
@@ -44,7 +44,7 @@ function reachTheSecurityStep() {
     fireEvent.change(screen.getByPlaceholderText("Confirm Password"), { target: { value: "secret1" } })
     fireEvent.click(screen.getByText("accept agreement"))
     fireEvent.click(screen.getByText("Next"))
-    fireEvent.click(screen.getByText("Skip"))
+    if (h.hostRequired) fireEvent.click(screen.getByText("Skip"))
 }
 
 function submittedPayload() {
@@ -53,9 +53,20 @@ function submittedPayload() {
 
 beforeEach(() => {
     h.initSystem.mockClear()
+    h.hostRequired = true
 })
 
 describe("InitPage", () => {
+    it("skips all host choices for standalone signaling", async () => {
+        h.hostRequired = false
+        reachTheSecurityStep()
+        expect(screen.queryByText("Skip")).not.toBeInTheDocument()
+        expect(screen.queryByRole("switch")).not.toBeInTheDocument()
+        fireEvent.click(screen.getByText("Finish"))
+        await waitFor(() => expect(h.initSystem).toHaveBeenCalled())
+        expect(submittedPayload().host).toBeUndefined()
+    })
+
     it("offers AI commands on and submits the switch", async () => {
         reachTheSecurityStep()
         const commands = screen.getByRole("switch", { name: "Allow AI to run commands" })
@@ -63,7 +74,7 @@ describe("InitPage", () => {
 
         fireEvent.click(screen.getByText("Finish"))
         await waitFor(() => expect(h.initSystem).toHaveBeenCalled())
-        expect(submittedPayload().ai_exec_enabled).toBe(true)
+        expect((submittedPayload().host as {ai_exec_enabled: boolean}).ai_exec_enabled).toBe(true)
     })
 
     it("submits AI commands off when the owner turns the switch off", async () => {
@@ -72,6 +83,6 @@ describe("InitPage", () => {
 
         fireEvent.click(screen.getByText("Finish"))
         await waitFor(() => expect(h.initSystem).toHaveBeenCalled())
-        expect(submittedPayload().ai_exec_enabled).toBe(false)
+        expect((submittedPayload().host as {ai_exec_enabled: boolean}).ai_exec_enabled).toBe(false)
     })
 })

@@ -1,3 +1,4 @@
+import { useSettingsDraft, useSettingsSaved } from '../flags/settings-drafts';
 import { useCallback, useEffect, useRef, useState, type ComponentType } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
@@ -38,6 +39,7 @@ async function request<T>(endpoint: string, init?: RequestInit): Promise<T> {
 }
 
 export function IssueConnectionsSettings({ Accounts }: { Accounts?: ComponentType<ConnectionAccountsProps> }) {
+    const settingsSaved = useSettingsSaved();
     const { t } = useTranslation();
     const [config, setConfig] = useState<IssueConnectionsPublic | null>(null);
     const [drafts, setDrafts] = useState<IssueConnectionUpdate[]>([]);
@@ -64,6 +66,7 @@ export function IssueConnectionsSettings({ Accounts }: { Accounts?: ComponentTyp
     }, []);
     useEffect(() => { void load(); return () => { ++epoch.current; }; }, [load]);
     const dirty = !!config && JSON.stringify(drafts) !== JSON.stringify(draftsOf(config));
+    useSettingsDraft(dirty);
     const edit = (update: (previous: IssueConnectionUpdate[]) => IssueConnectionUpdate[]) => {
         setStatus(''); setProbes({});
         setDrafts(update);
@@ -79,7 +82,7 @@ export function IssueConnectionsSettings({ Accounts }: { Accounts?: ComponentTyp
                 method: 'PUT', headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ expected_revision: config.revision, connections: drafts }),
             });
-            if (epoch.current === version) { adopt(value); setStatus('saved'); }
+            if (epoch.current === version) { adopt(value); setStatus('saved'); settingsSaved?.(); }
         } catch (error) {
             if (epoch.current === version) {
                 if (error instanceof InvalidSettings) setStatus('invalid');

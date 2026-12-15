@@ -21,10 +21,17 @@ use crate::{
 pub const TAG: &str = "System";
 
 #[derive(Serialize, Deserialize, ToSchema, Clone)]
+#[serde(deny_unknown_fields)]
 pub struct InitParams {
     pub username: String,
     pub password: String,
     pub telemetry_consent: bool,
+    pub host: Option<InitHostParams>,
+    pub bootstrap_token: Option<String>,
+}
+#[derive(Serialize, Deserialize, ToSchema, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct InitHostParams {
     pub host_access_indicator_enabled: bool,
     /// The device's AI command switch. The setup wizard offers it on; a device
     /// set up any other way keeps the switch off.
@@ -41,14 +48,11 @@ pub struct InitParams {
     /// the defaults apply (all capabilities prompt; approval timeout 30s).
     #[serde(default)]
     pub security: Option<SecuritySettings>,
-    /// Deployment bootstrap token. Required only when the server process was
-    /// started with `LAD_BOOTSTRAP_TOKEN`.
-    #[serde(default)]
-    pub bootstrap_token: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, ToSchema, Clone, Debug)]
 pub struct InitRequirementsDto {
+    pub host_required: bool,
     pub bootstrap_token_required: bool,
 }
 
@@ -60,9 +64,13 @@ pub struct InitRequirementsDto {
     ),
 )]
 #[get("/api/init/requirements")]
-pub async fn init_requirements(bootstrap: web::Data<BootstrapToken>) -> HttpResponse {
+pub async fn init_requirements(
+    settings: web::Data<SharedSettings>,
+    bootstrap: web::Data<BootstrapToken>,
+) -> HttpResponse {
     HttpResponse::Ok().json(desk_utils::rest::RestResponse::succeed_with_data(
         InitRequirementsDto {
+            host_required: super::settings::has_host(&settings.read().await.args.startup_mode),
             bootstrap_token_required: bootstrap.is_required(),
         },
     ))
@@ -120,6 +128,21 @@ pub async fn init_system(
             );
         }
     }
+    if params.host.is_some() != super::settings::has_host(&settings.read().await.args.startup_mode)
+        || params
+            .host
+            .as_ref()
+            .is_some_and(|h| match (&h.manager_url, &h.manager_api_token) {
+                (None, None) => false,
+                (Some(url), Some(token)) => url.trim().is_empty() || token.trim().is_empty(),
+                _ => true,
+            })
+    {
+        return DeskError::custom_error(
+            desk_utils::error::DeskErrorCode::INVALID_PARAMS,
+            "Invalid host settings or incomplete manager credentials",
+        );
+    }
     let password_hash = crate::service::password::hash(params.password).await?;
     coordinator
         .commit_with_effect(
@@ -135,25 +158,18 @@ pub async fn init_system(
                 settings.user.login_user_name = params.username;
                 settings.user.login_password_hash = Some(password_hash);
                 settings.system.telemetry_consent = Some(params.telemetry_consent);
-                settings.system.host_access_indicator_enabled =
-                    params.host_access_indicator_enabled;
-                settings.ai_policy.exec_enabled = params.ai_exec_enabled;
-
-                // Persist an optional manager target in one shot (skipping the
-                // manager step leaves these untouched). Empty strings are
-                // treated as "not provided".
-                if let Some(url) = params.manager_url.filter(|u| !u.trim().is_empty()) {
-                    settings.system.manager_url = Some(url);
-                }
-                if let Some(token) = params.manager_api_token.filter(|t| !t.trim().is_empty()) {
-                    settings.system.manager_api_token = Some(token);
-                }
-
-                // Optional initial security settings. When omitted,
-                // `settings.security` keeps its default (all capabilities
-                // prompt, 30s approval timeout).
-                if let Some(security) = params.security {
-                    settings.security = security;
+                if let Some(host) = params.host {
+                    settings.system.host_access_indicator_enabled =
+                        host.host_access_indicator_enabled;
+                    settings.ai_policy.exec_enabled = host.ai_exec_enabled;
+                    if let (Some(url), Some(token)) = (host.manager_url, host.manager_api_token) {
+                        settings.system.manager_url = Some(url);
+                        settings.system.manager_api_token = Some(token);
+                        settings.outbound_versions.manager += 1;
+                    }
+                    if let Some(security) = host.security {
+                        settings.security = security;
+                    }
                 }
                 Ok(())
             },
@@ -161,7 +177,7 @@ pub async fn init_system(
             // locked, so the proxy's reconnect loop brings the manager link up
             // (and does not immediately tear it down) after first-run
             // initialization configures a manager.
-            |settings| {
+            move |settings| {
                 manager_link_gate.set(manager_link_should_connect(
                     &settings.system.manager_url,
                     &settings.system.manager_api_token,
@@ -256,11 +272,13 @@ mod tests {
             username: "admin".to_string(),
             password: "new_password".to_string(),
             telemetry_consent: true,
-            host_access_indicator_enabled: true,
-            ai_exec_enabled: true,
-            manager_url: None,
-            manager_api_token: None,
-            security: None,
+            host: Some(InitHostParams {
+                host_access_indicator_enabled: true,
+                ai_exec_enabled: true,
+                manager_url: None,
+                manager_api_token: None,
+                security: None,
+            }),
             bootstrap_token: None,
         };
 
@@ -282,10 +300,58 @@ mod tests {
     }
 
     #[actix_web::test]
+    async fn signaling_rejects_host_parameters_and_preserves_existing_device_settings() {
+        let (settings, coordinator) = create_test_settings().await;
+        {
+            let mut s = settings.write().await;
+            s.args.startup_mode = crate::model::settings::StartupMode::Signaling;
+            s.system.manager_api_token = Some("existing".into());
+            s.ai_policy.exec_enabled = true;
+        }
+        let (bootstrap, client_ip, limiter) = auth_data();
+        let app = test::init_service(
+            App::new()
+                .app_data(settings.clone())
+                .app_data(coordinator)
+                .app_data(test_gate())
+                .app_data(bootstrap)
+                .app_data(client_ip)
+                .app_data(limiter)
+                .service(init_requirements)
+                .service(init_system),
+        )
+        .await;
+        let req = test::TestRequest::get()
+            .uri("/api/init/requirements")
+            .to_request();
+        let requirements: serde_json::Value = test::call_and_read_body_json(&app, req).await;
+        assert_eq!(requirements["data"]["host_required"], false);
+        let mut body = serde_json::json!({"username":"admin","password":"new_password","telemetry_consent":false,
+            "host":{"host_access_indicator_enabled":true,"ai_exec_enabled":false}});
+        for accepted in [false, true] {
+            if accepted {
+                body.as_object_mut().unwrap().remove("host");
+            }
+            let req = test::TestRequest::post()
+                .uri("/api/init")
+                .peer_addr("192.0.2.1:1234".parse().unwrap())
+                .set_json(&body)
+                .to_request();
+            let result: serde_json::Value = test::call_and_read_body_json(&app, req).await;
+            assert_eq!(result["success"], accepted, "{result}");
+            let s = settings.read().await;
+            assert_eq!(s.user.login_password_hash.is_some(), accepted);
+            assert!(s.ai_policy.exec_enabled);
+            assert_eq!(s.system.manager_api_token.as_deref(), Some("existing"));
+        }
+    }
+
+    #[actix_web::test]
     async fn requirements_reports_token_gate_without_leaking_the_token() {
         let app = test::init_service(
             App::new()
                 .app_data(web::Data::new(BootstrapToken::required("secret-token")))
+                .app_data(web::Data::new(build_test_settings().await))
                 .service(init_requirements),
         )
         .await;
@@ -320,11 +386,13 @@ mod tests {
             username: "admin".to_string(),
             password: "new_password".to_string(),
             telemetry_consent: false,
-            host_access_indicator_enabled: true,
-            ai_exec_enabled: true,
-            manager_url: None,
-            manager_api_token: None,
-            security: None,
+            host: Some(InitHostParams {
+                host_access_indicator_enabled: true,
+                ai_exec_enabled: true,
+                manager_url: None,
+                manager_api_token: None,
+                security: None,
+            }),
             bootstrap_token: Some("wrong-token".to_string()),
         };
         let wrong = test::TestRequest::post()
@@ -380,11 +448,13 @@ mod tests {
             username: "admin".to_string(),
             password: password.to_string(),
             telemetry_consent: false,
-            host_access_indicator_enabled: true,
-            ai_exec_enabled: true,
-            manager_url: None,
-            manager_api_token: None,
-            security: None,
+            host: Some(InitHostParams {
+                host_access_indicator_enabled: true,
+                ai_exec_enabled: true,
+                manager_url: None,
+                manager_api_token: None,
+                security: None,
+            }),
             bootstrap_token: None,
         };
         let first = test::TestRequest::post()
@@ -451,11 +521,13 @@ mod tests {
             username: "admin".to_string(),
             password: "new_password".to_string(),
             telemetry_consent: false,
-            host_access_indicator_enabled: true,
-            ai_exec_enabled: true,
-            manager_url: None,
-            manager_api_token: None,
-            security: None,
+            host: Some(InitHostParams {
+                host_access_indicator_enabled: true,
+                ai_exec_enabled: true,
+                manager_url: None,
+                manager_api_token: None,
+                security: None,
+            }),
             bootstrap_token: Some("wrong-token".to_string()),
         };
 
@@ -503,11 +575,13 @@ mod tests {
             username: "admin".to_string(),
             password: "pw".to_string(),
             telemetry_consent: true,
-            host_access_indicator_enabled: false,
-            ai_exec_enabled: false,
-            manager_url: Some("wss://manager.example/api/desk/signaling".to_string()),
-            manager_api_token: Some("tok".to_string()),
-            security: Some(security),
+            host: Some(InitHostParams {
+                host_access_indicator_enabled: false,
+                ai_exec_enabled: false,
+                manager_url: Some("wss://manager.example/api/desk/signaling".to_string()),
+                manager_api_token: Some("tok".to_string()),
+                security: Some(security),
+            }),
             bootstrap_token: None,
         };
         let req = test::TestRequest::post()

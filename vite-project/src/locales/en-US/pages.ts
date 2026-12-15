@@ -1176,7 +1176,7 @@ export default {
   'pages.init.manager.insecureWarning': 'The manager is not using encryption (HTTP/WS); traffic can be eavesdropped or tampered with. Use only on a trusted private network — configuring HTTPS/WSS is strongly recommended for production.',
   'pages.init.manager.insecureWarningTitle': 'Connection not encrypted',
   'pages.init.manager.insecureTransportRefused': 'This is a public address over plaintext (ws:// / http://), which is refused for security. Use a wss:// / https:// address. To deliberately allow public plaintext, turn off "Require TLS for public signaling" in Desk connection settings.',
-  'pages.init.security.hint': 'On = auto-allow this capability (on by default, so you can reach your own unattended device); off = prompt on each request. "Deny" can be set later on the security settings page. Shared device codes are unaffected — each carries its own capability ceiling.',
+  'pages.init.security.hint': 'Allow is preselected for unattended access by the owner. Ask requires local confirmation each time and denies the request if nobody responds. Shared device codes keep their own limits.',
   'pages.init.hostAccessIndicator.label': 'Show remote access status (recommended)',
   'pages.init.hostAccessIndicator.description': 'Continuously shows screen viewing, remote control, terminal, and file activity on this host. Turning it off only hides status UI; it does not deny or end remote access.',
   'pages.init.aiExec.description': 'Commands that match a command template run directly; other commands are approved the way their conversation requires. You can change this later under Local AI Policy.',

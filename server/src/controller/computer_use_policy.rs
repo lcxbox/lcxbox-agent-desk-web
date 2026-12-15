@@ -5,7 +5,10 @@
 use actix_web::{HttpRequest, HttpResponse, http::header, post, web};
 use desk_utils::rest::RestResponse;
 
-use super::host_readiness::validate_same_origin as validate_owner_request;
+use super::{
+    host_readiness::validate_same_origin as validate_owner_request,
+    settings::{applicable, has_host},
+};
 use crate::{
     error::DeskError,
     model::{
@@ -30,10 +33,12 @@ pub async fn query_computer_use_application_policy(
 ) -> Result<HttpResponse, DeskError> {
     // POST intentionally requires the same browser Origin boundary as writes.
     validate_owner_request(&req)?;
+    let settings = settings.read().await;
+    applicable(has_host(&settings.args.startup_mode))?;
     Ok(HttpResponse::Ok()
         .insert_header((header::CACHE_CONTROL, "no-store"))
         .json(RestResponse::succeed_with_data(
-            settings.read().await.computer_use.application_policy(),
+            settings.computer_use.application_policy(),
         )))
 }
 
@@ -51,20 +56,15 @@ pub async fn update_computer_use_application_policy(
 ) -> Result<HttpResponse, DeskError> {
     validate_owner_request(&req)?;
     let update = request.into_inner();
-    // Once accepted, finish persistence and worker convergence even if the
-    // browser disconnects. Never leave a durable update half-published.
-    let applied = actix_web::rt::spawn(async move {
-        let mut applied = None;
-        coordinator
-            .commit(|settings| {
-                settings.computer_use.update_application_policy(update)?;
-                applied = Some(settings.computer_use.application_policy());
-                Ok(())
-            })
-            .await?;
-        Ok::<_, DeskError>(applied.expect("a successful commit applied the policy"))
-    })
-    .await??;
+    let (_, applied) = coordinator
+        .commit_and_read(
+            move |settings| {
+                applicable(has_host(&settings.args.startup_mode))?;
+                settings.computer_use.update_application_policy(update)
+            },
+            |settings| settings.computer_use.application_policy(),
+        )
+        .await?;
     Ok(HttpResponse::Ok()
         .insert_header((header::CACHE_CONTROL, "no-store"))
         .json(RestResponse::succeed_with_data(applied)))
@@ -81,10 +81,12 @@ pub async fn query_computer_use_communication_policy(
     settings: web::Data<SharedSettings>,
 ) -> Result<HttpResponse, DeskError> {
     validate_owner_request(&req)?;
+    let settings = settings.read().await;
+    applicable(has_host(&settings.args.startup_mode))?;
     Ok(HttpResponse::Ok()
         .insert_header((header::CACHE_CONTROL, "no-store"))
         .json(RestResponse::succeed_with_data(
-            settings.read().await.computer_use.communication_policy(),
+            settings.computer_use.communication_policy(),
         )))
 }
 
@@ -102,19 +104,15 @@ pub async fn update_computer_use_communication_policy(
 ) -> Result<HttpResponse, DeskError> {
     validate_owner_request(&req)?;
     let update = request.into_inner();
-    // Finish persistence and worker convergence even if the local page disconnects.
-    let applied = actix_web::rt::spawn(async move {
-        let mut applied = None;
-        coordinator
-            .commit(|settings| {
-                settings.computer_use.update_communication_policy(update)?;
-                applied = Some(settings.computer_use.communication_policy());
-                Ok(())
-            })
-            .await?;
-        Ok::<_, DeskError>(applied.expect("successful commit applied the policy"))
-    })
-    .await??;
+    let (_, applied) = coordinator
+        .commit_and_read(
+            move |settings| {
+                applicable(has_host(&settings.args.startup_mode))?;
+                settings.computer_use.update_communication_policy(update)
+            },
+            |settings| settings.computer_use.communication_policy(),
+        )
+        .await?;
     Ok(HttpResponse::Ok()
         .insert_header((header::CACHE_CONTROL, "no-store"))
         .json(RestResponse::succeed_with_data(applied)))
@@ -131,10 +129,12 @@ pub async fn query_computer_use_switches(
     settings: web::Data<SharedSettings>,
 ) -> Result<HttpResponse, DeskError> {
     validate_owner_request(&req)?;
+    let settings = settings.read().await;
+    applicable(has_host(&settings.args.startup_mode))?;
     Ok(HttpResponse::Ok()
         .insert_header((header::CACHE_CONTROL, "no-store"))
         .json(RestResponse::succeed_with_data(
-            settings.read().await.computer_use.switches(),
+            settings.computer_use.switches(),
         )))
 }
 
@@ -152,19 +152,15 @@ pub async fn update_computer_use_switches(
 ) -> Result<HttpResponse, DeskError> {
     validate_owner_request(&req)?;
     let update = request.into_inner();
-    // Finish persistence and worker convergence even if the local page disconnects.
-    let applied = actix_web::rt::spawn(async move {
-        let mut applied = None;
-        coordinator
-            .commit(|settings| {
-                settings.computer_use.update_switches(update)?;
-                applied = Some(settings.computer_use.switches());
-                Ok(())
-            })
-            .await?;
-        Ok::<_, DeskError>(applied.expect("successful commit applied the switches"))
-    })
-    .await??;
+    let (_, applied) = coordinator
+        .commit_and_read(
+            move |settings| {
+                applicable(has_host(&settings.args.startup_mode))?;
+                settings.computer_use.update_switches(update)
+            },
+            |settings| settings.computer_use.switches(),
+        )
+        .await?;
     Ok(HttpResponse::Ok()
         .insert_header((header::CACHE_CONTROL, "no-store"))
         .json(RestResponse::succeed_with_data(applied)))
@@ -282,6 +278,31 @@ mod tests {
                 );
                 assert_eq!(shared.read().await.computer_use.revision, 0);
             }
+            // An authenticated owner cannot read or edit device policies
+            // through a signaling-only process, even with a valid revision.
+            let mode = shared.read().await.args.startup_mode.clone();
+            shared.write().await.args.startup_mode = crate::model::settings::StartupMode::Signaling;
+            for uri in [format!("{path}/query"), path.to_owned()] {
+                let response = test::call_service(
+                    &app,
+                    test::TestRequest::post()
+                        .uri(&uri)
+                        .cookie(cookie.clone())
+                        .insert_header((header::HOST, "localhost"))
+                        .insert_header((header::ORIGIN, "http://localhost"))
+                        .set_json(&update)
+                        .to_request(),
+                )
+                .await;
+                let body: serde_json::Value = test::read_body_json(response).await;
+                assert_eq!(
+                    body["code"],
+                    serde_json::json!(desk_utils::error::DeskErrorCode::PRECONDITION_FAILED)
+                );
+                assert!(body["data"].is_null());
+            }
+            assert_eq!(shared.read().await.computer_use.revision, 0);
+            shared.write().await.args.startup_mode = mode;
             // From another machine on the LAN; the second identical update is a
             // stale revision.
             for _ in 0..2 {

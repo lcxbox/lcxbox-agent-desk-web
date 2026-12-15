@@ -27,7 +27,6 @@ export function querySettingsQueryOptions(config: Partial<RequestConfig> & { cli
 }
 
 /**
- * @summary Query settings
  * {@link /api/desk/settings}
  */
 export function useQuerySettings<TData = QuerySettingsQueryResponse, TQueryData = QuerySettingsQueryResponse, TQueryKey extends QueryKey = QuerySettingsQueryKey>(options: 

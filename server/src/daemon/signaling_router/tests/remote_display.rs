@@ -609,7 +609,7 @@ pub(super) async fn auto_throttle_tight_setting_drops_second_request() {
         .write()
         .await
         .virtual_display
-        .adaptive_throttle_ms = 60_000; // tight: 60 s
+        .adaptive_throttle_ms = Some(60_000); // tight: 60 s
 
     for (req_id, w, h) in [("req-tight-1", 1920, 1080), ("req-tight-2", 1280, 720)] {
         let model = make_change_display_settings_model(
@@ -650,7 +650,7 @@ pub(super) async fn auto_throttle_zero_setting_allows_back_to_back() {
         .write()
         .await
         .virtual_display
-        .adaptive_throttle_ms = 0; // disabled
+        .adaptive_throttle_ms = Some(0); // disabled
 
     for (req_id, w, h) in [("req-free-1", 1920, 1080), ("req-free-2", 1280, 720)] {
         let model = make_change_display_settings_model(
@@ -787,7 +787,7 @@ pub(super) async fn idempotent_hit_does_not_consume_throttle_slot() {
         .write()
         .await
         .virtual_display
-        .adaptive_throttle_ms = 60_000; // tight: 60 s
+        .adaptive_throttle_ms = Some(60_000); // tight: 60 s
     ctx.virtual_display
         .as_ref()
         .expect("supervisor")

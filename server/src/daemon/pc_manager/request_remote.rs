@@ -328,8 +328,8 @@ pub async fn handle_request_remote(
             None => (false, 0, None),
         };
     let adaptive_resolution = desk_signal_facade::model::signal::AdaptiveResolutionParams {
-        debounce_ms: settings.virtual_display.adaptive_debounce_ms,
-        min_delta_px: settings.virtual_display.adaptive_min_delta_px,
+        debounce_ms: settings.virtual_display.adaptive_debounce_ms(),
+        min_delta_px: settings.virtual_display.adaptive_min_delta_px(),
     };
     let audio_capable = host_audio_capable(&audio_encoder_list, &audio_device_list);
     let connection_epoch = ctx.read().await.connection_epoch.clone();

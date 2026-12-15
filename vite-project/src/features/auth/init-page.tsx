@@ -1,3 +1,5 @@
+import { SelectField } from '@/components/ui/select-field'
+import { SelectItem } from '@/components/ui/select'
 import { useConfirm } from '@/components/confirm-dialog';
 import { useState } from "react"
 import { useNavigate } from "react-router-dom"
@@ -68,6 +70,7 @@ export default function InitPage() {
         isError: requirementsQueryError,
         refetch: refetchRequirements,
     } = useInitRequirements()
+    const hostRequired = requirementsResponse?.data?.host_required === true
     const bootstrapTokenRequired = requirementsResponse?.data?.bootstrap_token_required === true
     const requirementsError =
         requirementsQueryError || (!requirementsLoading && requirementsResponse == null)
@@ -101,11 +104,7 @@ export default function InitPage() {
     const [verifyingToken, setVerifyingToken] = useState(false)
     const [advancingManager, setAdvancingManager] = useState(false)
 
-    // Step 3: security + telemetry. Capabilities default ON (auto-allow) so the owner
-    // can reach their own unattended device without a local prompt no one is there to
-    // answer; each toggle can be turned OFF to prompt every time, and "deny" is set
-    // later on the security settings page. Shared access-grant codes are unaffected —
-    // a code carries its own ceiling and never inherits this owner default.
+    // Preselect allow for unattended access by the owner.
     const [security, setSecurity] = useState<SecurityToggles>({
         allow_remote_control: true,
         allow_clipboard_sync: true,
@@ -344,11 +343,13 @@ export default function InitPage() {
                     username: username.trim(),
                     password,
                     telemetry_consent: telemetryConsent,
-                    host_access_indicator_enabled: hostAccessIndicatorEnabled,
-                    ai_exec_enabled: aiExecEnabled,
-                    manager_url: url || undefined,
-                    manager_api_token: token || undefined,
-                    security: buildSecurityPayload(security),
+                    host: hostRequired ? {
+                        host_access_indicator_enabled: hostAccessIndicatorEnabled,
+                        ai_exec_enabled: aiExecEnabled,
+                        manager_url: url || undefined,
+                        manager_api_token: token || undefined,
+                        security: buildSecurityPayload(security),
+                    } : undefined,
                     bootstrap_token: bootstrapPayload,
                 },
             })
@@ -393,17 +394,17 @@ export default function InitPage() {
 
                 <Card className="w-full max-w-[480px] shadow-2xl bg-white/95 backdrop-blur-md dark:bg-slate-950/95 border-none">
                     <CardHeader className="space-y-3 pb-2">
-                        <StepIndicator step={step} />
+                        {hostRequired && <StepIndicator step={step} />}
                         <div className="text-center">
                             <CardTitle className="text-xl font-bold text-primary">
                                 {step === 1 && t('pages.init.step.account')}
                                 {step === 2 && t('pages.init.step.manager')}
-                                {step === 3 && t('pages.init.step.security')}
+                                {step === 3 && t(hostRequired ? 'pages.init.step.security' : 'pages.init.telemetry.label')}
                             </CardTitle>
                             <CardDescription className="text-sm">
                                 {step === 1 && t('pages.init.step.account.description')}
                                 {step === 2 && t('pages.init.step.manager.description')}
-                                {step === 3 && t('pages.init.step.security.description')}
+                                {step === 3 && hostRequired && t('pages.init.step.security.description')}
                             </CardDescription>
                         </div>
                     </CardHeader>
@@ -457,7 +458,7 @@ export default function InitPage() {
                                     </div>
                                 )}
                                 <AgreementConsent checked={agreementAccepted} onCheckedChange={setAgreementAccepted} />
-                                <Button className="w-full h-11 text-base font-semibold" disabled={!accountValid} onClick={() => setStep(2)}>
+                                <Button className="w-full h-11 text-base font-semibold" disabled={!accountValid} onClick={() => setStep(hostRequired ? 2 : 3)}>
                                     {t('pages.init.next')}
                                     <ChevronRight className="ml-1 h-4 w-4" />
                                 </Button>
@@ -523,13 +524,16 @@ export default function InitPage() {
 
                         {step === 3 && (
                             <div className="space-y-4">
-                                <div className="space-y-3 rounded-lg border p-4">
+                                {hostRequired && <><div className="space-y-3 rounded-lg border p-4">
                                     {SECURITY_CAPABILITIES.map(cap => (
                                         <div key={cap} className="flex items-center justify-between">
                                             <Label htmlFor={cap} className="text-sm font-normal cursor-pointer">
                                                 {t(`pages.init.security.${cap}`)}
                                             </Label>
-                                            <Switch id={cap} checked={security[cap]} onCheckedChange={v => setSecurity(s => ({ ...s, [cap]: v }))} />
+                                            <SelectField id={cap} value={security[cap] == null ? "ask" : security[cap] ? "allow" : "deny"}
+                                                onValueChange={v => setSecurity(s => ({ ...s, [cap]: v === "ask" ? null : v === "allow" }))}>
+                                                {(["ask", "allow", "deny"] as const).map(v => <SelectItem key={v} value={v}>{t(`settings.choice.${v}`)}</SelectItem>)}
+                                            </SelectField>
                                         </div>
                                     ))}
                                     <p className="text-xs text-muted-foreground pt-1">{t('pages.init.security.hint')}</p>
@@ -545,7 +549,7 @@ export default function InitPage() {
                                         </p>
                                     </div>
                                     <Switch id="ai-exec-enabled" checked={aiExecEnabled} onCheckedChange={setAiExecEnabled} />
-                                </div>
+                                </div></>}
 
                                 <div className="flex flex-row items-start space-x-3 rounded-xl border p-4">
                                     <Checkbox checked={telemetryConsent} onCheckedChange={v => setTelemetryConsent(v === true)} className="mt-1" />
@@ -558,7 +562,7 @@ export default function InitPage() {
                                     </div>
                                 </div>
 
-                                <div className="flex items-center justify-between gap-4 rounded-xl border p-4">
+                                {hostRequired && <div className="flex items-center justify-between gap-4 rounded-xl border p-4">
                                     <div className="space-y-1">
                                         <Label htmlFor="host-access-indicator" className="text-sm font-semibold cursor-pointer">
                                             {t('pages.init.hostAccessIndicator.label')}
@@ -580,10 +584,10 @@ export default function InitPage() {
                                             setHostAccessIndicatorEnabled(value)
                                         }}
                                     />
-                                </div>
+                                </div>}
 
                                 <div className="flex items-center justify-between gap-2 pt-2">
-                                    <Button type="button" variant="ghost" onClick={() => setStep(2)}>
+                                    <Button type="button" variant="ghost" onClick={() => setStep(hostRequired ? 2 : 1)}>
                                         {t('pages.init.back')}
                                     </Button>
                                     <Button type="button" className="min-w-32" disabled={submitting} onClick={finish}>

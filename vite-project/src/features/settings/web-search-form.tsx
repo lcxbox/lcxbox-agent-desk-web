@@ -1,3 +1,4 @@
+import { useSettingsDraft, useSettingsSaved } from '../flags/settings-drafts';
 import { SelectItem } from '@/components/ui/select';
 import { SelectField } from '@/components/ui/select-field';
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -14,11 +15,13 @@ export interface WebSearchSettingsApi {
 }
 
 export function WebSearchForm({ api }: { api: WebSearchSettingsApi }) {
+    const settingsSaved = useSettingsSaved();
     const { t } = useTranslation();
     const [config, setConfig] = useState<SearchConfigPublic | null>(null);
     const [provider, setProvider] = useState<SearchProvider>('duck_duck_go');
     const [keyMode, setKeyMode] = useState<'keep' | 'replace' | 'clear'>('keep');
     const [key, setKey] = useState('');
+    useSettingsDraft(!!config && (provider !== config.provider || keyMode !== 'keep'));
     const [busy, setBusy] = useState(false);
     const [status, setStatus] = useState('');
     const [testResult, setTestResult] = useState<SearchTestResult | null>(null);
@@ -54,7 +57,7 @@ export function WebSearchForm({ api }: { api: WebSearchSettingsApi }) {
         try {
             if (operation === 'save') {
                 const value = await api.save(payload());
-                if (version === epoch.current) { apply(value); setStatus('saved'); }
+                if (version === epoch.current) { apply(value); setStatus('saved'); settingsSaved?.(); }
             } else {
                 const result = await api.test(payload());
                 if (version === epoch.current) setTestResult(result);

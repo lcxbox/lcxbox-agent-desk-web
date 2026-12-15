@@ -226,7 +226,7 @@ async fn put_native_locale(
     // The commit persists the locale, applies it process-wide and tells the
     // worker; only the local shell still has to be told separately.
     if let Err(error) = coordinator
-        .commit(|settings| {
+        .commit(move |settings| {
             settings.system.locale = Some(locale.to_string());
             Ok(())
         })

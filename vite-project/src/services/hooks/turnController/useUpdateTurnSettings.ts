@@ -26,7 +26,6 @@ export function updateTurnSettingsMutationOptions<TContext = unknown>(config: Pa
 }
 
 /**
- * @summary Update turn settings
  * {@link /api/desk/settings/turn}
  */
 export function useUpdateTurnSettings<TContext>(options: 

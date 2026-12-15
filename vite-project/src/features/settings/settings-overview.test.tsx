@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from "vitest"
 import { render } from "@testing-library/react"
-import { MemoryRouter } from "react-router-dom"
+import { SettingsLayout } from "./settings-layout"
+import { MemoryRouter, Routes, Route } from "react-router-dom"
 
 // i18n: real en-US locale, so the rendered card titles match production copy.
 vi.mock("react-i18next", () => import("@/test-utils/i18n-mock").then((m) => m.reactI18nextMock()))
@@ -8,7 +9,7 @@ vi.mock("react-i18next", () => import("@/test-utils/i18n-mock").then((m) => m.re
 // Mutable server info so each case can pick the startup mode under test.
 const h = vi.hoisted(() => ({
     startupMode: "default" as string,
-    backgroundStart: null as unknown,
+    platform: "linux",
 }))
 
 vi.mock("@/services/hooks/systemController/useQueryServerInfo", () => ({
@@ -16,7 +17,7 @@ vi.mock("@/services/hooks/systemController/useQueryServerInfo", () => ({
         data: {
             data: {
                 startup_mode: h.startupMode,
-                background_start: h.backgroundStart,
+                platform: h.platform,
             },
         },
     }),
@@ -24,7 +25,8 @@ vi.mock("@/services/hooks/systemController/useQueryServerInfo", () => ({
 
 import { SettingsOverview } from "./settings-overview"
 
-function renderFor(startupMode: string) {
+function renderFor(startupMode: string, platform = "linux") {
+    h.platform = platform
     h.startupMode = startupMode
     const { container } = render(
         <MemoryRouter>
@@ -47,7 +49,7 @@ describe("SettingsOverview AI settings placement", () => {
         expect(c.querySelector('a[href="/system/model-metrics-settings"]')).not.toBeNull()
         expect(aiModelLink(c)).not.toBeNull()
         expect(approvalModelLink(c)).not.toBeNull()
-        expect(aiPolicyLink(c)).toBeNull()
+        expect(aiPolicyLink(c)).not.toBeNull()
     })
 
     it("shows the AI model card in default mode", () => {
@@ -66,8 +68,40 @@ describe("SettingsOverview AI settings placement", () => {
         expect(aiPolicyLink(c)).not.toBeNull()
     })
 
-    it("hides approval model configuration on a service-daemon without model provider routes", () => {
-        expect(approvalModelLink(renderFor("service-daemon"))).toBeNull()
+    it("shows approval model configuration on a service-daemon", () => {
+        expect(approvalModelLink(renderFor("service-daemon"))).not.toBeNull()
+    })
+
+    it.each(["default", "desk-server", "signaling", "service-daemon"])("limits system entries on %s", mode => {
+        const c = renderFor(mode)
+        expect(c.querySelector('a[href="/system/flags"]')).not.toBeNull()
+        expect(c.querySelector('a[href="/system/virtual-display"]')).toBeNull()
+        expect(!!c.querySelector('a[href="/system/turn"]')).toBe(["default", "signaling"].includes(mode))
+        expect(!!c.querySelector('a[href="/system/signal-token"]')).toBe(mode !== "desk-server")
+        expect(!!renderFor(mode, "windows").querySelector('a[href="/system/virtual-display"]')).toBe(mode !== "signaling")
+    })
+
+    it.each([
+        ["signaling", "desk-connection", false],
+        ["signaling", "security", false],
+        ["desk-server", "signal-token", false],
+        ["service-daemon", "turn", false],
+        ["service-daemon", "turn-client", true],
+        ["service-daemon", "virtual-display", false],
+        ["service-daemon", "approval-model", true],
+        ["desk-server", "ai-policy", true],
+    ] as const)("checks direct access from %s to %s", (mode, page, allowed) => {
+        h.startupMode = mode
+        h.platform = "linux"
+        const { container } = render(<MemoryRouter initialEntries={["/system/" + page + "/"]}>
+            <Routes>
+                <Route path="/system" element={<SettingsLayout />}>
+                    <Route index element={<div>overview</div>} />
+                    <Route path={page} element={<div>editor</div>} />
+                </Route>
+            </Routes>
+        </MemoryRouter>)
+        expect(container.textContent).toBe(allowed ? "editor" : "overview")
     })
 
     it("uses icons and concise descriptions on the newer overview cards", () => {

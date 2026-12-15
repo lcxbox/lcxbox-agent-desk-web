@@ -1,4 +1,5 @@
 import { useTranslation } from 'react-i18next';
+import { DefaultSwitch } from '@/features/settings/default-switch';
 import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
@@ -43,6 +44,16 @@ export function ModelThinkingSettings({ protocol, contract, prefixBinding, value
         </label>
         <p className="text-xs text-muted-foreground">{t('pages.aiModel.thinking.contractHint')}</p>
         {!options ? <p className="text-sm text-destructive">{t('pages.aiModel.thinking.invalidJson')}</p> : <>
+            {!anthropic && <>
+                <DefaultSwitch value={typeof options.enable_thinking === 'boolean' ? options.enable_thinking : null}
+                    label={t('flags.enableThinking')} defaultLabel={t('flags.providerDefault')} onChange={v => update('enable_thinking', v ?? undefined)} />
+                <label className="block space-y-1 text-sm">
+                    <span>{t('flags.thinkingBudget')}</span>
+                    <Input type="number" name="thinking_budget" min={1} step={1} placeholder={t('flags.providerDefault')}
+                        value={typeof options.thinking_budget === 'number' ? options.thinking_budget : ''}
+                        onChange={e => update('thinking_budget', e.target.value === '' ? undefined : Number(e.target.value))} />
+                </label>
+            </>}
             {(anthropic || contract !== 'openai_chat') && <label className="space-y-1 block text-sm">
                 <span>{t('pages.aiModel.thinking.mode')}</span>
                 <Select value={thinking?.type ?? 'default'} onValueChange={mode => {

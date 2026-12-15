@@ -1,0 +1,1 @@
+{"type":"string","enum":["editable","read_only","inapplicable"],"x-readme-ref-name":"SettingAccess"}

@@ -1,3 +1,4 @@
+import { useQueryClient } from "@tanstack/react-query"
 import * as React from "react"
 import type { TFunction } from "i18next"
 import { useTranslation } from "react-i18next"
@@ -31,40 +32,8 @@ interface DriverStatus {
     can_modify: boolean
 }
 
-/**
- * UI wire type mirroring server's `VirtualDisplaySettings`. Fields
- * match the generated `@/services/types` shape, but `u64` numeric
- * fields are `number` here instead of `bigint`: the wire format is
- * JSON (Number.MAX_SAFE_INTEGER easily accommodates the ms ranges),
- * and `JSON.stringify(5000n)` throws TypeError. See generated
- * `services/types.ts` + server `model/settings/virtual_display.rs::Default`
- * for the authoritative definitions.
- */
-interface VirtualDisplaySettings {
-    enabled: boolean
-    exclusive: boolean
-    prompt_ms: number
-    adaptive_debounce_ms: number
-    adaptive_throttle_ms: number
-    adaptive_min_delta_px: number
-}
-
 type PendingAction = "install" | "uninstall" | "save"
-
-/**
- * Mirrors server's `VirtualDisplaySettings::default()`. Used as the
- * fixture in unit tests and as the defensive base inside
- * `saveSettings` when local `settings` is still `null` (initial load
- * race). NOT used as a GET-failure fallback — see `settingsLoadFailed`.
- */
-const DEFAULT_VIRTUAL_DISPLAY_SETTINGS: VirtualDisplaySettings = {
-    enabled: false,
-    exclusive: false,
-    prompt_ms: 5000,
-    adaptive_debounce_ms: 5000,
-    adaptive_throttle_ms: 1000,
-    adaptive_min_delta_px: 16,
-}
+type VirtualDisplaySettings = import("@/services/types").VirtualDisplayView
 
 /**
  * Driver status badge — covers four states. The order matters: an
@@ -122,6 +91,7 @@ export function VirtualDisplaySettings() {
     const [pendingAction, setPendingAction] = React.useState<PendingAction | null>(null)
     const pendingActionRef = React.useRef<PendingAction | null>(null)
     const [settings, setSettings] = React.useState<VirtualDisplaySettings | null>(null)
+    const queryClient = useQueryClient()
     const [settingsLoading, setSettingsLoading] = React.useState(true)
     // Failure flag for the settings GET. When `true` we keep
     // `settings === null` and disable every save control to avoid
@@ -166,7 +136,9 @@ export function VirtualDisplaySettings() {
         }
     }, [])
 
+    const isServiceDaemon = serverInfo?.platform === "windows" && serverInfo.startup_mode === "service-daemon"
     const loadSettings = React.useCallback(async () => {
+        if (!isServiceDaemon) return
         setSettingsLoading(true)
         try {
             const resp = await fetch("/api/desk/settings/virtual-display")
@@ -189,7 +161,7 @@ export function VirtualDisplaySettings() {
         } finally {
             setSettingsLoading(false)
         }
-    }, [])
+    }, [isServiceDaemon])
 
     React.useEffect(() => {
         refreshStatus()
@@ -207,7 +179,6 @@ export function VirtualDisplaySettings() {
         }
     }, [settings?.prompt_ms])
 
-    const isServiceDaemon = serverInfo?.startup_mode === "service-daemon"
     const canModify = status?.can_modify === true
 
     const handleInstall = async () => {
@@ -257,6 +228,7 @@ export function VirtualDisplaySettings() {
                 // a fresh GET so the local state reflects that — a local
                 // `{ enabled: false }` reset would briefly show wrong
                 // values for everything else until the next page load.
+                void queryClient.invalidateQueries({queryKey:["settings-catalog"]})
                 await loadSettings()
             } else {
                 toast({
@@ -270,27 +242,18 @@ export function VirtualDisplaySettings() {
         }
     }
 
-    /**
-     * Save a partial settings patch by merging with the current
-     * `settings` and POSTing the full struct. Required because the
-     * server deserialises the body as `VirtualDisplaySettings` — any
-     * field absent from the payload reverts to `Default`, which
-     * would silently reset adaptive_* / exclusive / prompt_ms every
-     * time the user toggled enabled.
-     */
     const saveSettings = async (patch: Partial<VirtualDisplaySettings>) => {
-        if (!beginAction("save")) return
-        const base = settings ?? DEFAULT_VIRTUAL_DISPLAY_SETTINGS
-        const payload: VirtualDisplaySettings = { ...base, ...patch }
+        if (!settings || !beginAction("save")) return
         try {
             const resp = await fetch("/api/desk/settings/virtual-display", {
-                method: "POST",
+                method: "PATCH",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify(payload),
+                body: JSON.stringify(patch),
             })
             const body = await resp.json()
             if (body?.code === deskErrorCodeEnum.SUCCESS) {
                 setSettings(body.data as VirtualDisplaySettings)
+                void queryClient.invalidateQueries({queryKey:["settings-catalog"]})
                 setSettingsLoadFailed(false)
                 toast({
                     title: t("pages.system.settings.success"),
@@ -482,7 +445,7 @@ export function VirtualDisplaySettings() {
                 </CardContent>
             </Card>
 
-            <Card>
+            {isServiceDaemon && <><Card>
                 <CardHeader>
                     <CardTitle>
                         {t("pages.virtualDisplay.enabled.title")}
@@ -494,20 +457,6 @@ export function VirtualDisplaySettings() {
                     </CardDescription>
                 </CardHeader>
                 <CardContent className="space-y-4">
-                    {!isServiceDaemon && (
-                        <Alert>
-                            <AlertTitle>
-                                {t(
-                                    "pages.virtualDisplay.enabled.notDaemonTitle",
-                                )}
-                            </AlertTitle>
-                            <AlertDescription>
-                                {t(
-                                    "pages.virtualDisplay.enabled.notDaemonDescription",
-                                )}
-                            </AlertDescription>
-                        </Alert>
-                    )}
                     {settingsLoadFailed && (
                         <Alert variant="destructive">
                             <AlertTitle>
@@ -562,21 +511,6 @@ export function VirtualDisplaySettings() {
                         />
                     </div>
 
-                    {!isServiceDaemon && (
-                        <Button
-                            variant="outline"
-                            onClick={() => setUninstallDialogOpen(true)}
-                            disabled={
-                                pendingAction !== null ||
-                                serverInfo?.service_installed !== true ||
-                                !serverInfo?.is_admin
-                            }
-                        >
-                            {t(
-                                "pages.system.settings.serviceManagement.uninstall",
-                            )}
-                        </Button>
-                    )}
                 </CardContent>
             </Card>
 
@@ -592,20 +526,6 @@ export function VirtualDisplaySettings() {
                     </CardDescription>
                 </CardHeader>
                 <CardContent className="space-y-4">
-                    {!isServiceDaemon && (
-                        <Alert>
-                            <AlertTitle>
-                                {t(
-                                    "pages.virtualDisplay.exclusive.notDaemonTitle",
-                                )}
-                            </AlertTitle>
-                            <AlertDescription>
-                                {t(
-                                    "pages.virtualDisplay.exclusive.notDaemonDescription",
-                                )}
-                            </AlertDescription>
-                        </Alert>
-                    )}
                     <div className="flex items-center justify-between rounded-lg border p-3">
                         <div className="space-y-0.5">
                             <Label htmlFor="vdd-exclusive" className="font-medium">
@@ -650,7 +570,7 @@ export function VirtualDisplaySettings() {
                         </p>
                     </div>
                 </CardContent>
-            </Card>
+            </Card></>}
 
             <ServiceUninstallDialog
                 open={uninstallDialogOpen}

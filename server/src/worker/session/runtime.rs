@@ -518,19 +518,21 @@ impl WorkerSession {
         // 500 ms timeout for I-frames).
         let media_producer: Option<Arc<MediaProducer>> = match media_sender {
             Some(sender) => {
-                let desk_settings = shared_settings.read().await.desk.clone();
+                let settings = shared_settings.read().await;
                 {
                     #[cfg(target_os = "linux")]
                     {
                         match portal_broker.clone() {
                             Some(broker) => Some(Arc::new(MediaProducer::new_with_portal(
-                                desk_settings,
+                                settings.desk.clone(),
+                                settings.encoder_overrides.clone(),
                                 sender,
                                 writer_tx.clone(),
                                 broker,
                             ))),
                             None => Some(Arc::new(MediaProducer::new(
-                                desk_settings,
+                                settings.desk.clone(),
+                                settings.encoder_overrides.clone(),
                                 sender,
                                 writer_tx.clone(),
                             ))),
@@ -539,7 +541,8 @@ impl WorkerSession {
                     #[cfg(not(target_os = "linux"))]
                     {
                         Some(Arc::new(MediaProducer::new(
-                            desk_settings,
+                            settings.desk.clone(),
+                            settings.encoder_overrides.clone(),
                             sender,
                             writer_tx.clone(),
                         )))

@@ -1,3 +1,5 @@
+import { useSettingsDraft } from "@/features/flags/settings-drafts"
+import { changedFields, markSaved } from "./settings-payload"
 import { useEffect } from "react"
 import { useForm } from "react-hook-form"
 import { zodResolver } from "@hookform/resolvers/zod"
@@ -20,9 +22,9 @@ import { PageTitle } from "@/features/layout/shell-header"
 const logSettingsSchema = z.object({
     log_level: z.enum(["trace", "debug", "info", "warn", "error"]),
     traceback: z.boolean(),
-    log_retention_days: z.number().min(1),
+    log_retention_days: z.number().int().min(0),
     log_cleanup_threshold_percent: z.number().min(1).max(100),
-    log_cleanup_interval_hours: z.number().min(1),
+    log_cleanup_interval_hours: z.number().int().min(0),
 })
 
 type LogSettingsFormValues = z.infer<typeof logSettingsSchema>
@@ -33,7 +35,7 @@ export function LogSettings() {
     const { t } = useTranslation()
     const { toast } = useToast()
 
-    const { data: settingsResponse, isLoading, refetch: refetchSettings } = useQueryLogSettings()
+    const { data: settingsResponse, isLoading, isFetching: refreshingSettings, refetch: refetchSettings } = useQueryLogSettings()
     const { mutateAsync: updateSettings, isPending: isUpdating } = useUpdateLogSettings()
 
     const form = useForm<LogSettingsFormValues>({
@@ -48,8 +50,10 @@ export function LogSettings() {
     })
 
     // Refresh pristine forms without overwriting unsaved edits.
+    const { isDirty, defaultValues } = form.formState
+    useSettingsDraft(isDirty)
     useEffect(() => {
-        if (settingsResponse?.data && !isLoading && !form.formState.isDirty) {
+        if (settingsResponse?.data && !isLoading && !isDirty) {
             const data = settingsResponse.data
             const normalizedLogLevel = typeof data.log_level === "string"
                 ? data.log_level.trim().toLowerCase()
@@ -70,7 +74,10 @@ export function LogSettings() {
     const onSubmit = async (values: LogSettingsFormValues) => {
         let saved = false
         try {
-            await updateSettings({ data: values })
+            if (!settingsResponse?.data) return
+            const patch = changedFields<LogSettingsFormValues>(defaultValues ?? {}, values)
+            await updateSettings({ data: patch })
+            markSaved(form, values)
             saved = true
             await refetchSettings({ throwOnError: true })
             toast({
@@ -94,6 +101,8 @@ export function LogSettings() {
         )
     }
 
+    if (!settingsResponse?.data) return <Button variant="outline" onClick={() => void refetchSettings()}>{t("settings.choice.retry")}</Button>
+
     return (
         <div className="container mx-auto max-w-4xl py-8">
             <div className="mb-8">
@@ -111,13 +120,14 @@ export function LogSettings() {
                 <CardContent>
                     <Form {...form}>
                         <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-6">
+                            <p className="text-sm text-muted-foreground">{t('settings.choice.disabled')}</p>
 
                             <div className="grid gap-6 md:grid-cols-2">
                                 <FormField
                                     control={form.control}
                                     name="log_level"
                                     render={({ field }) => (
-                                        <FormItem>
+                                        <FormItem data-setting-key="log.log_level">
                                             <FormLabel>{t("pages.system.settings.logLevel")}</FormLabel>
                                             {/* Radix Select + RHF reset can miss value updates; re-mount to reflect initial data */}
                                             <Select
@@ -151,7 +161,7 @@ export function LogSettings() {
                                         control={form.control}
                                         name="log_retention_days"
                                         render={({ field }) => (
-                                            <FormItem>
+                                            <FormItem data-setting-key="log.log_retention_days">
                                                 <FormLabel>{t("pages.system.settings.logCleanup.logRetentionDays")}</FormLabel>
                                                 <FormControl>
                                                     <Input
@@ -169,7 +179,7 @@ export function LogSettings() {
                                         control={form.control}
                                         name="log_cleanup_threshold_percent"
                                         render={({ field }) => (
-                                            <FormItem>
+                                            <FormItem data-setting-key="log.log_cleanup_threshold_percent">
                                                 <FormLabel>{t("pages.system.settings.logCleanup.logCleanupThresholdPercent")}</FormLabel>
                                                 <FormControl>
                                                     <Input
@@ -187,7 +197,7 @@ export function LogSettings() {
                                         control={form.control}
                                         name="log_cleanup_interval_hours"
                                         render={({ field }) => (
-                                            <FormItem>
+                                            <FormItem data-setting-key="log.log_cleanup_interval_hours">
                                                 <FormLabel>{t("pages.system.settings.logCleanup.logCleanupIntervalHours")}</FormLabel>
                                                 <FormControl>
                                                     <Input
@@ -209,7 +219,7 @@ export function LogSettings() {
                                     control={form.control}
                                     name="traceback"
                                     render={({ field }) => (
-                                        <FormItem className="flex flex-row items-center justify-between rounded-lg p-3 shadow-sm">
+                                        <FormItem data-setting-key="log.traceback" className="flex flex-row items-center justify-between rounded-lg p-3 shadow-sm">
                                             <div className="space-y-0.5">
                                                 <FormLabel>{t("pages.system.settings.traceback")}</FormLabel>
                                                 <FormDescription>{t("pages.system.settings.traceback.description")}</FormDescription>
@@ -223,8 +233,8 @@ export function LogSettings() {
                             </div>
 
                             <div className="flex justify-end">
-                                <Button type="submit" disabled={isUpdating || form.formState.isSubmitting}>
-                                    {isUpdating || form.formState.isSubmitting ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Save className="mr-2 h-4 w-4" />}
+                                <Button type="submit" disabled={isUpdating || refreshingSettings || form.formState.isSubmitting}>
+                                    {isUpdating || refreshingSettings || form.formState.isSubmitting ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Save className="mr-2 h-4 w-4" />}
                                     {t('pages.system.settings.save')}
                                 </Button>
                             </div>

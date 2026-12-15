@@ -1,18 +1,21 @@
+import { useSettingsDraft } from "@/features/flags/settings-drafts"
 import { useConfirm } from '@/components/confirm-dialog';
-import { useCallback, useEffect, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import { useForm } from "react-hook-form"
 import { zodResolver } from "@hookform/resolvers/zod"
 import * as z from "zod"
 import { useTranslation } from "react-i18next"
 import { AlertTriangle, CheckCircle2, Loader2, Save, ShieldCheck, XCircle } from "lucide-react"
 
-import { useQuerySettings } from "@/services/hooks/settingsController/useQuerySettings"
-import { useUpdateSettings } from "@/services/hooks/settingsController/useUpdateSettings"
+import { useQueryOutbound } from "@/services/hooks/settingsController/useQueryOutbound"
+import { useUpdateOutbound } from "@/services/hooks/settingsController/useUpdateOutbound"
 import { useVerifyConnection } from "@/services/hooks/connectionController/useVerifyConnection"
 import type { ConnectionVerifyResult } from "@/services/types"
 import { deskErrorCodeEnum } from "@/services/types"
 import { deskErrorMessage, type ErrorCodeKeyMap } from "@/lib/desk-error-i18n"
-import { mergeSystemSettings } from "@/features/settings/settings-payload"
+import { RestResponseError } from "@/lib/kubb-client"
+import type { OutboundView, OutboundPatch } from "@/services/types"
+import { DefaultSwitch } from "./default-switch"
 import { ManagerLinkBanner } from "@/features/settings/manager-link-banner"
 
 import { Button } from "@/components/ui/button"
@@ -43,7 +46,7 @@ const deskConnectionSchema = z.object({
     manager_api_token: z.string().nullable(),
     // Host-local toggle: disable the manager connection without clearing the
     // address so it can be re-enabled later.
-    manager_enabled: z.boolean(),
+    manager_enabled: z.boolean().nullable(),
     // Refuse a plaintext (`ws://` / `http://`) dial to a PUBLIC signaling /
     // manager address. Loopback / LAN targets are always allowed over plaintext.
     require_secure_signaling: z.boolean(),
@@ -54,6 +57,7 @@ type DeskConnectionFormValues = z.infer<typeof deskConnectionSchema>
 // Per-target verification state for the status badges.
 type VerifyState =
     | { kind: "idle" }
+    | { kind: "unverified" }
     | { kind: "unconfigured" }
     | { kind: "disabled" }
     | { kind: "checking" }
@@ -64,8 +68,8 @@ export function DeskConnectionSettings() {
     const { confirm, dialog } = useConfirm();
     const { toast } = useToast()
 
-    const { data: settingsResponse, isLoading, refetch: refetchSettings } = useQuerySettings()
-    const { mutateAsync: updateSettings, isPending: isUpdating } = useUpdateSettings()
+    const { data: settingsResponse, isLoading, isFetching: refreshingSettings, refetch: refetchSettings } = useQueryOutbound()
+    const { mutateAsync: updateSettings, isPending: isUpdating } = useUpdateOutbound()
     const { mutateAsync: verifyConnection } = useVerifyConnection()
 
     const [signalingState, setSignalingState] = useState<VerifyState>({ kind: "idle" })
@@ -80,26 +84,62 @@ export function DeskConnectionSettings() {
             signaling_token: null,
             manager_url: null,
             manager_api_token: null,
-            manager_enabled: true,
+            manager_enabled: null,
             require_secure_signaling: true,
         },
     })
 
-    useEffect(() => {
-        if (settingsResponse?.data && !form.formState.isDirty && !isLoading) {
-            const data = settingsResponse.data
-            form.reset({
-                signaling_url: data.signaling_url || null,
-                signaling_token: data.signaling_token || null,
-                manager_url: data.manager_url || null,
-                manager_api_token: data.manager_api_token || null,
-                // Unset / true both mean enabled; only an explicit false disables.
-                manager_enabled: data.manager_enabled !== false,
-                // Fail secure: unset / true both mean "require TLS for public".
-                require_secure_signaling: data.require_secure_signaling !== false,
-            })
+    const initial = useRef<OutboundView | null>(null)
+    const generation = useRef({ signaling: 0, manager: 0 })
+    const reset = useCallback((view: OutboundView) => {
+        if (initial.current) {
+            for (const target of ["manager", "signaling"] as const) {
+                if (initial.current[`${target}_revision`] !== view[`${target}_revision`]) {
+                    generation.current[target]++
+                    if (target === "manager") {
+                        setCheckingManager(false)
+                        setManagerState({ kind: view.manager_enabled === false ? "disabled" : "unverified" })
+                    } else {
+                        setCheckingSignaling(false)
+                        setSignalingState({ kind: "unverified" })
+                    }
+                }
+            }
         }
-    }, [settingsResponse?.data, isLoading, form])
+        initial.current = view
+        form.reset({
+            signaling_url: view.signaling_url ?? null,
+            signaling_token: null,
+            manager_url: view.manager_url ?? null,
+            manager_api_token: null,
+            manager_enabled: view.manager_enabled ?? null,
+            require_secure_signaling: view.require_secure_signaling,
+        })
+    }, [form])
+
+    const { isDirty, dirtyFields } = form.formState
+    useSettingsDraft(isDirty)
+    useEffect(() => {
+        const data = settingsResponse?.data
+        if (data && !isDirty && !isLoading) reset(data)
+    }, [settingsResponse?.data, form, isLoading, reset])
+
+    useEffect(() => {
+        const subscription = form.watch((values, { name }) => {
+            if (!name) return
+            if (name.startsWith("manager") || name === "require_secure_signaling") {
+                generation.current.manager++
+                setCheckingManager(false)
+                setManagerState({ kind: values.manager_enabled === false ? "disabled" : "unverified" })
+            }
+            if (name.startsWith("signaling") || name === "require_secure_signaling") {
+                generation.current.signaling++
+                setCheckingSignaling(false)
+                setSignalingState({ kind: "unverified" })
+            }
+        })
+        return () => subscription.unsubscribe()
+    }, [form])
 
     // Run one verify probe; returns the result or null on transport failure.
     const runVerify = useCallback(
@@ -110,7 +150,9 @@ export function DeskConnectionSettings() {
         ): Promise<ConnectionVerifyResult | null> => {
             try {
                 const res = await verifyConnection({
-                    data: { target, input, token: token || undefined },
+                    data: token == null && initial.current?.[`${target}_url`] === input
+                        ? { target, expected_revision: initial.current[`${target}_revision`] }
+                        : { target, input, token: token || undefined },
                 })
                 return res.data ?? null
             } catch {
@@ -128,7 +170,9 @@ export function DeskConnectionSettings() {
         }
         setCheckingSignaling(true)
         setSignalingState({ kind: "checking" })
+        const id = ++generation.current.signaling
         const result = await runVerify("signaling", url, form.getValues("signaling_token"))
+        if (generation.current.signaling !== id) return
         setCheckingSignaling(false)
         setSignalingState(
             result
@@ -157,13 +201,15 @@ export function DeskConnectionSettings() {
             setManagerState({ kind: "unconfigured" })
             return
         }
-        if (!form.getValues("manager_enabled")) {
+        if (form.getValues("manager_enabled") === false) {
             setManagerState({ kind: "disabled" })
             return
         }
         setCheckingManager(true)
         setManagerState({ kind: "checking" })
+        const id = ++generation.current.manager
         const result = await runVerify("manager", url, form.getValues("manager_api_token"))
+        if (generation.current.manager !== id) return
         setCheckingManager(false)
         setManagerState(
             result
@@ -217,31 +263,59 @@ export function DeskConnectionSettings() {
     ])
 
     const onSubmit = async (values: DeskConnectionFormValues) => {
-        const previousToken = settingsResponse?.data?.manager_api_token ?? null
-        if (
-            previousToken &&
-            values.manager_api_token !== previousToken &&
-            !await confirm({ title: t('pages.deskConnection.managerToken.replaceConfirm') })
-        ) {
-            return
+        const base = initial.current
+        if (!base) return
+        const patch: OutboundPatch = {}
+        for (const target of ["manager", "signaling"] as const) {
+            const url = values[`${target}_url`]
+            const token = target === "manager" ? values.manager_api_token : values.signaling_token
+            const configured = base[`${target}_token_configured`]
+            const urlChanged = url !== (base[`${target}_url`] ?? null)
+            const enabledChanged = target === "manager" && values.manager_enabled !== (base.manager_enabled ?? null)
+            if (!urlChanged && token == null && !enabledChanged) continue
+            const reuse = configured && urlChanged && token == null
+            if (reuse && !await confirm({ title: t("settings.choice.reuse", { url: url || "—" }) })) return
+            if (configured && token != null && !await confirm({ title: t("settings.choice.replace") })) return
+            patch[target] = {
+                expected_revision: base[`${target}_revision`],
+                ...(urlChanged && { url }),
+                ...(token != null && { token: token || null }),
+                ...(reuse && { confirm_reuse: true }),
+            }
+            if (enabledChanged) patch.manager_enabled = values.manager_enabled
         }
+        if (values.require_secure_signaling !== base.require_secure_signaling) patch.require_secure_signaling = values.require_secure_signaling
+        if (!Object.keys(patch).length) return
         let saved = false
         try {
-            // `update_settings` is a full-struct replace, so the payload must
-            // carry every SystemSettings field. Refetch the latest settings and
-            // merge this page's edits on top so fields owned by other pages
-            // (system, signal token) are not wiped, and to shrink the lost-update
-            // window when a sibling page saved concurrently.
-            const fresh = await refetchSettings()
-            const base = fresh.data?.data ?? settingsResponse?.data ?? {}
-            await updateSettings({ data: mergeSystemSettings(base, values) })
+            const updated = await updateSettings({ data: patch })
             saved = true
+            if (updated?.data) {
+                const draft = form.getValues()
+                reset(updated.data)
+                for (const key of Object.keys(values) as (keyof DeskConnectionFormValues)[]) {
+                    if (draft[key] !== values[key]) form.setValue(key, draft[key], { shouldDirty: true })
+                }
+            }
             await refetchSettings({ throwOnError: true })
             toast({
                 title: t('pages.system.settings.success'),
                 description: t('pages.system.settings.updateSucceedMessage'),
             })
-        } catch {
+        } catch (error) {
+            if (error instanceof RestResponseError && error.code === deskErrorCodeEnum.REVISION_CONFLICT && error.data) {
+                const latest = error.data as OutboundView
+                const url = [latest.signaling_url, latest.manager_url].filter(Boolean).join(", ")
+                if (await confirm({ title: t("settings.choice.conflict", { url }) })) {
+                    const draft = form.getValues()
+                    const changed = dirtyFields
+                    reset(latest)
+                    for (const key of Object.keys(changed) as (keyof DeskConnectionFormValues)[]) {
+                        form.setValue(key, draft[key], { shouldDirty: true })
+                    }
+                }
+                return
+            }
             toast({
                 variant: "destructive",
                 title: t('pages.system.settings.error'),
@@ -257,6 +331,8 @@ export function DeskConnectionSettings() {
             </div>
         )
     }
+
+    if (!settingsResponse?.data) return <Button variant="outline" onClick={() => void refetchSettings()}>{t("settings.choice.retry")}</Button>
 
     return (
         <div className="container mx-auto max-w-4xl py-8">
@@ -304,7 +380,7 @@ export function DeskConnectionSettings() {
                                     control={form.control}
                                     name="signaling_url"
                                     render={({ field }) => (
-                                        <FormItem>
+                                        <FormItem data-setting-key="system.signaling_url">
                                             <FormLabel>{t("pages.system.settings.signalingUrl")}</FormLabel>
                                             <FormControl>
                                                 <Input value={field.value ?? ''} onChange={e => field.onChange(e.target.value === '' ? null : e.target.value)} placeholder="ws://127.0.0.1:8081/api/desk/signaling" />
@@ -318,11 +394,18 @@ export function DeskConnectionSettings() {
                                     control={form.control}
                                     name="signaling_token"
                                     render={({ field }) => (
-                                        <FormItem>
+                                        <FormItem data-setting-key="system.signaling_token">
                                             <FormLabel>{t("pages.system.settings.signalingToken")}</FormLabel>
                                             <FormControl>
-                                                <Input value={field.value ?? ''} onChange={e => field.onChange(e.target.value === '' ? null : e.target.value)} placeholder="Node access token for remote signaling..." />
+                                                <Input type="password" autoComplete="new-password" value={field.value ?? ''} onChange={e => field.onChange(e.target.value || null)}
+                                                    placeholder={settingsResponse?.data?.signaling_token_configured ? t("settings.choice.token") : undefined} />
                                             </FormControl>
+                                            {settingsResponse?.data?.signaling_token_configured && (
+                                                <Button type="button" variant={field.value === "" ? "destructive" : "outline"}
+                                                    aria-pressed={field.value === ""} onClick={() => field.onChange(field.value === "" ? null : "")}>
+                                                    {t('settings.choice.clear')}
+                                                </Button>
+                                            )}
                                             <FormMessage />
                                         </FormItem>
                                     )}
@@ -331,13 +414,13 @@ export function DeskConnectionSettings() {
                                     control={form.control}
                                     name="manager_enabled"
                                     render={({ field }) => (
-                                        <FormItem className="flex flex-row items-center justify-between rounded-lg border p-4">
+                                        <FormItem data-setting-key="system.manager_enabled" className="flex flex-row items-center justify-between rounded-lg border p-4">
                                             <div className="space-y-0.5">
                                                 <FormLabel className="text-base">{t("pages.deskConnection.managerEnabled")}</FormLabel>
                                                 <FormDescription>{t("pages.deskConnection.managerEnabled.description")}</FormDescription>
                                             </div>
                                             <FormControl>
-                                                <Switch checked={field.value} onCheckedChange={field.onChange} />
+                                                <DefaultSwitch value={field.value} defaultValue label={t("pages.deskConnection.managerEnabled")} onChange={field.onChange} />
                                             </FormControl>
                                         </FormItem>
                                     )}
@@ -346,7 +429,7 @@ export function DeskConnectionSettings() {
                                     control={form.control}
                                     name="manager_url"
                                     render={({ field }) => (
-                                        <FormItem>
+                                        <FormItem data-setting-key="system.manager_url">
                                             <FormLabel>{t("pages.system.settings.managerUrl")}</FormLabel>
                                             <FormControl>
                                                 <Input value={field.value ?? ''} onChange={e => field.onChange(e.target.value === '' ? null : e.target.value)} placeholder="ws://manager.example.com/api/desk/signaling" />
@@ -360,11 +443,18 @@ export function DeskConnectionSettings() {
                                     control={form.control}
                                     name="manager_api_token"
                                     render={({ field }) => (
-                                        <FormItem>
+                                        <FormItem data-setting-key="system.manager_api_token">
                                             <FormLabel>{t("pages.system.settings.managerApiToken")}</FormLabel>
                                             <FormControl>
-                                                <Input value={field.value ?? ''} onChange={e => field.onChange(e.target.value === '' ? null : e.target.value)} placeholder="Access token for the manager server..." />
+                                                <Input type="password" autoComplete="new-password" value={field.value ?? ''} onChange={e => field.onChange(e.target.value || null)}
+                                                    placeholder={settingsResponse?.data?.manager_token_configured ? t("settings.choice.token") : undefined} />
                                             </FormControl>
+                                            {settingsResponse?.data?.manager_token_configured && (
+                                                <Button type="button" variant={field.value === "" ? "destructive" : "outline"}
+                                                    aria-pressed={field.value === ""} onClick={() => field.onChange(field.value === "" ? null : "")}>
+                                                    {t('settings.choice.clear')}
+                                                </Button>
+                                            )}
                                             <FormDescription>{t("pages.deskConnection.managerToken.replaceHint")}</FormDescription>
                                             <FormMessage />
                                         </FormItem>
@@ -374,7 +464,7 @@ export function DeskConnectionSettings() {
                                     control={form.control}
                                     name="require_secure_signaling"
                                     render={({ field }) => (
-                                        <FormItem className="flex flex-row items-center justify-between rounded-lg border p-4">
+                                        <FormItem data-setting-key="system.require_secure_signaling" className="flex flex-row items-center justify-between rounded-lg border p-4">
                                             <div className="space-y-0.5">
                                                 <FormLabel className="text-base">{t("pages.deskConnection.requireSecureSignaling")}</FormLabel>
                                                 <FormDescription>{t("pages.deskConnection.requireSecureSignaling.description")}</FormDescription>
@@ -388,8 +478,8 @@ export function DeskConnectionSettings() {
                             </div>
 
                             <div className="flex justify-end">
-                                <Button type="submit" disabled={isUpdating || form.formState.isSubmitting}>
-                                    {isUpdating || form.formState.isSubmitting ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Save className="mr-2 h-4 w-4" />}
+                                <Button type="submit" disabled={!settingsResponse?.data || isUpdating || refreshingSettings || form.formState.isSubmitting}>
+                                    {isUpdating || refreshingSettings || form.formState.isSubmitting ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Save className="mr-2 h-4 w-4" />}
                                     {t('pages.system.settings.save')}
                                 </Button>
                             </div>
@@ -429,6 +519,9 @@ function ConnectionStatusRow({
                     {t("pages.deskConnection.status.checking")}
                 </Badge>
             )
+            break
+        case "unverified":
+            badge = <Badge variant="outline">{t("settings.choice.unverified")}</Badge>
             break
         case "unconfigured":
             badge = <Badge variant="outline">{t("pages.deskConnection.status.unconfigured")}</Badge>

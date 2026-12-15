@@ -5,13 +5,18 @@ import { deskErrorCodeEnum } from "@/services"
 // i18n: real en-US locale so assertions match what users see.
 vi.mock("react-i18next", () => import("@/test-utils/i18n-mock").then((m) => m.reactI18nextMock()))
 
+vi.mock("@tanstack/react-query", async importOriginal => ({
+    ...await importOriginal<typeof import("@tanstack/react-query")>(),
+    useQueryClient: () => ({ invalidateQueries: vi.fn() }),
+}))
+
 // Mock the generated server-info hook so the page renders in
 // "service-daemon mode with admin" without exercising TanStack Query.
 vi.mock("@/services/hooks/systemController/useQueryServerInfo", () => ({
     useQueryServerInfo: () => ({
         data: {
             data: {
-                startup_mode: "service-daemon",
+                startup_mode: "service-daemon", platform: "windows",
                 is_admin: true,
                 service_installed: true,
             },
@@ -112,7 +117,7 @@ describe("VirtualDisplaySettings — exclusive controls", () => {
         expect(promptInput).not.toBeDisabled()
     })
 
-    it("toggling exclusive POSTs the full settings payload (no field reset)", async () => {
+    it("toggling exclusive PATCHes only the edited field", async () => {
         const sent: Array<Record<string, unknown>> = []
         let getCount = 0
         mockFetch((url, init) => {
@@ -120,7 +125,7 @@ describe("VirtualDisplaySettings — exclusive controls", () => {
                 return { code: 0, data: INSTALLED_STATUS }
             }
             if (url.endsWith("/api/desk/settings/virtual-display")) {
-                if (init?.method === "POST") {
+                if (init?.method === "PATCH") {
                     sent.push(JSON.parse(init.body as string))
                     const body = JSON.parse(init.body as string)
                     return { code: 0, data: body }
@@ -143,17 +148,7 @@ describe("VirtualDisplaySettings — exclusive controls", () => {
         await waitFor(() => {
             expect(sent.length).toBe(1)
         })
-        // Critical regression: every save must include the full
-        // settings shape so the backend's serde::Default doesn't
-        // reset adaptive_* / prompt_ms.
-        expect(sent[0]).toEqual({
-            enabled: true,
-            exclusive: true,
-            prompt_ms: 5000,
-            adaptive_debounce_ms: 5000,
-            adaptive_throttle_ms: 1000,
-            adaptive_min_delta_px: 16,
-        })
+        expect(sent[0]).toEqual({ exclusive: true })
         expect(getCount).toBeGreaterThan(0) // initial GET fired
     })
 
@@ -164,7 +159,7 @@ describe("VirtualDisplaySettings — exclusive controls", () => {
                 return { code: 0, data: INSTALLED_STATUS }
             }
             if (url.endsWith("/api/desk/settings/virtual-display")) {
-                if (init?.method === "POST") {
+                if (init?.method === "PATCH") {
                     const body = JSON.parse(init.body as string)
                     sent.push(body)
                     return { code: 0, data: body }
@@ -193,14 +188,14 @@ describe("VirtualDisplaySettings — exclusive controls", () => {
         expect(promptInput.value).toBe("60000")
     })
 
-    it("prompt_ms empty input onBlur reverts to current value without firing POST", async () => {
+    it("prompt_ms empty input onBlur reverts to current value without firing PATCH", async () => {
         const sent: Array<Record<string, unknown>> = []
         mockFetch((url, init) => {
             if (url.endsWith("/api/virtual-display/driver/status")) {
                 return { code: 0, data: INSTALLED_STATUS }
             }
             if (url.endsWith("/api/desk/settings/virtual-display")) {
-                if (init?.method === "POST") {
+                if (init?.method === "PATCH") {
                     const body = JSON.parse(init.body as string)
                     sent.push(body)
                     return { code: 0, data: body }
@@ -223,20 +218,20 @@ describe("VirtualDisplaySettings — exclusive controls", () => {
         fireEvent.change(promptInput, { target: { value: "" } })
         fireEvent.blur(promptInput)
 
-        // No POST should fire — empty buffer is treated as "user cleared
+        // No PATCH should fire — empty buffer is treated as "user cleared
         // the field mid-edit", revert without saving.
         expect(sent).toEqual([])
         expect(promptInput.value).toBe("5000")
     })
 
-    it("prompt_ms non-numeric input onBlur reverts to current value without firing POST", async () => {
+    it("prompt_ms non-numeric input onBlur reverts to current value without firing PATCH", async () => {
         const sent: Array<Record<string, unknown>> = []
         mockFetch((url, init) => {
             if (url.endsWith("/api/virtual-display/driver/status")) {
                 return { code: 0, data: INSTALLED_STATUS }
             }
             if (url.endsWith("/api/desk/settings/virtual-display")) {
-                if (init?.method === "POST") {
+                if (init?.method === "PATCH") {
                     const body = JSON.parse(init.body as string)
                     sent.push(body)
                     return { code: 0, data: body }

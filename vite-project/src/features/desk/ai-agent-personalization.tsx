@@ -1,3 +1,4 @@
+import { useSettingsDraft, useSettingsSaved } from '../flags/settings-drafts';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
@@ -18,6 +19,7 @@ const prefix = 'pages.aiAgent.personalization.';
 // Server revisions remain the authority. An uncertain write is never retried
 // with a fresh revision automatically; only an explicit reload replaces drafts.
 function usePreference<T>(read: () => Promise<T>, write: (base: T, draft: T) => Promise<T>) {
+    const settingsSaved = useSettingsSaved();
     const [base, setBase] = useState<T | null>(null);
     const [draft, setDraft] = useState<T | null>(null);
     const [busy, setBusy] = useState<'load' | 'save' | null>('load');
@@ -45,13 +47,14 @@ function usePreference<T>(read: () => Promise<T>, write: (base: T, draft: T) => 
         try {
             const next = await write(base, draft);
             if (own !== epoch.current) return;
-            setBase(next); setDraft(next); setSaved(true);
+            setBase(next); setDraft(next); setSaved(true); settingsSaved?.();
         } catch (cause) { if (own === epoch.current) setError(agentSettingsErrorKey(cause)); }
         finally { posting.current = false; if (own === epoch.current) setBusy(null); }
     };
     const edit = (next: T) => { setDraft(next); setSaved(false); };
-    return { base, draft, edit, busy, error, saved, reload, commit,
-        dirty: base != null && JSON.stringify(base) !== JSON.stringify(draft) };
+    const dirty = base != null && JSON.stringify(base) !== JSON.stringify(draft);
+    useSettingsDraft(dirty);
+    return { base, draft, edit, busy, error, saved, reload, commit, dirty };
 }
 
 const writeInstructions = (base: UserInstructions, draft: UserInstructions) => saveAgentPersonalization({
@@ -129,12 +132,18 @@ function AgentDataPreferences({ value }: { value: ReturnType<typeof usePreferenc
     </CardContent></Card>;
 }
 
-export default function AiAgentPersonalization() {
-    const { t } = useTranslation();
+export function AgentPreferences() {
     const preferences = usePreference(getAgentDataSettings, writeSettings);
-    return <AiAgentHubLayout>
-        <PageTitle className="text-2xl font-semibold">{t(`${prefix}title`)}</PageTitle>
+    return <div className="space-y-4">
         <PersonalInstructions maximumBytes={preferences.base?.policy.limits?.memory?.user_instructions_bytes} />
         <AgentDataPreferences value={preferences} />
+    </div>;
+}
+
+export default function AiAgentPersonalization() {
+    const { t } = useTranslation();
+    return <AiAgentHubLayout>
+        <PageTitle className="text-2xl font-semibold">{t(`${prefix}title`)}</PageTitle>
+        <AgentPreferences />
     </AiAgentHubLayout>;
 }

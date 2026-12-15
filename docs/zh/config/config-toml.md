@@ -2,7 +2,14 @@
 
 服务端设置使用与启动模式无关的平台默认路径：Windows 为 `%ProgramData%\LCXBOX Agent Desk\config\config.toml`；Linux 普通用户为 `XDG_CONFIG_HOME/lcxbox-agent-desk/config.toml`（未设置时 `~/.config/lcxbox-agent-desk/config.toml`），root 为 `/etc/lcxbox-agent-desk/config.toml`；macOS 为 `~/Library/Application Support/com.lcxbox.agent-desk/config/config.toml`。`-c, --config-file-path <PATH>` 用于显式选择其他 profile；只有显式传值时服务或 LaunchAgent 才继承该路径。
 
-系统、连接、日志、TURN 服务、TURN 客户端及 AI 执行与采集策略保存后，页面会重新读取已保存配置并更新缓存，返回页面时显示已保存的值。保存按钮在刷新完成前保持禁用，刷新期间继续编辑的内容会保留。如果写入成功而读取失败，提示会明确说明配置已保存，并请你重新加载页面确认已保存的值。
+## 在控制台修改配置 {#advanced-settings}
+
+使用设备管理员账户打开**系统设置 → 高级设置**（`/system/flags`），按名称或键搜索并展开相应分组。在高级页和常用设置页修改的是同一份配置。按组保存，其他组的草稿单独处理。若提示保存成功但刷新失败，重新加载页面核对结果。
+
+- 选择默认并保存，会清除该项的自定义值。显式指定的值即使和当前默认值相同，也会保留。开启**仅看自定义**，即可逐项检查或恢复。
+- 开启**显示当前角色不适用的配置**，查看其他运行模式下的设置及适用条件。灰色项只展示说明。切换启动模式后，原模式的配置仍会保留。
+- 手动修改 `config.toml` 时，先停止服务，保存文件后再启动。可选参数通过省略键来跟随默认值。
+- 根级 `enable_d3d_debug` 控制 Windows DXGI 采集的 D3D 调试，默认关闭。将它放在文件的第一个节之前。修改后重启被控端或服务。
 
 ## 系统 `[system]`
 
@@ -14,7 +21,10 @@
 - `signaling_token`——远程信令服务器的节点接入令牌（以 `?token=` 附在信令 WebSocket 上）。
 - `manager_url`——要连接的企业版 Manager 信令地址。
 - `manager_api_token`——Manager 接入令牌（以 `?token=` 附在 Manager 信令 WebSocket 上）。
-- `manager_enabled`——是否保持 Manager 连接。留空或设为 `true` 表示保持连接；设为 `false` 可以在**保留** `manager_url` 和 `manager_api_token` 的情况下断开连接，方便以后重新启用。可在**出站连接**设置页面切换；这是被控端的本机开关，Manager 无法远程开启或关闭它。
+- `manager_enabled`——默认开启。填写 Manager 地址和有效令牌后才会连接。选择关闭会断开连接并保留地址和令牌。恢复默认后，连接行为重新跟随程序。只有被控端可以更改此项。
+- `auto_start`——只在 `default` 模式管理登录自启动。Windows 和 Linux 的默认值保留系统当前的登录启动项。要删除启动项，请明确选择关闭。macOS 显示 LaunchAgent 的实际状态。
+- `webrtc_ice_disconnected_timeout_secs` 和 `webrtc_ice_failed_timeout_secs`——分别为 5 秒和 15 秒。前者是进入断开状态前的等待时间，后者是断开后到判定失败的等待时间。均填正整数，新连接使用。两项之和也会影响首次建连，设置过短可能导致连接失败。
+- `worker_heartbeat_watchdog_enabled` 和 `worker_heartbeat_timeout_secs`——仅 `service-daemon` 使用，监控默认开启，超时默认 30 秒。每 5 秒检查一次，超时须大于 5 秒。关闭监控会保留超时设置，下次检查生效。
 - `require_secure_signaling`——本机是否拒绝通过明文协议（`ws://` 或 `http://`）连接**公网**信令服务器或 Manager。留空或设为 `true` 时强制使用加密连接，也是推荐的安全默认值。只有明确需要在可信网络中连接未启用 TLS 的公网端点时，才应设为 `false`。回环地址和私网或局域网地址（如 `192.168.x.x`、`127.0.0.1`）始终可以使用明文连接，云元数据地址段则始终被拦截。系统会在连接时根据域名解析出的 IP 判断，因此解析到公网地址的域名也无法绕过限制。可在**出站连接**设置页面切换。
 
 > 当 Manager 明确拒绝本机注册，例如设备数量已达上限或本机缺少设备身份时，desk-server 会暂停自动重连。**出站连接**设置页面会显示横幅说明原因，并提供**重试注册**按钮。请先从任一控制端释放一个设备名额，再重试。
@@ -22,10 +32,7 @@
 
 ### 遥测授权
 
-`telemetry_consent` 由独立的**遥测**卡片拥有，不属于通用系统设置表单。修改端口、监听
-地址、IPv6 或自启动都不能改变或清空该值。授权选择会立即持久化，但 OpenTelemetry
-遥测导出组件在进程启动时创建；必须重启相关的服务端、守护进程和工作进程后，才能
-把新选择描述为已经在运行时生效。
+`telemetry_consent` 未设置时表示尚未选择，遥测保持关闭。可以直接同意或拒绝。选择保存后，重启相关的服务端、守护进程和工作进程使其生效。
 
 只有在已授权**并且**进程环境中通过标准变量 `OTEL_EXPORTER_OTLP_ENDPOINT`（或其 traces/metrics
 专用变量）配置了 OTLP 收集端时，才会导出遥测。已授权但未配置收集端时不导出任何数据，只在启动时
@@ -42,7 +49,7 @@
 - `log_retention_days`——日志保留天数（默认 `7`）。设 `0` 关闭清理。
 - `log_cleanup_threshold_percent`——触发清理的磁盘占用阈值（默认 `90`）。磁盘占用超过该值时，会从最旧开始继续删除保留期内的滚动文件，直到占用回落到阈值以下；当天与前一天的文件始终保留，因为它们可能仍被写入方持有。设 `0` 关闭这一档，只按保留天数清理。
 - `log_cleanup_interval_hours`——清理任务的间隔小时数（默认 `12`）。设 `0` 关闭清理。
-- `tokio_console_enabled`——启用 tokio-console 订阅器（需 `tokio_unstable` 构建标志，默认 `false`）。
+- `tokio_console_enabled`——默认关闭，仅 `tokio_unstable` 构建支持。开启后重启会在回环地址监听调试连接，可能增加运行开销。
 
 清理覆盖日志目录下**所有组件**的滚动文件（`desk-server.log.<日期>`、
 `desk-daemon.log.<日期>`、`desk-worker.log.<日期>`、
@@ -71,12 +78,13 @@
 
 ## TURN 服务 `[turn]`
 
+仅 `default` 和 `signaling` 提供内置中继。普通保存不会更换密钥，轮换密钥需单独确认。`desk-server` 和 `service-daemon` 可以配置 TURN 客户端。
+
 - `realm`——用于鉴权的 TURN 服务 realm。
 - `interfaces`——本机中继所用的地址（见[接口地址](#接口地址)）。
 - `static_auth_secret`——静态鉴权密钥。
 - `enable_turn`——是否在本机运行 TURN 服务（默认 `true`）。TURN 中继与 STUN 由同一个服务提供，关闭后两者都不再提供，连接只能依赖信令服务器提供的中继。
 - `relay_min_port` / `relay_max_port`——中继端口分配范围。
-- `[turn.static_credentials]`——可选的静态用户名 / 密码凭据表。
 
 TURN 服务在运行期间会跟随以上配置：保存 TURN 设置页（或重新生成密钥）会立即重启该服务，**无需重启服务器**。**重启会中断当前正经该中继转发的连接**——它们会通过 ICE 仍能找到的其他候选重连；未走本机中继的会话不受影响。
 
@@ -113,7 +121,13 @@ external = "[2001:db8::1]:3478"
 实现无法枚举全部会话或强制关闭单会话，因此 API 只提供
 `/api/turn/session/statistics` 这一个按地址查询的端点。
 
+## 穿透模式 `[turn_client]`
+
+`traversal_mode` 在新连接中生效。默认 `turn` 允许使用中继，`stun` 只用 STUN 探测外部地址，`none` 不使用两者。
+
 ## 桌面 `[desk]` {#desktop-desk}
+
+`display_name` 省略时取主机名，下次信令注册时读取。下列参数是被控端向新会话提供的建议。控制端保存的偏好和本次会话调整不会改写这些建议。
 
 - `video_fps`——视频帧率（默认 `60`）。降低可减少 CPU 与带宽占用。
 - `video_quality`——视频编码质量（`0`–`63`，越低越好，默认 `22`）。
@@ -121,18 +135,45 @@ external = "[2001:db8::1]:3478"
 - `video_device_name`——要采集的显示器 GDI 设备名（`\\.\DISPLAYn`）；留空表示“首次连接时让浏览器选择”。
 - `show_mouse`——是否采集并显示鼠标光标。
 - `enable_dirty_rect`——是否启用脏矩形增量编码。
-- `[desk.private_screen]`——防窥屏设置（`enabled` 等）。
+- `image_capture`、`audio_capture` 和 `audio_device`——可选的采集方式和音频设备。高级设置列出当前版本支持的采集方式和编码器，可用的显示器和音频设备取决于连接时的桌面环境。
+- `adaptive_bitrate`——根据网络反馈限制码率，默认开启。
+
+Linux 上的 `wayland_control_mode` 可选 `auto`、`none`、`uinput` 或 `portal`，用于本机授权建议和诊断。每次连接仍由控制端选择输入方式，并受被控端授权限制。
+
+## 首选终端 `[terminal]`
+
+从可用的终端列表中选择 `current_terminal`。默认选择列表中的第一项。如果已保存的终端不可用，也会选中第一项。预选后仍需用户主动连接。工作进程启动时读取配置，修改后重启被控端或服务。
+
+## 编码器 `[encoder_overrides]`
+
+仅为要修改的参数设值。保存后重启被控端或服务，在新会话中选择对应编码器。可选编码器取决于当前版本支持的能力。调整编码参数不会切换当前编码器。
+
+| 子节 | 参数和默认行为 |
+|---|---|
+| `x264_encoder` | `quality` 跟随会话画质，实际 CRF 为 1–51。`gop` 为关键帧间隔，默认 0，由编码器决定。 |
+| `h264_encoder` | OpenH264 的 `bps` 根据画面尺寸、帧率和画质计算。自定义时填正整数，单位为比特/秒。`gop` 默认 120 帧。 |
+| `vp8_encoder`、`vp9_encoder` | 两者各自配置。`bps` 默认 50,000,000 比特/秒，至少 1,000。`quality` 跟随会话画质，范围 0–63。 |
+| `av1_encoder` | `crf` 跟随会话画质，范围 0–63。`preset` 默认 12，范围 0–13。`rtc` 默认开启，`target_bps` 为目标比特/秒，0 表示自动计算。关闭实时模式后，编码器使用 CRF，保留的目标码率不生效。 |
+| `opus_encoder` | `application` 默认 `Audio`，另可选 `Voip` 或 `LowDelay`。 |
+
+例如只修改 OpenH264 关键帧间隔，码率仍随会话和分辨率变化。
+
+```toml
+[encoder_overrides.h264_encoder]
+gop = 90
+```
 
 ## 虚拟显示器 `[virtual_display]` {#virtual-display-virtual-display}
 
-- `enabled`——是否启用虚拟显示器（需已安装 IddCx 驱动；仅在特定模式下生效）。
-- `exclusive` / `prompt_ms` / `adaptive_*`——独占模式与自适应分辨率参数。
+- `enabled`、`exclusive` 默认关闭，仅 Windows 系统服务支持。开启前须安装 IddCx 驱动。独占模式取得控制权后才断开物理屏。`prompt_ms` 为断开前的倒计时，默认 5,000 毫秒，范围 0–60,000，0 跳过倒计时。
+- `adaptive_debounce_ms` 为窗口尺寸稳定后的等待时间，默认 5,000 毫秒，范围 100–3,600,000。`adaptive_min_delta_px` 为触发调整的最小变化量，默认 16 像素，范围 1–1,024。新会话使用这两项，适用于支持调节的 Windows 和 macOS 显示器。
+- `adaptive_throttle_ms` 仅限制 Windows 系统服务自动调节虚拟屏的频率。默认间隔 1,000 毫秒，范围 0–60,000，0 关闭节流。下一次自动请求使用新值，手动调整不受影响。
 
 ## 安全 `[security]`
 
 对入站远程会话的按能力访问控制。每项能力为三态：未设置表示“每次询问本地用户”（文件默认），`true` 表示“始终允许”，`false` 表示“始终拒绝”。
 
-初始化向导会在安装时写入一组明确的安全设置，为设备所有者开放相应能力，因此通过向导安装的被控端不会从配置文件的“全部询问”默认值开始。对于通过[访问码](/zh/guide/access-codes)建立的非所有者会话，系统会综合这些全局设置、访问码的能力上限和现场审批结果，并采用其中最严格的限制。
+向导预选允许，可按能力选择询问、允许或拒绝。选择询问后，如果没有可用的本机审批界面，请求会被拒绝。使用[访问码](/zh/guide/access-codes)的会话还受到访问码能力上限和现场审批结果的限制。
 
 - `allow_remote_control`——鼠标 / 键盘输入。
 - `allow_clipboard_sync`——剪贴板同步。
@@ -206,7 +247,6 @@ API 密钥保存在这份文件中，公开设置响应继续只返回“是否�
 
 `desk_signal.db` 只保存会话、任务、授权、探测、用量等运行数据，`model-metrics.sqlite` 只保存指标记录和运行水位。开发阶段遇到不兼容数据库结构时，停服并手工重建运行数据库；新格式不提供旧配置表的读取、转换或迁移，已保存在 `config.toml` 的配置会保留。导入的 Skill（平台和个人）因包体积较大保存在 `desk_signal.db`，重建运行数据库后需重新导入。
 
-
 ## 密钥加密 `[secret_store]` {#secret-store}
 
 `key` 是加密[本人录入的密钥](/zh/features/agent-secrets#owner-secrets)所用的密钥，为 32 字节的 base64 编码。服务首次启动时自动生成并写入这份文件；任何设置页面和接口都不显示、不修改它，也不接受环境变量覆盖。
@@ -249,6 +289,8 @@ max_output_tokens = 512
 
 ### 思考请求配置
 
+使用兼容 OpenAI 的模型且供应商支持思考选项时，`request_options` 中的 `enable_thinking` 可以跟随供应商默认值、明确开启或明确关闭。`thinking_budget` 是可选的正整数。恢复默认会移除对应选项，保留其他请求参数。
+
 当前 profile schema 为 `2`。`reasoning_contract` 显式选择 `conservative`、`openai_chat`、`deepseek_chat` 或 `anthropic_messages`，并与 `wire_protocol` 匹配。`anthropic_prefix_binding` 默认 `false`，只在端点将签名思考绑定到请求前缀时启用。思考强度和可选原生清理保存在 `request_options_json`；详见 [AI 诊断](../features/ai-diagnostics.md)。主模型与审批模型使用相同字段。
 
 AI 智能体资料策略文件与管理 API 使用相同字段规则。无效值会指出字段；启动与成功保存策略时仅记录实际命中的提示。提示语义及共享读取预算见[AI 智能体记忆与历史策略](#agent-data-policy)。
@@ -264,7 +306,6 @@ AI 智能体资料策略文件与管理 API 使用相同字段规则。无效值
 本轮读取剩余额度为零时停止新的读取；正数额度按单次响应上限与剩余总量的较小值尝试。是否装得下必要元数据和完整来源，由实际 JSON 与工具消息封装容量检查决定。调用次数、实际结算及原调用重放继续受原预算约束。历史、记忆及旧版本的数量、正文、索引与元数据配额同时生效；旧版本数量达到上限时，更新仍会返回容量不足，直至版本清理释放容量。
 
 聊天、子智能体和手动定时任务的正文按原文提交；正文容量、记忆总数及资料结果的业务额度由服务端统一校验。三端按服务端结果展示记忆、历史、引用和处理状态，保留类型、身份、版本、来源对应、去重与游标一致性校验。个性化与关键词的界面预检读取当前服务端策略，普通列表仍按界面选定的数量分页。服务端拒绝提交时显示错误并保留可编辑草稿；发送中的聊天输入在确认接纳后清空。
-
 
 普通聊天输入、引用和状态展示也由同一平台策略配置，路径相对于 `policy.limits`：
 

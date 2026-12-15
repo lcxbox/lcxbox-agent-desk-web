@@ -2,21 +2,12 @@
 
 LCXBOX Agent Desk 可向被控设备呈现一个**虚拟显示器**，适用于无头主机，或为远程会话专门分配一块屏幕。
 
-::: tip 平台支持
-虚拟显示器基于 Windows Indirect Display Driver（**IddCx**），需要已安装驱动。它仅在特定启动模式下生效；其他模式会拒绝相关信令。
-:::
+## 启用虚拟显示器
 
-## 配置
+1. 在 Windows 上安装并启动系统服务，安装 IddCx 驱动。驱动需要管理员权限。
+2. 在系统服务控制台打开 `/system/virtual-display`，确认驱动已安装，再启用虚拟显示器并保存。驱动状态未知时，请先重新检查。
+3. 如需暂时断开本机物理屏，开启独占模式并设置倒计时。默认等待 5 秒，设为 0 跳过提示。只有远程控制获准后才会断开物理屏，释放控制权或关闭会话时会恢复。
 
-虚拟显示器由 `config.toml` 的 `[virtual_display]` 控制：
-
-- `enabled`——开启虚拟显示器（需已安装 IddCx 驱动）。
-- `exclusive`——独占模式开关。
-- `prompt_ms`——切换前的倒计时提示时长。
-- `adaptive_*`——自适应分辨率参数。
+在 `/system/flags` 搜索 `adaptive_` 调整窗口变化后的等待时间、最小像素变化量和虚拟屏的自动调整间隔。手动调整分辨率不受自动调整间隔限制。
 
 完整字段列表见 [config.toml 参考](/zh/config/config-toml#virtual-display-virtual-display)。
-
-## 用户态抽象
-
-用户态部分实现为一个 Rust crate（`desk-virtual-display`），含一个 trait 加 Windows IDD 实现及其他平台的 stub。驱动安装/卸载由 `desk-virtual-display-driver-ops` 封装。

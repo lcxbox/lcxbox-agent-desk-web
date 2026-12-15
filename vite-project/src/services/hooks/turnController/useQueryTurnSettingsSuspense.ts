@@ -27,7 +27,6 @@ export function queryTurnSettingsSuspenseQueryOptions(config: Partial<RequestCon
 }
 
 /**
- * @summary Query turn settings
  * {@link /api/desk/settings/turn}
  */
 export function useQueryTurnSettingsSuspense<TData = QueryTurnSettingsQueryResponse, TQueryKey extends QueryKey = QueryTurnSettingsSuspenseQueryKey>(options: 

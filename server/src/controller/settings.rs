@@ -12,14 +12,15 @@ use crate::daemon::signaling_proxy::manager_link_should_connect;
 use crate::host_control::{ApprovalResponse, HostControlHub};
 use crate::model::settings::{
     AiAgentSettings, AiAgentSettingsUpdate, AiAgentSettingsUpdateError, AiExecutionPolicyPublic,
-    AiExecutionPolicyUpdate, CollectionPolicySettings, CollectionPolicySettingsUpdate, LogSettings,
-    Settings, SharedSettings, SystemSettings, TurnClientSettings, apply_ai_agent_settings_update,
+    AiExecutionPolicyUpdate, CollectionPolicySettings, CollectionPolicySettingsUpdate, Settings,
+    SharedSettings, TurnClientSettings, apply_ai_agent_settings_update,
 };
 use crate::model::settings_coordinator::SettingsCoordinator;
 use crate::service::auto_start::update_auto_start_status;
 use crate::service::turn_runtime::TurnRuntimeControl;
 use desk_signal_facade::model::auth::EmptyResponseDto;
 use desk_signal_facade::model::security_settings::SecuritySettings;
+#[cfg(test)]
 use desk_turn::model::TurnSettings;
 
 #[derive(Serialize, Deserialize, ToSchema, Clone, Debug)]
@@ -33,118 +34,8 @@ pub struct TelemetryConsent {
     pub consent: bool,
 }
 
-#[utoipa::path(
-    tag = "Settings",
-    summary = "Query settings",
-    responses(
-        (status = 200, description = "Query settings successfully", body=RestResponse<SystemSettings>),
-    ),
-)]
-#[get("/settings")]
-pub async fn query_settings(settings: web::Data<SharedSettings>) -> Result<HttpResponse, AWError> {
-    let settings = settings.read().await;
-    #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
-    let mut system_settings = settings.system.clone();
-    // On macOS the LaunchAgent plist is the single source of truth for
-    // auto_start: derive it here so the console reflects the real OS state even
-    // if a prior save raced or failed, instead of trusting the persisted flag.
-    #[cfg(target_os = "macos")]
-    {
-        system_settings.auto_start = Some(crate::macos_agent::is_configured());
-    }
-    info!(
-        "Query settings successfully, settings: {:?}",
-        system_settings
-    );
-    Ok(HttpResponse::Ok().json(RestResponse::succeed_with_data(
-        system_settings.without_internal_secrets(),
-    )))
-}
-
-#[utoipa::path(
-    tag = "Settings",
-    summary = "Update settings",
-    request_body(content = SystemSettings),
-    responses(
-        (status = 200, description = "Update settings successfully"),
-    ),
-)]
-#[post("/settings")]
-pub async fn update_settings(
-    requst_json: web::Json<SystemSettings>,
-    settings: web::Data<SharedSettings>,
-    coordinator: web::Data<SettingsCoordinator>,
-    manager_link_gate: web::Data<Arc<ManagerLinkGate>>,
-    host_control_hub: Option<web::Data<Option<Arc<HostControlHub>>>>,
-) -> Result<HttpResponse, AWError> {
-    let params = requst_json.into_inner();
-
-    // Apply the auto-start change to the OS first. On macOS the LaunchAgent is
-    // the single source of truth, so a failure must surface as a business error
-    // and must NOT fall through to persisting an inconsistent flag. (Windows /
-    // Linux keep the prior behavior via the same call; config_file_path is only
-    // consumed on macOS to write an absolute --config-file-path into the plist.)
-    if let Some(auto_start_enable) = params.auto_start {
-        let config_override = {
-            let settings = settings.read().await;
-            settings
-                .paths()
-                .explicit_config_file()
-                .map(std::path::Path::to_path_buf)
-        };
-        if let Err(e) = update_auto_start_status(auto_start_enable, config_override.as_deref()) {
-            log::error!("Failed to update auto start status: {:?}", e);
-            return Ok(HttpResponse::Ok().json(RestResponse::<()>::failed(
-                DeskErrorCode::AUTO_START_ERROR,
-                e.to_string(),
-            )));
-        }
-    }
-
-    let outcome = coordinator
-        .commit_with_effect(
-            move |settings| {
-                // The console form omits the auto-generated internal fields;
-                // carry them over from the current settings so a full replace
-                // doesn't wipe client_id and the signaling/IPC/session secrets.
-                let mut params = params;
-                params.preserve_internal_fields(&settings.system);
-                settings.system = params;
-                Ok(())
-            },
-            // Re-sync the shared manager-link gate while the settings are still
-            // locked, so the proxy's reconnect loop cannot observe the new
-            // settings before the gate value catches up. Disabling the manager
-            // connection here tears down the current upstream; re-enabling lets
-            // the reconnect loop bring it back.
-            |settings| {
-                manager_link_gate.set(manager_link_should_connect(
-                    &settings.system.manager_url,
-                    &settings.system.manager_api_token,
-                    settings.system.manager_enabled,
-                ));
-            },
-        )
-        .await?;
-
-    let hub = host_control_hub
-        .as_ref()
-        .and_then(|data| data.get_ref().as_ref());
-    if let Some(hub) = hub {
-        hub.host_activity()
-            .set_indicator_enabled(settings.read().await.system.host_access_indicator_enabled);
-        if let Some(locale) = outcome.locale_changed_to {
-            let _ = hub.send_command(
-                crate::host_control::HostControlMessage::GlobalLocaleChanged { locale },
-            );
-        }
-    }
-    info!(
-        "Update system settings successfully, {:?}",
-        settings.read().await.system
-    );
-    Ok(HttpResponse::Ok().finish())
-}
+mod local;
+pub use local::*;
 
 #[utoipa::path(
     tag = "AiModel",
@@ -158,6 +49,7 @@ pub async fn query_ai_policy_settings(
     settings: web::Data<SharedSettings>,
 ) -> Result<HttpResponse, AWError> {
     let settings = settings.read().await;
+    applicable(has_host(&settings.args.startup_mode))?;
     let support = crate::worker::exec_pty::runtime_support();
     let public = settings
         .ai_policy
@@ -185,6 +77,7 @@ pub async fn update_ai_policy_settings(
     }
     coordinator
         .commit(move |settings| {
+            applicable(has_host(&settings.args.startup_mode))?;
             settings.ai_policy.apply_update(params);
             Ok(())
         })
@@ -205,6 +98,7 @@ pub async fn query_collection_policy_settings(
     settings: web::Data<SharedSettings>,
 ) -> Result<HttpResponse, AWError> {
     let settings = settings.read().await;
+    applicable(has_host(&settings.args.startup_mode))?;
     let public = settings.collection_policy.public_view();
     Ok(HttpResponse::Ok().json(RestResponse::succeed_with_data(public)))
 }
@@ -225,6 +119,7 @@ pub async fn update_collection_policy_settings(
     let params = request_json.into_inner();
     coordinator
         .commit(move |settings| {
+            applicable(has_host(&settings.args.startup_mode))?;
             settings.collection_policy.apply_update(params);
             Ok(())
         })
@@ -310,132 +205,6 @@ pub async fn update_ai_agent_settings(
 }
 
 #[utoipa::path(
-    tag = "Turn",
-    summary = "Query turn settings",
-    responses(
-        (status = 200, description = "Query turn settings successfully", body=RestResponse<TurnSettings>),
-    ),
-)]
-#[get("/settings/turn")]
-pub async fn query_turn_settings(
-    settings: web::Data<SharedSettings>,
-) -> Result<HttpResponse, AWError> {
-    let settings = settings.read().await;
-    let turn_settings = settings.turn.clone();
-    Ok(HttpResponse::Ok().json(RestResponse::succeed_with_data(turn_settings)))
-}
-
-#[utoipa::path(
-    tag = "Turn",
-    summary = "Update turn settings",
-    request_body(content = TurnSettings),
-    responses(
-        (status = 200, description = "Update turn settings successfully"),
-    ),
-)]
-#[post("/settings/turn")]
-pub async fn update_turn_settings(
-    request_json: web::Json<TurnSettings>,
-    settings: web::Data<SharedSettings>,
-    control: Option<web::Data<TurnRuntimeControl>>,
-) -> Result<HttpResponse, AWError> {
-    let params = request_json.into_inner();
-    let mut settings = settings.write().await;
-
-    let mut candidate = settings.clone();
-    candidate.turn.realm = params.realm;
-    candidate.turn.interfaces = params.interfaces;
-    candidate.turn.enable_turn = params.enable_turn;
-    candidate.turn.relay_min_port = params.relay_min_port;
-    candidate.turn.relay_max_port = params.relay_max_port;
-
-    commit_turn_settings(
-        &mut settings,
-        candidate,
-        control.as_ref().map(|c| c.get_ref()),
-    )?;
-    info!("Update turn settings successfully");
-    Ok(HttpResponse::Ok().finish())
-}
-
-/// Persist the TURN settings and make the running service match them.
-///
-/// Every endpoint that writes TURN settings goes through here. Saving without
-/// applying is what left a rotated secret on disk while the running server kept
-/// validating against the old one — a disagreement that never healed, because
-/// nothing else was watching the file.
-///
-/// The caller edits a copy and hands it over; `live` only takes the new values
-/// once they are on disk. Editing the live settings first would leave a failed
-/// write with three different answers in play — the process on the new values,
-/// the file on the old ones, and the relay still serving the old ones — and
-/// nothing would ever reconcile them. Nobody publishes a value it could not
-/// store.
-///
-/// Success means "saved, and the new state has been published". It deliberately
-/// does not mean the runtime has already converged: rebinding sockets can fail
-/// and be retried, and holding the request open for that would report a
-/// transient bind failure as a failed save.
-fn commit_turn_settings(
-    live: &mut Settings,
-    candidate: Settings,
-    control: Option<&TurnRuntimeControl>,
-) -> Result<(), AWError> {
-    candidate.save()?;
-    *live = candidate;
-    match control {
-        Some(control) => control.apply(&live.turn),
-        // No runtime control in this process (the daemon's local API serves the
-        // settings pages but hosts no relay); saving is the whole job.
-        None => log::debug!("no TURN runtime in this process; settings saved only"),
-    }
-    Ok(())
-}
-
-#[utoipa::path(
-    tag = "Log",
-    summary = "Query log settings",
-    responses(
-        (status = 200, description = "Query log settings successfully", body=RestResponse<LogSettings>),
-    ),
-)]
-#[get("/settings/log")]
-pub async fn query_log_settings(
-    settings: web::Data<SharedSettings>,
-) -> Result<HttpResponse, AWError> {
-    let settings = settings.read().await;
-    let log_settings = settings.log.clone();
-    info!(
-        "Query log settings successfully, settings: {:?}",
-        log_settings
-    );
-    Ok(HttpResponse::Ok().json(RestResponse::succeed_with_data(log_settings)))
-}
-
-#[utoipa::path(
-    tag = "Log",
-    summary = "Update log settings",
-    request_body(content = LogSettings),
-    responses(
-        (status = 200, description = "Update log settings successfully"),
-    ),
-)]
-#[post("/settings/log")]
-pub async fn update_log_settings(
-    requst_json: web::Json<LogSettings>,
-    settings: web::Data<SharedSettings>,
-) -> Result<HttpResponse, AWError> {
-    let params = requst_json.into_inner();
-    let mut settings = settings.write().await;
-
-    settings.log = params;
-    // save new settings to file
-    settings.save()?;
-    info!("Update log settings successfully, {:?}", settings.log);
-    Ok(HttpResponse::Ok().finish())
-}
-
-#[utoipa::path(
     tag = "Telemetry",
     summary = "Query telemetry status",
     responses(
@@ -466,13 +235,16 @@ pub async fn query_telemetry_status(
 #[post("/telemetry/consent")]
 pub async fn update_telemetry_consent(
     requst_json: web::Json<TelemetryConsent>,
-    settings: web::Data<SharedSettings>,
+    coordinator: web::Data<SettingsCoordinator>,
 ) -> Result<HttpResponse, AWError> {
     let params = requst_json.into_inner();
-    let mut settings = settings.write().await;
-    settings.system.telemetry_consent = Some(params.consent);
-    // save new settings to file
-    settings.save()?;
+    coordinator
+        .commit(move |s| {
+            s.system.telemetry_consent = Some(params.consent);
+            Ok(())
+        })
+        .await?;
+
     info!(
         "Update telemetry consent successfully, consent: {}",
         params.consent
@@ -489,20 +261,26 @@ pub async fn update_telemetry_consent(
 )]
 #[post("/settings/turn/regenerate-secret")]
 pub async fn regenerate_turn_secret(
-    settings: web::Data<SharedSettings>,
+    coordinator: web::Data<SettingsCoordinator>,
     control: Option<web::Data<TurnRuntimeControl>>,
 ) -> Result<HttpResponse, AWError> {
-    let mut settings = settings.write().await;
-    let new_secret = uuid::Uuid::new_v4().to_string().replace("-", "");
-    let mut candidate = settings.clone();
-    candidate.turn.static_auth_secret = Some(new_secret);
-    // The secret is what the running server validates credentials against, so
-    // this write restarts the runtime like any other.
-    commit_turn_settings(
-        &mut settings,
-        candidate,
-        control.as_ref().map(|c| c.get_ref()),
-    )?;
+    coordinator
+        .commit_with_effect(
+            |s| {
+                applicable(crate::service::turn_lifecycle::mode_hosts_turn(
+                    &s.args.startup_mode,
+                ))?;
+                s.turn.static_auth_secret = Some(uuid::Uuid::new_v4().simple().to_string());
+                Ok(())
+            },
+            move |s| {
+                if let Some(c) = control {
+                    c.apply(&s.turn);
+                }
+            },
+        )
+        .await?;
+
     info!("Regenerate TURN static_auth_secret successfully");
     Ok(HttpResponse::Ok().finish())
 }
@@ -520,6 +298,7 @@ pub async fn query_security_settings(
     settings: web::Data<SharedSettings>,
 ) -> Result<HttpResponse, AWError> {
     let settings = settings.read().await;
+    applicable(has_host(&settings.args.startup_mode))?;
     let security = settings.security.clone();
     Ok(HttpResponse::Ok().json(RestResponse::succeed_with_data(security)))
 }
@@ -543,6 +322,7 @@ pub async fn update_security_settings(
     // hanging; "never" is carried explicitly as the present value `Some(0)`.
     coordinator
         .commit(move |settings| {
+            applicable(has_host(&settings.args.startup_mode))?;
             settings.security = params;
             Ok(())
         })
@@ -643,6 +423,7 @@ pub async fn query_turn_client_settings(
     settings: web::Data<SharedSettings>,
 ) -> Result<HttpResponse, AWError> {
     let settings = settings.read().await;
+    applicable(has_host(&settings.args.startup_mode))?;
     let turn_client_settings = settings.turn_client.clone();
     Ok(HttpResponse::Ok().json(RestResponse::succeed_with_data(turn_client_settings)))
 }
@@ -658,13 +439,17 @@ pub async fn query_turn_client_settings(
 #[post("/settings/turn-client")]
 pub async fn update_turn_client_settings(
     request_json: web::Json<TurnClientSettings>,
-    settings: web::Data<SharedSettings>,
+    coordinator: web::Data<SettingsCoordinator>,
 ) -> Result<HttpResponse, AWError> {
     let params = request_json.into_inner();
-    let mut settings = settings.write().await;
+    coordinator
+        .commit(move |s| {
+            applicable(has_host(&s.args.startup_mode))?;
+            s.turn_client = params;
+            Ok(())
+        })
+        .await?;
 
-    settings.turn_client = params;
-    settings.save()?;
     info!("Update turn client settings successfully");
     Ok(HttpResponse::Ok().finish())
 }
@@ -826,7 +611,7 @@ mod tests {
         let app = test::init_service(App::new().app_data(shared).service(query_settings)).await;
 
         let req = test::TestRequest::get().uri("/settings").to_request();
-        let body: RestResponse<SystemSettings> = test::call_and_read_body_json(&app, req).await;
+        let body: RestResponse<SystemView> = test::call_and_read_body_json(&app, req).await;
         // The returned value equals the plist-derived state, not the persisted
         // flag (which would differ in a clean env where no plist exists).
         assert_eq!(
@@ -849,16 +634,15 @@ mod tests {
         let gate = web::Data::new(Arc::new(ManagerLinkGate::new(false)));
         let app = test::init_service(
             App::new()
-                .app_data(web::Data::from(shared))
+                .app_data(web::Data::from(shared.clone()))
                 .app_data(coordinator)
                 .app_data(gate)
                 .service(update_settings),
         )
         .await;
 
-        let mut payload = SystemSettings::default();
-        payload.auto_start = Some(true);
-        let req = test::TestRequest::post()
+        let payload = serde_json::json!({"auto_start":true});
+        let req = test::TestRequest::patch()
             .uri("/settings")
             .set_json(&payload)
             .to_request();
@@ -888,38 +672,45 @@ mod tests {
         let gate_data = web::Data::new(gate.clone());
         let app = test::init_service(
             App::new()
-                .app_data(web::Data::from(shared))
+                .app_data(web::Data::from(shared.clone()))
                 .app_data(coordinator)
                 .app_data(gate_data)
-                .service(update_settings),
+                .service(update_outbound),
         )
         .await;
 
         // Configured manager but explicitly disabled -> gate should go false.
-        let mut payload = SystemSettings::default();
-        payload.manager_url = Some("wss://manager.example/api/desk/signaling".to_string());
-        payload.manager_api_token = Some("tok".to_string());
-        payload.manager_enabled = Some(false);
-        let req = test::TestRequest::post()
-            .uri("/settings")
-            .set_json(&payload)
-            .to_request();
-        let resp = test::call_service(&app, req).await;
-        assert!(resp.status().is_success());
-        assert!(!gate.should_connect(), "disabled manager -> gate false");
-
-        // Re-enable (manager_enabled None) with config present -> gate true.
-        let mut payload = SystemSettings::default();
-        payload.manager_url = Some("wss://manager.example/api/desk/signaling".to_string());
-        payload.manager_api_token = Some("tok".to_string());
-        payload.manager_enabled = None;
-        let req = test::TestRequest::post()
-            .uri("/settings")
-            .set_json(&payload)
-            .to_request();
-        let resp = test::call_service(&app, req).await;
-        assert!(resp.status().is_success());
-        assert!(gate.should_connect(), "enabled + configured -> gate true");
+        let revision = shared.read().await.outbound_versions.revision(true);
+        let req=test::TestRequest::patch().uri("/settings/outbound").set_json(serde_json::json!({
+            "manager":{"expected_revision":revision,"url":"wss://manager.example/api/desk/signaling","token":"test-secret"},
+            "manager_enabled":false
+        })).to_request();
+        let body: serde_json::Value = test::call_and_read_body_json(&app, req).await;
+        assert_eq!(body["success"], true, "{body}");
+        assert!(!body.to_string().contains("test-secret"));
+        assert!(!gate.should_connect());
+        let current = body["data"]["manager_revision"].clone();
+        assert_ne!(current, revision);
+        for (rev, success) in [(serde_json::json!(revision), false), (current, true)] {
+            let req = test::TestRequest::patch()
+                .uri("/settings/outbound")
+                .set_json(serde_json::json!({
+                    "manager":{"expected_revision":rev},"manager_enabled":null
+                }))
+                .to_request();
+            let body: serde_json::Value = test::call_and_read_body_json(&app, req).await;
+            assert_eq!(body["success"], success, "{body}");
+            assert!(!body.to_string().contains("test-secret"));
+            assert_eq!(gate.should_connect(), success);
+        }
+        let live = shared.read().await;
+        assert_eq!(live.system.manager_enabled, None);
+        assert_eq!(live.outbound_versions.manager, 2);
+        assert_eq!(live.outbound_versions.signaling, 0);
+        assert_eq!(
+            live.system.manager_api_token.as_deref(),
+            Some("test-secret")
+        );
     }
 
     /// Both endpoints that persist TURN settings must also make the running
@@ -968,6 +759,9 @@ mod tests {
         let app = test::init_service(
             App::new()
                 .app_data(shared.clone())
+                .app_data(web::Data::new(
+                    SettingsCoordinator::from_settings(shared.clone().into_inner()).await,
+                ))
                 .app_data(control.clone())
                 .service(update_turn_settings)
                 .service(regenerate_turn_secret),
@@ -987,9 +781,9 @@ mod tests {
             }],
             ..TurnSettings::default()
         };
-        let req = test::TestRequest::post()
+        let req = test::TestRequest::patch()
             .uri("/settings/turn")
-            .set_json(&payload)
+            .set_json(serde_json::json!({"enable_turn":true,"interfaces":payload.interfaces}))
             .to_request();
         assert!(test::call_service(&app, req).await.status().is_success());
         let running = wait_for_runtime(&view, true)
@@ -1048,16 +842,16 @@ mod tests {
         let app = test::init_service(
             App::new()
                 .app_data(shared.clone())
+                .app_data(web::Data::new(
+                    SettingsCoordinator::from_settings(shared.clone().into_inner()).await,
+                ))
                 .service(update_turn_settings),
         )
         .await;
 
-        let req = test::TestRequest::post()
+        let req = test::TestRequest::patch()
             .uri("/settings/turn")
-            .set_json(&TurnSettings {
-                realm: "after".into(),
-                ..TurnSettings::default()
-            })
+            .set_json(serde_json::json!({"realm":"after"}))
             .to_request();
         let resp = test::call_service(&app, req).await;
         // A business failure answers 200 and carries the verdict in the body, so

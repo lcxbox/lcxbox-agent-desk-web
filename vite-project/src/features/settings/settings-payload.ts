@@ -1,20 +1,19 @@
-import type { SystemSettings } from "@/services/types"
+import type { FieldValues, UseFormReturn } from "react-hook-form"
 
-/**
- * Build a full `SystemSettings` payload for `update_settings`.
- *
- * The backend `update_settings` endpoint is a full-struct replace: any field
- * absent from the payload is reset (only a few auto-generated secrets are
- * carried over server-side). The settings UI is split across several pages that
- * each edit a subset of fields, so every page must submit the COMPLETE struct.
- * This layers a page's edited fields on top of the latest complete settings so
- * fields owned by other pages (and config-only fields such as
- * `worker_heartbeat_*` / `webrtc_ice_*`) are preserved.
- */
-export function mergeSystemSettings(
-    base: Partial<SystemSettings>,
-    edits: Partial<SystemSettings>,
-): SystemSettings {
-    const { telemetry_consent: _ignoredConsent, ...payload } = { ...base, ...edits }
-    return payload as SystemSettings
+/** Compare with the snapshot that initialized this draft, never a later refresh. */
+export function changedFields<T extends object>(initial: Partial<T>, values: T): Partial<T> {
+    const patch: Partial<T> = {}
+    for (const key of Object.keys(values) as (keyof T)[]) {
+        if (JSON.stringify(values[key]) !== JSON.stringify(initial[key])) patch[key] = values[key]
+    }
+    return patch
+}
+
+// A returned-to-original value is still an edit if the pending save changed it.
+export function markSaved<T extends FieldValues>(form: UseFormReturn<T>, submitted: T) {
+    const current = form.getValues()
+    form.reset(submitted)
+    if (Object.keys(changedFields(submitted, current)).length) {
+        form.reset(current, { keepDefaultValues: true })
+    }
 }

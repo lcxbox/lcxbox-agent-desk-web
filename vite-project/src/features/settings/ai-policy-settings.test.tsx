@@ -8,6 +8,7 @@ vi.mock("@/hooks/use-toast", () => ({
 }))
 
 const h = vi.hoisted(() => ({
+    startupMode: "default",
     policyData: {} as Record<string, unknown>,
     policyMutateAsync: vi.fn(async () => ({})),
     collectionData: {} as Record<string, unknown>,
@@ -16,6 +17,9 @@ const h = vi.hoisted(() => ({
     toast: vi.fn(),
 }))
 
+vi.mock("@/services/hooks/systemController/useQueryServerInfo", () => ({
+    useQueryServerInfo: () => ({ data: { data: { startup_mode: h.startupMode } } }),
+}))
 vi.mock("@/services/hooks/aiModelController/useQueryAiPolicySettings", () => ({
     useQueryAiPolicySettings: () => ({ data: { data: h.policyData }, isLoading: false, refetch: vi.fn(async () => ({ data: { data: h.policyData } })) }),
 }))
@@ -45,6 +49,7 @@ vi.mock("@/services/hooks/aiModelController/useRevokeExecSandboxLabels", () => (
 import { AiPolicySettings } from "./ai-policy-settings"
 
 beforeEach(() => {
+    h.startupMode = "default"
     h.policyMutateAsync.mockClear()
     h.collectionMutateAsync.mockClear()
     h.revokeMutateAsync.mockClear()
@@ -63,6 +68,13 @@ beforeEach(() => {
 })
 
 describe("AiPolicySettings", () => {
+    it("shows only the agent master switch on a signaling server", () => {
+        h.startupMode = "signaling"
+        render(<AiPolicySettings />)
+        expect(screen.getByRole("switch")).toHaveAttribute("data-setting-key", "ai_agent.enabled")
+        expect(screen.queryByText("Save Settings")).toBeNull()
+    })
+
     const lanSwitch = () => screen.getByRole("switch", { name: "Receive secrets over unencrypted LAN connections" })
     const savePolicy = async () => {
         fireEvent.click(screen.getAllByText("Save Settings")[0])

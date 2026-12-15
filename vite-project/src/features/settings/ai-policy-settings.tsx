@@ -1,3 +1,5 @@
+import { useSettingsDraft } from "@/features/flags/settings-drafts"
+import { markSaved } from "./settings-payload"
 import { useEffect } from "react"
 import { useForm } from "react-hook-form"
 import { zodResolver } from "@hookform/resolvers/zod"
@@ -5,6 +7,7 @@ import * as z from "zod"
 import { useTranslation } from "react-i18next"
 import { Loader2, Save } from "lucide-react"
 
+import { useQueryServerInfo } from "@/services/hooks/systemController/useQueryServerInfo"
 import { useQueryAiPolicySettings } from "@/services/hooks/aiModelController/useQueryAiPolicySettings"
 import { useUpdateAiPolicySettings } from "@/services/hooks/aiModelController/useUpdateAiPolicySettings"
 import { useQueryCollectionPolicySettings } from "@/services/hooks/aiModelController/useQueryCollectionPolicySettings"
@@ -75,17 +78,81 @@ const collectionPolicySchema = z.object({
 type CollectionPolicyFormValues = z.infer<typeof collectionPolicySchema>
 
 export function AiPolicySettings() {
+    const mode = useQueryServerInfo().data?.data?.startup_mode
+    if (!mode) return null
+    if (mode === "signaling") return <AgentSwitch />
+    return <HostAiPolicy />
+}
+
+function AgentSwitch() {
+    const { t } = useTranslation()
+    const { toast } = useToast()
+    const agentSettings = useQueryAiAgentSettings()
+    const agentSettingsMutation = useUpdateAiAgentSettings()
+
+    const onAgentEnabledChange = async (enabled: boolean) => {
+        const current = agentSettings.data?.data
+        if (!current) return
+        try {
+            const response = await agentSettingsMutation.mutateAsync({
+                data: { enabled, expected_revision: current.revision },
+            })
+            if (!response.success || !response.data) throw new Error(response.message ?? "update failed")
+            await agentSettings.refetch()
+            toast({
+                title: t("pages.system.settings.success"),
+                description: t(enabled
+                    ? "pages.aiPolicy.aiAgent.enabled"
+                    : "pages.aiPolicy.aiAgent.disabled"),
+            })
+        } catch {
+            await agentSettings.refetch()
+            toast({
+                variant: "destructive",
+                title: t("pages.system.settings.error"),
+                description: t("pages.aiPolicy.aiAgent.updateFailed"),
+            })
+        }
+    }
+
+    if (agentSettings.isLoading) return <Loader2 className="h-8 w-8 animate-spin text-muted-foreground" />
+    return (
+        <Card className="mb-6">
+            <CardHeader>
+                <CardTitle>{t("pages.aiPolicy.aiAgent.title")}</CardTitle>
+                <CardDescription>{t("pages.aiPolicy.aiAgent.description")}</CardDescription>
+            </CardHeader>
+            <CardContent>
+                <div className="flex items-center justify-between gap-6">
+                    <div>
+                        <p className="font-medium">{t("pages.aiPolicy.aiAgent.switch")}</p>
+                        <p className="text-sm text-muted-foreground">
+                            {t("pages.aiPolicy.aiAgent.switchDescription")}
+                        </p>
+                    </div>
+                    <Switch
+                        data-setting-key="ai_agent.enabled"
+                        checked={agentSettings.data?.data?.enabled === true}
+                        disabled={!agentSettings.data?.data || agentSettingsMutation.isPending}
+                        onCheckedChange={(checked) => void onAgentEnabledChange(checked)}
+                        aria-label={t("pages.aiPolicy.aiAgent.switch")}
+                    />
+                </div>
+            </CardContent>
+        </Card>
+    )
+}
+
+function HostAiPolicy() {
     const { t } = useTranslation()
     const { toast } = useToast()
 
     // Both policies are enforced by the Desk Server on this device. A central
     // grant cannot override them.
-    const { data: policyResponse, isLoading: isPolicyLoading, refetch: refetchPolicy } = useQueryAiPolicySettings()
+    const { data: policyResponse, isLoading: isPolicyLoading, isFetching: refreshingPolicy, refetch: refetchPolicy } = useQueryAiPolicySettings()
     const { mutateAsync: updatePolicy, isPending: isPolicyUpdating } = useUpdateAiPolicySettings()
-    const { data: collectionResponse, isLoading: isCollectionLoading, refetch: refetchCollection } = useQueryCollectionPolicySettings()
+    const { data: collectionResponse, isLoading: isCollectionLoading, isFetching: refreshingCollection, refetch: refetchCollection } = useQueryCollectionPolicySettings()
     const { mutateAsync: updateCollection, isPending: isCollectionUpdating } = useUpdateCollectionPolicySettings()
-    const agentSettings = useQueryAiAgentSettings()
-    const agentSettingsMutation = useUpdateAiAgentSettings()
     const revokeLabels = useRevokeExecSandboxLabels()
     const { confirm, dialog: confirmDialog } = useConfirm()
 
@@ -107,6 +174,8 @@ export function AiPolicySettings() {
         defaultValues: { allow_screen: true, allow_logs: false },
     })
 
+    useSettingsDraft(policyForm.formState.isDirty)
+    useSettingsDraft(collectionForm.formState.isDirty)
     useEffect(() => {
         if (policyResponse?.data && !isPolicyLoading && !policyForm.formState.isDirty) {
             policyForm.reset({
@@ -158,6 +227,7 @@ export function AiPolicySettings() {
             !== (policyResponse?.data?.allow_secrets_over_lan_plain_ws ?? false)
         try {
             await updatePolicy({ data: payload })
+            markSaved(policyForm, values)
             saved = true
             await refetchPolicy({ throwOnError: true })
             toast({
@@ -183,6 +253,7 @@ export function AiPolicySettings() {
         }
         try {
             await updateCollection({ data: payload })
+            markSaved(collectionForm, values)
             saved = true
             await refetchCollection({ throwOnError: true })
             toast({
@@ -218,32 +289,7 @@ export function AiPolicySettings() {
         }
     }
 
-    const onAgentEnabledChange = async (enabled: boolean) => {
-        const current = agentSettings.data?.data
-        if (!current) return
-        try {
-            const response = await agentSettingsMutation.mutateAsync({
-                data: { enabled, expected_revision: current.revision },
-            })
-            if (!response.success || !response.data) throw new Error(response.message ?? "update failed")
-            await agentSettings.refetch()
-            toast({
-                title: t("pages.system.settings.success"),
-                description: t(enabled
-                    ? "pages.aiPolicy.aiAgent.enabled"
-                    : "pages.aiPolicy.aiAgent.disabled"),
-            })
-        } catch {
-            await agentSettings.refetch()
-            toast({
-                variant: "destructive",
-                title: t("pages.system.settings.error"),
-                description: t("pages.aiPolicy.aiAgent.updateFailed"),
-            })
-        }
-    }
-
-    if (isPolicyLoading || isCollectionLoading || agentSettings.isLoading) {
+    if (isPolicyLoading || isCollectionLoading) {
         return (
             <div className="flex h-full items-center justify-center">
                 <Loader2 className="h-8 w-8 animate-spin text-muted-foreground" />
@@ -265,29 +311,7 @@ export function AiPolicySettings() {
                 </p>
             </div>
 
-            <Card className="mb-6">
-                <CardHeader>
-                    <CardTitle>{t("pages.aiPolicy.aiAgent.title")}</CardTitle>
-                    <CardDescription>{t("pages.aiPolicy.aiAgent.description")}</CardDescription>
-                </CardHeader>
-                <CardContent>
-                    <div className="flex items-center justify-between gap-6">
-                        <div>
-                            <p className="font-medium">{t("pages.aiPolicy.aiAgent.switch")}</p>
-                            <p className="text-sm text-muted-foreground">
-                                {t("pages.aiPolicy.aiAgent.switchDescription")}
-                            </p>
-                        </div>
-                        <Switch
-                            checked={agentSettings.data?.data?.enabled === true}
-                            disabled={!agentSettings.data?.data || agentSettingsMutation.isPending}
-                            onCheckedChange={(checked) => void onAgentEnabledChange(checked)}
-                            aria-label={t("pages.aiPolicy.aiAgent.switch")}
-                        />
-                    </div>
-                </CardContent>
-            </Card>
-
+            <AgentSwitch />
             <ComputerUseSwitchesSettings />
             <ComputerUseCommunicationPolicySettings />
             <ComputerUseApplicationPolicySettings />
@@ -549,8 +573,8 @@ export function AiPolicySettings() {
                             />
                             {confirmDialog}
                             <div className="flex justify-end">
-                                <Button type="submit" disabled={isPolicyUpdating || policyForm.formState.isSubmitting}>
-                                    {isPolicyUpdating || policyForm.formState.isSubmitting ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Save className="mr-2 h-4 w-4" />}
+                                <Button type="submit" disabled={isPolicyUpdating || refreshingPolicy || policyForm.formState.isSubmitting}>
+                                    {isPolicyUpdating || refreshingPolicy || policyForm.formState.isSubmitting ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Save className="mr-2 h-4 w-4" />}
                                     {t("pages.system.settings.save")}
                                 </Button>
                             </div>
@@ -602,8 +626,8 @@ export function AiPolicySettings() {
                                 )}
                             />
                             <div className="flex justify-end">
-                                <Button type="submit" disabled={isCollectionUpdating || collectionForm.formState.isSubmitting}>
-                                    {isCollectionUpdating || collectionForm.formState.isSubmitting ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Save className="mr-2 h-4 w-4" />}
+                                <Button type="submit" disabled={isCollectionUpdating || refreshingCollection || collectionForm.formState.isSubmitting}>
+                                    {isCollectionUpdating || refreshingCollection || collectionForm.formState.isSubmitting ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Save className="mr-2 h-4 w-4" />}
                                     {t("pages.system.settings.save")}
                                 </Button>
                             </div>

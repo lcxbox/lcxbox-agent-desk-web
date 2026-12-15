@@ -216,6 +216,10 @@ npm run build
 - `port`: 服务器监听端口
 - `listen_addr_ipv4`: IPv4 监听地址
 - `listen_addr_ipv6`: IPv6 监听地址
+- `manager_enabled` 省略时允许已配置的 Manager 连接，显式 `false` 断开并保留地址和令牌。
+- `auto_start` 控制 Default 模式的登录启动。Windows、Linux 省略该键时保留系统现状，macOS 读取 LaunchAgent 实况。
+- `webrtc_ice_disconnected_timeout_secs`、`webrtc_ice_failed_timeout_secs` 默认 5 秒、15 秒，新建连接读取。
+- `worker_heartbeat_watchdog_enabled` 默认开启，`worker_heartbeat_timeout_secs` 默认 30 秒。仅系统服务读取，每 5 秒检查一次。
 
 #### 日志设置 [log]
 
@@ -238,7 +242,7 @@ npm run build
 - `static_auth_secret`: 静态鉴权密钥。
 - `enable_turn`: 是否运行内置 TURN 服务（默认 `true`）；STUN 与 TURN 共用同一组件，由该开关统一控制。
 - `relay_min_port` / `relay_max_port`: 中继端口分配范围。
-- `[turn.static_credentials]`: 可选的静态用户名 / 密码凭据表。
+- `default` 和 `signaling` 支持内置 TURN 服务。TURN 设置查询只返回公开字段，密钥轮换单独确认。
 
 #### 桌面设置 [desk]
 
@@ -248,12 +252,17 @@ npm run build
 - `video_device_name`: 指定要捕获的显示器的 GDI 设备名（`\\.\DISPLAYn`）；为空串时由浏览器在首次连接时弹框选择。
 - `show_mouse`: 是否在远程画面中捕捉并显示移动的鼠标指针。
 - `enable_dirty_rect`: 是否启用脏矩形增量编码。
-- `[desk.private_screen]`: 隐私屏设置（`enabled` 等）。
+- `[desk]` 的音视频建议与控制端偏好分开持久化。`display_name` 缺省取主机名，下次信令注册生效。
+- 根级 `enable_d3d_debug` 在 Worker 初始化时投影到 Windows DXGI 开关，默认关闭。
+
+#### 编码器覆盖 [encoder_overrides]
+
+只保存要覆盖的字段。例如 `[encoder_overrides.h264_encoder]` 下单独指定 `gop`，码率仍按实际分辨率、帧率和画质计算。各编码器的参数与默认值见 [配置参考](docs/zh/config/config-toml.md)。Worker 从启动配置读取，修改后重启被控端或服务。
 
 #### 虚拟显示器 [virtual_display]
 
-- `enabled`: 是否启用虚拟显示器（依赖已安装的 IddCx 驱动，仅特定模式生效）。
-- `exclusive` / `prompt_ms` / `adaptive_*`: 独占模式与自适应分辨率相关参数。
+- `enabled`、`exclusive` 和 `prompt_ms` 由 Windows ServiceDaemon 管理，启用前须安装 IddCx 驱动。
+- `adaptive_debounce_ms` 和 `adaptive_min_delta_px` 在新会话下发，也用于可调整的物理屏。`adaptive_throttle_ms` 仅限制自动调整虚拟屏，0 关闭节流。
 
 ### 开发模式推荐配置
 
@@ -293,8 +302,14 @@ cargo run -p lcxbox-agent-desk-server -- dump-openapi --out openapi.json
 
 - `GET /api/server_info`: 获取服务端启动模式、平台与权限信息
 - `GET /api/desk/sysinfo`: 获取被控端系统信息
-- `GET /api/desk/settings`: 获取设置
-- `POST /api/desk/settings`: 更新设置
+- `GET /api/desk/settings/catalog` 返回当前主体可查看的配置目录。`/system/flags` 与各场景页共用同组读写接口。
+- `GET /api/desk/settings` 查询系统设置。`PATCH /api/desk/settings` 只发送变更字段。省略键保留原值，可空字段传 `null` 清除覆盖。
+- 在 `/api/desk/settings/` 下，`outbound`、`flags`、`desktop`、`terminal`、`turn`、`log`、`virtual-display` 各自提供 GET 和 PATCH。PATCH 成功返回同组视图。出站连接按目标提交读取时的版本，冲突后核对新地址和草稿，再重新确认。
+- `desktop` 的 GET 和 PATCH 响应包含 `image_captures`、`audio_captures`、`video_encoders`、`audio_encoders`。这四个只读列表取自当前构建的捕获后端和编码器工厂，PATCH 的对应单项接受列表中的值或 null。实际设备由工作进程在会话中枚举。
+- `POST /api/connection/verify` 区分地址探测、使用输入令牌和使用已保存凭据。最后一种必须已登录且有本机设置权限，只接受目标类型和版本。`signaling` 模式不提供出站探测。
+- `GET /api/init/requirements` 指示是否需要 `host` 组。`POST /api/init` 在纯信令模式省略该组，在其他宿主模式提交被控选项及可选的配对 Manager 地址和令牌。
+
+在 web 工作空间执行 `python3 scripts/test-local-settings.py target/debug/lcxbox-agent-desk-server`，可用临时目录和回环端口验证 `signaling`、`desk-server` 的初始化、权限、调优项读写、恢复默认与重启后的版本冲突。
 
 #### 文件管理与传输
 
