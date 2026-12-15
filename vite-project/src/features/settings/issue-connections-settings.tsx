@@ -115,7 +115,7 @@ export function IssueConnectionsSettings({ Accounts }: { Accounts?: ComponentTyp
             const saved = config?.connections.find(item => item.connection_ref === connection.connection_ref);
             const probe = probes[connection.connection_ref];
             const id = `issue-connection-${index}`;
-            return <Card key={connection.connection_ref}>
+            return <Card data-setting-key="issue_connections.connections" key={connection.connection_ref}>
                 <CardHeader className="flex-row items-center justify-between gap-3">
                     <CardTitle>{connection.name || t('pages.issueConnections.newConnection')}</CardTitle>
                     <Button variant="ghost" disabled={busy} onClick={() => edit(previous => previous.filter((_, position) => position !== index))}>{t('pages.issueConnections.remove')}</Button>
@@ -159,7 +159,7 @@ export function IssueConnectionsSettings({ Accounts }: { Accounts?: ComponentTyp
         {status && <p role={status === 'saved' ? 'status' : 'alert'}>{t(`pages.issueConnections.${status}`)}</p>}
         {config && <div className="flex gap-2">
             <Button disabled={busy || !dirty} onClick={() => void save()}>{t('pages.webSearch.save')}</Button>
-            <Button variant="outline" disabled={busy} onClick={() => edit(previous => [...previous, {
+            <Button data-setting-key="issue_connections.connections" variant="outline" disabled={busy} onClick={() => edit(previous => [...previous, {
                 platform: 'gitea', connection_ref: crypto.randomUUID(), name: '', enabled: false, instance_url: '', mcp_url: '', allowed_actor_ids: Accounts ? [] : ['1'], token: null, extra_ca_pem: null,
             }])}>{t('pages.issueConnections.add')}</Button>
         </div>}

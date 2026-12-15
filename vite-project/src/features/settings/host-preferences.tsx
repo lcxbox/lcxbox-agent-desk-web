@@ -14,6 +14,12 @@ import { useUpdateDesktopPreferences } from "@/services/hooks/settingsController
 import { useQueryTerminalPreferences, queryTerminalPreferencesQueryKey } from "@/services/hooks/settingsController/useQueryTerminalPreferences"
 import { useUpdateTerminalPreferences } from "@/services/hooks/settingsController/useUpdateTerminalPreferences"
 
+function pendingChanges<T extends object>(patch: T, saved?: Partial<T>): T {
+    if (!saved) return {} as T
+    return Object.fromEntries(Object.entries(patch).filter(([key, value]) =>
+        JSON.stringify(value ?? null) !== JSON.stringify(saved[key as keyof T] ?? null))) as T
+}
+
 function Retry({ loading, retry }: { loading: boolean, retry: () => void }) {
     const { t } = useTranslation()
     return loading ? <div role="status" className="h-16 animate-pulse bg-muted" /> :
@@ -27,14 +33,15 @@ export function DesktopPreferences() {
     const query = useQueryDesktopPreferences()
     const update = useUpdateDesktopPreferences()
     const [patch, setPatch] = useState<DesktopPatch>({})
-    useSettingsDraft(Object.keys(patch).length > 0)
+    const changes = pendingChanges(patch, query.data?.data)
+    useSettingsDraft(Object.keys(changes).length > 0)
     if (!query.data?.data) return <Retry loading={query.isLoading} retry={() => query.refetch()} />
     const current = { ...query.data.data, ...patch }
     const audio = current.audio_device
     return <form onSubmit={async e => {
         e.preventDefault()
         try {
-            const saved = await update.mutateAsync({ data: patch })
+            const saved = await update.mutateAsync({ data: changes })
             client.setQueryData(queryDesktopPreferencesQueryKey(), saved)
             setPatch({})
             toast({title: t("pages.system.settings.success")})
@@ -88,7 +95,7 @@ export function DesktopPreferences() {
                 <label key={key} data-setting-key={`desk.${key}`} className="flex items-center justify-between gap-2 text-sm">{t(`settings.choice.${key}`)}
                     <Switch checked={current[key]} onCheckedChange={v => setPatch({...patch,[key]:v})}/>
                 </label>)}
-            <Button className="w-fit" type="submit" disabled={!Object.keys(patch).length}>{t("settings.choice.save")}</Button>
+            <Button className="w-fit" type="submit" disabled={!Object.keys(changes).length}>{t("settings.choice.save")}</Button>
         </fieldset>
     </form>
 }
@@ -100,7 +107,8 @@ export function TerminalPreferences() {
     const query = useQueryTerminalPreferences()
     const update = useUpdateTerminalPreferences()
     const [patch, setPatch] = useState<TerminalPatch>({})
-    useSettingsDraft(Object.keys(patch).length > 0)
+    const changes = pendingChanges(patch, query.data?.data)
+    useSettingsDraft(Object.keys(changes).length > 0)
     if (!query.data?.data) return <Retry loading={query.isLoading} retry={() => query.refetch()} />
     const { commands, current_terminal } = {...query.data.data,...patch}
     const value = JSON.stringify(current_terminal ?? null)
@@ -113,10 +121,10 @@ export function TerminalPreferences() {
                 {commands.map(c => <SelectItem key={JSON.stringify(c)} value={JSON.stringify(c)}>{c.join(" ")}</SelectItem>)}
             </SelectField>
         </label>
-        <Button disabled={patch.current_terminal === undefined || update.isPending || query.isFetching}
+        <Button disabled={changes.current_terminal === undefined || update.isPending || query.isFetching}
             onClick={async () => {
                 try {
-                    const saved = await update.mutateAsync({ data: patch })
+                    const saved = await update.mutateAsync({ data: changes })
                     client.setQueryData(queryTerminalPreferencesQueryKey(), saved)
                     setPatch({})
                     toast({title: t("pages.system.settings.success")})

@@ -75,10 +75,11 @@ const FormItem = React.forwardRef<
   React.HTMLAttributes<HTMLDivElement>
 >(({ className, ...props }, ref) => {
   const id = React.useId()
+  const field = React.useContext(FormFieldContext)
 
   return (
     <FormItemContext.Provider value={{ id }}>
-      <div ref={ref} className={cn("space-y-2", className)} {...props} />
+      <div ref={ref} data-setting-field={field?.name} className={cn("space-y-2", className)} {...props} />
     </FormItemContext.Provider>
   )
 })

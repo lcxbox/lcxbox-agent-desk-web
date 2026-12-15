@@ -1,3 +1,4 @@
+import { useSettingsDraft } from '@/features/flags/settings-drafts';
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
@@ -50,6 +51,7 @@ export default function AutomationPolicySettings() {
     const valid = validLimit(next);
     const dirty = !!current
         && (current.maxAutoTurnsPerChain !== next || current.autoTriggerEnabled !== enabled);
+    useSettingsDraft(dirty || (!current && !!input));
     const save = async () => {
         if (!current || !valid || !dirty || busy) return;
         setBusy(true); setError(''); setSaved(false);
@@ -77,12 +79,12 @@ export default function AutomationPolicySettings() {
             <p className="text-sm text-muted-foreground">{t('pages.aiAgent.automationPolicyDescription')}</p>
             <div className="flex flex-wrap items-center gap-3">
                 <label htmlFor="auto-trigger-enabled" className="min-w-56">{t('pages.aiAgent.automationPolicyEnabled')}</label>
-                <Switch id="auto-trigger-enabled" checked={enabled} disabled={!current || busy}
+                <Switch id="auto-trigger-enabled" data-setting-key="automation_policy.auto_trigger_enabled" checked={enabled} disabled={!current || busy}
                     onCheckedChange={(value) => { setSaved(false); setEnabled(value); }} />
             </div>
             <div className="flex flex-wrap items-center gap-3">
                 <label htmlFor="max-auto-turns-per-chain" className="min-w-56">{t('pages.aiAgent.automationPolicyMaxTurns')}</label>
-                <Input id="max-auto-turns-per-chain" className="w-32" type="number" min={minimum} max={maximum} step={1}
+                <Input id="max-auto-turns-per-chain" data-setting-key="automation_policy.max_auto_turns_per_chain" className="w-32" type="number" min={minimum} max={maximum} step={1}
                     value={input} disabled={!current || busy}
                     onChange={(event) => { setSaved(false); setInput(event.target.value); }} />
             </div>

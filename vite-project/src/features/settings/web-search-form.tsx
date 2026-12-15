@@ -84,7 +84,7 @@ export function WebSearchForm({ api }: { api: WebSearchSettingsApi }) {
                 {config && <>
                     <label className="block space-y-2">
                         <span>{t('pages.webSearch.provider')}</span>
-                        <SelectField value={provider} disabled={busy} onValueChange={nextValue => {
+                        <SelectField data-setting-key="web_search.provider" value={provider} disabled={busy} onValueChange={nextValue => {
                             setProvider(nextValue as SearchProvider); setKey(''); setKeyMode('replace'); setStatus(''); setTestResult(null);
                         }}>
                             {config.providers.map((item) => <SelectItem key={item.provider} value={item.provider}>{item.display_name}</SelectItem>)}
@@ -93,7 +93,7 @@ export function WebSearchForm({ api }: { api: WebSearchSettingsApi }) {
                     {!needsKey ? <p>{t('pages.webSearch.noKey')}</p> : <>
                         <label className="block space-y-2">
                             <span>{t('pages.webSearch.keyAction')}</span>
-                            <SelectField value={keyMode} disabled={busy} onValueChange={nextValue => { setKeyMode(nextValue as typeof keyMode); setKey(''); }}>
+                            <SelectField data-setting-key="web_search.api_key" value={keyMode} disabled={busy} onValueChange={nextValue => { setKeyMode(nextValue as typeof keyMode); setKey(''); }}>
                                 <SelectItem value="keep" disabled={provider !== config.provider}>{t('pages.webSearch.keepKey')}</SelectItem>
                                 <SelectItem value="replace">{t('pages.webSearch.replaceKey')}</SelectItem>
                                 <SelectItem value="clear">{t('pages.webSearch.clearKey')}</SelectItem>

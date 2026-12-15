@@ -1,3 +1,4 @@
+import { useSettingsDraft } from '@/features/flags/settings-drafts';
 import { useEffect, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
@@ -25,6 +26,7 @@ export function ApprovalTraceSettingsPanel({ api = approvalApi, identity: suppli
     const [busy, setBusy] = useState(false);
     useEffect(() => { setDraft(null); setBlocked(false); return () => { void client.cancelQueries({ queryKey: key }); client.removeQueries({ queryKey: key }); }; }, [client, identity]);
     const value = draft ?? query.data;
+    useSettingsDraft(!!draft && JSON.stringify(draft) !== JSON.stringify(query.data));
     async function save() {
         if (!value) return;
         setBusy(true);
@@ -45,13 +47,13 @@ export function ApprovalTraceSettingsPanel({ api = approvalApi, identity: suppli
             {query.isLoading && <p>{t('common.loading')}</p>}
             {query.error && <div role="alert"><p>{t('approval.failed')}</p><Button type="button" variant="outline" onClick={() => void query.refetch()}><RefreshCw className="mr-2 size-4"/>{t('approval.refresh')}</Button></div>}
             {value && <>
-                <Label className="flex items-center gap-3"><Switch checked={value.enabled} onCheckedChange={enabled => setDraft({ ...value, enabled })} disabled={busy}/>{t('approval.recordEnabled')}</Label>
+                <Label className="flex items-center gap-3"><Switch data-setting-key="approval_trace.enabled" checked={value.enabled} onCheckedChange={enabled => setDraft({ ...value, enabled })} disabled={busy}/>{t('approval.recordEnabled')}</Label>
                 <div className="grid gap-3 sm:grid-cols-3">
                     {[
                         { key: 'retention_days', label: 'approval.retention', number: value.retention_days, min: 1, max: 3650 },
                         { key: 'storage_budget_bytes', label: 'approval.storage', number: Number(value.storage_budget_bytes) / 1048576, min: 16, max: 16384 },
                         { key: 'max_trace_bytes', label: 'approval.singleSize', number: value.max_trace_bytes / 1048576, min: 0.25, max: 64 },
-                    ].map(field => <Label key={field.key} className="space-y-2"><span>{t(field.label)}</span><Input type="number" min={field.min} max={field.max} step={field.key === 'max_trace_bytes' ? 0.25 : 1} disabled={busy} value={field.number} onChange={event => {
+                    ].map(field => <Label data-setting-key={`approval_trace.${field.key}`} key={field.key} className="space-y-2"><span>{t(field.label)}</span><Input type="number" min={field.min} max={field.max} step={field.key === 'max_trace_bytes' ? 0.25 : 1} disabled={busy} value={field.number} onChange={event => {
                         const number = Number(event.target.value);
                         setDraft({ ...value, [field.key]: field.key === 'storage_budget_bytes' ? String(number * 1048576) : field.key === 'max_trace_bytes' ? number * 1048576 : number });
                     }}/></Label>)}

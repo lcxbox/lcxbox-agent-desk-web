@@ -1,3 +1,4 @@
+import { useSettingsDraft } from '@/features/flags/settings-drafts';
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { ScheduleBudgetPolicy, TaskBudget } from '@/services/types';
@@ -43,6 +44,7 @@ export function BudgetPolicySettings({ load, update }: Props) {
     const valid = draft.length === fields.length && values.every((value, index) =>
         Number.isSafeInteger(value) && value >= 1 && value <= limits[index]);
     const dirty = config !== null && fields.some((key, index) => values[index] !== config.maximum[key]);
+    useSettingsDraft(dirty || (!config && draft.length > 0));
     const save = async () => {
         if (!config || !valid || !dirty || pending.current) return;
         pending.current = true; setBusy(true); setError(false); setSaved(false);
@@ -63,7 +65,7 @@ export function BudgetPolicySettings({ load, update }: Props) {
             <p className="text-sm text-muted-foreground">{t('schedules.policy.description')}</p>
             {fields.map((key, index) => <label className="block space-y-1" key={key}>
                 <span>{t(`schedules.editor.${key}`)}</span>
-                <Input type="number" min={1} max={limits[index]} step={1} value={draft[index] ?? ''}
+                <Input data-setting-key={`schedule_budget_policy.maximum.${key}`} type="number" min={1} max={limits[index]} step={1} value={draft[index] ?? ''}
                     disabled={!config || busy} onChange={event => {
                         setDraft(previous => previous.map((value, position) => position === index ? event.target.value : value));
                         setSaved(false);

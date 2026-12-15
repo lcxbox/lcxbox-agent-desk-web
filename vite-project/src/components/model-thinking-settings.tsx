@@ -38,14 +38,14 @@ export function ModelThinkingSettings({ protocol, contract, prefixBinding, value
         <label className="space-y-1 block text-sm font-medium">
             <span>{t('pages.aiModel.thinking.contract')}</span>
             <Select value={contract} onValueChange={(next: ReasoningContract) => { onContractChange(next); if (next !== 'anthropic_messages') onPrefixBindingChange(false); }}>
-                <SelectTrigger aria-label={t('pages.aiModel.thinking.contract')}><SelectValue /></SelectTrigger>
+                <SelectTrigger data-setting-field="reasoning_contract" aria-label={t('pages.aiModel.thinking.contract')}><SelectValue /></SelectTrigger>
                 <SelectContent>{contracts.map(contract => <SelectItem key={contract} value={contract}>{t(`pages.aiModel.thinking.contract.${contract}`)}</SelectItem>)}</SelectContent>
             </Select>
         </label>
         <p className="text-xs text-muted-foreground">{t('pages.aiModel.thinking.contractHint')}</p>
         {!options ? <p className="text-sm text-destructive">{t('pages.aiModel.thinking.invalidJson')}</p> : <>
             {!anthropic && <>
-                <DefaultSwitch value={typeof options.enable_thinking === 'boolean' ? options.enable_thinking : null}
+                <DefaultSwitch settingField="enable_thinking" value={typeof options.enable_thinking === 'boolean' ? options.enable_thinking : null}
                     label={t('flags.enableThinking')} defaultLabel={t('flags.providerDefault')} onChange={v => update('enable_thinking', v ?? undefined)} />
                 <label className="block space-y-1 text-sm">
                     <span>{t('flags.thinkingBudget')}</span>
@@ -63,7 +63,7 @@ export function ModelThinkingSettings({ protocol, contract, prefixBinding, value
                     if (anthropic && mode !== 'adaptive') next = updateThinkingOption(next, 'output_config', undefined);
                     onChange(next);
                 }}>
-                    <SelectTrigger aria-label={t('pages.aiModel.thinking.mode')}><SelectValue /></SelectTrigger>
+                    <SelectTrigger data-setting-field="thinking" aria-label={t('pages.aiModel.thinking.mode')}><SelectValue /></SelectTrigger>
                     <SelectContent>{['default', 'disabled', 'enabled', ...(anthropic ? ['adaptive'] : [])].map(mode =>
                         <SelectItem key={mode} value={mode}>{t(`pages.aiModel.thinking.mode.${mode}`)}</SelectItem>)}</SelectContent>
                 </Select>
@@ -77,14 +77,14 @@ export function ModelThinkingSettings({ protocol, contract, prefixBinding, value
                 <span>{t('pages.aiModel.thinking.effort')}</span>
                 <Select value={(anthropic ? output?.effort : options.reasoning_effort as string) ?? 'default'} onValueChange={effort => update(effortKey,
                     effort === 'default' ? undefined : anthropic ? { ...output, effort } : effort)}>
-                    <SelectTrigger aria-label={t('pages.aiModel.thinking.effort')}><SelectValue /></SelectTrigger>
+                    <SelectTrigger data-setting-field={effortKey} aria-label={t('pages.aiModel.thinking.effort')}><SelectValue /></SelectTrigger>
                     <SelectContent><SelectItem value="default">{t('pages.aiModel.thinking.mode.default')}</SelectItem>
                         {efforts.map(effort => <SelectItem key={effort} value={effort}>{effort}</SelectItem>)}</SelectContent>
                 </Select>
             </label>}
             <p className="text-xs text-muted-foreground">{t('pages.aiModel.thinking.effortHint')}</p>
             {anthropic && <>
-                <label className="flex items-center gap-2 text-sm"><Switch checked={!!context} onCheckedChange={enabled => enabled ? clearing(1) : update('context_management', undefined)} />{t('pages.aiModel.thinking.clear')}</label>
+                <label className="flex items-center gap-2 text-sm"><Switch data-setting-field="context_management" checked={!!context} onCheckedChange={enabled => enabled ? clearing(1) : update('context_management', undefined)} />{t('pages.aiModel.thinking.clear')}</label>
                 {!!context && <label className="space-y-1 block text-sm">
                     <span>{t('pages.aiModel.thinking.keep')}</span>
                     <Select value={keep === 'all' ? 'all' : 'turns'} onValueChange={mode => clearing(mode === 'all' ? 'all' : 1)}>
@@ -94,7 +94,7 @@ export function ModelThinkingSettings({ protocol, contract, prefixBinding, value
                     {keep !== 'all' && <Input type="number" min={1} value={keep?.value ?? ''} aria-label={t('pages.aiModel.thinking.keepTurns')} onChange={event => clearing(Number(event.target.value))} />}
                 </label>}
                 <p className="text-xs text-muted-foreground">{t('pages.aiModel.thinking.clearHint')}</p>
-                <label className="flex items-center gap-2 text-sm"><Switch checked={prefixBinding} disabled={contract !== 'anthropic_messages'} onCheckedChange={onPrefixBindingChange} />{t('pages.aiModel.thinking.prefix')}</label>
+                <label className="flex items-center gap-2 text-sm"><Switch data-setting-field="anthropic_prefix_binding" checked={prefixBinding} disabled={contract !== 'anthropic_messages'} onCheckedChange={onPrefixBindingChange} />{t('pages.aiModel.thinking.prefix')}</label>
                 <p className="text-xs text-muted-foreground">{t('pages.aiModel.thinking.prefixHint')}</p>
             </>}
         </>}

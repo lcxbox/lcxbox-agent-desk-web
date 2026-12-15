@@ -1,3 +1,4 @@
+import { useSettingsDraft } from '@/features/flags/settings-drafts';
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { getContextManagement, updateContextManagement } from '@/services/clients';
@@ -30,6 +31,7 @@ export function ContextManagementSettings() {
         }).catch(() => { if (!cancelled) setError(true); });
         return () => { cancelled = true; };
     }, []);
+    useSettingsDraft(!!config && (parsedTarget !== config.compressionHistoryTargetPercent || parsed !== config.summaryMaxOutputTokens || enabled !== (config.strategy === 'checkpoint_summary')));
     const save = async () => {
         if (!config || parsed === null || !targetValid || parsedTarget === null) return;
         setBusy(true); setError(false); setSaved(false);
@@ -52,13 +54,13 @@ export function ContextManagementSettings() {
             <p className="text-sm text-muted-foreground">{t('pages.contextManagement.description')}</p>
             <label className="flex items-center justify-between gap-4">
                 {t('pages.contextManagement.enabled')}
-                <Switch checked={enabled} onCheckedChange={value => { setEnabled(value); setSaved(false); }} disabled={!config || busy} aria-label={t('pages.contextManagement.enabled')} />
+                <Switch data-setting-key="context_management.strategy" checked={enabled} onCheckedChange={value => { setEnabled(value); setSaved(false); }} disabled={!config || busy} aria-label={t('pages.contextManagement.enabled')} />
             </label>
             <p className="text-sm">{t(enabled ? 'pages.contextManagement.summary' : 'pages.contextManagement.window')}</p>
             <p className="text-sm text-amber-700 dark:text-amber-300">{t('pages.contextManagement.warning')}</p>
-            <label className="block space-y-2"><span>{t('pages.contextManagement.outputTokens')}</span><Input type="number" min={1} max={4294967295} step={1} value={tokens} disabled={!config || busy} onChange={event => { setTokens(event.target.value); setSaved(false); }} aria-label={t('pages.contextManagement.outputTokens')} /></label>
+            <label className="block space-y-2"><span>{t('pages.contextManagement.outputTokens')}</span><Input type="number" min={1} max={4294967295} step={1} data-setting-key="context_management.summary_max_output_tokens" value={tokens} disabled={!config || busy} onChange={event => { setTokens(event.target.value); setSaved(false); }} aria-label={t('pages.contextManagement.outputTokens')} /></label>
             <p className="text-sm text-muted-foreground">{t('pages.contextManagement.outputHint')}</p>
-            <label className="block space-y-2"><span>{t('pages.contextManagement.historyTarget')}</span><Input type="number" min={1} max={99} step={1} value={historyTarget} disabled={!config || busy} onChange={event => { setHistoryTarget(event.target.value); setSaved(false); }} aria-label={t('pages.contextManagement.historyTarget')} /></label>
+            <label className="block space-y-2"><span>{t('pages.contextManagement.historyTarget')}</span><Input type="number" min={1} max={99} step={1} data-setting-key="context_management.compression_history_target_percent" value={historyTarget} disabled={!config || busy} onChange={event => { setHistoryTarget(event.target.value); setSaved(false); }} aria-label={t('pages.contextManagement.historyTarget')} /></label>
             <p className="text-sm text-muted-foreground">{t('pages.contextManagement.historyTargetHint')}</p>
             {config && !targetValid && <p role="alert">{t('pages.contextManagement.historyTargetInvalid')}</p>}
             {config && parsed === null && <p role="alert">{t('pages.outputTokens.invalid')}</p>}

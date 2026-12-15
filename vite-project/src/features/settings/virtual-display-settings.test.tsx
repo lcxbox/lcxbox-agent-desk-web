@@ -1,3 +1,4 @@
+import { SettingsDrafts } from "@/features/flags/settings-drafts"
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest"
 import { render, screen, fireEvent, waitFor } from "@testing-library/react"
 import { deskErrorCodeEnum } from "@/services"
@@ -10,13 +11,15 @@ vi.mock("@tanstack/react-query", async importOriginal => ({
     useQueryClient: () => ({ invalidateQueries: vi.fn() }),
 }))
 
+const server = vi.hoisted(() => ({ mode: "service-daemon" }))
+
 // Mock the generated server-info hook so the page renders in
 // "service-daemon mode with admin" without exercising TanStack Query.
 vi.mock("@/services/hooks/systemController/useQueryServerInfo", () => ({
     useQueryServerInfo: () => ({
         data: {
             data: {
-                startup_mode: "service-daemon", platform: "windows",
+                startup_mode: server.mode, platform: "windows",
                 is_admin: true,
                 service_installed: true,
             },
@@ -74,6 +77,7 @@ afterEach(() => {
 
 describe("VirtualDisplaySettings — exclusive controls", () => {
     beforeEach(() => {
+        server.mode = "service-daemon"
         // Default fetch handlers — individual tests can override.
         mockFetch((url) => {
             if (url.endsWith("/api/virtual-display/driver/status")) {
@@ -84,6 +88,27 @@ describe("VirtualDisplaySettings — exclusive controls", () => {
             }
             return { code: 0, data: null }
         })
+    })
+
+    it.each(["default", "desk-server"])("only checks the Windows driver outside service mode (%s)", async mode => {
+        server.mode = mode
+        const { container } = render(<VirtualDisplaySettings />)
+        expect(await screen.findByDisplayValue(INSTALLED_STATUS.files_dir)).toHaveAttribute("readonly")
+        expect(global.fetch).toHaveBeenCalledWith("/api/virtual-display/driver/status")
+        expect(global.fetch).not.toHaveBeenCalledWith("/api/desk/settings/virtual-display")
+        expect(container.querySelector('[data-setting-key^="virtual_display."]')).toBeNull()
+    })
+
+    it("tracks uncommitted Windows prompt edits and clears the guard when restored", async () => {
+        const changes = vi.fn()
+        render(<SettingsDrafts.Provider value={changes}><VirtualDisplaySettings /></SettingsDrafts.Provider>)
+        const prompt = await screen.findByDisplayValue("5000")
+        await waitFor(() => expect(prompt).toBeEnabled())
+        expect(prompt).toHaveAttribute("data-setting-key", "virtual_display.prompt_ms")
+        fireEvent.change(prompt, { target: { value: "8000" } })
+        expect(changes).toHaveBeenCalledWith(1)
+        fireEvent.change(prompt, { target: { value: "5000" } })
+        expect(changes.mock.calls).toEqual([[1], [-1]])
     })
 
     it("disables exclusive toggle when virtual display is not enabled", async () => {

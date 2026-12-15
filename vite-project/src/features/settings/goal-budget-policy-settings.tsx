@@ -1,3 +1,4 @@
+import { useSettingsDraft } from '@/features/flags/settings-drafts';
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
@@ -98,6 +99,7 @@ export default function GoalBudgetPolicySettings() {
         next[key] === null || (Number.isSafeInteger(next[key]) && next[key]! >= scale && next[key]! <= scale * maximum));
     const dirty = !!current && !!next && (fields.some(({ key }) => current.limits[key] !== next[key])
         || current.deviceUnavailableMaxMs !== nextDeviceMax || current.ownerQuestionTimeoutMs !== questionTimeout);
+    useSettingsDraft(dirty || (!current && !!draft));
     const save = async () => {
         if (!current || !next || !valid || !dirty || busy) return;
         setBusy(true); setError(''); setSaved(false);
@@ -125,7 +127,7 @@ export default function GoalBudgetPolicySettings() {
         <CardHeader><CardTitle>{t('pages.aiAgent.goalBudgetPolicyTitle')}</CardTitle></CardHeader>
         <CardContent className="space-y-4">
             <p className="text-sm text-muted-foreground">{t('pages.aiAgent.goalBudgetPolicyDescription')}</p>
-            {fields.map(({ key, label, scale, maximum }) => <div key={key} className="flex flex-wrap items-center gap-3">
+            {fields.map(({ key, label, scale, maximum }) => <div key={key} data-setting-key={`goal_budget_policy.limits.${key.replace(/[A-Z]/g, c => '_' + c.toLowerCase())}`} className="flex flex-wrap items-center gap-3">
                 <label className="flex min-w-56 items-center gap-2">
                     {key === 'activeTimeMs' || key === 'deadlineMs'
                         ? <Switch checked={draft?.[key] !== null && !!draft} disabled={!draft || busy}
@@ -147,7 +149,7 @@ export default function GoalBudgetPolicySettings() {
             <div className="space-y-1 border-t pt-4">
                 <div className="flex flex-wrap items-center gap-3">
                     <span className="min-w-56">{t('pages.aiAgent.goalBudgetDeviceUnavailableHours')}</span>
-                    <Input className="w-32" type="number" min={DEVICE_UNAVAILABLE_MIN_HOURS}
+                    <Input className="w-32" type="number" data-setting-key="goal_budget_policy.device_unavailable_max_ms" min={DEVICE_UNAVAILABLE_MIN_HOURS}
                         max={DEVICE_UNAVAILABLE_MAX_HOURS} step={1} value={deviceHours}
                         disabled={!draft || busy} aria-label={t('pages.aiAgent.goalBudgetDeviceUnavailableHours')}
                         onChange={(event) => setDeviceHours(event.target.value)} />
@@ -156,7 +158,7 @@ export default function GoalBudgetPolicySettings() {
             </div>
             <label className="flex flex-wrap items-center gap-3">
                 <span className="min-w-56">{t('pages.aiAgent.goalQuestionTimeoutSeconds')}</span>
-                <Input className="w-32" type="number" min={1} step={1} value={questionSeconds}
+                <Input className="w-32" type="number" min={1} step={1} data-setting-key="goal_budget_policy.owner_question_timeout_ms" value={questionSeconds}
                     disabled={!draft || busy} onChange={event => setQuestionSeconds(event.target.value)} />
             </label>
             {error && <p role="alert" className="text-destructive">{error}</p>}

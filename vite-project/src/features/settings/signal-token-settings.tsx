@@ -65,7 +65,7 @@ export function SignalTokenSettings() {
                     <CardTitle>{t("pages.signalToken.configuration")}</CardTitle>
                     <CardDescription>{t("pages.signalToken.configuration.description")}</CardDescription>
                 </CardHeader>
-                <CardContent className="space-y-4">
+                <CardContent data-setting-key="system.local_signaling_token" className="space-y-4">
                     {token === null ? <Button type="button" onClick={() => void show()}>{t("settings.choice.view")}</Button> : token ? (
                         <div className="flex items-center gap-2">
                             <Input readOnly value={token} className="font-mono" />

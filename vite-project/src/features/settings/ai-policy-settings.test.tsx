@@ -46,6 +46,7 @@ vi.mock("@/services/hooks/aiModelController/useRevokeExecSandboxLabels", () => (
     useRevokeExecSandboxLabels: () => ({ mutateAsync: h.revokeMutateAsync, isPending: false }),
 }))
 
+import { focusField } from "@/features/flags/settings-target"
 import { AiPolicySettings } from "./ai-policy-settings"
 
 beforeEach(() => {
@@ -152,8 +153,11 @@ describe("AiPolicySettings", () => {
     it("on Windows, saves the sandbox label idle time and revokes labels", async () => {
         h.policyData.windows_sandbox_label_idle_supported = true
         h.policyData.windows_sandbox_label_idle_minutes = 45
-        render(<AiPolicySettings />)
+        const { container } = render(<AiPolicySettings />)
         const idle = await screen.findByDisplayValue("45")
+        expect(focusField(container, "ai_policy.windows_sandbox_label_idle_minutes")).toBe(true)
+        expect(idle).toHaveFocus()
+        expect(h.revokeMutateAsync).not.toHaveBeenCalled()
         fireEvent.change(idle, { target: { value: "90" } })
 
         fireEvent.click(screen.getAllByText("Save Settings")[0])

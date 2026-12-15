@@ -1,3 +1,4 @@
+import { useSettingsDraft } from '@/features/flags/settings-drafts';
 import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Badge } from '@/components/ui/badge';
@@ -406,6 +407,7 @@ export function AgentDataPolicyEditor({ api }: { api: AgentDataPolicyApi }) {
         loaded !== null &&
         Object.entries(buildDraftMap(loaded.policy)).some(([path, val]) => draft[path] !== val);
 
+    useSettingsDraft(dirty);
     const renderField = (spec: FieldSpec) => {
         const raw = draft[spec.path] ?? '';
         const parsed = parseInteger(raw);
@@ -423,7 +425,7 @@ export function AgentDataPolicyEditor({ api }: { api: AgentDataPolicyApi }) {
                     )}
                 </div>
                 <Input
-                    id={inputId}
+                    id={inputId} data-setting-key={`agent_data_policy.${spec.path}`}
                     type="text"
                     inputMode="numeric"
                     value={raw}

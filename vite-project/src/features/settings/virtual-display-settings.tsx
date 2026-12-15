@@ -1,3 +1,4 @@
+import { useSettingsDraft } from '@/features/flags/settings-drafts';
 import { useQueryClient } from "@tanstack/react-query"
 import * as React from "react"
 import type { TFunction } from "i18next"
@@ -105,6 +106,7 @@ export function VirtualDisplaySettings() {
     // cycle. A useEffect below syncs it whenever the canonical
     // settings change (first GET / save round-trip / uninstall).
     const [promptMsInput, setPromptMsInput] = React.useState("5000")
+    useSettingsDraft(!!settings && promptMsInput !== String(settings.prompt_ms))
 
     const beginAction = (action: PendingAction) => {
         if (pendingActionRef.current !== null) return false
@@ -504,7 +506,7 @@ export function VirtualDisplaySettings() {
                             </p>
                         </div>
                         <Switch
-                            id="vdd-enabled"
+                            id="vdd-enabled" data-setting-key="virtual_display.enabled"
                             checked={settings?.enabled === true}
                             onCheckedChange={(enabled) => saveSettings({ enabled })}
                             disabled={enabledSwitchDisabled}
@@ -540,7 +542,7 @@ export function VirtualDisplaySettings() {
                             </p>
                         </div>
                         <Switch
-                            id="vdd-exclusive"
+                            id="vdd-exclusive" data-setting-key="virtual_display.exclusive"
                             checked={settings?.exclusive === true}
                             onCheckedChange={(exclusive) => saveSettings({ exclusive })}
                             disabled={exclusiveControlsDisabled}
@@ -553,7 +555,7 @@ export function VirtualDisplaySettings() {
                             )}
                         </Label>
                         <Input
-                            id="vdd-prompt-ms"
+                            id="vdd-prompt-ms" data-setting-key="virtual_display.prompt_ms"
                             type="number"
                             min={0}
                             max={60000}

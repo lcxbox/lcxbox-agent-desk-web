@@ -1,3 +1,4 @@
+import { useSettingsDraft } from '@/features/flags/settings-drafts';
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { getAccessCodeProtection, updateAccessCodeProtection } from '@/services/clients';
@@ -48,6 +49,7 @@ export function AccessCodeProtectionSettingsCard({ loadSettings = getAccessCodeP
     const valid = visible.every(([key, , max]) => /^\d+$/.test(draft[key]) && Number.isInteger(Number(draft[key])) && Number(draft[key]) >= 1 && Number(draft[key]) <= max)
         && Number(draft.lock_base_sec) <= Number(draft.lock_max_sec);
     const changed = !!config && (enabled !== config.policy.backoff_enabled || visible.some(([key]) => Number(draft[key]) !== config.policy[key]));
+    useSettingsDraft(changed || (!!config && !valid));
     const save = async () => {
         if (!config || !valid) return;
         setBusy(true); setError(false); setSaved(false);
@@ -68,12 +70,12 @@ export function AccessCodeProtectionSettingsCard({ loadSettings = getAccessCodeP
             <p className="text-sm text-muted-foreground">{t('pages.accessCodeProtection.description')}</p>
             <label className="flex items-center justify-between gap-4">
                 <span>{t('pages.accessCodeProtection.enabled')}</span>
-                <Switch checked={enabled} disabled={!config || busy} onCheckedChange={value => { setEnabled(value); setSaved(false); }} aria-label={t('pages.accessCodeProtection.enabled')} />
+                <Switch data-setting-key="access_code_protection.policy.backoff_enabled" data-setting-keys="access_code_protection.policy" checked={enabled} disabled={!config || busy} onCheckedChange={value => { setEnabled(value); setSaved(false); }} aria-label={t('pages.accessCodeProtection.enabled')} />
             </label>
             <div className="grid gap-4 sm:grid-cols-2">
                 {visible.map(([key, label, max]) => <label key={key} className="block space-y-2">
                     <span>{t(`pages.accessCodeProtection.${label}`)}</span>
-                    <Input type="number" min={1} max={max} step={1} value={draft[key]} disabled={!config || busy}
+                    <Input type="number" min={1} max={max} step={1} data-setting-key={`access_code_protection.policy.${key}`} value={draft[key]} disabled={!config || busy}
                         aria-label={t(`pages.accessCodeProtection.${label}`)}
                         onChange={event => { setDraft(current => ({ ...current, [key]: event.target.value })); setSaved(false); }} />
                 </label>)}

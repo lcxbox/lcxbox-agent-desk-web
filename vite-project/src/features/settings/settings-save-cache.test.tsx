@@ -298,12 +298,24 @@ it('saves explicit off and then clears the Manager override without round-trippi
     expect(trigger()).toHaveTextContent('Default')
 })
 
-it('leaves OS startup state untouched when clearing an explicit choice', async () => {
+it.each(['windows', 'linux'])('leaves %s startup state untouched when clearing an explicit choice', async platform => {
+    saved['/api/server_info'] = { startup_mode: 'default', platform }
     mount(SystemSettings)
     const trigger = await screen.findByRole('combobox', {name: 'Auto-Start at Login'})
     await selectOption(trigger, /^Default/)
     fireEvent.click(screen.getByRole('button', {name:'Save Settings'}))
     await waitFor(() => expect(writes[0]?.data).toEqual({auto_start:null}))
+})
+
+it('uses a direct switch for macOS system-managed startup', async () => {
+    saved['/api/server_info'] = { startup_mode: 'default', platform: 'macos', server_binary_available: true }
+    saved[url()].system_managed_start = true
+    mount(SystemSettings)
+    const toggle = await screen.findByRole('switch', { name: 'Auto-Start at Login' })
+    expect(screen.queryByRole('combobox', { name: 'Auto-Start at Login' })).toBeNull()
+    fireEvent.click(toggle)
+    fireEvent.click(screen.getByRole('button', {name:'Save Settings'}))
+    await waitFor(() => expect(writes[0]?.data).toEqual({ auto_start: true }))
 })
 
 it('allows a first telemetry decision to be a refusal', async () => {
@@ -355,6 +367,11 @@ it('offers only compiled video encoders and clears just the selected desktop pre
     }
     mount(DesktopPreferences)
     const encoder = await screen.findByRole('combobox', {name: /Video encoder/})
+    expect(screen.queryByRole('combobox', {name: /Wayland/})).toBeNull()
+    const display = screen.getByDisplayValue('Display 1')
+    fireEvent.change(display, { target: { value: 'Display 2' } })
+    fireEvent.change(display, { target: { value: 'Display 1' } })
+    expect(screen.getByRole('button', {name:'Save'})).toBeDisabled()
     fireEvent.keyDown(encoder, { key: 'ArrowDown' })
     expect(await screen.findByRole('option', {name:'OpenH264'})).toBeVisible()
     expect(screen.queryByRole('option', {name:'AV1'})).not.toBeInTheDocument()
@@ -362,6 +379,23 @@ it('offers only compiled video encoders and clears just the selected desktop pre
     fireEvent.click(screen.getByRole('button', {name:'Save'}))
     await waitFor(() => expect(writes).toEqual([{url:path, data:{video_encoder:null}}]))
     expect(saved[path].video_fps).toBe(30)
+})
+
+it('saves and clears a Wayland override only on hosts advertising the capability', async () => {
+    const path = url('desktop')
+    saved[path] = {
+        image_captures: [], audio_captures: [], video_encoders: [], audio_encoders: [],
+        video_device_name: '', video_fps: 30, video_quality: 22, wayland_supported: true,
+        show_mouse: true, enable_dirty_rect: true, adaptive_bitrate: true,
+    }
+    mount(DesktopPreferences)
+    const trigger = await screen.findByRole('combobox', {name: /Wayland/})
+    await selectOption(trigger, 'portal')
+    fireEvent.click(screen.getByRole('button', {name:'Save'}))
+    await waitFor(() => expect(writes[0]?.data).toEqual({wayland_control_mode:'portal'}))
+    await selectOption(trigger, 'Default')
+    fireEvent.click(screen.getByRole('button', {name:'Save'}))
+    await waitFor(() => expect(writes[1]?.data).toEqual({wayland_control_mode:null}))
 })
 
 it('uses the advertised command and arguments when saving a preferred terminal', async () => {

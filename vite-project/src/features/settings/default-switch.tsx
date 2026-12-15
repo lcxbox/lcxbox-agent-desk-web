@@ -4,13 +4,14 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 interface DefaultSwitchProps {
     value: boolean | null
     label: string
+    settingField?: string
     onChange: (value: boolean | null) => void
     disabled?: boolean
     defaultValue?: boolean
     defaultLabel?: string
 }
 
-export function DefaultSwitch({ value, onChange, label, disabled, defaultValue, defaultLabel }: DefaultSwitchProps) {
+export function DefaultSwitch({ settingField, value, onChange, label, disabled, defaultValue, defaultLabel }: DefaultSwitchProps) {
     const { t } = useTranslation()
     const enabled = t("settings.choice.on")
     const off = t("settings.choice.off")
@@ -24,7 +25,7 @@ export function DefaultSwitch({ value, onChange, label, disabled, defaultValue, 
                 if (next === "default") onChange(null)
                 if (next === "true" || next === "false") onChange(next === "true")
             }}>
-            <SelectTrigger className="w-auto min-w-32" aria-label={label}><SelectValue /></SelectTrigger>
+            <SelectTrigger data-setting-field={settingField} className="w-auto min-w-32" aria-label={label}><SelectValue /></SelectTrigger>
             <SelectContent>
                 <SelectItem value="default">{inherit}</SelectItem>
                 <SelectItem value="true">{enabled}</SelectItem>

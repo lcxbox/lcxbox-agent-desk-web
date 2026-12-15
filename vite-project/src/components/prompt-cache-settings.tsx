@@ -20,7 +20,7 @@ export function PromptCacheSettings({ value, onChange }: { value: string; onChan
     return <div className="space-y-2 rounded-md border p-3">
         <label className="text-sm font-medium">{t('pages.aiModel.cache.label')}</label>
         <Select value={mode} onValueChange={value => update(value, false)}>
-            <SelectTrigger aria-label={t('pages.aiModel.cache.label')}><SelectValue /></SelectTrigger>
+            <SelectTrigger data-setting-field="prompt_cache" aria-label={t('pages.aiModel.cache.label')}><SelectValue /></SelectTrigger>
             <SelectContent>
                 <SelectItem value="provider_default">{t('pages.aiModel.cache.default')}</SelectItem>
                 <SelectItem value="anthropic_explicit">{t('pages.aiModel.cache.explicit')}</SelectItem>

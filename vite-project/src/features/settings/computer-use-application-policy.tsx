@@ -1,3 +1,4 @@
+import { useSettingsDraft } from '@/features/flags/settings-drafts';
 import { Textarea } from '@/components/ui/textarea';
 import { SelectItem } from '@/components/ui/select';
 import { SelectField } from '@/components/ui/select-field';
@@ -55,6 +56,8 @@ export function ComputerUseApplicationPolicySettings() {
             setStatus('failed');
         } finally { setBusy(false); }
     };
+    useSettingsDraft(!!policy && (restricted !== (policy.allowed_application_paths.length > 0)
+        || paths !== policy.allowed_application_paths.join('\n')));
     const emptyRestriction = restricted && !paths.split('\n').some((path) => path.length > 0);
 
     return (
@@ -71,12 +74,12 @@ export function ComputerUseApplicationPolicySettings() {
                             <AlertTriangle className="h-4 w-4" aria-hidden="true" />
                             <AlertDescription>{t('pages.applicationPolicy.localOnly')}</AlertDescription>
                         </Alert>
-                        <Button variant="outline" disabled={busy} onClick={() => void load()}>{t('pages.applicationPolicy.load')}</Button>
+                        <Button data-setting-key={!policy ? 'computer_use.allowed_application_paths' : undefined} variant="outline" disabled={busy} onClick={() => void load()}>{t('pages.applicationPolicy.load')}</Button>
                         {policy && (
                             <form className="space-y-3" onSubmit={(event) => { event.preventDefault(); void save(); }}>
                                 <label className="block text-sm">
                                     {t('pages.applicationPolicy.mode')}
-                                    <SelectField className="ml-2 rounded border bg-background p-2" value={restricted ? 'restricted' : 'unrestricted'} disabled={busy} onValueChange={nextValue => setRestricted(nextValue === 'restricted')}>
+                                    <SelectField data-setting-key="computer_use.allowed_application_paths" className="ml-2 rounded border bg-background p-2" value={restricted ? 'restricted' : 'unrestricted'} disabled={busy} onValueChange={nextValue => setRestricted(nextValue === 'restricted')}>
                                         <SelectItem value="unrestricted">{t('pages.applicationPolicy.unrestricted')}</SelectItem>
                                         <SelectItem value="restricted">{t('pages.applicationPolicy.restricted')}</SelectItem>
                                     </SelectField>

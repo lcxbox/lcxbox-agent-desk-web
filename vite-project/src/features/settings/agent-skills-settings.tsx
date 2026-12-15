@@ -50,8 +50,9 @@ function SkillBadges({ skill }: { skill: SkillSummary }) {
     </>;
 }
 
-function SkillRow({ name, description, badges, enabled, busy, onToggle, onOpen }: {
+function SkillRow({ bundled, name, description, badges, enabled, busy, onToggle, onOpen }: {
     name: string; description: string; badges: ReactNode; enabled: boolean; busy: boolean;
+    bundled?: boolean;
     onToggle(enabled: boolean): void; onOpen(): void;
 }) {
     const { t } = useTranslation();
@@ -63,7 +64,7 @@ function SkillRow({ name, description, badges, enabled, busy, onToggle, onOpen }
             </div>
             <p className="line-clamp-2 text-sm text-muted-foreground">{description}</p>
         </div>
-        <Switch aria-label={t(`${prefix}enable`, { name })} checked={enabled} disabled={busy} onCheckedChange={onToggle} />
+        <Switch data-setting-key={bundled ? 'agent_bundled_skills.disabled' : undefined} aria-label={t(`${prefix}enable`, { name })} checked={enabled} disabled={busy} onCheckedChange={onToggle} />
     </li>;
 }
 
@@ -357,7 +358,7 @@ export function AgentSkillsSettings({ scope }: { scope: SkillScopeKind }) {
         <p className="text-sm text-muted-foreground">{t(`${prefix}${scope}.scope`)}</p>
         {scope === 'platform' && remote != null && <label className="flex items-center justify-between gap-3 text-sm">
             {t(`${prefix}remoteEnabled`)}
-            <Switch checked={remote} disabled={busy} onCheckedChange={enabled => void mutate(async () => {
+            <Switch data-setting-key="agent_skill_settings.enable_remote_skill_fetch" checked={remote} disabled={busy} onCheckedChange={enabled => void mutate(async () => {
                 setRemote(await setRemoteEnabled(enabled));
             })} />
         </label>}
@@ -374,7 +375,7 @@ export function AgentSkillsSettings({ scope }: { scope: SkillScopeKind }) {
                 {skills?.map(skill => <SkillRow key={skill.skillId} name={skill.name} description={skill.description}
                     badges={<SkillBadges skill={skill} />} enabled={skill.enabled} busy={busy}
                     onToggle={enabled => void toggle(skill, enabled)} onOpen={() => setOverlay({ kind: 'detail', skillId: skill.skillId })} />)}
-                {bundled?.skills.map(skill => <SkillRow key={`bundled:${skill.name}`} name={skill.name} description={skill.description}
+                {bundled?.skills.map(skill => <SkillRow bundled key={`bundled:${skill.name}`} name={skill.name} description={skill.description}
                     badges={<Badge variant="outline">{t(`${prefix}bundled`)}</Badge>} enabled={skill.enabled} busy={busy}
                     onToggle={enabled => void toggleBundled(skill.name, enabled)} onOpen={() => setOverlay({ kind: 'bundled', name: skill.name })} />)}
             </ul>

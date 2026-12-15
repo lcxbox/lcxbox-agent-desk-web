@@ -77,7 +77,7 @@ function PersonalInstructions({ maximumBytes }: { maximumBytes?: number }) {
     </CardHeader><CardContent className="space-y-4">
         {value.draft && <>
             <Label className="sr-only" htmlFor="agent-personal-instructions">{t(`${prefix}instructionsLabel`)}</Label>
-            <Textarea id="agent-personal-instructions" rows={6} value={value.draft.content} disabled={!!value.busy}
+            <Textarea id="agent-personal-instructions" data-setting-key="agent_user_instructions.content" rows={6} value={value.draft.content} disabled={!!value.busy}
                 aria-describedby="agent-personal-instructions-help" aria-invalid={!valid}
                 placeholder={t(`${prefix}instructionsPlaceholder`)}
                 onChange={event => value.edit({ ...value.draft!, content: event.target.value })} />
@@ -111,13 +111,13 @@ function AgentDataPreferences({ value }: { value: ReturnType<typeof usePreferenc
         {draft && <>
             <div className="flex items-center justify-between gap-4">
                 <Label htmlFor="agent-automatic-memory">{t(`${prefix}automaticMemory`)}</Label>
-                <Switch id="agent-automatic-memory" checked={draft.settings.automatic_memory_enabled} disabled={!!value.busy}
+                <Switch id="agent-automatic-memory" data-setting-key="agent_data_settings.automatic_memory_enabled" checked={draft.settings.automatic_memory_enabled} disabled={!!value.busy}
                     onCheckedChange={checked => edit({ automatic_memory_enabled: checked })} />
             </div>
             <div className="flex items-start justify-between gap-4">
                 <div className="space-y-1"><Label htmlFor="agent-history-search">{t(`${prefix}historySearch`)}</Label>
                     <p id="agent-history-search-help" className="text-sm text-muted-foreground">{t(`${prefix}historySearchDescription`, { days: draft.policy.history_retention_days })}</p></div>
-                <Switch id="agent-history-search" checked={draft.settings.model_history_search_enabled} disabled={!!value.busy}
+                <Switch id="agent-history-search" data-setting-key="agent_data_settings.model_history_search_enabled" checked={draft.settings.model_history_search_enabled} disabled={!!value.busy}
                     aria-describedby="agent-history-search-help" onCheckedChange={checked => edit({ model_history_search_enabled: checked })} />
             </div>
         </>}

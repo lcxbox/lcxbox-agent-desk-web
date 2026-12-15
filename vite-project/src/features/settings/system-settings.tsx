@@ -61,9 +61,7 @@ export function SystemSettings() {
     const serverInfo = serverInfoResp?.data
     const backendInfo = backendInfoResp?.data
 
-    // macOS-only fields (`background_start` / `macos_permissions`) are `null`
-    // on every other platform, so their presence is the platform signal.
-    const isMac = serverInfo?.background_start != null
+    const isMac = settingsResponse?.data?.system_managed_start || serverInfo?.background_start != null
 
     const form = useForm<SystemSettingsFormValues>({
         resolver: zodResolver(systemSettingsSchema),

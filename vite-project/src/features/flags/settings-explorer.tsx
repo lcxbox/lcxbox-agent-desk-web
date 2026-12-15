@@ -1,3 +1,4 @@
+import { ActiveSetting, focusField } from './settings-target';
 import { SettingsSaved } from './settings-drafts';
 import { localSettingTitle } from './local-labels';
 import { Suspense, useCallback, useEffect, useRef, useState, type ComponentType } from 'react';
@@ -40,41 +41,37 @@ export function filterGroups(entries: Entry[], search: string, includeInactive: 
     return groups;
 }
 
-// Some policy editors load their fields asynchronously inside nested disclosures.
-function focusField(root: HTMLElement, key: string) {
-    const field = key.split('.').pop()!;
-    const id = 'ai-data-policy-' + key.replace('agent_data_policy.', '').replaceAll('.', '-');
-    const target = Array.from(root.querySelectorAll<HTMLElement>('[data-setting-key], [name], [id]'))
-        .find(e => e.dataset.settingKey === key || e.id === id || e.getAttribute('name') === field || e.id === field);
-    if (!target) return false;
-    target.closest('[data-slot="disclosure"]')?.querySelector<HTMLElement>('button[aria-expanded="false"]')?.click();
-    const input = target.querySelector<HTMLElement>('input,button') ?? target;
-    input.focus({ preventScroll: true });
-    target.scrollIntoView?.({ block: 'center' });
-    return true;
-}
-
 function Group({ group, entries, visible, Editor, expanded, onToggle, anchor, onLocate, search, customized }: {
     group: string; entries: Entry[]; visible?: Entry[]; Editor: ComponentType<GroupProps>;
-    expanded: boolean; onToggle: () => void; anchor: string; onLocate: (key: string) => void; search: boolean; customized: boolean;
+    expanded: boolean; onToggle: () => void; anchor: { key: string }; onLocate: (key: string) => void; search: boolean; customized: boolean;
 }) {
     const { t } = useTranslation();
     const slot = useRef<HTMLDivElement>(null);
+    const focused = useRef<typeof anchor | null>(null);
     const [visited, setVisited] = useState(false);
     const available = entries.filter(e => e.access !== 'inapplicable');
-    const match = visible?.find(e => e.key === anchor && e.access !== 'inapplicable');
+    const match = visible?.find(e => e.key === anchor.key && e.access !== 'inapplicable');
     useEffect(() => {
         if (expanded) setVisited(true);
         const root = slot.current;
-        if (!root || !expanded || !match) return;
+        if (!root || !expanded || !match || focused.current === anchor) return;
         root.scrollIntoView?.({ block: 'nearest' });
-        if (focusField(root, match.key)) return;
-        const observer = new MutationObserver(() => {
-            if (focusField(root, match.key)) observer.disconnect();
-        });
-        observer.observe(root, { childList: true, subtree: true });
+        const initialFocus = document.activeElement;
+        const locate = () => {
+            if (document.activeElement !== initialFocus && document.activeElement !== document.body &&
+                !root.contains(document.activeElement)) {
+                observer.disconnect();
+                return;
+            }
+            if (!focusField(root, match.key)) return;
+            focused.current = anchor;
+            observer.disconnect();
+        };
+        const observer = new MutationObserver(locate);
+        observer.observe(root, { childList: true, subtree: true, attributeFilter: ['aria-expanded', 'disabled'] });
+        locate();
         return () => observer.disconnect();
-    }, [expanded, match]);
+    }, [expanded, match?.key, anchor]);
     if (!visible && !visited) return null;
     const accessible = visible?.some(e => e.access !== 'inapplicable');
     const overrides = available.filter(e => e.origin === 'overridden').length;
@@ -102,7 +99,9 @@ function Group({ group, entries, visible, Editor, expanded, onToggle, anchor, on
             {(expanded || visited) && available.length > 0 && <Suspense fallback={<Loader2 className="animate-spin" />}>
                 <ShellHeaderProvider showsPageTitle statusTarget={null}>
                     <CustomizedSettings.Provider value={customized ? visible?.map(e => e.key) : undefined}>
-                        <Editor group={group} keys={available.map(e => e.key)} />
+                        <ActiveSetting.Provider value={match?.key}>
+                            <Editor group={group} keys={available.map(e => e.key)} />
+                        </ActiveSetting.Provider>
                     </CustomizedSettings.Provider>
                 </ShellHeaderProvider>
             </Suspense>}
@@ -129,7 +128,8 @@ function ScopedExplorer({ scope, identity, editors, load, labelFor }: Props) {
     const [search, setSearch] = useState('');
     const [custom, setCustom] = useState(false);
     const [inactive, setInactive] = useState(false);
-    const [anchor, setAnchor] = useState('');
+    const [anchor, setAnchor] = useState({ key: '' });
+    const appliedHash = useRef<string | null>(null);
     const [open, setOpen] = useState<Set<string>>(new Set());
     const catalog = useQuery({
         queryKey: ['settings-catalog', identity, 'all'],
@@ -169,11 +169,12 @@ function ScopedExplorer({ scope, identity, editors, load, labelFor }: Props) {
     const locate = (key: string) => {
         const entry = entries.find(e => e.key === key && e.access !== 'inapplicable');
         if (!entry) return;
-        setAnchor(key);
+        setAnchor({ key });
         setOpen(prev => new Set(prev).add(entry.group));
     };
     useEffect(() => {
-        if (!catalog.data) return;
+        if (!catalog.data || appliedHash.current === hash) return;
+        appliedHash.current = hash;
         if (hash) locate(hash.slice(1));
         else if (groups.size === 1) setOpen(new Set(groups.keys()));
     }, [hash, catalog.data]);

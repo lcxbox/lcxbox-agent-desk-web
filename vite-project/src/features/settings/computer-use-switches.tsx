@@ -1,3 +1,4 @@
+import { useSettingsDraft } from '@/features/flags/settings-drafts';
 import { Checkbox } from '@/components/ui/checkbox';
 import { AlertTriangle } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
@@ -23,6 +24,8 @@ const capabilities: ReadonlyArray<{ flag: Flag; platforms?: readonly string[] }>
 export function ComputerUseSwitchesSettings() {
     const { t } = useTranslation();
     const [switches, setSwitches] = useState<ComputerUseSwitches | null>(null);
+    const [saved, setSaved] = useState<ComputerUseSwitches | null>(null);
+    useSettingsDraft(!!switches && JSON.stringify(switches) !== JSON.stringify(saved));
     const [busy, setBusy] = useState(false);
     const [status, setStatus] = useState<'saved' | 'failed' | null>(null);
     const pending = useRef(false);
@@ -52,6 +55,7 @@ export function ComputerUseSwitchesSettings() {
                 : await queryComputerUseSwitches();
             if (!response.data) throw new Error('Missing local Computer Use switches');
             if (generation.current !== current) return;
+            setSaved(response.data);
             setSwitches(response.data);
             setStatus(save ? 'saved' : null);
         } catch {
@@ -81,12 +85,12 @@ export function ComputerUseSwitchesSettings() {
                     <AlertTriangle className="h-4 w-4" aria-hidden="true" />
                     <AlertDescription>{t('pages.computerUseSwitches.localOnly')}</AlertDescription>
                 </Alert>
-                <Button variant="outline" disabled={busy} onClick={() => void perform(false)}>{t('pages.computerUseSwitches.load')}</Button>
+                <Button data-setting-keys={!switches ? 'computer_use.enabled computer_use.observe computer_use.office_semantic computer_use.generic_semantic_ui computer_use.iwork_semantic computer_use.raw_input_fallback' : undefined} variant="outline" disabled={busy} onClick={() => void perform(false)}>{t('pages.computerUseSwitches.load')}</Button>
                 {switches && <form className="space-y-3" onSubmit={(event) => { event.preventDefault(); void perform(true); }}>
                     <fieldset className="min-w-0 rounded-lg border p-4">
                         <legend className="px-1 text-sm font-medium">{t('pages.computerUseSwitches.group.master')}</legend>
                         <label className="flex items-start gap-3 text-sm">
-                            <Checkbox className="mt-1 shrink-0" checked={switches.enabled} disabled={busy} aria-describedby="computer-use-enabled-help" onCheckedChange={(nextChecked) => {
+                            <Checkbox className="mt-1 shrink-0" data-setting-key="computer_use.enabled" checked={switches.enabled} disabled={busy} aria-describedby="computer-use-enabled-help" onCheckedChange={(nextChecked) => {
                                 setSwitches({ ...switches, enabled: nextChecked === true });
                                 setStatus(null);
                             }} />
@@ -100,7 +104,7 @@ export function ComputerUseSwitchesSettings() {
                         <div className="space-y-4">
                             {shown.map(({ flag }) => <div key={flag}>
                                 <label className="flex items-start gap-3 text-sm">
-                                    <Checkbox className="mt-1 shrink-0" checked={switches[flag]} disabled={busy || !switches.enabled} aria-describedby={`computer-use-${flag}-help`} onCheckedChange={(nextChecked) => {
+                                    <Checkbox className="mt-1 shrink-0" data-setting-key={`computer_use.${flag}`} checked={switches[flag]} disabled={busy || !switches.enabled} aria-describedby={`computer-use-${flag}-help`} onCheckedChange={(nextChecked) => {
                                         setSwitches({ ...switches, [flag]: nextChecked === true });
                                         setStatus(null);
                                     }} />

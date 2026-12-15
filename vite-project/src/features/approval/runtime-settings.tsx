@@ -1,3 +1,4 @@
+import { useSettingsDraft } from '@/features/flags/settings-drafts';
 import { useEffect, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
@@ -41,6 +42,7 @@ export function ApprovalRuntimeSettingsPanel({ api = runtimeApi }: { api?: Retur
     useEffect(() => { setDraft(null); setBlocked(false); return () => { void client.cancelQueries({ queryKey: key }); client.removeQueries({ queryKey: key }); }; }, [client, identity]);
     const text = draft ?? String(query.data?.format_retry_count ?? '');
     const count = parseFormatRetryCount(text);
+    useSettingsDraft(draft !== null && count !== query.data?.format_retry_count);
     async function save() {
         if (!query.data || count == null) return;
         setBusy(true);
@@ -61,7 +63,7 @@ export function ApprovalRuntimeSettingsPanel({ api = runtimeApi }: { api?: Retur
             {query.isLoading && <p>{t('common.loading')}</p>}
             {query.error && <div role="alert"><p>{t('approval.failed')}</p><Button type="button" variant="outline" onClick={() => void query.refetch()}><RefreshCw className="mr-2 size-4"/>{t('approval.refresh')}</Button></div>}
             {query.data && <>
-                <Label className="block space-y-2"><span>{t('approval.formatRetryCount')}</span><Input type="number" min={0} max={4294967295} step={1} value={text} disabled={busy} aria-invalid={count == null} onChange={event => setDraft(event.target.value)}/></Label>
+                <Label className="block space-y-2"><span>{t('approval.formatRetryCount')}</span><Input type="number" min={0} max={4294967295} step={1} data-setting-key="approval_runtime.format_retry_count" value={text} disabled={busy} aria-invalid={count == null} onChange={event => setDraft(event.target.value)}/></Label>
                 {count == null && <p role="alert" className="text-sm text-destructive">{t('approval.retryCountInvalid')}</p>}
                 <Button type="button" disabled={busy || draft == null || count == null || query.isError} onClick={() => void save()}><Save className="mr-2 size-4"/>{t('common.save')}</Button>
             </>}

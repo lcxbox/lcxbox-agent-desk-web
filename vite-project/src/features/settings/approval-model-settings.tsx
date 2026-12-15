@@ -1,3 +1,4 @@
+import { useSettingsDraft } from '@/features/flags/settings-drafts';
 import { ApprovalRuntimeSettingsPanel } from '@/features/approval/runtime-settings';
 import { ApprovalTraceSettingsPanel } from '@/features/approval/settings';
 import { ModelThinkingSettings } from '@/components/model-thinking-settings';
@@ -139,6 +140,7 @@ export function ApprovalModelSettings() {
         finally { setBusy(false); setGatewayLoading(false); }
     };
     const dirty = !!config && !!editor && JSON.stringify(editor) !== JSON.stringify(editorFrom(config));
+    useSettingsDraft(dirty);
     const canTest = !busy && !dirty && canProbeSavedApproval(config);
     const change = <K extends keyof Editor>(key: K, value: Editor[K]) => {
         setEditor(current => current && { ...current, [key]: value });
@@ -218,7 +220,7 @@ export function ApprovalModelSettings() {
                     <fieldset disabled={busy} className="space-y-6">
                         <div className="flex items-center justify-between gap-4">
                             <Label htmlFor="approval-enabled">{t('pages.approvalModel.enabled')}</Label>
-                            <Switch id="approval-enabled" checked={editor.enabled} onCheckedChange={value => change('enabled', value)} disabled={busy} />
+                            <Switch id="approval-enabled" data-setting-key="approval_gateway.enabled" checked={editor.enabled} onCheckedChange={value => change('enabled', value)} disabled={busy} />
                         </div>
                         <div className="space-y-2">
                             <Label htmlFor="approval-protocol">{t('pages.aiModel.settings.provider')}</Label>
@@ -228,7 +230,7 @@ export function ApprovalModelSettings() {
                                 change('anthropic_prefix_binding', false);
                                 if (value === 'anthropic_messages') change('output_limit_field', 'max_tokens');
                             }} disabled={busy}>
-                                <SelectTrigger id="approval-protocol"><SelectValue /></SelectTrigger>
+                                <SelectTrigger id="approval-protocol" data-setting-key="approval_gateway.wire_protocol"><SelectValue /></SelectTrigger>
                                 <SelectContent>
                                     <SelectItem value="open_ai_chat_completions">{t('pages.aiModel.settings.provider.openaiCompatible')}</SelectItem>
                                     <SelectItem value="anthropic_messages">{t('pages.aiModel.settings.provider.anthropic')}</SelectItem>
@@ -237,16 +239,16 @@ export function ApprovalModelSettings() {
                         </div>
                         <div className="space-y-2">
                             <Label htmlFor="approval-model">{t('pages.aiModel.settings.model')}</Label>
-                            <Input id="approval-model" value={editor.model} onChange={event => change('model', event.target.value)} required />
+                            <Input id="approval-model" data-setting-key="approval_gateway.model" value={editor.model} onChange={event => change('model', event.target.value)} required />
                         </div>
                         <div className="space-y-2">
                             <Label htmlFor="approval-url">{t('pages.aiModel.settings.baseUrl')}</Label>
-                            <Input id="approval-url" value={editor.base_url} onChange={event => change('base_url', event.target.value)} required />
+                            <Input id="approval-url" data-setting-key="approval_gateway.base_url" value={editor.base_url} onChange={event => change('base_url', event.target.value)} required />
                             <p className="text-sm text-muted-foreground">{t(editor.wire_protocol === 'anthropic_messages' ? 'pages.aiModel.settings.baseUrl.anthropic' : 'pages.aiModel.settings.baseUrl.openai')}</p>
                         </div>
                         <div className="space-y-2">
                             <Label htmlFor="approval-key">{t('pages.aiModel.settings.apiKey')}</Label>
-                            <Input id="approval-key" type="password" autoComplete="off" value={editor.api_key}
+                            <Input id="approval-key" data-setting-key="approval_gateway.api_key" type="password" autoComplete="off" value={editor.api_key}
                                 placeholder={t(config.api_key_set ? 'pages.aiModel.settings.apiKeySet' : 'pages.aiModel.settings.apiKeyUnset')}
                                 disabled={editor.clear_api_key || busy} onChange={event => change('api_key', event.target.value)} />
                             <p className="text-sm text-muted-foreground">{t('pages.approvalModel.keyDescription')}</p>
@@ -257,12 +259,12 @@ export function ApprovalModelSettings() {
                         </div>}
                         <div className="space-y-2">
                             <Label htmlFor="approval-options">{t('pages.aiModel.settings.requestOptions')}</Label>
-                            <Textarea id="approval-options" className="min-h-32 font-mono" value={editor.request_options_text} onChange={event => change('request_options_text', event.target.value)} />
+                            <Textarea id="approval-options" data-setting-key="approval_gateway.request_options" data-setting-field="request_options_text" className="min-h-32 font-mono" value={editor.request_options_text} onChange={event => change('request_options_text', event.target.value)} />
                         </div>
                         <div className="space-y-2">
                             <Label htmlFor="approval-output-field">{t('pages.aiModel.settings.outputLimitField')}</Label>
                             <Select value={editor.output_limit_field} onValueChange={value => change('output_limit_field', value)} disabled={busy}>
-                                <SelectTrigger id="approval-output-field"><SelectValue /></SelectTrigger>
+                                <SelectTrigger id="approval-output-field" data-setting-key="approval_gateway.output_limit_field"><SelectValue /></SelectTrigger>
                                 <SelectContent>
                                     <SelectItem value="max_tokens">max_tokens</SelectItem>
                                     <SelectItem value="max_completion_tokens" disabled={editor.wire_protocol === 'anthropic_messages'}>max_completion_tokens</SelectItem>
@@ -275,7 +277,7 @@ export function ApprovalModelSettings() {
                             onPrefixBindingChange={value => change('anthropic_prefix_binding', value)} onChange={value => change('request_options_text', value)} />
                         {LIMIT_FIELDS.map(({ name, labelKey, minimum, maximum }) => <div key={name} className="space-y-2">
                                 <Label htmlFor={`approval-${name}`}>{t(labelKey)}</Label>
-                                <Input id={`approval-${name}`} type="number" min={minimum} max={maximum} step={1} required value={editor[name]}
+                                <Input id={`approval-${name}`} data-setting-key={`approval_gateway.${name}`} type="number" min={minimum} max={maximum} step={1} required value={editor[name]}
                                     onChange={event => change(name, Number(event.target.value))} />
                             </div>)}
                         </div>
