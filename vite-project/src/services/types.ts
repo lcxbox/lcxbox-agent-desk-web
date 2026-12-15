@@ -3087,7 +3087,6 @@ export const objectKindEnum = {
     application: "application",
     window: "window",
     ui_element: "ui_element",
-    office_document: "office_document",
     document: "document",
     worksheet: "worksheet",
     range: "range",
@@ -6842,6 +6841,52 @@ export type CapabilityGrantRevokeBody = {
     session?: string | null;
 };
 
+export const settingAccessEnum = {
+    editable: "editable",
+    read_only: "read_only",
+    inapplicable: "inapplicable"
+} as const;
+
+export type SettingAccessEnumKey = (typeof settingAccessEnum)[keyof typeof settingAccessEnum];
+
+export type SettingAccess = SettingAccessEnumKey;
+
+export const settingOriginEnum = {
+    default: "default",
+    overridden: "overridden",
+    required: "required",
+    invalid: "invalid",
+    deferred: "deferred"
+} as const;
+
+export type SettingOriginEnumKey = (typeof settingOriginEnum)[keyof typeof settingOriginEnum];
+
+export type SettingOrigin = SettingOriginEnumKey;
+
+export type CatalogEntry = {
+    /**
+     * @type string
+    */
+    access: SettingAccess;
+    /**
+     * @type array
+    */
+    applicable_roles: string[];
+    /**
+     * @type string
+    */
+    group: string;
+    /**
+     * @type string
+    */
+    key: string;
+    origin?: (null | SettingOrigin);
+    /**
+     * @type string
+    */
+    scope: string;
+};
+
 /**
  * @description Persisted edge collection policy, read live by the remote read gate\n(`agent_adapter::remote_read`) at collection time.
 */
@@ -7193,10 +7238,15 @@ export type ConnectionVerifyParams = {
     */
     bootstrap_token?: string | null;
     /**
-     * @description Either a bare `host[:port]` (the wizard\'s domain field — the backend then\nresolves `wss`→`ws`) or a full `ws(s)://host[:port]/path` URL (advanced /\ndesk-connection settings — probed as-is with no fallback).
-     * @type string
+     * @description Probe the configured target and token together when supplied.
+     * @type string,null
     */
-    input: string;
+    expected_revision?: string | null;
+    /**
+     * @description Either a bare `host[:port]` (the wizard\'s domain field — the backend then\nresolves `wss`→`ws`) or a full `ws(s)://host[:port]/path` URL (advanced /\ndesk-connection settings — probed as-is with no fallback).
+     * @type string,null
+    */
+    input?: string | null;
     /**
      * @description Which link is being verified: `\"signaling\"` (a bare remote signaling\nserver) or `\"manager\"` (also checks the console origin is reachable).
      * @type string
@@ -7888,6 +7938,126 @@ export type DeskSettings = {
      * @default null
     */
     x264_encoder?: (null | X264EncoderSettings);
+};
+
+export type DesktopPatch = {
+    /**
+     * @type boolean | undefined
+    */
+    adaptive_bitrate?: boolean;
+    /**
+     * @type string,null
+    */
+    audio_capture?: string | null;
+    audio_device?: (null | SelectedAudioDevice);
+    /**
+     * @type string,null
+    */
+    audio_encoder?: string | null;
+    /**
+     * @type boolean | undefined
+    */
+    enable_dirty_rect?: boolean;
+    /**
+     * @type string,null
+    */
+    image_capture?: string | null;
+    /**
+     * @type boolean | undefined
+    */
+    show_mouse?: boolean;
+    /**
+     * @type string | undefined
+    */
+    video_device_name?: string;
+    /**
+     * @type string,null
+    */
+    video_encoder?: string | null;
+    /**
+     * @minLength 0
+     * @type integer | undefined, int32
+    */
+    video_fps?: number;
+    /**
+     * @minLength 0
+     * @type integer | undefined, int32
+    */
+    video_quality?: number;
+    /**
+     * @type string,null
+    */
+    wayland_control_mode?: string | null;
+};
+
+export type DesktopPreferences = {
+    /**
+     * @type boolean
+    */
+    adaptive_bitrate: boolean;
+    /**
+     * @type string,null
+    */
+    audio_capture?: string | null;
+    /**
+     * @type array
+    */
+    audio_captures: string[];
+    audio_device?: (null | SelectedAudioDevice);
+    /**
+     * @type string,null
+    */
+    audio_encoder?: string | null;
+    /**
+     * @type array
+    */
+    audio_encoders: string[];
+    /**
+     * @type boolean
+    */
+    enable_dirty_rect: boolean;
+    /**
+     * @type string,null
+    */
+    image_capture?: string | null;
+    /**
+     * @type array
+    */
+    image_captures: string[];
+    /**
+     * @type boolean
+    */
+    show_mouse: boolean;
+    /**
+     * @type string
+    */
+    video_device_name: string;
+    /**
+     * @type string,null
+    */
+    video_encoder?: string | null;
+    /**
+     * @type array
+    */
+    video_encoders: string[];
+    /**
+     * @minLength 0
+     * @type integer, int32
+    */
+    video_fps: number;
+    /**
+     * @minLength 0
+     * @type integer, int32
+    */
+    video_quality: number;
+    /**
+     * @type string,null
+    */
+    wayland_control_mode?: string | null;
+    /**
+     * @type boolean
+    */
+    wayland_supported: boolean;
 };
 
 export type DeviceCodeBatchDeleteParams = {
@@ -9427,6 +9597,70 @@ export type FileTransferMessage = ((DownloadRequest & {
     type: FileTransferMessageTypeEnum15Key;
 });
 
+export type FlagValueString = {
+    /**
+     * @type string | undefined
+    */
+    default?: string;
+    /**
+     * @type boolean
+    */
+    invalid: boolean;
+    /**
+     * @type string | undefined
+    */
+    override?: string;
+};
+
+export type FlagValueBool = {
+    /**
+     * @type boolean | undefined
+    */
+    default?: boolean;
+    /**
+     * @type boolean
+    */
+    invalid: boolean;
+    /**
+     * @type boolean | undefined
+    */
+    override?: boolean;
+};
+
+export type FlagValueU32 = {
+    /**
+     * @minLength 0
+     * @type integer | undefined, int32
+    */
+    default?: number;
+    /**
+     * @type boolean
+    */
+    invalid: boolean;
+    /**
+     * @minLength 0
+     * @type integer | undefined, int32
+    */
+    override?: number;
+};
+
+export type FlagValueU64 = {
+    /**
+     * @minLength 0
+     * @type integer | undefined, int64
+    */
+    default?: number;
+    /**
+     * @type boolean
+    */
+    invalid: boolean;
+    /**
+     * @minLength 0
+     * @type integer | undefined, int64
+    */
+    override?: number;
+};
+
 /**
  * @description Structured GitHub repository archive fetch request (no arbitrary URLs accepted).
 */
@@ -9578,17 +9812,145 @@ export type GoalBudgetPolicy = {
     schemaVersion: number;
 };
 
-export type InitParams = {
+export type HostFlags = {
+    adaptive_debounce_ms?: (null | FlagValueU64);
+    adaptive_min_delta_px?: (null | FlagValueU32);
+    adaptive_throttle_ms?: (null | FlagValueU64);
+    av1_encoder_crf?: (null | FlagValueU32);
+    av1_encoder_preset?: (null | FlagValueU32);
+    av1_encoder_rtc?: (null | FlagValueBool);
+    av1_encoder_target_bps?: (null | FlagValueU32);
+    enable_d3d_debug?: (null | FlagValueBool);
+    h264_encoder_bps?: (null | FlagValueU32);
+    h264_encoder_gop?: (null | FlagValueU32);
+    opus_encoder_application?: (null | FlagValueString);
+    tokio_console_enabled?: (null | FlagValueBool);
+    vp8_encoder_bps?: (null | FlagValueU32);
+    vp8_encoder_quality?: (null | FlagValueU32);
+    vp9_encoder_bps?: (null | FlagValueU32);
+    vp9_encoder_quality?: (null | FlagValueU32);
+    webrtc_ice_disconnected_timeout_secs?: (null | FlagValueU64);
+    webrtc_ice_failed_timeout_secs?: (null | FlagValueU64);
+    worker_heartbeat_timeout_secs?: (null | FlagValueU64);
+    worker_heartbeat_watchdog_enabled?: (null | FlagValueBool);
+    x264_encoder_gop?: (null | FlagValueU32);
+    x264_encoder_quality?: (null | FlagValueU32);
+};
+
+export type HostFlagsPatch = {
+    /**
+     * @minLength 0
+     * @type integer,null, int64
+    */
+    adaptive_debounce_ms?: number | null;
+    /**
+     * @minLength 0
+     * @type integer,null, int32
+    */
+    adaptive_min_delta_px?: number | null;
+    /**
+     * @minLength 0
+     * @type integer,null, int64
+    */
+    adaptive_throttle_ms?: number | null;
+    /**
+     * @minLength 0
+     * @type integer,null, int32
+    */
+    av1_encoder_crf?: number | null;
+    /**
+     * @minLength 0
+     * @type integer,null, int32
+    */
+    av1_encoder_preset?: number | null;
+    /**
+     * @type boolean,null
+    */
+    av1_encoder_rtc?: boolean | null;
+    /**
+     * @minLength 0
+     * @type integer,null, int32
+    */
+    av1_encoder_target_bps?: number | null;
+    /**
+     * @type boolean,null
+    */
+    enable_d3d_debug?: boolean | null;
+    /**
+     * @minLength 0
+     * @type integer,null, int32
+    */
+    h264_encoder_bps?: number | null;
+    /**
+     * @minLength 0
+     * @type integer,null, int32
+    */
+    h264_encoder_gop?: number | null;
+    /**
+     * @type string,null
+    */
+    opus_encoder_application?: string | null;
+    /**
+     * @type boolean,null
+    */
+    tokio_console_enabled?: boolean | null;
+    /**
+     * @minLength 0
+     * @type integer,null, int32
+    */
+    vp8_encoder_bps?: number | null;
+    /**
+     * @minLength 0
+     * @type integer,null, int32
+    */
+    vp8_encoder_quality?: number | null;
+    /**
+     * @minLength 0
+     * @type integer,null, int32
+    */
+    vp9_encoder_bps?: number | null;
+    /**
+     * @minLength 0
+     * @type integer,null, int32
+    */
+    vp9_encoder_quality?: number | null;
+    /**
+     * @minLength 0
+     * @type integer,null, int64
+    */
+    webrtc_ice_disconnected_timeout_secs?: number | null;
+    /**
+     * @minLength 0
+     * @type integer,null, int64
+    */
+    webrtc_ice_failed_timeout_secs?: number | null;
+    /**
+     * @minLength 0
+     * @type integer,null, int64
+    */
+    worker_heartbeat_timeout_secs?: number | null;
+    /**
+     * @type boolean,null
+    */
+    worker_heartbeat_watchdog_enabled?: boolean | null;
+    /**
+     * @minLength 0
+     * @type integer,null, int32
+    */
+    x264_encoder_gop?: number | null;
+    /**
+     * @minLength 0
+     * @type integer,null, int32
+    */
+    x264_encoder_quality?: number | null;
+};
+
+export type InitHostParams = {
     /**
      * @description The device\'s AI command switch. The setup wizard offers it on; a device\nset up any other way keeps the switch off.
      * @type boolean
     */
     ai_exec_enabled: boolean;
-    /**
-     * @description Deployment bootstrap token. Required only when the server process was\nstarted with `LAD_BOOTSTRAP_TOKEN`.
-     * @type string,null
-    */
-    bootstrap_token?: string | null;
     /**
      * @type boolean
     */
@@ -9603,11 +9965,19 @@ export type InitParams = {
      * @type string,null
     */
     manager_url?: string | null;
+    security?: (null | SecuritySettings);
+};
+
+export type InitParams = {
+    /**
+     * @type string,null
+    */
+    bootstrap_token?: string | null;
+    host?: (null | InitHostParams);
     /**
      * @type string
     */
     password: string;
-    security?: (null | SecuritySettings);
     /**
      * @type boolean
     */
@@ -9623,6 +9993,10 @@ export type InitRequirementsDto = {
      * @type boolean
     */
     bootstrap_token_required: boolean;
+    /**
+     * @type boolean
+    */
+    host_required: boolean;
 };
 
 /**
@@ -10268,49 +10642,56 @@ export type LocalScheduleRule = ({
     weekdays: number[];
 });
 
-/**
- * @description Log settings for the application.
-*/
-export type LogSettings = {
+export type LogPatch = {
     /**
-     * @description Interval in hours for the cleanup task (default 12)
      * @minLength 0
-     * @default 12
      * @type integer | undefined, int32
     */
     log_cleanup_interval_hours?: number;
     /**
-     * @description Disk usage threshold for log cleanup (default 90%)
      * @minLength 0
-     * @default 90
      * @type integer | undefined, int32
     */
     log_cleanup_threshold_percent?: number;
     /**
-     * @description access logs are printed with the INFO level so ensure it is enabled by default
-     * @default "info"
      * @type string | undefined
     */
     log_level?: string;
     /**
-     * @description Log retention days (default 7)
      * @minLength 0
-     * @default 7
      * @type integer | undefined, int32
     */
     log_retention_days?: number;
     /**
-     * @description Enable tokio-console subscriber (requires `tokio_unstable` build flag). Default false.\nEach startup mode listens on a different port to avoid conflicts:\nDefault/Signaling/DeskServer → 6669, ServiceDaemon → 6670, SessionWorker → 6671.
-     * @default false
-     * @type boolean | undefined
-    */
-    tokio_console_enabled?: boolean;
-    /**
-     * @description Enable Rust backtrace for errors
-     * @default true
      * @type boolean | undefined
     */
     traceback?: boolean;
+};
+
+export type LogView = {
+    /**
+     * @minLength 0
+     * @type integer, int32
+    */
+    log_cleanup_interval_hours: number;
+    /**
+     * @minLength 0
+     * @type integer, int32
+    */
+    log_cleanup_threshold_percent: number;
+    /**
+     * @type string
+    */
+    log_level: string;
+    /**
+     * @minLength 0
+     * @type integer, int32
+    */
+    log_retention_days: number;
+    /**
+     * @type boolean
+    */
+    traceback: boolean;
 };
 
 export const startupModeEnum = {
@@ -12037,6 +12418,79 @@ export type MouseEventData = {
      * @type number, double
     */
     y: number;
+};
+
+export type UpstreamPatch = {
+    /**
+     * @type boolean | undefined
+    */
+    confirm_reuse?: boolean;
+    /**
+     * @type string
+    */
+    expected_revision: string;
+    /**
+     * @type string,null
+    */
+    token?: string | null;
+    /**
+     * @type string,null
+    */
+    url?: string | null;
+};
+
+export type OutboundPatch = {
+    /**
+     * @type object | undefined
+    */
+    manager?: UpstreamPatch;
+    /**
+     * @type boolean,null
+    */
+    manager_enabled?: boolean | null;
+    /**
+     * @type boolean | undefined
+    */
+    require_secure_signaling?: boolean;
+    /**
+     * @type object | undefined
+    */
+    signaling?: UpstreamPatch;
+};
+
+export type OutboundView = {
+    /**
+     * @type boolean,null
+    */
+    manager_enabled?: boolean | null;
+    /**
+     * @type string
+    */
+    manager_revision: string;
+    /**
+     * @type boolean
+    */
+    manager_token_configured: boolean;
+    /**
+     * @type string,null
+    */
+    manager_url?: string | null;
+    /**
+     * @type boolean
+    */
+    require_secure_signaling: boolean;
+    /**
+     * @type string
+    */
+    signaling_revision: string;
+    /**
+     * @type boolean
+    */
+    signaling_token_configured: boolean;
+    /**
+     * @type string,null
+    */
+    signaling_url?: string | null;
 };
 
 export const ownerAnswerKindEnum = {
@@ -15662,6 +16116,93 @@ export type RestResponseDeleteAiAgentSessionResponse = {
     success: boolean;
 };
 
+export type RestResponseDesktopPreferences = {
+    /**
+     * @type integer, int32
+    */
+    code: number;
+    /**
+     * @type object | undefined
+    */
+    data?: {
+        /**
+         * @type boolean
+        */
+        adaptive_bitrate: boolean;
+        /**
+         * @type string,null
+        */
+        audio_capture?: string | null;
+        /**
+         * @type array
+        */
+        audio_captures: string[];
+        audio_device?: (null | SelectedAudioDevice);
+        /**
+         * @type string,null
+        */
+        audio_encoder?: string | null;
+        /**
+         * @type array
+        */
+        audio_encoders: string[];
+        /**
+         * @type boolean
+        */
+        enable_dirty_rect: boolean;
+        /**
+         * @type string,null
+        */
+        image_capture?: string | null;
+        /**
+         * @type array
+        */
+        image_captures: string[];
+        /**
+         * @type boolean
+        */
+        show_mouse: boolean;
+        /**
+         * @type string
+        */
+        video_device_name: string;
+        /**
+         * @type string,null
+        */
+        video_encoder?: string | null;
+        /**
+         * @type array
+        */
+        video_encoders: string[];
+        /**
+         * @minLength 0
+         * @type integer, int32
+        */
+        video_fps: number;
+        /**
+         * @minLength 0
+         * @type integer, int32
+        */
+        video_quality: number;
+        /**
+         * @type string,null
+        */
+        wayland_control_mode?: string | null;
+        /**
+         * @type boolean
+        */
+        wayland_supported: boolean;
+    };
+    /**
+     * @type string,null
+    */
+    message?: string | null;
+    /**
+     * @type boolean
+    */
+    success: boolean;
+};
+
 export type RestResponseDeviceCodeSettings = {
     /**
      * @type integer, int32
@@ -16108,6 +16649,48 @@ export type RestResponseGoalBudgetPolicy = {
     success: boolean;
 };
 
+export type RestResponseHostFlags = {
+    /**
+     * @type integer, int32
+    */
+    code: number;
+    /**
+     * @type object | undefined
+    */
+    data?: {
+        adaptive_debounce_ms?: (null | FlagValueU64);
+        adaptive_min_delta_px?: (null | FlagValueU32);
+        adaptive_throttle_ms?: (null | FlagValueU64);
+        av1_encoder_crf?: (null | FlagValueU32);
+        av1_encoder_preset?: (null | FlagValueU32);
+        av1_encoder_rtc?: (null | FlagValueBool);
+        av1_encoder_target_bps?: (null | FlagValueU32);
+        enable_d3d_debug?: (null | FlagValueBool);
+        h264_encoder_bps?: (null | FlagValueU32);
+        h264_encoder_gop?: (null | FlagValueU32);
+        opus_encoder_application?: (null | FlagValueString);
+        tokio_console_enabled?: (null | FlagValueBool);
+        vp8_encoder_bps?: (null | FlagValueU32);
+        vp8_encoder_quality?: (null | FlagValueU32);
+        vp9_encoder_bps?: (null | FlagValueU32);
+        vp9_encoder_quality?: (null | FlagValueU32);
+        webrtc_ice_disconnected_timeout_secs?: (null | FlagValueU64);
+        webrtc_ice_failed_timeout_secs?: (null | FlagValueU64);
+        worker_heartbeat_timeout_secs?: (null | FlagValueU64);
+        worker_heartbeat_watchdog_enabled?: (null | FlagValueBool);
+        x264_encoder_gop?: (null | FlagValueU32);
+        x264_encoder_quality?: (null | FlagValueU32);
+    };
+    /**
+     * @type string,null
+    */
+    message?: string | null;
+    /**
+     * @type boolean
+    */
+    success: boolean;
+};
+
 export type RestResponseInitRequirementsDto = {
     /**
      * @type integer, int32
@@ -16121,6 +16704,10 @@ export type RestResponseInitRequirementsDto = {
          * @type boolean
         */
         bootstrap_token_required: boolean;
+        /**
+         * @type boolean
+        */
+        host_required: boolean;
     };
     /**
      * @type string,null
@@ -16336,55 +16923,38 @@ export type RestResponseIssueSubscriptionView = {
     success: boolean;
 };
 
-export type RestResponseLogSettings = {
+export type RestResponseLogView = {
     /**
      * @type integer, int32
     */
     code: number;
     /**
-     * @description Log settings for the application.
      * @type object | undefined
     */
     data?: {
         /**
-         * @description Interval in hours for the cleanup task (default 12)
          * @minLength 0
-         * @default 12
-         * @type integer | undefined, int32
+         * @type integer, int32
         */
-        log_cleanup_interval_hours?: number;
+        log_cleanup_interval_hours: number;
         /**
-         * @description Disk usage threshold for log cleanup (default 90%)
          * @minLength 0
-         * @default 90
-         * @type integer | undefined, int32
+         * @type integer, int32
         */
-        log_cleanup_threshold_percent?: number;
+        log_cleanup_threshold_percent: number;
         /**
-         * @description access logs are printed with the INFO level so ensure it is enabled by default
-         * @default "info"
-         * @type string | undefined
+         * @type string
         */
-        log_level?: string;
+        log_level: string;
         /**
-         * @description Log retention days (default 7)
          * @minLength 0
-         * @default 7
-         * @type integer | undefined, int32
+         * @type integer, int32
         */
-        log_retention_days?: number;
+        log_retention_days: number;
         /**
-         * @description Enable tokio-console subscriber (requires `tokio_unstable` build flag). Default false.\nEach startup mode listens on a different port to avoid conflicts:\nDefault/Signaling/DeskServer → 6669, ServiceDaemon → 6670, SessionWorker → 6671.
-         * @default false
-         * @type boolean | undefined
+         * @type boolean
         */
-        tokio_console_enabled?: boolean;
-        /**
-         * @description Enable Rust backtrace for errors
-         * @default true
-         * @type boolean | undefined
-        */
-        traceback?: boolean;
+        traceback: boolean;
     };
     /**
      * @type string,null
@@ -17185,6 +17755,58 @@ export type RestResponseModelUsageResult = {
     success: boolean;
 };
 
+export type RestResponseOutboundView = {
+    /**
+     * @type integer, int32
+    */
+    code: number;
+    /**
+     * @type object | undefined
+    */
+    data?: {
+        /**
+         * @type boolean,null
+        */
+        manager_enabled?: boolean | null;
+        /**
+         * @type string
+        */
+        manager_revision: string;
+        /**
+         * @type boolean
+        */
+        manager_token_configured: boolean;
+        /**
+         * @type string,null
+        */
+        manager_url?: string | null;
+        /**
+         * @type boolean
+        */
+        require_secure_signaling: boolean;
+        /**
+         * @type string
+        */
+        signaling_revision: string;
+        /**
+         * @type boolean
+        */
+        signaling_token_configured: boolean;
+        /**
+         * @type string,null
+        */
+        signaling_url?: string | null;
+    };
+    /**
+     * @type string,null
+    */
+    message?: string | null;
+    /**
+     * @type boolean
+    */
+    success: boolean;
+};
+
 export type RestResponsePermissionDecisionResponse = {
     /**
      * @type integer, int32
@@ -17844,6 +18466,30 @@ export type RestResponseServiceOperationStatus = {
          * @type string
         */
         state: ServiceOperationState;
+    };
+    /**
+     * @type string,null
+    */
+    message?: string | null;
+    /**
+     * @type boolean
+    */
+    success: boolean;
+};
+
+export type RestResponseSettingsCatalog = {
+    /**
+     * @type integer, int32
+    */
+    code: number;
+    /**
+     * @type object | undefined
+    */
+    data?: {
+        /**
+         * @type array
+        */
+        entries: CatalogEntry[];
     };
     /**
      * @type string,null
@@ -18675,136 +19321,52 @@ export type RestResponseSystemInfo = {
     success: boolean;
 };
 
-export type RestResponseSystemSettings = {
+export type RestResponseSystemView = {
     /**
      * @type integer, int32
     */
     code: number;
     /**
-     * @description System settings for the application. This struct is used to load and save settings from a configuration file.
      * @type object | undefined
     */
     data?: {
         /**
-         * @description Auto start the application on system login
          * @type boolean,null
         */
         auto_start?: boolean | null;
         /**
-         * @description Client ID for telemetry
+         * @type boolean
+        */
+        auto_start_supported: boolean;
+        /**
          * @type string,null
         */
-        client_id?: string | null;
+        display_name?: string | null;
         /**
-         * @description Enable IPv6 support
-         * @default true
-         * @type boolean | undefined
-        */
-        enable_ipv6?: boolean;
-        /**
-         * @description Whether the local shell shows ongoing remote-access status.
-         * @default true
-         * @type boolean | undefined
-        */
-        host_access_indicator_enabled?: boolean;
-        /**
-         * @description listen ipv4 address for the server to bind to
-         * @default "0.0.0.0"
-         * @type string | undefined
-        */
-        listen_addr_ipv4?: string;
-        /**
-         * @description listen ipv6 address for the server to bind to
-         * @default "::"
-         * @type string | undefined
-        */
-        listen_addr_ipv6?: string;
-        /**
-         * @description Local signaling server token, auto-generated and persisted.\nUsed by the local desk server to authenticate with the co-located signaling server.
-         * @type string,null
-        */
-        local_signaling_token?: string | null;
-        /**
-         * @description Optional locale setting (e.g., \"en\", \"zh-CN\")
-         * @type string,null
-        */
-        locale?: string | null;
-        /**
-         * @description API Token for connecting to manager\'s signaling server
-         * @type string,null
-        */
-        manager_api_token?: string | null;
-        /**
-         * @description Whether the host should keep the manager link connected. This is a\nhost-local UI toggle that lets a user disable the manager connection\nwithout clearing `manager_url` / `manager_api_token`, so the address is\nretained for a later re-enable. `None` / `Some(true)` = enabled;\n`Some(false)` = explicitly disabled. Host-local only: no signaling frame\ncan read or write the host\'s system settings.
          * @type boolean,null
         */
-        manager_enabled?: boolean | null;
+        enable_ipv6?: boolean | null;
         /**
-         * @description Remote manager server url for connecting to an enterprise manager
-         * @type string,null
-        */
-        manager_url?: string | null;
-        /**
-         * @description port number for the server to bind to
-         * @minLength 0
-         * @default 8081
-         * @type integer | undefined, int32
-        */
-        port?: number;
-        /**
-         * @description Whether the host refuses to dial a remote signaling server / manager over\na plaintext scheme (`ws://` / `http://`) when the target resolves to a\n*public* (internet-routable) address. Defaults to `true` (secure): a\npublic plaintext dial would carry the API token and all signaling in the\nclear across untrusted networks. Loopback / private / LAN targets are\nalways reachable over plaintext regardless of this switch (a self-hosted\nsignaling server on a LAN commonly has no TLS), and the cloud-metadata\nhard floor is always blocked. Set to `false` only as a deliberate escape\nhatch for a trusted-network deployment that intentionally runs a public\nendpoint without TLS. A plain `bool` (not `Option`) so an update payload\nthat omits it fails secure to `true`.
-         * @default true
-         * @type boolean | undefined
-        */
-        require_secure_signaling?: boolean;
-        /**
-         * @description Stable cookie signing key for session middleware (hex-encoded).\nAuto-generated and persisted so sessions survive daemon restarts.
-         * @type string,null
-        */
-        session_secret_key?: string | null;
-        /**
-         * @description Token for authenticating with the remote signaling server
-         * @type string,null
-        */
-        signaling_token?: string | null;
-        /**
-         * @description Remote signaling server url for connecting to a standalone signaling server
-         * @type string,null
-        */
-        signaling_url?: string | null;
-        /**
-         * @description Token for authenticating the Tauri IPC WebSocket connection (/ws/tauri_ipc).\nAuto-generated and persisted on first startup.
-         * @type string,null
-        */
-        tauri_ipc_token?: string | null;
-        /**
-         * @description Telemetry consent status
          * @type boolean,null
         */
-        telemetry_consent?: boolean | null;
+        host_access_indicator_enabled?: boolean | null;
         /**
-         * @description Override for the daemon-side WebRTC ICE `disconnected` timeout\n(the duration without ICE traffic before an agent flips\n`Connected → Disconnected`). `None` means use the built-in\ndefault; see `pc_manager::DEFAULT_DAEMON_ICE_DISCONNECTED_TIMEOUT_SECS`.\n\nLowering it makes the daemon-side cleanup hook fire sooner when\na browser closes the tab, which is what frees the worker\'s DXGI\nduplication for the next session. Lower it too far and a real\nnetwork blip will tear down a healthy session.\n\nNot surfaced in the settings UI yet — edit the config file\ndirectly or rely on the default.
+         * @type string,null
+        */
+        listen_addr_ipv4?: string | null;
+        /**
+         * @type string,null
+        */
+        listen_addr_ipv6?: string | null;
+        /**
          * @minLength 0
-         * @type integer,null, int64
+         * @type integer,null, int32
         */
-        webrtc_ice_disconnected_timeout_secs?: number | null;
+        port?: number | null;
         /**
-         * @description Override for the daemon-side WebRTC ICE `failed` timeout (the\nduration in `Disconnected` before an agent flips to `Failed`).\n`None` means use the built-in default; see\n`pc_manager::DEFAULT_DAEMON_ICE_FAILED_TIMEOUT_SECS`.\n\nTogether with `webrtc_ice_disconnected_timeout_secs` this caps\nhow long the daemon waits before reclaiming the\nper-`connection_id` resources. The pair-active signaling-side\n`ConnectionRemoved` notification (when present) bypasses both\ntimeouts and triggers cleanup in milliseconds; this fallback\nonly matters when signaling itself is gone too.\n\nNot surfaced in the settings UI yet — edit the config file\ndirectly or rely on the default.
-         * @minLength 0
-         * @type integer,null, int64
+         * @type boolean
         */
-        webrtc_ice_failed_timeout_secs?: number | null;
-        /**
-         * @description Number of seconds without a worker heartbeat before the\nwatchdog declares the worker stuck and triggers a restart.\nWorkers send heartbeats every 5s; the default of 30s gives\nroughly 6 missed beats of slack so transient spikes don\'t\ntrigger spurious restarts.
-         * @minLength 0
-         * @type integer,null, int64
-        */
-        worker_heartbeat_timeout_secs?: number | null;
-        /**
-         * @description Whether the daemon should kill+restart a session worker that\nstops sending heartbeats. Defaults to enabled. Set to `false`\nwhen investigating worker hangs so the stuck process stays\nalive long enough to attach a debugger / capture a stack dump.
-         * @type boolean,null
-        */
-        worker_heartbeat_watchdog_enabled?: boolean | null;
+        system_managed_start: boolean;
     };
     /**
      * @type string,null
@@ -18863,6 +19425,34 @@ export type RestResponseTerminalCompletionDto = {
          * @type integer, int64
         */
         revision: number;
+    };
+    /**
+     * @type string,null
+    */
+    message?: string | null;
+    /**
+     * @type boolean
+    */
+    success: boolean;
+};
+
+export type RestResponseTerminalPreferences = {
+    /**
+     * @type integer, int32
+    */
+    code: number;
+    /**
+     * @type object | undefined
+    */
+    data?: {
+        /**
+         * @type array
+        */
+        commands: string[][];
+        /**
+         * @type array,null
+        */
+        current_terminal?: string[] | null;
     };
     /**
      * @type string,null
@@ -19039,71 +19629,6 @@ export type RestResponseTurnSessionStatistics = {
     success: boolean;
 };
 
-export type RestResponseTurnSettings = {
-    /**
-     * @type integer, int32
-    */
-    code: number;
-    /**
-     * @description Turn Server Settings
-     * @type object | undefined
-    */
-    data?: {
-        /**
-         * @description Run the TURN service on this host.\n\nThe switch covers the whole runtime, STUN included: both are served by\none server, and there is no half-lifecycle that keeps STUN alive without\nTURN. Turning it off is the host-side counterpart of the manager\'s\ncluster-wide kill switch — without it a host would have no way to stop\nrelaying at all.
-         * @default true
-         * @type boolean | undefined
-        */
-        enable_turn?: boolean;
-        /**
-         * @description turn server listen interfaces
-         * @type array | undefined
-        */
-        interfaces?: TurnInterface[];
-        /**
-         * @description turn server realm
-         * @default "localhost"
-         * @type string | undefined
-        */
-        realm?: string;
-        /**
-         * @description Maximum port for TURN relay
-         * @minLength 0
-         * @default 50050
-         * @type integer | undefined, int32
-        */
-        relay_max_port?: number;
-        /**
-         * @description Minimum port for TURN relay
-         * @minLength 0
-         * @default 50000
-         * @type integer | undefined, int32
-        */
-        relay_min_port?: number;
-        /**
-         * @description Static authentication key value (string) that applies only to the TURN\nREST API.
-         * @type string,null
-        */
-        static_auth_secret?: string | null;
-        /**
-         * @description static user password
-         * @default [object Object]
-         * @type object | undefined
-        */
-        static_credentials?: {
-            [key: string]: string;
-        };
-    };
-    /**
-     * @type string,null
-    */
-    message?: string | null;
-    /**
-     * @type boolean
-    */
-    success: boolean;
-};
-
 /**
  * @description One per-device hourly usage row, projected for the frontend chart. Traffic is\nsplit into billable `relay_*` (ChannelData + Send/Data indications) and\nobservation-only `control_*` (STUN + TURN control).
 */
@@ -19186,6 +19711,48 @@ export type RestResponseTurnUsageResult = {
          * @type object
         */
         range: UsageRangeDto;
+    };
+    /**
+     * @type string,null
+    */
+    message?: string | null;
+    /**
+     * @type boolean
+    */
+    success: boolean;
+};
+
+export type RestResponseTurnView = {
+    /**
+     * @type integer, int32
+    */
+    code: number;
+    /**
+     * @type object | undefined
+    */
+    data?: {
+        /**
+         * @type boolean
+        */
+        enable_turn: boolean;
+        /**
+         * @type array
+        */
+        interfaces: TurnInterface[];
+        /**
+         * @type string
+        */
+        realm: string;
+        /**
+         * @minLength 0
+         * @type integer, int32
+        */
+        relay_max_port: number;
+        /**
+         * @minLength 0
+         * @type integer, int32
+        */
+        relay_min_port: number;
     };
     /**
      * @type string,null
@@ -19879,56 +20446,28 @@ export type RestResponseVirtualDisplayDriverStatusResponse = {
     success: boolean;
 };
 
-export type RestResponseVirtualDisplaySettings = {
+export type RestResponseVirtualDisplayView = {
     /**
      * @type integer, int32
     */
     code: number;
     /**
-     * @description Virtual display (Windows IDD) settings. Pulled out into its own\nsection because the knob is system-level (only the\n`ServiceDaemon` startup mode acts on it, and changing it requires\nthe `LcxboxVirtualDisplay` driver to already be staged) — not a\nper-session capture setting. Kept as a struct rather than a bare\n`bool` so future fields (e.g. exclusive-mode toggle, pre-detach\nprompt duration) slot in without another schema migration.
      * @type object | undefined
     */
     data?: {
         /**
-         * @description Browser-side trailing-edge debounce window (ms) for the adaptive\nresolution hook. Resize events within this window reset the\ntimer; the send fires only after the wrapper has been stable for\nthis many ms. Sourced from `config.toml`; ferried to the browser\nvia `RemoteAccessInitializedData::adaptive_resolution`.
+         * @type boolean
+        */
+        enabled: boolean;
+        /**
+         * @type boolean
+        */
+        exclusive: boolean;
+        /**
          * @minLength 0
-         * @default 5000
-         * @type integer | undefined, int64
+         * @type integer, int32
         */
-        adaptive_debounce_ms?: number;
-        /**
-         * @description Minimum pixel delta on either axis the browser hook treats as\nsignificant. Below this, both width and height changes are\nskipped to suppress micro-jitter from cursor-driven resize loops.
-         * @minLength 0
-         * @default 16
-         * @type integer | undefined, int32
-        */
-        adaptive_min_delta_px?: number;
-        /**
-         * @description Daemon-side minimum interval (ms) between accepted auto\nChangeDisplaySettings requests. `0` is allowed and disables the\ndefense entirely.
-         * @minLength 0
-         * @default 1000
-         * @type integer | undefined, int64
-        */
-        adaptive_throttle_ms?: number;
-        /**
-         * @description Whether the daemon should create the Windows IDD virtual\nmonitor at startup. Service-daemon mode only — other startup\nmodes ignore the flag entirely. The `/api/desk/settings/virtual-display`\nPOST endpoint rejects `enabled = true` (with body code\n`PRECONDITION_FAILED`) unless the driver is already staged.
-         * @default false
-         * @type boolean | undefined
-        */
-        enabled?: boolean;
-        /**
-         * @description Exclusive mode: when a remote control session is accepted and\nthe virtual display is attached, the daemon asks the worker to\ndetach all physical displays so Windows migrates existing\nwindows onto the virtual display. Gated on accept_control to\navoid locking the local user out of the UAC / authorization\nsurface. Default off so a fresh install keeps the existing\n\"extend mode\" behavior.
-         * @default false
-         * @type boolean | undefined
-        */
-        exclusive?: boolean;
-        /**
-         * @description Pre-detach prompt window duration (ms) shown on physical\ndisplays before they are detached. Gives the local user time\nto react. `0` skips the prompt entirely.
-         * @minLength 0
-         * @default 5000
-         * @type integer | undefined, int32
-        */
-        prompt_ms?: number;
+        prompt_ms: number;
     };
     /**
      * @type string,null
@@ -21418,6 +21957,13 @@ export type SessionTargetListData = {
     targets: SessionTargetDescriptor[];
 };
 
+export type SettingsCatalog = {
+    /**
+     * @type array
+    */
+    entries: CatalogEntry[];
+};
+
 /**
  * @description Signal request control data
 */
@@ -21896,130 +22442,76 @@ export type SystemInfo = {
     used_swap: number;
 };
 
-/**
- * @description System settings for the application. This struct is used to load and save settings from a configuration file.
-*/
-export type SystemSettings = {
+export type SystemPatch = {
     /**
-     * @description Auto start the application on system login
      * @type boolean,null
     */
     auto_start?: boolean | null;
     /**
-     * @description Client ID for telemetry
      * @type string,null
     */
-    client_id?: string | null;
+    display_name?: string | null;
     /**
-     * @description Enable IPv6 support
-     * @default true
      * @type boolean | undefined
     */
     enable_ipv6?: boolean;
     /**
-     * @description Whether the local shell shows ongoing remote-access status.
-     * @default true
      * @type boolean | undefined
     */
     host_access_indicator_enabled?: boolean;
     /**
-     * @description listen ipv4 address for the server to bind to
-     * @default "0.0.0.0"
      * @type string | undefined
     */
     listen_addr_ipv4?: string;
     /**
-     * @description listen ipv6 address for the server to bind to
-     * @default "::"
      * @type string | undefined
     */
     listen_addr_ipv6?: string;
     /**
-     * @description Local signaling server token, auto-generated and persisted.\nUsed by the local desk server to authenticate with the co-located signaling server.
-     * @type string,null
-    */
-    local_signaling_token?: string | null;
-    /**
-     * @description Optional locale setting (e.g., \"en\", \"zh-CN\")
-     * @type string,null
-    */
-    locale?: string | null;
-    /**
-     * @description API Token for connecting to manager\'s signaling server
-     * @type string,null
-    */
-    manager_api_token?: string | null;
-    /**
-     * @description Whether the host should keep the manager link connected. This is a\nhost-local UI toggle that lets a user disable the manager connection\nwithout clearing `manager_url` / `manager_api_token`, so the address is\nretained for a later re-enable. `None` / `Some(true)` = enabled;\n`Some(false)` = explicitly disabled. Host-local only: no signaling frame\ncan read or write the host\'s system settings.
-     * @type boolean,null
-    */
-    manager_enabled?: boolean | null;
-    /**
-     * @description Remote manager server url for connecting to an enterprise manager
-     * @type string,null
-    */
-    manager_url?: string | null;
-    /**
-     * @description port number for the server to bind to
      * @minLength 0
-     * @default 8081
      * @type integer | undefined, int32
     */
     port?: number;
+};
+
+export type SystemView = {
     /**
-     * @description Whether the host refuses to dial a remote signaling server / manager over\na plaintext scheme (`ws://` / `http://`) when the target resolves to a\n*public* (internet-routable) address. Defaults to `true` (secure): a\npublic plaintext dial would carry the API token and all signaling in the\nclear across untrusted networks. Loopback / private / LAN targets are\nalways reachable over plaintext regardless of this switch (a self-hosted\nsignaling server on a LAN commonly has no TLS), and the cloud-metadata\nhard floor is always blocked. Set to `false` only as a deliberate escape\nhatch for a trusted-network deployment that intentionally runs a public\nendpoint without TLS. A plain `bool` (not `Option`) so an update payload\nthat omits it fails secure to `true`.
-     * @default true
-     * @type boolean | undefined
-    */
-    require_secure_signaling?: boolean;
-    /**
-     * @description Stable cookie signing key for session middleware (hex-encoded).\nAuto-generated and persisted so sessions survive daemon restarts.
-     * @type string,null
-    */
-    session_secret_key?: string | null;
-    /**
-     * @description Token for authenticating with the remote signaling server
-     * @type string,null
-    */
-    signaling_token?: string | null;
-    /**
-     * @description Remote signaling server url for connecting to a standalone signaling server
-     * @type string,null
-    */
-    signaling_url?: string | null;
-    /**
-     * @description Token for authenticating the Tauri IPC WebSocket connection (/ws/tauri_ipc).\nAuto-generated and persisted on first startup.
-     * @type string,null
-    */
-    tauri_ipc_token?: string | null;
-    /**
-     * @description Telemetry consent status
      * @type boolean,null
     */
-    telemetry_consent?: boolean | null;
+    auto_start?: boolean | null;
     /**
-     * @description Override for the daemon-side WebRTC ICE `disconnected` timeout\n(the duration without ICE traffic before an agent flips\n`Connected → Disconnected`). `None` means use the built-in\ndefault; see `pc_manager::DEFAULT_DAEMON_ICE_DISCONNECTED_TIMEOUT_SECS`.\n\nLowering it makes the daemon-side cleanup hook fire sooner when\na browser closes the tab, which is what frees the worker\'s DXGI\nduplication for the next session. Lower it too far and a real\nnetwork blip will tear down a healthy session.\n\nNot surfaced in the settings UI yet — edit the config file\ndirectly or rely on the default.
-     * @minLength 0
-     * @type integer,null, int64
+     * @type boolean
     */
-    webrtc_ice_disconnected_timeout_secs?: number | null;
+    auto_start_supported: boolean;
     /**
-     * @description Override for the daemon-side WebRTC ICE `failed` timeout (the\nduration in `Disconnected` before an agent flips to `Failed`).\n`None` means use the built-in default; see\n`pc_manager::DEFAULT_DAEMON_ICE_FAILED_TIMEOUT_SECS`.\n\nTogether with `webrtc_ice_disconnected_timeout_secs` this caps\nhow long the daemon waits before reclaiming the\nper-`connection_id` resources. The pair-active signaling-side\n`ConnectionRemoved` notification (when present) bypasses both\ntimeouts and triggers cleanup in milliseconds; this fallback\nonly matters when signaling itself is gone too.\n\nNot surfaced in the settings UI yet — edit the config file\ndirectly or rely on the default.
-     * @minLength 0
-     * @type integer,null, int64
+     * @type string,null
     */
-    webrtc_ice_failed_timeout_secs?: number | null;
+    display_name?: string | null;
     /**
-     * @description Number of seconds without a worker heartbeat before the\nwatchdog declares the worker stuck and triggers a restart.\nWorkers send heartbeats every 5s; the default of 30s gives\nroughly 6 missed beats of slack so transient spikes don\'t\ntrigger spurious restarts.
-     * @minLength 0
-     * @type integer,null, int64
-    */
-    worker_heartbeat_timeout_secs?: number | null;
-    /**
-     * @description Whether the daemon should kill+restart a session worker that\nstops sending heartbeats. Defaults to enabled. Set to `false`\nwhen investigating worker hangs so the stuck process stays\nalive long enough to attach a debugger / capture a stack dump.
      * @type boolean,null
     */
-    worker_heartbeat_watchdog_enabled?: boolean | null;
+    enable_ipv6?: boolean | null;
+    /**
+     * @type boolean,null
+    */
+    host_access_indicator_enabled?: boolean | null;
+    /**
+     * @type string,null
+    */
+    listen_addr_ipv4?: string | null;
+    /**
+     * @type string,null
+    */
+    listen_addr_ipv6?: string | null;
+    /**
+     * @minLength 0
+     * @type integer,null, int32
+    */
+    port?: number | null;
+    /**
+     * @type boolean
+    */
+    system_managed_start: boolean;
 };
 
 export type TelemetryConsent = {
@@ -22088,6 +22580,24 @@ export type TerminalOutputData = {
     content: string;
 };
 
+export type TerminalPatch = {
+    /**
+     * @type array,null
+    */
+    current_terminal?: string[] | null;
+};
+
+export type TerminalPreferences = {
+    /**
+     * @type array
+    */
+    commands: string[][];
+    /**
+     * @type array,null
+    */
+    current_terminal?: string[] | null;
+};
+
 export type TerminalResizeData = {
     /**
      * @minLength 0
@@ -22110,6 +22620,31 @@ export type TurnClientSettings = {
      * @type string
     */
     traversal_mode: TraversalMode;
+};
+
+export type TurnPatch = {
+    /**
+     * @type boolean | undefined
+    */
+    enable_turn?: boolean;
+    /**
+     * @type array | undefined
+    */
+    interfaces?: TurnInterface[];
+    /**
+     * @type string | undefined
+    */
+    realm?: string;
+    /**
+     * @minLength 0
+     * @type integer | undefined, int32
+    */
+    relay_max_port?: number;
+    /**
+     * @minLength 0
+     * @type integer | undefined, int32
+    */
+    relay_min_port?: number;
 };
 
 /**
@@ -22227,6 +22762,31 @@ export type TurnUsageResult = {
      * @type object
     */
     range: UsageRangeDto;
+};
+
+export type TurnView = {
+    /**
+     * @type boolean
+    */
+    enable_turn: boolean;
+    /**
+     * @type array
+    */
+    interfaces: TurnInterface[];
+    /**
+     * @type string
+    */
+    realm: string;
+    /**
+     * @minLength 0
+     * @type integer, int32
+    */
+    relay_max_port: number;
+    /**
+     * @minLength 0
+     * @type integer, int32
+    */
+    relay_min_port: number;
 };
 
 export type UpdateAccessCodeProtectionSettings = {
@@ -22514,50 +23074,36 @@ export type VirtualDisplayDriverStatusResponse = {
     installed_oem_infs?: string[] | null;
 };
 
-/**
- * @description Virtual display (Windows IDD) settings. Pulled out into its own\nsection because the knob is system-level (only the\n`ServiceDaemon` startup mode acts on it, and changing it requires\nthe `LcxboxVirtualDisplay` driver to already be staged) — not a\nper-session capture setting. Kept as a struct rather than a bare\n`bool` so future fields (e.g. exclusive-mode toggle, pre-detach\nprompt duration) slot in without another schema migration.
-*/
-export type VirtualDisplaySettings = {
+export type VirtualDisplayPatch = {
     /**
-     * @description Browser-side trailing-edge debounce window (ms) for the adaptive\nresolution hook. Resize events within this window reset the\ntimer; the send fires only after the wrapper has been stable for\nthis many ms. Sourced from `config.toml`; ferried to the browser\nvia `RemoteAccessInitializedData::adaptive_resolution`.
-     * @minLength 0
-     * @default 5000
-     * @type integer | undefined, int64
-    */
-    adaptive_debounce_ms?: number;
-    /**
-     * @description Minimum pixel delta on either axis the browser hook treats as\nsignificant. Below this, both width and height changes are\nskipped to suppress micro-jitter from cursor-driven resize loops.
-     * @minLength 0
-     * @default 16
-     * @type integer | undefined, int32
-    */
-    adaptive_min_delta_px?: number;
-    /**
-     * @description Daemon-side minimum interval (ms) between accepted auto\nChangeDisplaySettings requests. `0` is allowed and disables the\ndefense entirely.
-     * @minLength 0
-     * @default 1000
-     * @type integer | undefined, int64
-    */
-    adaptive_throttle_ms?: number;
-    /**
-     * @description Whether the daemon should create the Windows IDD virtual\nmonitor at startup. Service-daemon mode only — other startup\nmodes ignore the flag entirely. The `/api/desk/settings/virtual-display`\nPOST endpoint rejects `enabled = true` (with body code\n`PRECONDITION_FAILED`) unless the driver is already staged.
-     * @default false
      * @type boolean | undefined
     */
     enabled?: boolean;
     /**
-     * @description Exclusive mode: when a remote control session is accepted and\nthe virtual display is attached, the daemon asks the worker to\ndetach all physical displays so Windows migrates existing\nwindows onto the virtual display. Gated on accept_control to\navoid locking the local user out of the UAC / authorization\nsurface. Default off so a fresh install keeps the existing\n\"extend mode\" behavior.
-     * @default false
      * @type boolean | undefined
     */
     exclusive?: boolean;
     /**
-     * @description Pre-detach prompt window duration (ms) shown on physical\ndisplays before they are detached. Gives the local user time\nto react. `0` skips the prompt entirely.
      * @minLength 0
-     * @default 5000
      * @type integer | undefined, int32
     */
     prompt_ms?: number;
+};
+
+export type VirtualDisplayView = {
+    /**
+     * @type boolean
+    */
+    enabled: boolean;
+    /**
+     * @type boolean
+    */
+    exclusive: boolean;
+    /**
+     * @minLength 0
+     * @type integer, int32
+    */
+    prompt_ms: number;
 };
 
 export type WebResearchPolicy = {
@@ -23698,10 +24244,7 @@ export type SubmitSecurityApprovalMutation = {
     Errors: any;
 };
 
-/**
- * @description Query settings successfully
-*/
-export type QuerySettings200 = RestResponseSystemSettings;
+export type QuerySettings200 = RestResponseSystemView;
 
 export type QuerySettingsQueryResponse = QuerySettings200;
 
@@ -23710,12 +24253,9 @@ export type QuerySettingsQuery = {
     Errors: any;
 };
 
-/**
- * @description Update settings successfully
-*/
-export type UpdateSettings200 = any;
+export type UpdateSettings200 = RestResponseSystemView;
 
-export type UpdateSettingsMutationRequest = SystemSettings;
+export type UpdateSettingsMutationRequest = SystemPatch;
 
 export type UpdateSettingsMutationResponse = UpdateSettings200;
 
@@ -23776,6 +24316,32 @@ export type UpdateAiPolicySettingsMutationResponse = UpdateAiPolicySettings200;
 export type UpdateAiPolicySettingsMutation = {
     Response: UpdateAiPolicySettings200;
     Request: UpdateAiPolicySettingsMutationRequest;
+    Errors: any;
+};
+
+export const getSettingsCatalogQueryParamsViewEnum = {
+    customized: "customized"
+} as const;
+
+export type GetSettingsCatalogQueryParamsViewEnumKey = (typeof getSettingsCatalogQueryParamsViewEnum)[keyof typeof getSettingsCatalogQueryParamsViewEnum];
+
+export type GetSettingsCatalogQueryParams = {
+    /**
+     * @type string | undefined
+    */
+    view?: GetSettingsCatalogQueryParamsViewEnumKey;
+};
+
+/**
+ * @description Settings metadata without secrets or values
+*/
+export type GetSettingsCatalog200 = RestResponseSettingsCatalog;
+
+export type GetSettingsCatalogQueryResponse = GetSettingsCatalog200;
+
+export type GetSettingsCatalogQuery = {
+    Response: GetSettingsCatalog200;
+    QueryParams: GetSettingsCatalogQueryParams;
     Errors: any;
 };
 
@@ -23869,6 +24435,27 @@ export type QueryComputerUseSwitchesMutation = {
     Errors: any;
 };
 
+export type QueryDesktopPreferences200 = RestResponseDesktopPreferences;
+
+export type QueryDesktopPreferencesQueryResponse = QueryDesktopPreferences200;
+
+export type QueryDesktopPreferencesQuery = {
+    Response: QueryDesktopPreferences200;
+    Errors: any;
+};
+
+export type UpdateDesktopPreferences200 = RestResponseDesktopPreferences;
+
+export type UpdateDesktopPreferencesMutationRequest = DesktopPatch;
+
+export type UpdateDesktopPreferencesMutationResponse = UpdateDesktopPreferences200;
+
+export type UpdateDesktopPreferencesMutation = {
+    Response: UpdateDesktopPreferences200;
+    Request: UpdateDesktopPreferencesMutationRequest;
+    Errors: any;
+};
+
 export type RevokeExecSandboxLabels200 = RestResponseExecSandboxLabelsRevoked;
 
 export type RevokeExecSandboxLabelsMutationResponse = RevokeExecSandboxLabels200;
@@ -23878,10 +24465,28 @@ export type RevokeExecSandboxLabelsMutation = {
     Errors: any;
 };
 
-/**
- * @description Query log settings successfully
-*/
-export type QueryLogSettings200 = RestResponseLogSettings;
+export type QueryHostFlags200 = RestResponseHostFlags;
+
+export type QueryHostFlagsQueryResponse = QueryHostFlags200;
+
+export type QueryHostFlagsQuery = {
+    Response: QueryHostFlags200;
+    Errors: any;
+};
+
+export type UpdateHostFlags200 = RestResponseHostFlags;
+
+export type UpdateHostFlagsMutationRequest = HostFlagsPatch;
+
+export type UpdateHostFlagsMutationResponse = UpdateHostFlags200;
+
+export type UpdateHostFlagsMutation = {
+    Response: UpdateHostFlags200;
+    Request: UpdateHostFlagsMutationRequest;
+    Errors: any;
+};
+
+export type QueryLogSettings200 = RestResponseLogView;
 
 export type QueryLogSettingsQueryResponse = QueryLogSettings200;
 
@@ -23890,12 +24495,9 @@ export type QueryLogSettingsQuery = {
     Errors: any;
 };
 
-/**
- * @description Update log settings successfully
-*/
-export type UpdateLogSettings200 = any;
+export type UpdateLogSettings200 = RestResponseLogView;
 
-export type UpdateLogSettingsMutationRequest = LogSettings;
+export type UpdateLogSettingsMutationRequest = LogPatch;
 
 export type UpdateLogSettingsMutationResponse = UpdateLogSettings200;
 
@@ -23905,10 +24507,58 @@ export type UpdateLogSettingsMutation = {
     Errors: any;
 };
 
-/**
- * @description Query turn settings successfully
-*/
-export type QueryTurnSettings200 = RestResponseTurnSettings;
+export type QueryOutbound200 = RestResponseOutboundView;
+
+export type QueryOutboundQueryResponse = QueryOutbound200;
+
+export type QueryOutboundQuery = {
+    Response: QueryOutbound200;
+    Errors: any;
+};
+
+export type UpdateOutbound200 = RestResponseOutboundView;
+
+export type UpdateOutboundMutationRequest = OutboundPatch;
+
+export type UpdateOutboundMutationResponse = UpdateOutbound200;
+
+export type UpdateOutboundMutation = {
+    Response: UpdateOutbound200;
+    Request: UpdateOutboundMutationRequest;
+    Errors: any;
+};
+
+export type QuerySignalToken200 = RestResponseString;
+
+export type QuerySignalTokenQueryResponse = QuerySignalToken200;
+
+export type QuerySignalTokenQuery = {
+    Response: QuerySignalToken200;
+    Errors: any;
+};
+
+export type QueryTerminalPreferences200 = RestResponseTerminalPreferences;
+
+export type QueryTerminalPreferencesQueryResponse = QueryTerminalPreferences200;
+
+export type QueryTerminalPreferencesQuery = {
+    Response: QueryTerminalPreferences200;
+    Errors: any;
+};
+
+export type UpdateTerminalPreferences200 = RestResponseTerminalPreferences;
+
+export type UpdateTerminalPreferencesMutationRequest = TerminalPatch;
+
+export type UpdateTerminalPreferencesMutationResponse = UpdateTerminalPreferences200;
+
+export type UpdateTerminalPreferencesMutation = {
+    Response: UpdateTerminalPreferences200;
+    Request: UpdateTerminalPreferencesMutationRequest;
+    Errors: any;
+};
+
+export type QueryTurnSettings200 = RestResponseTurnView;
 
 export type QueryTurnSettingsQueryResponse = QueryTurnSettings200;
 
@@ -23917,12 +24567,9 @@ export type QueryTurnSettingsQuery = {
     Errors: any;
 };
 
-/**
- * @description Update turn settings successfully
-*/
-export type UpdateTurnSettings200 = any;
+export type UpdateTurnSettings200 = RestResponseTurnView;
 
-export type UpdateTurnSettingsMutationRequest = TurnSettings;
+export type UpdateTurnSettingsMutationRequest = TurnPatch;
 
 export type UpdateTurnSettingsMutationResponse = UpdateTurnSettings200;
 
@@ -23972,9 +24619,9 @@ export type RegenerateTurnSecretMutation = {
 };
 
 /**
- * @description VirtualDisplaySettings
+ * @description Virtual display preferences
 */
-export type QueryVirtualDisplaySettings200 = RestResponseVirtualDisplaySettings;
+export type QueryVirtualDisplaySettings200 = RestResponseVirtualDisplayView;
 
 export type QueryVirtualDisplaySettingsQueryResponse = QueryVirtualDisplaySettings200;
 
@@ -23986,9 +24633,9 @@ export type QueryVirtualDisplaySettingsQuery = {
 /**
  * @description Update result (check body `code`: 0=ok, 8=driver not staged)
 */
-export type UpdateVirtualDisplaySettings200 = RestResponseVirtualDisplaySettings;
+export type UpdateVirtualDisplaySettings200 = RestResponseVirtualDisplayView;
 
-export type UpdateVirtualDisplaySettingsMutationRequest = VirtualDisplaySettings;
+export type UpdateVirtualDisplaySettingsMutationRequest = VirtualDisplayPatch;
 
 export type UpdateVirtualDisplaySettingsMutationResponse = UpdateVirtualDisplaySettings200;
 

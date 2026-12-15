@@ -1,3 +1,4 @@
+import { useSettingsDraft, useSettingsSaved } from '../flags/settings-drafts';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Plus, Trash2 } from 'lucide-react';
@@ -50,6 +51,7 @@ const sameRules = (rows: Row[], rules: RedactionRuleDto[]) =>
         row.kind === rules[index].kind && row.matchType === rules[index].matchType && row.value === rules[index].value);
 
 export function RedactionRulesEditor({ api }: { api: RedactionRulesApi }) {
+    const settingsSaved = useSettingsSaved();
     const { t } = useTranslation();
     const [loaded, setLoaded] = useState<RedactionRulesDto | null>(null);
     const [rows, setRows] = useState<Row[]>([]);
@@ -87,7 +89,7 @@ export function RedactionRulesEditor({ api }: { api: RedactionRulesApi }) {
                 expectedRevision: loaded.revision,
                 rules: rows.map(({ kind, matchType, value }) => ({ kind, matchType, value })),
             });
-            apply(saved);
+            apply(saved); settingsSaved?.();
             setStatus('saved');
         } catch (error) {
             if (errorCodeOf(error) === deskErrorCodeEnum.REVISION_CONFLICT) { setStatus('conflict'); return; }
@@ -102,6 +104,7 @@ export function RedactionRulesEditor({ api }: { api: RedactionRulesApi }) {
     const rowError = invalidIndex !== null && invalidIndex < rows.length ? invalidIndex : null;
     const setError = invalid && rowError === null ? invalid.reason : null;
     const dirty = loaded !== null && !sameRules(rows, loaded.rules);
+    useSettingsDraft(dirty);
     const reason = (value: RedactionRuleErrorReason) => t(REASON_KEYS[value]);
 
     return <div className="p-4 max-w-4xl space-y-4">

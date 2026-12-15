@@ -21,25 +21,31 @@ use crate::{error::DeskError, model::settings::SharedSettings};
 /// Inner function to fetch terminal list based on provided shell names and regex patterns
 pub async fn inner_fetch_terminal_list(
     settings: web::Data<SharedSettings>,
-    shell_list: &[&str],
-    shell_regexe_list: &[&str],
+    shell_list: &[&'static str],
+    shell_regexe_list: &[&'static str],
 ) -> Result<TerminalList, DeskError> {
-    let mut terminal_list = Vec::<Vec<String>>::new();
+    let shell_list = shell_list.to_owned();
+    let shell_regexe_list = shell_regexe_list.to_owned();
+    let terminal_list = tokio::task::spawn_blocking(move || -> Result<_, DeskError> {
+        let mut terminal_list = Vec::<Vec<String>>::new();
 
-    for shell in shell_list {
-        if let Ok(path) = which::which(*shell) {
-            terminal_list.push(vec![path.to_string_lossy().into_owned()]);
-        }
-    }
-
-    for regex in shell_regexe_list {
-        if let Ok(paths) = which::which_re(Regex::new(regex)?) {
-            for path in paths {
+        for shell in shell_list {
+            if let Ok(path) = which::which(shell) {
                 terminal_list.push(vec![path.to_string_lossy().into_owned()]);
             }
         }
-    }
 
+        for regex in shell_regexe_list {
+            if let Ok(paths) = which::which_re(Regex::new(regex)?) {
+                for path in paths {
+                    terminal_list.push(vec![path.to_string_lossy().into_owned()]);
+                }
+            }
+        }
+
+        Ok(terminal_list)
+    })
+    .await??;
     let settings = &settings.read().await.terminal;
     Ok(terminal_list_from_commands(
         terminal_list,

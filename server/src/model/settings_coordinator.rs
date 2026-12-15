@@ -1,15 +1,9 @@
-//! The host's single durable commit path for the security policy and the
-//! locale.
-//!
-//! Worker-enforced security, application and collection policies and the host
-//! locale must reach every worker after persistence. Other local settings stay
-//! with their owning handler when no second process consumes them.
-//!
-//! A commit runs as one transaction — build a candidate, persist it, and only
-//! then let anything observe the change. A caller that sees an error can treat
-//! the host as untouched.
+//! A host commit owns the write lock through durable replacement and local
+//! publication. It releases that lock before notifying workers, but retains
+//! the commit lane through acknowledgement, even if the request goes away.
+//! A failed directory sync is reported after publishing the replaced file.
 
-use std::sync::{OnceLock, RwLock as StdRwLock};
+use std::sync::{Arc, OnceLock, RwLock as StdRwLock};
 
 use desk_ipc_protocol::message::{ServiceToWorker, SetLocalePayload};
 use desk_signal_facade::model::policy_snapshot::{CapabilityState, PolicySnapshot};
@@ -48,17 +42,13 @@ pub enum RememberOutcome {
     /// belongs to a policy that no longer exists. The operator's newer decision
     /// stands.
     Superseded,
-    /// The answer could not be persisted. The capability keeps its previous
-    /// value; the request the user answered was still honored.
+    /// Durable storage was not confirmed. A failure after file replacement
+    /// leaves the new capability live. The original request was honored.
     Failed(String),
 }
 
 impl RememberOutcome {
-    /// Say what happened to a remembered answer.
-    ///
-    /// Worth logging even when nothing went wrong on the host: the user ticked
-    /// a box and, in two of the three cases, the setting they expected did not
-    /// move. Without this the only visible symptom is being asked again later.
+    /// Report superseded answers and storage failures to the operator.
     pub fn report(&self, capability: SecurityPermissionType) {
         match self {
             RememberOutcome::Committed => {}
@@ -67,7 +57,7 @@ impl RememberOutcome {
                  changed while the user was deciding, and the newer setting stands"
             ),
             RememberOutcome::Failed(error) => log::error!(
-                "[security] failed to store the remembered answer for {capability:?}: {error}"
+                "[security] could not confirm storage of the remembered answer for {capability:?}: {error}"
             ),
         }
     }
@@ -75,8 +65,13 @@ impl RememberOutcome {
 
 /// The authoritative holder of the host security policy and the only place the
 /// locale is committed.
+#[derive(Clone)]
 pub struct SettingsCoordinator {
-    settings: std::sync::Arc<SharedSettings>,
+    settings: Arc<SharedSettings>,
+    shared: Arc<CommitState>,
+}
+
+struct CommitState {
     /// The policy as published. Kept beside the settings rather than inside
     /// them because it carries the sequence and per-capability stamps that make
     /// distribution safe, none of which belong in the configuration file.
@@ -122,12 +117,14 @@ impl SettingsCoordinator {
         let (policy_events, _) = watch::channel(initial_policy.clone());
         Self {
             settings,
-            policy: StdRwLock::new(initial_policy),
-            policy_events,
-            ai_policy_events: watch::channel(()).0,
-            worker_manager: OnceLock::new(),
-            exec_capacity: OnceLock::new(),
-            commit_lock: TokioMutex::new(()),
+            shared: Arc::new(CommitState {
+                policy: StdRwLock::new(initial_policy),
+                policy_events,
+                ai_policy_events: watch::channel(()).0,
+                worker_manager: OnceLock::new(),
+                exec_capacity: OnceLock::new(),
+                commit_lock: TokioMutex::new(()),
+            }),
         }
     }
 
@@ -141,7 +138,7 @@ impl SettingsCoordinator {
     /// Name the worker manager that published policies go to. Called once, as
     /// soon as the daemon has one.
     pub fn bind_worker_manager(&self, manager: WorkerManager) {
-        let _ = self.worker_manager.set(manager);
+        let _ = self.shared.worker_manager.set(manager);
     }
 
     /// Name the command slots a switch-off stops. Called once, by the
@@ -150,35 +147,44 @@ impl SettingsCoordinator {
         &self,
         capacity: std::sync::Arc<crate::daemon::exec_capacity::ExecCapacity>,
     ) {
-        let _ = self.exec_capacity.set(capacity);
+        let _ = self.shared.exec_capacity.set(capacity);
     }
 
     /// Return the currently bound desktop worker manager for local host actions.
     pub fn worker_manager(&self) -> Option<WorkerManager> {
-        self.worker_manager.get().cloned()
+        self.shared.worker_manager.get().cloned()
     }
 
     pub fn snapshot(&self) -> PolicySnapshot {
-        self.policy.read().expect("settings coordinator").clone()
+        self.shared
+            .policy
+            .read()
+            .expect("settings coordinator")
+            .clone()
     }
 
     pub fn subscribe_policy(&self) -> watch::Receiver<PolicySnapshot> {
-        self.policy_events.subscribe()
+        self.shared.policy_events.subscribe()
     }
 
     /// Changes once per commit that moved the AI execution policy.
     pub fn subscribe_ai_policy(&self) -> watch::Receiver<()> {
-        self.ai_policy_events.subscribe()
+        self.shared.ai_policy_events.subscribe()
     }
 
     pub fn seq(&self) -> u64 {
-        self.policy.read().expect("settings coordinator").seq()
+        self.shared
+            .policy
+            .read()
+            .expect("settings coordinator")
+            .seq()
     }
 
     /// One capability's setting and its stamp, taken under a single read so a
     /// concurrent commit cannot land between them.
     pub fn capability(&self, capability: SecurityPermissionType) -> CapabilityState {
-        self.policy
+        self.shared
+            .policy
             .read()
             .expect("settings coordinator")
             .capability(capability)
@@ -193,7 +199,8 @@ impl SettingsCoordinator {
     }
 
     pub fn approval_timeout(&self) -> Option<u32> {
-        self.policy
+        self.shared
+            .policy
             .read()
             .expect("settings coordinator")
             .security()
@@ -201,7 +208,8 @@ impl SettingsCoordinator {
     }
 
     pub fn security(&self) -> SecuritySettings {
-        self.policy
+        self.shared
+            .policy
             .read()
             .expect("settings coordinator")
             .security()
@@ -211,9 +219,9 @@ impl SettingsCoordinator {
     /// Commit a change to the settings.
     ///
     /// `change` receives a candidate copy: it may edit anything, and returning
-    /// an error abandons the whole commit with the host untouched. The
-    /// candidate is persisted before it becomes the live settings, so a failed
-    /// write leaves both the file and the process on the previous values.
+    /// an error abandons the whole commit with the host untouched. Failure
+    /// before file replacement keeps the previous settings. Directory sync
+    /// failure after replacement is reported with the new settings live.
     /// An application-policy worker acknowledgement failure happens after
     /// persistence: the new file remains authoritative, old workers are retired,
     /// and the caller must report failure and require a reload/restart.
@@ -222,7 +230,7 @@ impl SettingsCoordinator {
     /// and the process-wide locale only moves once the file is on disk.
     pub async fn commit<F>(&self, change: F) -> Result<CommitOutcome, DeskError>
     where
-        F: FnOnce(&mut Settings) -> Result<(), DeskError>,
+        F: FnOnce(&mut Settings) -> Result<(), DeskError> + Send + 'static,
     {
         self.commit_with_effect(change, |_| {}).await
     }
@@ -242,11 +250,47 @@ impl SettingsCoordinator {
         effect: E,
     ) -> Result<CommitOutcome, DeskError>
     where
-        F: FnOnce(&mut Settings) -> Result<(), DeskError>,
-        E: FnOnce(&Settings),
+        F: FnOnce(&mut Settings) -> Result<(), DeskError> + Send + 'static,
+        E: FnOnce(&Settings) + Send + 'static,
     {
-        let _serial = self.commit_lock.lock().await;
-        self.commit_locked(change, effect).await
+        Ok(self.commit_and_read(change, effect).await?.0)
+    }
+
+    /// Publish synchronous side effects and project the exact committed view
+    /// while the settings are locked. Awaiting the task is cancel-safe.
+    pub async fn commit_and_read<F, E, T>(
+        &self,
+        change: F,
+        publish: E,
+    ) -> Result<(CommitOutcome, T), DeskError>
+    where
+        F: FnOnce(&mut Settings) -> Result<(), DeskError> + Send + 'static,
+        E: FnOnce(&Settings) -> T + Send + 'static,
+        T: Send + 'static,
+    {
+        let owner = self.clone();
+        tokio::spawn(async move {
+            let _serial = owner.shared.commit_lock.lock().await;
+            owner.commit_locked(change, publish).await
+        })
+        .await?
+    }
+
+    /// The signal ConfigContext holds its write guard through this call.
+    /// A directory-sync failure must not suppress either live publication.
+    pub(super) async fn commit_global(
+        settings: Arc<SharedSettings>,
+        global: desk_signal::config::GlobalConfig,
+    ) -> Result<std::io::Result<()>, DeskError> {
+        tokio::task::spawn_blocking(move || {
+            let mut live = settings.blocking_write();
+            let mut candidate = live.clone();
+            candidate.global_config = global;
+            let durability = candidate.save_with_status()?;
+            live.global_config = candidate.global_config;
+            Ok(durability)
+        })
+        .await?
     }
 
     /// Account changes only publish file-owned credentials. Keep the write guard
@@ -290,23 +334,28 @@ impl SettingsCoordinator {
         approved: bool,
         expected_generation: u64,
     ) -> RememberOutcome {
-        let _serial = self.commit_lock.lock().await;
-        if self.changed_at(capability) != expected_generation {
-            return RememberOutcome::Superseded;
-        }
-        let result = self
-            .commit_locked(
-                |settings| {
-                    capability.write(&mut settings.security, Some(approved));
-                    Ok(())
-                },
-                |_| {},
-            )
-            .await;
-        match result {
-            Ok(_) => RememberOutcome::Committed,
-            Err(error) => RememberOutcome::Failed(error.to_string()),
-        }
+        let owner = self.clone();
+        tokio::spawn(async move {
+            let _serial = owner.shared.commit_lock.lock().await;
+            if owner.changed_at(capability) != expected_generation {
+                return RememberOutcome::Superseded;
+            }
+            let result = owner
+                .commit_locked(
+                    move |settings| {
+                        capability.write(&mut settings.security, Some(approved));
+                        Ok(())
+                    },
+                    |_| {},
+                )
+                .await;
+            match result {
+                Ok(_) => RememberOutcome::Committed,
+                Err(error) => RememberOutcome::Failed(error.to_string()),
+            }
+        })
+        .await
+        .unwrap_or_else(|error| RememberOutcome::Failed(error.to_string()))
     }
 
     /// Publish the policy the daemon currently holds. Used when a worker
@@ -318,12 +367,19 @@ impl SettingsCoordinator {
         self.publish(snapshot).await;
     }
 
-    async fn commit_locked<F, E>(&self, change: F, effect: E) -> Result<CommitOutcome, DeskError>
+    async fn commit_locked<F, E, T>(
+        &self,
+        change: F,
+        effect: E,
+    ) -> Result<(CommitOutcome, T), DeskError>
     where
-        F: FnOnce(&mut Settings) -> Result<(), DeskError>,
-        E: FnOnce(&Settings),
+        F: FnOnce(&mut Settings) -> Result<(), DeskError> + Send + 'static,
+        E: FnOnce(&Settings) -> T + Send + 'static,
+        T: Send + 'static,
     {
+        let owner = self.clone();
         let (
+            view,
             outcome,
             published,
             application_policy,
@@ -331,8 +387,8 @@ impl SettingsCoordinator {
             ai_policy_moved,
             durability,
             stopped_background,
-        ) = {
-            let mut live = self.settings.write().await;
+        ) = tokio::task::spawn_blocking(move || {
+            let mut live = owner.settings.blocking_write();
             let mut candidate = live.clone();
             change(&mut candidate)?;
             if candidate.collection_policy != live.collection_policy {
@@ -386,7 +442,9 @@ impl SettingsCoordinator {
             // holds a slot stopped here, or sees them off.
             let stopped_background = if background_allowed(&live) && !background_allowed(&candidate)
             {
-                self.exec_capacity
+                owner
+                    .shared
+                    .exec_capacity
                     .get()
                     .map(|capacity| capacity.stop_background())
                     .unwrap_or_default()
@@ -405,7 +463,7 @@ impl SettingsCoordinator {
             *live = candidate;
 
             let (policy_changed, seq, snapshot) = {
-                let mut policy = self.policy.write().expect("settings coordinator");
+                let mut policy = owner.shared.policy.write().expect("settings coordinator");
                 let changed = policy.set(security);
                 (changed, policy.seq(), policy.clone())
             };
@@ -414,9 +472,10 @@ impl SettingsCoordinator {
                 crate::locale::set_global_locale(&applied_locale)
                     .expect("the candidate locale was canonicalized before persisting");
             }
-            effect(&live);
+            let view = effect(&live);
 
-            (
+            Ok::<_, DeskError>((
+                view,
                 CommitOutcome {
                     locale_changed_to: locale_moved.then_some(applied_locale),
                     seq,
@@ -428,19 +487,20 @@ impl SettingsCoordinator {
                 ai_policy_moved,
                 durability,
                 stopped_background,
-            )
+            ))
             // The settings write guard drops here, before anything is sent to
             // the worker. `WorkerManager::start_worker` takes its own lock and
             // then the settings lock; publishing under the settings lock would
             // take them in the opposite order and the two could deadlock.
-        };
+        })
+        .await??;
 
         if ai_policy_moved {
-            self.ai_policy_events.send_replace(());
+            self.shared.ai_policy_events.send_replace(());
         }
         self.cancel_background(stopped_background).await;
         if let Some(snapshot) = published {
-            self.policy_events.send_replace(snapshot.clone());
+            self.shared.policy_events.send_replace(snapshot.clone());
             self.publish(snapshot).await;
         }
         if let Some(locale) = outcome.locale_changed_to.as_deref() {
@@ -450,7 +510,7 @@ impl SettingsCoordinator {
             self.send_sandbox_label_idle(minutes).await;
         }
         if let Some(policy) = application_policy
-            && let Some(manager) = self.worker_manager.get()
+            && let Some(manager) = self.shared.worker_manager.get()
         {
             manager
                 .publish_local_policy(policy, POLICY_ACK_TIMEOUT)
@@ -465,7 +525,7 @@ impl SettingsCoordinator {
                 "Settings update applied; storage sync failed",
             )
         })?;
-        Ok(outcome)
+        Ok((outcome, view))
     }
 
     /// Stop the background commands already queued to a worker when AI
@@ -475,7 +535,7 @@ impl SettingsCoordinator {
         &self,
         stopped: Vec<(String, crate::daemon::exec_capacity::ExecBinding)>,
     ) {
-        let Some(manager) = self.worker_manager.get() else {
+        let Some(manager) = self.shared.worker_manager.get() else {
             return;
         };
         for (generation, binding) in stopped {
@@ -497,7 +557,7 @@ impl SettingsCoordinator {
     }
 
     async fn publish(&self, snapshot: PolicySnapshot) {
-        let Some(manager) = self.worker_manager.get() else {
+        let Some(manager) = self.shared.worker_manager.get() else {
             return;
         };
         manager
@@ -509,7 +569,7 @@ impl SettingsCoordinator {
     /// Best effort: a worker that misses it only revokes later, and a new
     /// worker reads the value from its Init settings.
     async fn send_sandbox_label_idle(&self, minutes: u32) {
-        let Some(manager) = self.worker_manager.get() else {
+        let Some(manager) = self.shared.worker_manager.get() else {
             return;
         };
         if let Err(error) = manager
@@ -528,7 +588,7 @@ impl SettingsCoordinator {
     /// that changes the locale goes through a commit, so this is the one place
     /// the instruction is sent and no caller can forget it.
     async fn send_locale(&self, locale: &str) {
-        let Some(manager) = self.worker_manager.get() else {
+        let Some(manager) = self.shared.worker_manager.get() else {
             return;
         };
         if let Err(error) = manager
@@ -748,21 +808,28 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let coordinator = coordinator_at(&dir.path().join("config"));
 
-        let outcome = coordinator
-            .commit(|settings| {
-                settings.system.locale = Some("en_US".to_string());
-                Ok(())
-            })
+        // Test locales are thread-local. Read on the publishing thread so
+        // the assertion also checks that effects see the new locale.
+        let (outcome, applied) = coordinator
+            .commit_and_read(
+                |settings| {
+                    settings.system.locale = Some("en_US".to_string());
+                    Ok(())
+                },
+                |_| crate::locale::current_locale(),
+            )
             .await
             .unwrap();
 
         assert_eq!(outcome.locale_changed_to.as_deref(), Some("en-US"));
-        assert_eq!(crate::locale::current_locale(), "en-US");
+        assert_eq!(applied, "en-US");
         assert_eq!(
             coordinator.settings.read().await.system.locale.as_deref(),
             Some("en-US")
         );
-        let _ = crate::locale::set_global_locale("zh-CN");
+        let args = coordinator.settings.read().await.args.clone();
+        let persisted = Settings::load_readonly(&args).unwrap();
+        assert_eq!(persisted.system.locale.as_deref(), Some("en-US"));
     }
 
     /// A remembered answer is exactly a commit of one capability, so it has to
@@ -825,7 +892,7 @@ mod tests {
         );
         for value in [Some(false), None] {
             coordinator
-                .commit(|settings| {
+                .commit(move |settings| {
                     settings.security.allow_file_browse = value;
                     Ok(())
                 })
@@ -917,7 +984,7 @@ mod tests {
         let (coordinator, mut receiver) = coordinator_with_worker(&dir.path().join("config")).await;
         let manager = coordinator.worker_manager().unwrap();
         for (index, enabled) in [false, true, false].into_iter().enumerate() {
-            let commit = coordinator.commit(|settings| {
+            let commit = coordinator.commit(move |settings| {
                 settings.collection_policy.allow_screen = enabled;
                 settings.collection_policy.allow_logs = enabled;
                 Ok(())
@@ -1227,5 +1294,56 @@ mod tests {
             .await
             .unwrap();
         assert!(!changes.has_changed().unwrap());
+    }
+
+    #[tokio::test]
+    async fn dropped_request_still_publishes_and_serializes_views() {
+        let dir = tempfile::tempdir().unwrap();
+        let coordinator = coordinator_at(&dir.path().join("config"));
+        let mut updates = coordinator.subscribe_policy();
+        let (entered, ready) = tokio::sync::oneshot::channel();
+        let (release, released) = std::sync::mpsc::channel();
+        let caller = coordinator.clone();
+        let request = tokio::spawn(async move {
+            caller
+                .commit(move |candidate| {
+                    candidate.security.allow_terminal = Some(false);
+                    entered.send(()).unwrap();
+                    released
+                        .recv_timeout(std::time::Duration::from_secs(5))
+                        .unwrap();
+                    Ok(())
+                })
+                .await
+        });
+        ready.await.unwrap();
+        request.abort();
+        assert!(request.await.unwrap_err().is_cancelled());
+        release.send(()).unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), updates.changed())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(updates.borrow().security().allow_terminal, Some(false));
+        let (_, view) = coordinator
+            .commit_and_read(
+                |candidate| {
+                    candidate.log.log_level = "debug".into();
+                    Ok(())
+                },
+                |applied| {
+                    (
+                        applied.security.allow_terminal,
+                        applied.log.log_level.clone(),
+                    )
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(view, (Some(false), "debug".into()));
+        let args = coordinator.settings.read().await.args.clone();
+        let reloaded = Settings::load_readonly(&args).unwrap();
+        assert_eq!(reloaded.security.allow_terminal, Some(false));
+        assert_eq!(reloaded.log.log_level, "debug");
     }
 }

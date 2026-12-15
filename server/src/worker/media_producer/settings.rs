@@ -226,14 +226,16 @@ pub(super) fn replay_bitrate_cap(
 }
 
 /// Build a `desk_settings` clone with the per-connection overrides
-/// from `StartMediaPayload` baked in (codec, fps). Quality / bitrate
-/// honour the connection request when non-zero; zero means "use
-/// encoder default" per the IPC docstring.
+/// from `StartMediaPayload` baked in. Zero fps or quality retains the
+/// host default on startup. Bitrate caps arrive only through live updates.
 pub(super) fn payload_overrides(base: &DeskSettings, payload: &StartMediaPayload) -> DeskSettings {
     let mut s = base.clone();
     s.video_encoder = Some(payload.video_encoder.setting_name().to_string());
     if payload.fps > 0 {
         s.video_fps = payload.fps;
+    }
+    if payload.quality > 0 {
+        s.video_quality = payload.quality;
     }
     // Per-connection backend choice: when the daemon thread-throughs
     // a value (typically the per-connection `desk_settings.image_capture`

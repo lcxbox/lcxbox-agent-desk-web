@@ -1,3 +1,5 @@
+import { useSettingsDraft } from "@/features/flags/settings-drafts"
+import { markSaved } from "./settings-payload"
 import { useEffect } from "react"
 import { useForm } from "react-hook-form"
 import { zodResolver } from "@hookform/resolvers/zod"
@@ -71,6 +73,7 @@ export function SecuritySettings() {
     })
 
     // Update form values once data is loaded
+    useSettingsDraft(form.formState.isDirty)
     useEffect(() => {
         if (settingsResponse?.data && !form.formState.isDirty && !isLoading) {
             const data = settingsResponse.data
@@ -92,7 +95,7 @@ export function SecuritySettings() {
     const onSubmit = async (values: SecuritySettingsFormValues) => {
         try {
             await updateSettings({ data: values })
-            form.reset(values)
+            markSaved(form, values)
             await queryClient.invalidateQueries({ queryKey: querySecuritySettingsQueryKey() })
             toast({
                 title: t('pages.system.security.success'),

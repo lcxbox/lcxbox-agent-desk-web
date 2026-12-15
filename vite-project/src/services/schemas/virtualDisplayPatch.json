@@ -1,0 +1,1 @@
+{"type":"object","properties":{"enabled":{"type":"boolean"},"exclusive":{"type":"boolean"},"prompt_ms":{"type":"integer","format":"int32","minimum":0}},"additionalProperties":false,"x-readme-ref-name":"VirtualDisplayPatch"}

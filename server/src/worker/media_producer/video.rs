@@ -54,7 +54,7 @@ fn should_emit_cursor(
     reason = "explicit per-call inputs shared by platform backends; grouping them is a separate refactor"
 )]
 pub(super) async fn video_pipeline_loop(
-    base_settings: DeskSettings,
+    base_settings: Arc<PipelineSettings>,
     payload: StartMediaPayload,
     media_sender: Arc<dyn MediaSender>,
     error_tx: mpsc::UnboundedSender<WorkerToService>,
@@ -71,7 +71,13 @@ pub(super) async fn video_pipeline_loop(
 ) -> Result<(), String> {
     let connection_id = payload.connection_id.clone();
     let codec = payload.video_codec;
-    let mut merged_settings = payload_overrides(&base_settings, &payload);
+    let mut merged_settings = payload_overrides(&base_settings.desk, &payload);
+    let build_encoder = |settings: &DeskSettings, display: &DisplayInfo| {
+        let input = base_settings
+            .encoders
+            .video(settings, payload.video_encoder, display);
+        create_video_encoder(&input, display)
+    };
 
     info!(
         "[MediaProducer:{connection_id}] Starting pipeline: codec={codec:?}, fps={}, \
@@ -217,7 +223,7 @@ pub(super) async fn video_pipeline_loop(
         );
         return Ok(());
     }
-    let mut encoder: Box<dyn VideoEncoder> = match create_video_encoder(
+    let mut encoder: Box<dyn VideoEncoder> = match build_encoder(
         &merged_settings,
         &display_info_for_size(&display_info, encoder_init_size),
     ) {
@@ -369,7 +375,7 @@ pub(super) async fn video_pipeline_loop(
                 merged_settings.video_quality,
                 merged_settings.enable_dirty_rect
             );
-            encoder = match create_video_encoder(
+            encoder = match build_encoder(
                 &merged_settings,
                 &display_info_for_size(&display_info, encoder_init_size),
             ) {
@@ -439,7 +445,7 @@ pub(super) async fn video_pipeline_loop(
                 "[MediaProducer:{connection_id}] Keyframe requested; recreating encoder so the \
                  next encode pass emits an IDR"
             );
-            encoder = match create_video_encoder(
+            encoder = match build_encoder(
                 &merged_settings,
                 &display_info_for_size(&display_info, encoder_init_size),
             ) {
@@ -661,7 +667,7 @@ pub(super) async fn video_pipeline_loop(
                 );
                 return Ok(());
             }
-            encoder = match create_video_encoder(
+            encoder = match build_encoder(
                 &merged_settings,
                 &display_info_for_size(&display_info, encoder_init_size),
             ) {

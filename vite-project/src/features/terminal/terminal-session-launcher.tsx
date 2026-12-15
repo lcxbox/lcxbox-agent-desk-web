@@ -1,6 +1,6 @@
 import { SelectItem } from '@/components/ui/select';
 import { SelectField } from '@/components/ui/select-field';
-import { lazy, Suspense, useCallback, useState } from "react"
+import { lazy, Suspense, useCallback, useState, useEffect } from "react"
 import { useNavigate } from "react-router-dom"
 import { ArrowLeft, Loader2, TerminalSquare } from "lucide-react"
 import { useTranslation } from "react-i18next"
@@ -64,6 +64,12 @@ export default function TerminalSessionLauncher({
     )
     const [selectedCommand, setSelectedCommand] = useState("")
 
+    const [pendingCommand, setPendingCommand] = useState<string>()
+    useEffect(() => {
+        setPendingCommand(undefined)
+        setSelectedCommand("")
+    }, [deviceId, connectionId, orgId])
+
     const handleTerminalClose = useCallback(() => {
         setSelectedCommand("")
     }, [])
@@ -71,6 +77,9 @@ export default function TerminalSessionLauncher({
     const commands = terminalList?.commands?.length
         ? terminalList.commands
         : fallbackTerminalCommands(operationSystem)
+
+    const preferred = terminalList?.commands?.[terminalList.current]?.join(",")
+    const pending = pendingCommand ?? preferred ?? ""
 
     if (isLoading && commands.length === 0) {
         return <TerminalLoading />
@@ -121,9 +130,9 @@ export default function TerminalSessionLauncher({
                         <SelectField
                             id="shell"
                             className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background file:border-0 file:bg-transparent file:text-sm file:font-medium placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
-                            value={selectedCommand}
+                            value={pending}
                             onValueChange={nextValue =>
-                                setSelectedCommand(nextValue)
+                                setPendingCommand(nextValue)
                             }
                         >
                             <SelectItem value="__empty__" disabled>
@@ -139,7 +148,7 @@ export default function TerminalSessionLauncher({
                             })}
                         </SelectField>
                     </div>
-                    <Button disabled={!selectedCommand}>
+                    <Button disabled={!pending} onClick={() => setSelectedCommand(pending)}>
                         {t('pages.deskTerminal.connect')}
                     </Button>
                 </CardContent>

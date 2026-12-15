@@ -1188,7 +1188,7 @@ export default {
   'pages.init.manager.insecureWarning': 'Manager 未启用加密（HTTP/WS），连接内容可能被窃听或篡改，请仅在受信任的内网中使用；生产环境强烈建议配置 HTTPS/WSS。',
   'pages.init.manager.insecureWarningTitle': '连接未加密',
   'pages.init.manager.insecureTransportRefused': '这是一个明文（ws:// / http://）的公网地址，出于安全已被拒绝。请改用 wss:// / https:// 地址；若确需允许公网明文，请在「被控端连接设置」中关闭「公网信令强制 TLS」。',
-  'pages.init.security.hint': '开启表示自动允许该功能（默认对本人开启，方便连接自己的无人值守设备）；关闭表示每次请求时询问。「拒绝」可稍后在安全设置页设置。分享的设备码不受此处影响，各自携带能力上限。',
+  'pages.init.security.hint': '这些权限默认允许本人无人值守访问。选择询问后，每次访问都要在本机确认，无人响应时拒绝。分享的设备码仍受各自的权限限制。',
   'pages.init.hostAccessIndicator.label': '显示远程访问状态（推荐）',
   'pages.init.hostAccessIndicator.description': '在被控端持续显示屏幕查看、远程控制、终端和文件活动。关闭只会隐藏状态提示，不会拒绝或终止远程访问。',
   'pages.init.aiExec.description': '匹配命令模板的命令直接执行，其他命令按会话的审批方式审批。可稍后在“本地 AI 策略”中更改。',

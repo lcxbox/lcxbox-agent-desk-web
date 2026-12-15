@@ -9,7 +9,7 @@ use super::*;
     reason = "explicit per-call inputs shared by platform backends; grouping them is a separate refactor"
 )]
 pub(super) fn spawn_video_pipeline_thread(
-    base_settings: DeskSettings,
+    base_settings: Arc<PipelineSettings>,
     payload: StartMediaPayload,
     media_sender: Arc<dyn MediaSender>,
     error_tx: mpsc::UnboundedSender<WorkerToService>,
@@ -80,7 +80,7 @@ pub(super) fn spawn_video_pipeline_thread(
 /// down the worker; the daemon already tolerates a video-only stream
 /// when the worker has no audio device available.
 pub(super) fn spawn_audio_pipeline_thread(
-    base_settings: DeskSettings,
+    base_settings: Arc<PipelineSettings>,
     payload: StartMediaPayload,
     media_sender: Arc<dyn MediaSender>,
     error_tx: mpsc::UnboundedSender<WorkerToService>,

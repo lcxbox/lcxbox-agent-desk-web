@@ -1,0 +1,1 @@
+{"type":"object","required":["commands"],"properties":{"commands":{"type":"array","items":{"type":"array","items":{"type":"string"}}},"current_terminal":{"type":["array","null"],"items":{"type":"string"}}},"x-readme-ref-name":"TerminalPreferences"}

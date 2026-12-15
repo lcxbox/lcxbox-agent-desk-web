@@ -16,10 +16,10 @@ struct FileConfig {
 
 #[async_trait]
 impl ConfigPersistence for FileConfig {
-    async fn persist(&self, config: &GlobalConfig) -> Result<(), DbErr> {
+    async fn persist(&self, config: &GlobalConfig) -> Result<std::io::Result<()>, DbErr> {
         let contents = toml::to_string(config)
             .map_err(|_| DbErr::Custom("test configuration encoding failed".into()))?;
-        desk_utils::durable_file::durable_atomic_write(
+        desk_utils::durable_file::durable_atomic_write_with_status(
             &self.path,
             contents.as_bytes(),
             desk_utils::durable_file::FileMode::Preserve,
@@ -41,7 +41,8 @@ async fn open(persistence: FileConfig) -> Arc<ConfigContext> {
     persistence
         .persist(&initial)
         .await
-        .expect("persist test settings");
+        .expect("persist test settings")
+        .expect("sync test settings");
     ConfigContext::new(initial, persistence).expect("test configuration context")
 }
 

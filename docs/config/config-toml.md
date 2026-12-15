@@ -2,7 +2,14 @@
 
 Server settings use a startup-mode-independent platform default: `%ProgramData%\LCXBOX Agent Desk\config\config.toml` on Windows, `XDG_CONFIG_HOME/lcxbox-agent-desk/config.toml` (or `~/.config/lcxbox-agent-desk/config.toml`) for a non-root Linux user, `/etc/lcxbox-agent-desk/config.toml` for Linux root, and `~/Library/Application Support/com.lcxbox.agent-desk/config/config.toml` on macOS. `-c, --config-file-path <PATH>` explicitly selects another profile; services and LaunchAgents inherit it only when it was explicitly supplied.
 
-After saving system, connection, log, TURN, TURN client or AI execution and collection settings, the page rereads the saved configuration and updates its cache. Returning to the page shows the saved values. The save button stays disabled until this refresh finishes; edits made during the refresh are preserved. If the write succeeds but this read fails, the message confirms that settings were saved and asks you to reload the page to check the saved values.
+## Edit settings in the console {#advanced-settings}
+
+Sign in as the device administrator and open **System settings → Advanced settings** (`/system/flags`). Search by name or key, expand the group, and save your changes there. The advanced view and the individual settings pages share the same configuration. Each group saves separately. If a save succeeds but the refresh fails, reload the page to check the result.
+
+- Select the default and save to clear an override. Choosing an explicit value keeps the override even if it matches today's default. Use **Customized only** to review or reset explicit values.
+- Turn on **Show settings for other roles** to check when settings apply. Grayed-out entries show only their descriptions. Changing modes preserves the original settings.
+- To edit `config.toml` directly, stop the service, save the file and restart. Omit an optional key to follow its default.
+- The root-level `enable_d3d_debug` switch enables D3D debugging for Windows DXGI capture. It defaults to off. Place it before the first section and restart the host or service after changing it.
 
 ## System `[system]`
 
@@ -14,7 +21,10 @@ After saving system, connection, log, TURN, TURN client or AI execution and coll
 - `signaling_token` — node access token for the remote signaling server (passed as `?token=` on the signaling WebSocket).
 - `manager_url` — URL of an enterprise manager's signaling endpoint to connect out to.
 - `manager_api_token` — access token for the manager (passed as `?token=` on the manager signaling WebSocket).
-- `manager_enabled` — whether to keep the manager connection active. Leave unset (or `true`) to connect; set to `false` to disable the manager link **without clearing** `manager_url` / `manager_api_token`, so the address is retained for a later re-enable. Toggled from the **Desk Connection** settings page; this is a host-local switch (the manager cannot turn its own link off).
+- `manager_enabled` defaults to on. The host needs a manager address and a valid token to connect. Turning it off disconnects the link and keeps both values. Reset it to follow the application default. Only the host can change this setting.
+- `auto_start` controls launch at login in `default` mode. On Windows and Linux the default leaves the existing startup entry unchanged. Choose off to remove it. macOS shows the current LaunchAgent state.
+- `webrtc_ice_disconnected_timeout_secs` and `webrtc_ice_failed_timeout_secs` default to 5 and 15 seconds respectively. The first is the wait before ICE reports a disconnect, the second the additional wait before failure. Enter positive whole seconds. New connections use these values. A short combined timeout can also prevent initial connections.
+- `worker_heartbeat_watchdog_enabled` and `worker_heartbeat_timeout_secs` apply only in `service-daemon`. Monitoring is on by default with a 30-second timeout. Checks run every 5 seconds and pick up changes on the next check. Use a timeout greater than 5 seconds. Turning off monitoring preserves the timeout.
 - `require_secure_signaling` — whether this host refuses to dial a **public** signaling server / manager over a plaintext scheme (`ws://` / `http://`). Leave unset (or `true`, the secure default) to enforce; set to `false` only as a deliberate escape hatch for a trusted-network deployment that runs a public endpoint without TLS. Loopback and private / LAN targets (a self-hosted signaling server on `192.168.x.x`, `127.0.0.1`, etc.) are always reachable over plaintext regardless of this switch, and the cloud-metadata address range is always blocked. Enforcement runs at connect time on the resolved IP, so a domain that resolves to a public address cannot bypass it. Toggled from the **Desk Connection** settings page. An omitted field fails secure to `true`.
 
 > When the manager fatally rejects this host's registration (its device limit is reached, or the host has no device identity), the desk-server pauses auto-reconnect and the **Desk Connection** settings page shows a banner explaining why, with a **Retry registration** button. Free a device slot from a control end, then retry.
@@ -23,12 +33,7 @@ After saving system, connection, log, TURN, TURN client or AI execution and coll
 
 ### Telemetry consent
 
-`telemetry_consent` is owned by the dedicated **Telemetry** card rather than the
-general system-settings form. Changing ports, addresses, IPv6 or auto-start
-cannot change or clear it. A consent choice is persisted immediately, but the
-OpenTelemetry exporters/layers are created at process startup; restart the
-relevant server, daemon and worker processes before describing the new choice as
-active at runtime.
+An unset `telemetry_consent` means no decision has been made. Telemetry stays off. Choose either consent or decline directly. Restart the relevant server, daemon and worker processes for the saved choice to take effect.
 
 Telemetry is exported only when consent is given **and** an OTLP collector is
 configured through the standard `OTEL_EXPORTER_OTLP_ENDPOINT` variable (or its
@@ -51,7 +56,7 @@ This host-local preference is not remotely configurable by manager. See
 - `log_retention_days` — log retention in days (default `7`). `0` disables cleanup.
 - `log_cleanup_threshold_percent` — disk-usage threshold that triggers cleanup (default `90`). Once the disk is fuller than this, rolled files inside the retention window are deleted oldest-first until usage drops back under it; today's and yesterday's files are always kept, because an appender may still hold them open. `0` disables this stage, leaving retention as the only criterion.
 - `log_cleanup_interval_hours` — interval in hours for the cleanup task (default `12`). `0` disables cleanup.
-- `tokio_console_enabled` — enable the tokio-console subscriber (requires the `tokio_unstable` build flag, default `false`).
+- `tokio_console_enabled` defaults to off and requires a `tokio_unstable` build. Enabling it starts a loopback debug listener on restart and may affect performance.
 
 Cleanup covers every component's rolled files in the log directory
 (`desk-server.log.<date>`, `desk-daemon.log.<date>`, `desk-worker.log.<date>`,
@@ -85,12 +90,13 @@ Open the account login page on the host through its loopback address and select 
 
 ## TURN Server `[turn]`
 
+Only `default` and `signaling` host a relay. Saving the settings keeps the secret. Rotation requires a separate confirmation. Both `desk-server` and `service-daemon` support the TURN client.
+
 - `realm` — TURN server realm for authentication.
 - `interfaces` — the addresses this host relays on (see [Interface addresses](#interface-addresses)).
 - `static_auth_secret` — static authentication secret.
 - `enable_turn` — run the TURN service on this host (default `true`). One service provides both TURN relay and STUN, so turning it off stops both; connections then rely on whatever relay the signaling server offers.
 - `relay_min_port` / `relay_max_port` — relay port allocation range.
-- `[turn.static_credentials]` — optional static username / password credential table.
 
 The TURN service follows these settings while the server runs: saving the TURN
 settings page (or regenerating the secret) restarts the service immediately, with
@@ -153,7 +159,13 @@ This TURN implementation cannot enumerate all sessions or force-close one, so
 `/api/turn/session/statistics` is the only session endpoint the API exposes —
 a per-address lookup, with no list or teardown counterpart.
 
+## Traversal mode `[turn_client]`
+
+`traversal_mode` applies to new connections. The default `turn` allows a relay, `stun` uses only STUN for address discovery, and `none` uses neither.
+
 ## Desktop `[desk]` {#desktop-desk}
+
+`display_name` falls back to the host name at the next signaling registration. The settings below are suggestions for new sessions. Controller preferences and live adjustments leave the host suggestions unchanged.
 
 - `video_fps` — video frame rate (default `60`). Lowering reduces CPU and bandwidth usage.
 - `video_quality` — video encoding quality (`0`–`63`, lower is better, default `22`).
@@ -161,12 +173,39 @@ a per-address lookup, with no list or teardown counterpart.
 - `video_device_name` — GDI device name of the monitor to capture (`\\.\DISPLAYn`); empty means "ask the browser to pick on first connection".
 - `show_mouse` — whether to capture and display the mouse cursor.
 - `enable_dirty_rect` — whether to enable dirty-rectangle incremental encoding.
-- `[desk.private_screen]` — privacy screen settings (`enabled`, etc.).
+- `image_capture`, `audio_capture` and `audio_device` select optional capture backends and an audio device. Advanced settings lists the backends and encoders included in this build. The session determines which displays and audio devices are available.
+- `adaptive_bitrate` limits bitrate based on network feedback. It defaults to on.
+
+On Linux, `wayland_control_mode` accepts `auto`, `none`, `uinput` or `portal`. It guides the host's permission prompt and diagnostics. The controller still chooses the input mode for each session, subject to the host's permissions.
+
+## Preferred terminal `[terminal]`
+
+Select `current_terminal` from the available commands. The first entry is preselected by default or when the saved command is unavailable. You still need to start the connection yourself. Workers read the preference at startup, so restart the host or service after changing it.
+
+## Encoders `[encoder_overrides]`
+
+Set only the parameters you want to override. Restart the host or service and use the matching encoder in a new session. Available encoders depend on the build. Editing an encoder's parameters does not select that encoder.
+
+| Subsection | Parameters and defaults |
+|---|---|
+| `x264_encoder` | `quality` follows session quality, with an effective CRF of 1–51. The keyframe interval `gop` defaults to 0, letting the encoder decide. |
+| `h264_encoder` | OpenH264 derives `bps` from frame size, frame rate and quality. Enter a positive integer in bits per second for a fixed value. `gop` defaults to 120 frames. |
+| `vp8_encoder`, `vp9_encoder` | Configure each independently. `bps` defaults to 50,000,000 bits per second, with a minimum of 1,000. `quality` follows session quality in the range 0–63. |
+| `av1_encoder` | `crf` follows session quality in the range 0–63. `preset` defaults to 12 and accepts 0–13. Real-time mode (`rtc`) defaults to on. `target_bps` sets bits per second, with 0 for automatic calculation. Turning off real-time mode uses CRF and retains the target bitrate without applying it. |
+| `opus_encoder` | `application` defaults to `Audio` and also accepts `Voip` or `LowDelay`. |
+
+This example sets only the OpenH264 keyframe interval. The bitrate still adapts to the session and resolution.
+
+```toml
+[encoder_overrides.h264_encoder]
+gop = 90
+```
 
 ## Virtual Display `[virtual_display]` {#virtual-display-virtual-display}
 
-- `enabled` — whether to enable the virtual display (requires an installed IddCx driver; effective only in specific modes).
-- `exclusive` / `prompt_ms` / `adaptive_*` — exclusive-mode and adaptive-resolution parameters.
+- `enabled` and `exclusive` default to off. Both require Windows service mode and an installed IddCx driver. Exclusive mode detaches physical displays only after remote control is granted. `prompt_ms` is the countdown before detachment, default 5,000 ms, range 0–60,000. Set 0 to skip it.
+- `adaptive_debounce_ms` is the wait after the window size stabilizes, default 5,000 ms, range 100–3,600,000. `adaptive_min_delta_px` is the minimum change that triggers resizing, default 16 pixels, range 1–1,024. New sessions use these settings on supported Windows and macOS displays.
+- `adaptive_throttle_ms` limits automatic virtual display changes in Windows service mode. The default interval is 1,000 ms, range 0–60,000, with 0 disabling throttling. The next automatic request uses the new interval. Manual changes are unaffected.
 
 ## Security `[security]`
 
@@ -174,11 +213,7 @@ Per-capability access control for inbound remote sessions. Each capability is
 tri-state: unset means "ask the local user each time" (the file default), `true`
 means "always allow", `false` means "always deny".
 
-The onboarding wizard writes an explicit posture at install time (opening
-capabilities for the owner), so a wizard-installed host does not start from the
-all-ask file default. For a non-owner session redeemed via an
-[access code](/guide/access-codes), these global settings are additionally met
-with that code's capability ceiling and live approval.
+The setup wizard preselects allow. Choose ask, allow or deny for each capability. Requests that require a prompt are denied if no local approval interface is available. Sessions using an [access code](/guide/access-codes) also respect the code's capability limits and live approval decisions.
 
 - `allow_remote_control` — mouse / keyboard input.
 - `allow_clipboard_sync` — clipboard synchronization.
@@ -262,7 +297,6 @@ The file contains API keys. Public settings responses still return only whether 
 
 `desk_signal.db` retains sessions, tasks, permissions, probes and usage; `model-metrics.sqlite` retains metric records and runtime watermarks. During development, stop the service and manually rebuild incompatible runtime databases. The new format does not read, convert or migrate old configuration tables. Settings already saved in `config.toml` survive a database rebuild. Imported skills (platform and personal) are stored in `desk_signal.db` because packages can be large; after a rebuild, import them again.
 
-
 ## Secret encryption `[secret_store]` {#secret-store}
 
 `key` encrypts [secrets you enter](/features/agent-secrets#owner-secrets). It is the base64 encoding of 32 bytes. The service generates it on first start and writes it to this file; no settings page or API shows or changes it, and no environment variable overrides it.
@@ -305,6 +339,8 @@ max_output_tokens = 512
 
 ### Thinking request profile
 
+For OpenAI-compatible providers that support thinking options, `enable_thinking` in `request_options` can use the provider default, on or off. The optional `thinking_budget` accepts a positive integer. Resetting a field removes that option and keeps the other request parameters.
+
 The current profile schema is `2`. Set `reasoning_contract` explicitly to `conservative`, `openai_chat`, `deepseek_chat` or `anthropic_messages`, matching `wire_protocol`. `anthropic_prefix_binding` defaults to `false`; enable it only for an Anthropic endpoint that binds signed thinking to the request prefix. Thinking effort and optional native clearing remain inside `request_options_json`; see [AI diagnostics](../features/agent-models.md#thinking-replay-clearing-and-short-references). Both the main and approval gateways use these fields.
 
 Agent data policy files use the same field checks as the management API. Invalid values report their fields; startup and successful policy updates log only matching warnings. See [AI Agent memory and history policy](#agent-data-policy) for warning semantics and shared read budgets.
@@ -320,7 +356,6 @@ Warnings cover only limits proven by the configuration: relevance page size exce
 New reads stop when the episode has zero remaining bytes. Positive allowances use the smaller of the per-response cap and the remaining total. Actual JSON and tool-message framing determine whether required metadata and whole sources fit. Call counts, actual settlement and original-call replay retain their existing budgets. History, memory and retained versions simultaneously consume their count, body, index and metadata quotas. Reaching the retained-version count limit still blocks updates until version cleanup frees capacity.
 
 Chat, subagent and manually scheduled task text is submitted intact. The server validates text size, memory counts and data-result quotas. All three clients display server-provided memory, history, citations and processing status while checking types, identities, versions, source bindings, duplicates and cursor consistency. Personalization and keyword prechecks read the current server policy, and ordinary lists keep their chosen page sizes. A refused submission reports the failure and preserves the editable draft; chat input clears after acceptance is confirmed.
-
 
 Ordinary chat input, citations and status display use the same platform policy. Paths below are relative to `policy.limits`:
 

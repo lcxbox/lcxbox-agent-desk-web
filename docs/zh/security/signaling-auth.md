@@ -9,6 +9,12 @@
 | Desk Server → Manager | WebSocket URL 中的 `?token=<settings.system.manager_api_token>` |
 | 浏览器 → 信令 / Manager | **不带令牌参数。**仅使用 Actix-Session Cookie 鉴权。 |
 
+## 更换出站地址和令牌
+
+出站连接页只显示令牌是否已配置。更改远程信令或 Manager 地址时，先核对目标。如果要沿用原令牌，确认并保存地址后才能用已保存的凭据测试新目标。测试新输入的令牌只使用本次填写的值。
+
+若提示连接设置已被修改，请核对最新地址并重新确认草稿。不要把另一个目标的令牌粘贴到当前地址。停用 Manager 可以保留原地址和令牌。
+
 ## 角色裁定
 
 信令服务器自行裁定每条连接的 `remote_desk_type`——**绝不信任**客户端自报的角色：

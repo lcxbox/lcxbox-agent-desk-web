@@ -1,0 +1,1 @@
+{"type":"object","properties":{"current_terminal":{"type":["array","null"],"items":{"type":"string"}}},"additionalProperties":false,"x-readme-ref-name":"TerminalPatch"}

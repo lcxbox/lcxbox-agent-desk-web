@@ -22,7 +22,8 @@ There are three ways to get LCXBOX Agent Desk running. Pick the one that matches
    - **Windows / Linux** — unpack the zip and launch `lcxbox-agent-desk-tauri`. The archive holds that executable plus `lcxbox-agent-desk-server` and a `static/` directory (the web console assets); **keep all three side by side**.
    - **macOS** — open the `.dmg` and drag **LCXBOX Agent Desk** into Applications, then launch it.
 
-3. The shell opens the console in its own window and finishes setup there. From another machine on the network the same console is at `http://<host-address>:8081`. The wizard creates the admin account, optionally connects a manager, and configures inbound security, whether the AI may run commands on this device (on by default in the wizard), and telemetry. After that, control the device from the same LAN — or from anywhere that can reach its public IP.
+3. Create an administrator account in the console opened by the desktop app. Connect a manager if needed. Choose whether to allow AI commands on this device (preselected on) and whether to share telemetry. Review each permission, including remote control, terminal and files. The wizard preselects allow. Choose ask, allow or deny for each one. If you choose ask, a local user must approve the request. Without a local approval interface the request is denied.
+4. On another machine on the same LAN, open `http://<host-address>:8081`. Sign in and search for settings in [`/system/flags`](/config/config-toml#advanced-settings) or use the individual settings pages.
 
 ::: tip No public IP, but the device can reach the internet?
 In the wizard's connection step — or the **Outbound Connection** settings page afterwards — set the manager domain to the public server `lcxbox.app` and paste an API token created in its console. It handles signaling and NAT traversal, and control ends then reach the device through `https://lcxbox.app`.
@@ -43,7 +44,7 @@ Use this when the controlled device has no public IP and you want to own the who
    docker compose up -d
    ```
 
-2. Open `http://<vps-address>:8081`. In the first step, enter the deployment token saved in `.env`, create the admin account, and accept the agreements. Keep `.env` after initialization because Compose validates the required variable on every startup.
+2. Open `http://<vps-address>:8081`. In the first step, enter the deployment token saved in `.env`, create the admin account, and accept the agreements. Keep `.env` after initialization because Compose validates the required variable on every startup. Standalone `signaling` mode skips manager setup and device permissions. Configure both on the device running the host.
 
 3. Harden the endpoint before relying on it: TLS on a reverse proxy, TURN interfaces and relay ports, and the `LAD_*` variables are all covered in [Deployment](/guide/deployment).
 

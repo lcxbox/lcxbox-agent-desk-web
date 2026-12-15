@@ -413,6 +413,16 @@ pub fn configure_api_surface(
             .service(
                 utoipa_actix_web::scope("/desk")
                     .service(query_settings)
+                    .service(controller::host_preferences::query_desktop_preferences)
+                    .service(controller::host_preferences::update_desktop_preferences)
+                    .service(controller::host_preferences::query_terminal_preferences)
+                    .service(controller::host_preferences::update_terminal_preferences)
+                    .service(controller::settings_flags::query_host_flags)
+                    .service(controller::settings_flags::update_host_flags)
+                    .service(controller::settings::query_outbound)
+                    .service(controller::settings::update_outbound)
+                    .service(controller::settings::query_signal_token)
+                    .service(controller::settings_catalog::get_settings_catalog)
                     .service(update_settings)
                     .service(query_ai_policy_settings)
                     .service(update_ai_policy_settings)
@@ -1532,6 +1542,7 @@ mod tests {
         for &(method, uri) in probes {
             let req = match method {
                 "GET" => test::TestRequest::get().uri(uri).to_request(),
+                "PATCH" => test::TestRequest::patch().uri(uri).to_request(),
                 "POST" => test::TestRequest::post().uri(uri).to_request(),
                 "PUT" => test::TestRequest::put().uri(uri).to_request(),
                 "DELETE" => test::TestRequest::delete().uri(uri).to_request(),
@@ -1567,7 +1578,7 @@ mod tests {
             ("POST", "/api/virtual-display/driver/install"),
             ("POST", "/api/virtual-display/driver/uninstall"),
             ("GET", "/api/desk/settings/virtual-display"),
-            ("POST", "/api/desk/settings/virtual-display"),
+            ("PATCH", "/api/desk/settings/virtual-display"),
         ])
         .await;
     }
@@ -1710,6 +1721,12 @@ mod tests {
         let api = build_openapi();
         for expected in [
             "/api/desk/settings",
+            "/api/desk/settings/outbound",
+            "/api/desk/settings/signal-token",
+            "/api/desk/settings/catalog",
+            "/api/desk/settings/flags",
+            "/api/desk/settings/desktop",
+            "/api/desk/settings/terminal",
             "/api/desk/device_codes",
             "/api/admin/system/device-code-settings",
             "/api/admin/system/access-code-protection",

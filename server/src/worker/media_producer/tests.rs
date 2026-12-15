@@ -230,6 +230,12 @@ fn payload_overrides_apply_codec_and_fps() {
         show_mouse: false,
     };
     let merged = payload_overrides(&base, &payload);
+    assert_eq!(merged.video_quality, base.video_quality);
+    let requested = StartMediaPayload {
+        quality: 37,
+        ..payload
+    };
+    assert_eq!(payload_overrides(&base, &requested).video_quality, 37);
     assert_eq!(merged.video_encoder.as_deref(), Some("X264"));
     assert_eq!(merged.video_fps, 60);
     // v4 capture-selection fix: payload_overrides must propagate
@@ -381,7 +387,12 @@ fn payload_overrides_fps_zero_keeps_default() {
 fn start_media_data_channel_only_skips_both_pipelines() {
     let (sender, _rx) = inprocess::make_media();
     let (err_tx, _err_rx) = mpsc::unbounded_channel::<WorkerToService>();
-    let producer = MediaProducer::new(DeskSettings::default(), sender, err_tx);
+    let producer = MediaProducer::new(
+        DeskSettings::default(),
+        EncoderOverrides::default(),
+        sender,
+        err_tx,
+    );
     producer.start_media(StartMediaPayload {
         resolved_wayland_control_mode: None,
         connection_id: "files".into(),
@@ -425,7 +436,12 @@ fn start_media_data_channel_only_skips_both_pipelines() {
 fn stale_epoch_start_cannot_replace_a_reused_connection_slot() {
     let (sender, _rx) = inprocess::make_media();
     let (err_tx, mut err_rx) = mpsc::unbounded_channel::<WorkerToService>();
-    let producer = MediaProducer::new(DeskSettings::default(), sender, err_tx);
+    let producer = MediaProducer::new(
+        DeskSettings::default(),
+        EncoderOverrides::default(),
+        sender,
+        err_tx,
+    );
     let current = StartMediaPayload {
         resolved_wayland_control_mode: None,
         connection_id: "epoch-reuse".into(),
@@ -478,7 +494,12 @@ fn stale_epoch_start_cannot_replace_a_reused_connection_slot() {
 fn audio_stop_emits_a_fresh_off_terminal_even_without_a_live_runner() {
     let (sender, _rx) = inprocess::make_media();
     let (err_tx, mut err_rx) = mpsc::unbounded_channel::<WorkerToService>();
-    let producer = MediaProducer::new(DeskSettings::default(), sender, err_tx);
+    let producer = MediaProducer::new(
+        DeskSettings::default(),
+        EncoderOverrides::default(),
+        sender,
+        err_tx,
+    );
     producer.start_media(StartMediaPayload {
         resolved_wayland_control_mode: None,
         connection_id: "audio-already-exited".into(),
@@ -523,7 +544,12 @@ fn audio_stop_emits_a_fresh_off_terminal_even_without_a_live_runner() {
 fn start_media_accepted_callback_runs_once_and_duplicate_preserves_state() {
     let (sender, _rx) = inprocess::make_media();
     let (err_tx, _err_rx) = mpsc::unbounded_channel::<WorkerToService>();
-    let producer = MediaProducer::new(DeskSettings::default(), sender, err_tx);
+    let producer = MediaProducer::new(
+        DeskSettings::default(),
+        EncoderOverrides::default(),
+        sender,
+        err_tx,
+    );
     let payload = StartMediaPayload {
         resolved_wayland_control_mode: None,
         connection_id: "callback".into(),
@@ -569,7 +595,12 @@ fn start_media_accepted_callback_runs_once_and_duplicate_preserves_state() {
 fn start_media_reports_cancelled_when_callback_removes_reservation() {
     let (sender, _rx) = inprocess::make_media();
     let (err_tx, _err_rx) = mpsc::unbounded_channel::<WorkerToService>();
-    let producer = MediaProducer::new(DeskSettings::default(), sender, err_tx);
+    let producer = MediaProducer::new(
+        DeskSettings::default(),
+        EncoderOverrides::default(),
+        sender,
+        err_tx,
+    );
     let payload = StartMediaPayload {
         resolved_wayland_control_mode: None,
         connection_id: "cancelled-callback".into(),
@@ -612,7 +643,12 @@ fn start_media_reports_cancelled_when_callback_removes_reservation() {
 fn force_keyframe_and_stop_media_unknown_id_is_noop() {
     let (sender, _rx) = inprocess::make_media();
     let (err_tx, _err_rx) = mpsc::unbounded_channel::<WorkerToService>();
-    let producer = MediaProducer::new(DeskSettings::default(), sender, err_tx);
+    let producer = MediaProducer::new(
+        DeskSettings::default(),
+        EncoderOverrides::default(),
+        sender,
+        err_tx,
+    );
     producer.force_keyframe("never-existed");
     producer.stop_media(&StopMediaPayload {
         connection_id: "never-existed".into(),
@@ -630,7 +666,12 @@ fn force_keyframe_and_stop_media_unknown_id_is_noop() {
 fn update_settings_does_not_panic_on_unknown_connection() {
     let (sender, _rx) = inprocess::make_media();
     let (err_tx, _err_rx) = mpsc::unbounded_channel::<WorkerToService>();
-    let producer = MediaProducer::new(DeskSettings::default(), sender, err_tx);
+    let producer = MediaProducer::new(
+        DeskSettings::default(),
+        EncoderOverrides::default(),
+        sender,
+        err_tx,
+    );
     producer.update_settings(UpdateMediaSettingsPayload {
         connection_id: "anything".into(),
         connection_epoch: "test-epoch".to_string(),
@@ -1641,7 +1682,12 @@ fn settings_rebuild_uses_current_encoder_size() {
 fn connection_capture_key_returns_none_for_unknown() {
     let (sender, _rx) = inprocess::make_media();
     let (err_tx, _err_rx) = mpsc::unbounded_channel::<WorkerToService>();
-    let producer = MediaProducer::new(DeskSettings::default(), sender, err_tx);
+    let producer = MediaProducer::new(
+        DeskSettings::default(),
+        EncoderOverrides::default(),
+        sender,
+        err_tx,
+    );
     assert!(producer.connection_capture_key("never-started").is_none());
 }
 
@@ -1654,7 +1700,12 @@ fn connection_capture_key_returns_none_for_unknown() {
 fn connection_capture_key_returns_recorded_value() {
     let (sender, _rx) = inprocess::make_media();
     let (err_tx, _err_rx) = mpsc::unbounded_channel::<WorkerToService>();
-    let producer = MediaProducer::new(DeskSettings::default(), sender, err_tx);
+    let producer = MediaProducer::new(
+        DeskSettings::default(),
+        EncoderOverrides::default(),
+        sender,
+        err_tx,
+    );
     let key = CaptureKey {
         backend: "WGC".into(),
         device_name: r"\\.\DISPLAY51".into(),
@@ -2085,7 +2136,12 @@ fn idle_start_payload(
 fn a_newer_start_media_replaces_the_running_pipeline() {
     let (sender, _rx) = inprocess::make_media();
     let (err_tx, _err_rx) = mpsc::unbounded_channel::<WorkerToService>();
-    let producer = MediaProducer::new(DeskSettings::default(), sender, err_tx);
+    let producer = MediaProducer::new(
+        DeskSettings::default(),
+        EncoderOverrides::default(),
+        sender,
+        err_tx,
+    );
     let StartMediaResult::Accepted(first) =
         producer.start_media_with(idle_start_payload("e1", 3, 3), |_| {})
     else {
@@ -2122,7 +2178,12 @@ fn a_newer_start_media_replaces_the_running_pipeline() {
 fn an_older_start_media_after_a_newer_one_is_ignored() {
     let (sender, _rx) = inprocess::make_media();
     let (err_tx, _err_rx) = mpsc::unbounded_channel::<WorkerToService>();
-    let producer = MediaProducer::new(DeskSettings::default(), sender, err_tx);
+    let producer = MediaProducer::new(
+        DeskSettings::default(),
+        EncoderOverrides::default(),
+        sender,
+        err_tx,
+    );
     let StartMediaResult::Accepted(running) =
         producer.start_media_with(idle_start_payload("e1", 5, 5), |_| {})
     else {
@@ -2147,7 +2208,12 @@ fn an_older_start_media_after_a_newer_one_is_ignored() {
 fn a_start_media_for_another_epoch_replaces_whatever_its_generations() {
     let (sender, _rx) = inprocess::make_media();
     let (err_tx, _err_rx) = mpsc::unbounded_channel::<WorkerToService>();
-    let producer = MediaProducer::new(DeskSettings::default(), sender, err_tx);
+    let producer = MediaProducer::new(
+        DeskSettings::default(),
+        EncoderOverrides::default(),
+        sender,
+        err_tx,
+    );
     let _ = producer.start_media_with(idle_start_payload("e1", 7, 7), |_| {});
     let result = producer.start_media_with(idle_start_payload("e2", 1, 1), |_| {});
     assert!(matches!(result, StartMediaResult::Accepted(_)));
@@ -2182,7 +2248,12 @@ fn take_now(slot: &EchoSlot, generation: u64) -> Option<InputEcho> {
 fn a_video_restart_rebinds_the_echo_slot_to_the_new_thread() {
     let (sender, _rx) = inprocess::make_media();
     let (err_tx, _err_rx) = mpsc::unbounded_channel::<WorkerToService>();
-    let producer = MediaProducer::new(DeskSettings::default(), sender, err_tx);
+    let producer = MediaProducer::new(
+        DeskSettings::default(),
+        EncoderOverrides::default(),
+        sender,
+        err_tx,
+    );
     let _ = producer.start_media_with(idle_start_payload("e1", 1, 1), |_| {});
     let (slot, old_generation) = echo_slot_and_generation(&producer);
     producer.register_input_echo("resumed", input_echo(1.0));
@@ -2221,7 +2292,12 @@ fn a_video_restart_rebinds_the_echo_slot_to_the_new_thread() {
 fn a_blocked_video_retry_rebinds_the_echo_slot() {
     let (sender, _rx) = inprocess::make_media();
     let (err_tx, _err_rx) = mpsc::unbounded_channel::<WorkerToService>();
-    let producer = MediaProducer::new(DeskSettings::default(), sender, err_tx);
+    let producer = MediaProducer::new(
+        DeskSettings::default(),
+        EncoderOverrides::default(),
+        sender,
+        err_tx,
+    );
     let _ = producer.start_media_with(idle_start_payload("e1", 1, 1), |_| {});
     {
         let mut map = producer.inner.lock().unwrap();
@@ -2260,7 +2336,12 @@ fn a_blocked_video_retry_rebinds_the_echo_slot() {
 fn a_restarted_connection_keeps_new_input_away_from_the_old_thread() {
     let (sender, _rx) = inprocess::make_media();
     let (err_tx, _err_rx) = mpsc::unbounded_channel::<WorkerToService>();
-    let producer = MediaProducer::new(DeskSettings::default(), sender, err_tx);
+    let producer = MediaProducer::new(
+        DeskSettings::default(),
+        EncoderOverrides::default(),
+        sender,
+        err_tx,
+    );
     let _ = producer.start_media_with(idle_start_payload("e1", 1, 1), |_| {});
     let (old_slot, old_generation) = echo_slot_and_generation(&producer);
 
@@ -2280,7 +2361,12 @@ fn a_restarted_connection_keeps_new_input_away_from_the_old_thread() {
 fn releasing_control_clears_the_waiting_input_of_that_epoch_only() {
     let (sender, _rx) = inprocess::make_media();
     let (err_tx, _err_rx) = mpsc::unbounded_channel::<WorkerToService>();
-    let producer = MediaProducer::new(DeskSettings::default(), sender, err_tx);
+    let producer = MediaProducer::new(
+        DeskSettings::default(),
+        EncoderOverrides::default(),
+        sender,
+        err_tx,
+    );
     let _ = producer.start_media_with(idle_start_payload("e2", 1, 1), |_| {});
     let (slot, generation) = echo_slot_and_generation(&producer);
 

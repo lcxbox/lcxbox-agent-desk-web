@@ -6054,7 +6054,6 @@ dependencies = [
  "tracing-opentelemetry",
  "tracing-subscriber",
  "trash",
- "ureq",
  "url",
  "utoipa",
  "utoipa-actix-web",

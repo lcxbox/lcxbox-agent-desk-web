@@ -27,7 +27,6 @@ export function queryLogSettingsQueryOptions(config: Partial<RequestConfig> & { 
 }
 
 /**
- * @summary Query log settings
  * {@link /api/desk/settings/log}
  */
 export function useQueryLogSettings<TData = QueryLogSettingsQueryResponse, TQueryData = QueryLogSettingsQueryResponse, TQueryKey extends QueryKey = QueryLogSettingsQueryKey>(options: 

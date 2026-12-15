@@ -40,13 +40,10 @@ pub async fn update_redaction_rules(
 ) -> Result<HttpResponse, DeskSignalError> {
     Ok(respond(
         match redaction_rules_config::update(db()?, &body).await {
-            Ok((config, compiled)) => {
-                desk_diagnose_core::redaction::custom::INSTALLED.install(compiled);
-                RestResponse::succeed_with_data(RedactionRulesUpdateDto {
-                    rules: Some(RedactionRulesDto::from(&config)),
-                    invalid_rule: None,
-                })
-            }
+            Ok(config) => RestResponse::succeed_with_data(RedactionRulesUpdateDto {
+                rules: Some(RedactionRulesDto::from(&config)),
+                invalid_rule: None,
+            }),
             Err(WriteError::Invalid(error)) => RestResponse::failed_with_data(
                 DeskErrorCode::INVALID_PARAMS,
                 Some("A credential rule is invalid".into()),

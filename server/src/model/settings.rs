@@ -19,6 +19,8 @@ mod ai_agent;
 mod ai_policy;
 mod collection_policy;
 mod computer_use;
+pub mod encoder_overrides;
+mod host_desk;
 mod log_config;
 mod system;
 mod turn_client;
@@ -92,12 +94,36 @@ impl SettingsStore {
     }
 }
 
+#[derive(Clone, Debug, Default)]
+pub struct OutboundVersions {
+    pub signaling: u64,
+    pub manager: u64,
+}
+impl OutboundVersions {
+    pub fn revision(&self, manager: bool) -> String {
+        // Bind revisions to the upstream even when both sequence numbers match.
+        static BOOT: std::sync::LazyLock<[uuid::Uuid; 2]> =
+            std::sync::LazyLock::new(|| [uuid::Uuid::new_v4(), uuid::Uuid::new_v4()]);
+        format!(
+            "{}:{}",
+            BOOT[usize::from(manager)],
+            if manager {
+                self.manager
+            } else {
+                self.signaling
+            }
+        )
+    }
+}
+
 /// Desk Settings
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Settings {
     /// System settings
     pub system: SystemSettings,
+    #[serde(skip)]
+    pub outbound_versions: OutboundVersions,
     /// Log settings
     pub log: LogSettings,
     /// User settings
@@ -107,7 +133,13 @@ pub struct Settings {
     /// Turn client settings(desk server as a turn client)
     pub turn_client: TurnClientSettings,
     /// Desk settings
+    #[serde(with = "host_desk")]
     pub desk: DeskSettings,
+    /// Host-only sparse values, resolved when an encoder is constructed.
+    #[serde(skip_serializing_if = "encoder_overrides::EncoderOverrides::is_empty")]
+    pub encoder_overrides: encoder_overrides::EncoderOverrides,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enable_d3d_debug: Option<bool>,
 
     /// Terminal settings
     pub terminal: TerminalSettings,
@@ -157,11 +189,14 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             system: Default::default(),
+            outbound_versions: Default::default(),
             log: Default::default(),
             user: Default::default(),
             turn: Default::default(),
             turn_client: Default::default(),
             desk: Default::default(),
+            encoder_overrides: Default::default(),
+            enable_d3d_debug: None,
             terminal: Default::default(),
             security: Default::default(),
             virtual_display: Default::default(),

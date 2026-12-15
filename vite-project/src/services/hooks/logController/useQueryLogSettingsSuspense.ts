@@ -27,7 +27,6 @@ export function queryLogSettingsSuspenseQueryOptions(config: Partial<RequestConf
 }
 
 /**
- * @summary Query log settings
  * {@link /api/desk/settings/log}
  */
 export function useQueryLogSettingsSuspense<TData = QueryLogSettingsQueryResponse, TQueryKey extends QueryKey = QueryLogSettingsSuspenseQueryKey>(options: 

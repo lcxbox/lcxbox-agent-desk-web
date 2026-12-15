@@ -547,7 +547,7 @@ async fn web_page_read_limit_is_file_owned_bounded_and_revisioned() {
 struct FailingFile;
 #[async_trait]
 impl ConfigPersistence for FailingFile {
-    async fn persist(&self, _: &GlobalConfig) -> Result<(), DbErr> {
+    async fn persist(&self, _: &GlobalConfig) -> Result<std::io::Result<()>, DbErr> {
         Err(DbErr::Custom("test write failed before replacement".into()))
     }
 }
@@ -860,10 +860,16 @@ async fn redaction_rules_are_file_owned_revisioned_and_survive_restarts() {
     assert_eq!(error.index, Some(0));
     assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
 
-    let (saved, compiled) = update(&db, &request(0, vec![rule("acme_[a-z0-9]{16}")]))
+    let saved = update(&db, &request(0, vec![rule("acme_[a-z0-9]{16}")]))
         .await
         .unwrap();
-    assert_eq!((saved.revision, compiled.revision()), (1, 1));
+    assert_eq!(
+        (
+            saved.revision,
+            db.config_read().await.redaction_compiled.revision()
+        ),
+        (1, 1)
+    );
     assert!(matches!(
         update(&db, &request(0, vec![])).await,
         Err(WriteError::Conflict)
@@ -892,9 +898,9 @@ async fn redaction_rules_are_file_owned_revisioned_and_survive_restarts() {
     assert_eq!(db.config_read().await.redaction_compiled.revision(), 1);
 
     // Clearing is a new revision and stays empty after a restart.
-    let (cleared, compiled) = update(&db, &request(1, vec![])).await.unwrap();
+    let cleared = update(&db, &request(1, vec![])).await.unwrap();
     assert_eq!((cleared.revision, cleared.rules.len()), (2, 0));
-    assert!(compiled.is_empty());
+    assert!(db.config_read().await.redaction_compiled.is_empty());
     db.close().await.unwrap();
     let db = test_support::Database::connect(&url).await.unwrap();
     assert_eq!(read(&db).await, cleared);
@@ -930,4 +936,64 @@ fn redaction_section_defaults_to_empty_and_file_edits_advance_its_revision() {
     // An invalid rule refuses the whole document.
     table.insert("redaction".into(), section("a"));
     assert!(toml::from_str::<GlobalConfig>(&toml::to_string(&table).unwrap()).is_err());
+}
+
+struct PausedPersistence {
+    entered: tokio::sync::Notify,
+    resume: tokio::sync::Notify,
+    written: std::sync::atomic::AtomicU32,
+}
+
+#[async_trait]
+impl ConfigPersistence for PausedPersistence {
+    async fn persist(&self, config: &GlobalConfig) -> Result<std::io::Result<()>, DbErr> {
+        self.entered.notify_one();
+        self.resume.notified().await;
+        self.written.store(
+            config.usage_retention.turn_days,
+            std::sync::atomic::Ordering::SeqCst,
+        );
+        Ok(Err(std::io::Error::other("directory sync failed")))
+    }
+}
+
+#[tokio::test]
+async fn detached_commit_publishes_replaced_file_even_when_directory_sync_fails() {
+    let mut initial = GlobalConfig::default();
+    initial.initialize_metadata().unwrap();
+    let file = Arc::new(PausedPersistence {
+        entered: tokio::sync::Notify::new(),
+        resume: tokio::sync::Notify::new(),
+        written: std::sync::atomic::AtomicU32::new(0),
+    });
+    let context = ConfigContext::new(initial, file.clone()).unwrap();
+    for days in [7, 8] {
+        let target = context.clone();
+        let request = tokio::spawn(async move {
+            target
+                .update::<_, DbErr, _>(|config| {
+                    config.usage_retention.turn_days = days;
+                    Ok(Some(()))
+                })
+                .await
+        });
+        file.entered.notified().await;
+        if days == 7 {
+            request.abort();
+            assert!(request.await.unwrap_err().is_cancelled());
+            file.resume.notify_one();
+        } else {
+            file.resume.notify_one();
+            assert!(
+                request
+                    .await
+                    .unwrap()
+                    .unwrap_err()
+                    .to_string()
+                    .contains("applied")
+            );
+        }
+        assert_eq!(context.read().await.usage_retention.turn_days, days);
+        assert_eq!(file.written.load(std::sync::atomic::Ordering::SeqCst), days);
+    }
 }

@@ -1,3 +1,4 @@
+import { useSettingsSaved } from '../flags/settings-drafts';
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -274,6 +275,7 @@ function BundledSkillDialog({ skill, onClose }: { skill: BundledSkillView; onClo
  * bundled skills, which can only be viewed and switched on or off.
  */
 export function AgentSkillsSettings({ scope }: { scope: SkillScopeKind }) {
+    const settingsSaved = useSettingsSaved();
     const { t } = useTranslation();
     const api = skillApi(scope);
     const [skills, setSkills] = useState<SkillSummary[] | null>(null);
@@ -328,7 +330,7 @@ export function AgentSkillsSettings({ scope }: { scope: SkillScopeKind }) {
         if (!bundled) return;
         const body = await setBundledSkill(name, { expectedRevision: bundled.revision, enabled });
         if (!body.success || !body.data) throw new Error('Bundled skill update failed');
-        setBundled(body.data);
+        setBundled(body.data); settingsSaved?.();
     });
     const saved = (skillOrSkills: SkillSummary | SkillSummary[], keepOpen = false) => {
         replaceMany(Array.isArray(skillOrSkills) ? skillOrSkills : [skillOrSkills]);

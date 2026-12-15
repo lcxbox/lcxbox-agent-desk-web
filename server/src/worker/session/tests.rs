@@ -25,6 +25,25 @@ fn payload_with(
     }
 }
 
+#[tokio::test]
+async fn worker_init_resolves_d3d_only_from_the_host_override() {
+    let (sender, _receiver) = inprocess::make_event::<WorkerToService>();
+    let mut init = payload_with(None, None);
+    for configured in [None, Some(true), Some(false)] {
+        let expected = configured.unwrap_or_default();
+        let mut config = serde_json::json!({"desk": {"enable_d3d_debug": !expected}});
+        if let Some(value) = configured {
+            config["enable_d3d_debug"] = value.into();
+        }
+        init.config_json = config.to_string();
+        let settings = initialization::settings(&init, sender.as_ref())
+            .await
+            .unwrap();
+        assert_eq!(settings.enable_d3d_debug, configured);
+        assert_eq!(settings.desk.enable_d3d_debug, expected);
+    }
+}
+
 /// When the daemon supplies a host_upstream_url the worker constructs a
 /// Forwarder hub and emits a spec the caller can spawn the ws task with.
 #[tokio::test]

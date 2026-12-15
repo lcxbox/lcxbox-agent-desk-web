@@ -326,14 +326,14 @@ async fn unrelated_host_and_global_saves_do_not_overwrite_each_other() {
         config.usage_retention.turn_days = 7;
         Ok(Some(()))
     });
-    let host = async {
-        let mut live = settings.write().await;
-        let mut candidate = live.clone();
+    let coordinator =
+        crate::model::settings_coordinator::SettingsCoordinator::from_settings(settings).await;
+    let host = coordinator.commit(|candidate| {
         candidate.log.log_level = "trace".into();
-        candidate.save().unwrap();
-        *live = candidate;
-    };
-    let (result, ()) = tokio::join!(global, host);
+        Ok(())
+    });
+    let (result, committed) = tokio::join!(global, host);
+    committed.unwrap();
     result.unwrap();
     let reloaded = Settings::load_readonly(&Args {
         config_file_path: Some(path),
@@ -342,4 +342,39 @@ async fn unrelated_host_and_global_saves_do_not_overwrite_each_other() {
     .unwrap();
     assert_eq!(reloaded.log.log_level, "trace");
     assert_eq!(reloaded.global_config.usage_retention.turn_days, 7);
+}
+
+#[tokio::test]
+async fn dropping_a_write_while_host_is_busy_keeps_both_snapshots_in_sync() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("config.toml");
+    let mut initial = Settings::for_test_config(&path);
+    initial.global_config.initialize_metadata().unwrap();
+    initial.save().unwrap();
+    let host = Arc::new(SharedSettings::from(initial));
+    let context = context(host.clone()).await.unwrap();
+    let busy = host.read().await;
+    let (entered, ready) = tokio::sync::oneshot::channel();
+    let owner = context.clone();
+    let request = tokio::spawn(async move {
+        owner
+            .update::<_, DbErr, _>(|config| {
+                config.usage_retention.turn_days = 17;
+                entered.send(()).unwrap();
+                Ok(Some(()))
+            })
+            .await
+    });
+    ready.await.unwrap();
+    request.abort();
+    assert!(request.await.unwrap_err().is_cancelled());
+    drop(busy);
+    let signal = tokio::time::timeout(std::time::Duration::from_secs(5), context.read())
+        .await
+        .unwrap();
+    let live = host.read().await;
+    assert_eq!(signal.usage_retention.turn_days, 17);
+    assert_eq!(live.global_config.usage_retention.turn_days, 17);
+    let disk = Settings::load_readonly(&live.args).unwrap();
+    assert_eq!(disk.global_config.usage_retention.turn_days, 17);
 }

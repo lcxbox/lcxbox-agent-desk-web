@@ -1,3 +1,4 @@
+import flags from './en-US/flags';
 import component from './en-US/component';
 import schedules from './en-US/schedules';
 import globalHeader from './en-US/globalHeader';
@@ -8,6 +9,7 @@ import settingDrawer from './en-US/settingDrawer';
 import settings from './en-US/settings';
 
 export default {
+  ...flags,
   ...schedules,
   'navBar.lang': 'Languages',
   'layout.user.link.help': 'Help',

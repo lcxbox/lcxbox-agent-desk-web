@@ -60,7 +60,9 @@ async function runTests() {
             method: 'POST',
             body: JSON.stringify({
                 username: 'admin',
-                password: 'password' // using default password for test
+                password: 'password',
+                telemetry_consent: false,
+                host: startup_mode === 'signaling' ? undefined : { host_access_indicator_enabled: true, ai_exec_enabled: false }
             })
         });
         console.log('Status:', res.status);

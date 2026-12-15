@@ -28,7 +28,7 @@ use crate::model::{
     file_transfer::FileTransferMessage,
     info::{BackendDiagnosticItem, BackendDiagnosticSection, BackendDiagnosticStatus, BackendInfo},
     security_approval::SecurityApprovalEventPayload,
-    settings::{TraversalMode, TurnClientSettings, VirtualDisplaySettings},
+    settings::{TraversalMode, TurnClientSettings},
 };
 use desk_input_injection::model::data_channel::{KeyboardEventData, MouseEventData};
 
@@ -65,7 +65,6 @@ use desk_input_injection::model::data_channel::{KeyboardEventData, MouseEventDat
     TurnInterface,
     TurnClientSettings,
     TraversalMode,
-    VirtualDisplaySettings,
     VirtualDisplayDriverStatusResponse,
     // Not referenced by any body: `RestResponse.code` is a bare `i32` on the
     // wire. Publishing the enum anyway is what lets the generated client expose

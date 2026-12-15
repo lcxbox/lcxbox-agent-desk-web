@@ -1,6 +1,5 @@
 //! File-owned platform credential rules for model-bound text.
 use crate::config::{ConfigConnection, connection::DatabaseConnection};
-use desk_diagnose_core::redaction::CustomRules;
 use desk_signal_facade::redaction_rules::{
     RedactionRulesConfig, RedactionRulesWriteError, UpdateRedactionRulesRequest, next_config,
 };
@@ -13,19 +12,17 @@ pub async fn read<C: ConfigConnection>(db: &C) -> RedactionRulesConfig {
     db.config_read().await.redaction.clone()
 }
 
-/// Save a new rule set in `config.toml`. Returns the saved set and its
-/// compiled rules; the caller installs them after the file is written.
+/// Save and install rules as part of the shared configuration commit.
 pub async fn update(
     db: &DatabaseConnection,
     request: &UpdateRedactionRulesRequest,
-) -> Result<(RedactionRulesConfig, Arc<CustomRules>), WriteError> {
+) -> Result<RedactionRulesConfig, WriteError> {
     db.config_context()
         .update::<_, WriteError, _>(|config| {
             let (next, compiled) = next_config(&config.redaction, request)?;
-            let compiled = Arc::new(compiled);
             config.redaction = next.clone();
-            config.redaction_compiled = compiled.clone();
-            Ok(Some((next, compiled)))
+            config.redaction_compiled = Arc::new(compiled);
+            Ok(Some(next))
         })
         .await?
         .ok_or(RedactionRulesWriteError::Conflict)

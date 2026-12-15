@@ -4,7 +4,7 @@
 */
 
 import fetch from "@/lib/kubb-client";
-import type { AckSecurityApprovalMutationRequest, AckSecurityApprovalMutationResponse, BatchDeleteDeviceCodesMutationRequest, BatchDeleteDeviceCodesMutationResponse, CancelLocalRecoveryMutationResponse, ChangePasswordMutationRequest, ChangePasswordMutationResponse, ChangePassword401, ChangePassword403, CreatePlatformSkillMutationRequest, CreatePlatformSkillMutationResponse, GetAccessCodeProtectionQueryResponse, GetApprovalRuntimeSettingsQueryResponse, UpdateApprovalRuntimeSettingsMutationRequest, UpdateApprovalRuntimeSettingsMutationResponse, GetApprovalTraceSettingsQueryResponse, UpdateApprovalTraceSettingsMutationRequest, UpdateApprovalTraceSettingsMutationResponse, UpdateAccessCodeProtectionMutationRequest, UpdateAccessCodeProtectionMutationResponse, ListBundledSkillsQueryResponse, SetBundledSkillMutationRequest, SetBundledSkillMutationResponse, SetBundledSkillPathParams, GetPlatformSkillScanQueryResponse, GetAgentSkillSettingsQueryResponse, UpdateAgentSkillSettingsMutationRequest, UpdateAgentSkillSettingsMutationResponse, ListPlatformSkillsQueryResponse, FetchPlatformSkillGithubMutationRequest, FetchPlatformSkillGithubMutationResponse, InspectPlatformSkillArchiveMutationRequest, InspectPlatformSkillArchiveMutationResponse, PreviewPlatformSkillMutationRequest, PreviewPlatformSkillMutationResponse, GetPlatformSkillQueryResponse, GetPlatformSkillPathParams, UpdatePlatformSkillMutationRequest, UpdatePlatformSkillMutationResponse, UpdatePlatformSkillPathParams, DeletePlatformSkillMutationResponse, DeletePlatformSkillPathParams, DeletePlatformSkillQueryParams, ExportPlatformSkillQueryResponse, ExportPlatformSkillPathParams, ExportPlatformSkillQueryParams, GetPlatformSkillIconQueryResponse, GetPlatformSkillIconPathParams, PreviewPlatformSkillVersionMutationRequest, PreviewPlatformSkillVersionMutationResponse, PreviewPlatformSkillVersionPathParams, GetPlatformSkillVersionQueryResponse, GetPlatformSkillVersionPathParams, GetAgentDataPolicyQueryResponse, UpdateAgentDataPolicyMutationRequest, UpdateAgentDataPolicyMutationResponse, GetContextManagementQueryResponse, UpdateContextManagementMutationRequest, UpdateContextManagementMutationResponse, GetAutomationPolicyQueryResponse, UpdateAutomationPolicyMutationRequest, UpdateAutomationPolicyMutationResponse, GetDeviceCodeSettingsQueryResponse, UpdateDeviceCodeSettingsMutationRequest, UpdateDeviceCodeSettingsMutationResponse, GetGoalBudgetPolicyQueryResponse, UpdateGoalBudgetPolicyMutationRequest, UpdateGoalBudgetPolicyMutationResponse, GetIssueConnectionsQueryResponse, UpdateIssueConnectionsMutationRequest, UpdateIssueConnectionsMutationResponse, TestIssueConnectionMutationResponse, TestIssueConnectionPathParams, GetRedactionRulesQueryResponse, UpdateRedactionRulesMutationRequest, UpdateRedactionRulesMutationResponse, GetScheduleBudgetPolicyQueryResponse, UpdateScheduleBudgetPolicyMutationRequest, UpdateScheduleBudgetPolicyMutationResponse, GetSubagentPolicyQueryResponse, UpdateSubagentPolicyMutationRequest, UpdateSubagentPolicyMutationResponse, GetTerminalCompletionQueryResponse, UpdateTerminalCompletionMutationRequest, UpdateTerminalCompletionMutationResponse, GetWebResearchPolicyQueryResponse, UpdateWebResearchPolicyMutationRequest, UpdateWebResearchPolicyMutationResponse, GetWebSearchQueryResponse, UpdateWebSearchMutationRequest, UpdateWebSearchMutationResponse, TestWebSearchMutationRequest, TestWebSearchMutationResponse, FinishLocalRecoveryMutationRequest, FinishLocalRecoveryMutationResponse, StartLocalRecoveryMutationResponse, LoginAccountMutationRequest, LoginAccountMutationResponse, LogoutAccountMutationResponse, GetCurrentUserQueryResponse, GetCurrentUser401, LoginTauriMutationResponse, LoginTauriQueryParams, VerifyConnectionMutationRequest, VerifyConnectionMutationResponse, QueryBackendInfoQueryResponse, ListConnectionsQueryResponse, ListDeviceCodesQueryResponse, ListDeviceCodesQueryParams, CreateDeviceCodeMutationRequest, CreateDeviceCodeMutationResponse, UpdateDeviceCodeMutationRequest, UpdateDeviceCodeMutationResponse, UpdateDeviceCodePathParams, DeleteDeviceCodeMutationResponse, DeleteDeviceCodePathParams, GetDeviceConnectionQueryResponse, GetDeviceConnectionPathParams, GetDeviceConnectionQueryParams, OpenExecPtyCarrierQueryResponse, RetryLocalFileRecoveryCleanupMutationResponse, ConfirmLocalFileRecoveryClockMutationRequest, ConfirmLocalFileRecoveryClockMutationResponse, DiffLocalFileRecoveryEntryMutationRequest, DiffLocalFileRecoveryEntryMutationResponse, DiscardLocalFileRecoveryMutationRequest, DiscardLocalFileRecoveryMutationResponse, QueryLocalFileRecoveryEntriesMutationRequest, QueryLocalFileRecoveryEntriesMutationResponse, ExportLocalFileRecoveryMutationRequest, ExportLocalFileRecoveryMutationResponse, UpdateLocalFileRecoveryPolicyMutationRequest, UpdateLocalFileRecoveryPolicyMutationResponse, QueryLocalFileRecoveryMutationRequest, QueryLocalFileRecoveryMutationResponse, QueryMacosAutologinQueryResponse, RetryManagerLinkMutationResponse, QueryManagerLinkStatusQueryResponse, RedeemCodeMutationRequest, RedeemCodeMutationResponse, QuerySecuritySettingsQueryResponse, UpdateSecuritySettingsMutationRequest, UpdateSecuritySettingsMutationResponse, SubmitSecurityApprovalMutationRequest, SubmitSecurityApprovalMutationResponse, QuerySettingsQueryResponse, UpdateSettingsMutationRequest, UpdateSettingsMutationResponse, QueryAiAgentSettingsQueryResponse, UpdateAiAgentSettingsMutationRequest, UpdateAiAgentSettingsMutationResponse, QueryAiPolicySettingsQueryResponse, UpdateAiPolicySettingsMutationRequest, UpdateAiPolicySettingsMutationResponse, QueryCollectionPolicySettingsQueryResponse, UpdateCollectionPolicySettingsMutationRequest, UpdateCollectionPolicySettingsMutationResponse, UpdateComputerUseSwitchesMutationRequest, UpdateComputerUseSwitchesMutationResponse, UpdateComputerUseApplicationPolicyMutationRequest, UpdateComputerUseApplicationPolicyMutationResponse, QueryComputerUseApplicationPolicyMutationResponse, UpdateComputerUseCommunicationPolicyMutationRequest, UpdateComputerUseCommunicationPolicyMutationResponse, QueryComputerUseCommunicationPolicyMutationResponse, QueryComputerUseSwitchesMutationResponse, RevokeExecSandboxLabelsMutationResponse, QueryLogSettingsQueryResponse, UpdateLogSettingsMutationRequest, UpdateLogSettingsMutationResponse, QueryTurnSettingsQueryResponse, UpdateTurnSettingsMutationRequest, UpdateTurnSettingsMutationResponse, QueryTurnClientSettingsQueryResponse, UpdateTurnClientSettingsMutationRequest, UpdateTurnClientSettingsMutationResponse, RegenerateTurnSecretMutationResponse, QueryVirtualDisplaySettingsQueryResponse, UpdateVirtualDisplaySettingsMutationRequest, UpdateVirtualDisplaySettingsMutationResponse, OpenSignalingHandleQueryResponse, OpenSignalingHandleQueryParams, StartSupportMutationResponse, SupportStatusQueryResponse, StopSupportMutationResponse, QuerySysinfoQueryResponse, UpdateTelemetryConsentMutationRequest, UpdateTelemetryConsentMutationResponse, QueryTelemetryStatusQueryResponse, OpenTerminalSessionQueryResponse, OpenTerminalSessionPathParams, OpenTerminalSessionQueryParams, ListTerminalQueryResponse, ListTerminalPathParams, ListTerminalQueryParams, RequestMacosPermissionsMutationResponse, AuthorizeWaylandMutationRequest, AuthorizeWaylandMutationResponse, CancelWaylandMutationRequest, CancelWaylandMutationResponse, InitSystemMutationRequest, InitSystemMutationResponse, InitSystem403, InitRequirementsQueryResponse, GetApprovalModelProviderQueryResponse, UpdateApprovalModelProviderMutationRequest, UpdateApprovalModelProviderMutationResponse, ReuseAiGatewayForApprovalMutationRequest, ReuseAiGatewayForApprovalMutationResponse, TestApprovalModelProviderMutationRequest, TestApprovalModelProviderMutationResponse, GetApprovalMetricsOverviewQueryResponse, GetApprovalMetricsOverviewQueryParams, GetModelMetricsCallsQueryResponse, GetModelMetricsCallsQueryParams, GetModelMetricsCallQueryResponse, GetModelMetricsCallPathParams, GetModelMetricsModelsQueryResponse, GetModelMetricsModelsQueryParams, GetModelMetricsOverviewQueryResponse, GetModelMetricsOverviewQueryParams, GetModelMetricsRuntimeQueryResponse, GetModelMetricsRuntimeQueryParams, GetModelMetricsSeriesQueryResponse, GetModelMetricsSeriesQueryParams, GetModelMetricsSettingsQueryResponse, UpdateModelMetricsSettingsMutationRequest, UpdateModelMetricsSettingsMutationResponse, GetModelMetricsStatusQueryResponse, GetModelMetricsToolsQueryResponse, GetModelMetricsToolsQueryParams, GetModelMetricsUnassociatedQueryResponse, GetModelMetricsUnassociatedQueryParams, GetModelProviderQueryResponse, UpdateModelProviderMutationRequest, UpdateModelProviderMutationResponse, TestModelProviderMutationRequest, TestModelProviderMutationResponse, GetModelUsageQueryResponse, GetModelUsageQueryParams, ListAiAgentAttentionQueryResponse, ListAiAgentAttentionQueryParams, ListRetainedAgentConversationsQueryResponse, ListRetainedAgentConversationsQueryParams, SearchAgentHistoryMutationRequest, SearchAgentHistoryMutationResponse, GetAgentHistoryWindowQueryResponse, GetAgentHistoryWindowQueryParams, ListMyInvocableSkillsQueryResponse, GetAgentMemoriesQueryResponse, GetAgentMemoriesQueryParams, ClearAgentMemoriesMutationRequest, ClearAgentMemoriesMutationResponse, DeleteAgentMemoryMutationRequest, DeleteAgentMemoryMutationResponse, GetAgentProcessingQueryResponse, GetAiAgentSessionQueryResponse, GetAiAgentSessionQueryParams, CloseAiAgentApprovalDelegationMutationRequest, CloseAiAgentApprovalDelegationMutationResponse, OpenAiAgentApprovalDelegationMutationRequest, OpenAiAgentApprovalDelegationMutationResponse, GetAiAgentApprovalModeQueryResponse, GetAiAgentApprovalModeQueryParams, UpdateAiAgentApprovalModeMutationRequest, UpdateAiAgentApprovalModeMutationResponse, GetApprovalReviewQueryResponse, GetApprovalReviewQueryParams, GetApprovalReviewPartsQueryResponse, GetApprovalReviewPartsQueryParams, ListApprovalReviewsQueryResponse, ListApprovalReviewsQueryParams, GetAgentAttachmentQueryResponse, GetAgentAttachmentQueryParams, ReadAgentAttachmentMutationRequest, ReadAgentAttachmentMutationResponse, ListAgentAttachmentsQueryResponse, ListAgentAttachmentsQueryParams, DeleteAgentAttachmentsMutationRequest, DeleteAgentAttachmentsMutationResponse, ListAiAgentBackgroundServicesQueryResponse, CancelAiAgentBackgroundTaskMutationRequest, CancelAiAgentBackgroundTaskMutationResponse, RevokeAiAgentCapabilityGrantMutationRequest, RevokeAiAgentCapabilityGrantMutationResponse, CancelAiAgentCommandMutationRequest, CancelAiAgentCommandMutationResponse, GetAiAgentContextSummaryQueryResponse, GetAiAgentContextSummaryQueryParams, DeleteAiAgentSessionMutationRequest, DeleteAiAgentSessionMutationResponse, GetAiAgentDeviceRosterQueryResponse, GetAiAgentDeviceRosterQueryParams, UpdateAiAgentDeviceRosterMutationRequest, UpdateAiAgentDeviceRosterMutationResponse, ControlAiAgentDirectoryMutationRequest, ControlAiAgentDirectoryMutationResponse, GetMyGoalBudgetPolicyQueryResponse, ControlAiAgentGoalMutationRequest, ControlAiAgentGoalMutationResponse, DecideAiAgentGoalOpenMutationRequest, DecideAiAgentGoalOpenMutationResponse, GetAgentImageQueryResponse, GetAgentImageQueryParams, GetAgentImage404, DeleteAgentImageMutationResponse, DeleteAgentImageQueryParams, ListAgentImagesQueryResponse, ListAgentImagesQueryParams, GetMyIssueConnectionsQueryResponse, ListAiAgentIssueSubscriptionsQueryResponse, ListAiAgentIssueSubscriptionsQueryParams, SaveAiAgentIssueSubscriptionMutationRequest, SaveAiAgentIssueSubscriptionMutationResponse, GetAiAgentIssueSubscriptionAccountsQueryResponse, GetAiAgentIssueSubscriptionAccountsQueryParams, SetAiAgentIssueSubscriptionEnabledMutationRequest, SetAiAgentIssueSubscriptionEnabledMutationResponse, SetAiAgentIssueSubscriptionEnabledPathParams, DecideAiAgentPermissionMutationRequest, DecideAiAgentPermissionMutationResponse, RespondToOwnerQuestionMutationRequest, RespondToOwnerQuestionMutationResponse, ListAiAgentMainRequestsQueryResponse, ListAiAgentMainRequestsQueryParams, CancelAiAgentMainRequestMutationRequest, CancelAiAgentMainRequestMutationResponse, ResumeAiAgentMainRequestsMutationRequest, ResumeAiAgentMainRequestsMutationResponse, SteerAiAgentMainRequestMutationRequest, SteerAiAgentMainRequestMutationResponse, ListAiAgentSecretsQueryResponse, ListAiAgentSecretsQueryParams, DeleteAiAgentSecretMutationRequest, DeleteAiAgentSecretMutationResponse, DecideAiAgentSkillProposalMutationRequest, DecideAiAgentSkillProposalMutationResponse, ListAiAgentSkillProposalsQueryResponse, StopAiAgentSessionMutationRequest, StopAiAgentSessionMutationResponse, GetMySubagentPolicyQueryResponse, DeleteAiAgentSubagentMutationRequest, DeleteAiAgentSubagentMutationResponse, MarkAiAgentSubagentReadMutationRequest, MarkAiAgentSubagentReadMutationResponse, ListAiAgentSubagentTasksQueryResponse, ListAiAgentSubagentTasksQueryParams, CancelAiAgentSubagentTaskMutationRequest, CancelAiAgentSubagentTaskMutationResponse, ListAiAgentSessionsQueryResponse, ListAiAgentSessionsQueryParams, GetAgentDataSettingsQueryResponse, UpdateAgentDataSettingsMutationRequest, UpdateAgentDataSettingsMutationResponse, GetMySkillCapabilitiesQueryResponse, GetMySkillScanQueryResponse, ListMySkillsQueryResponse, CreateMySkillMutationRequest, CreateMySkillMutationResponse, FetchMySkillGithubMutationRequest, FetchMySkillGithubMutationResponse, InspectMySkillArchiveMutationRequest, InspectMySkillArchiveMutationResponse, PreviewMySkillMutationRequest, PreviewMySkillMutationResponse, GetMySkillQueryResponse, GetMySkillPathParams, UpdateMySkillMutationRequest, UpdateMySkillMutationResponse, UpdateMySkillPathParams, DeleteMySkillMutationResponse, DeleteMySkillPathParams, DeleteMySkillQueryParams, ExportMySkillQueryResponse, ExportMySkillPathParams, ExportMySkillQueryParams, GetMySkillIconQueryResponse, GetMySkillIconPathParams, PreviewMySkillVersionMutationRequest, PreviewMySkillVersionMutationResponse, PreviewMySkillVersionPathParams, GetMySkillVersionQueryResponse, GetMySkillVersionPathParams, GetAgentSourceQueryResponse, GetAgentSourceQueryParams, UploadAgentFileMutationRequest, UploadAgentFileMutationResponse, DeleteAgentUploadsMutationRequest, DeleteAgentUploadsMutationResponse, GetAgentUserInstructionsQueryResponse, UpdateAgentUserInstructionsMutationRequest, UpdateAgentUserInstructionsMutationResponse, ListAiAgentWorkbenchesQueryResponse, CreateAiAgentWorkbenchMutationRequest, CreateAiAgentWorkbenchMutationResponse, ListAiAgentWorkbenchTasksQueryResponse, ListAiAgentWorkbenchTasksPathParams, ListAiAgentWorkbenchTasksQueryParams, RetryFileRecoveryCleanupMutationRequest, RetryFileRecoveryCleanupMutationResponse, ListFileRecoveryCleanupQueryResponse, ListFileRecoveryCleanupQueryParams, ExportDeviceFileRecoveryMutationRequest, ExportDeviceFileRecoveryMutationResponse, ManageDeviceFileRecoveryMutationRequest, ManageDeviceFileRecoveryMutationResponse, QueryServerInfoQueryResponse, InstallServiceMutationRequest, InstallServiceMutationResponse, InstallService503, QueryServiceOperationQueryResponse, QueryServiceOperationPathParams, QueryServiceOperation404, UninstallServiceMutationResponse, UninstallService503, CreateTokenMutationRequest, CreateTokenMutationResponse, GetTurnInfoQueryResponse, GetTurnMetricsQueryResponse, GetTurnMetrics503, GetTurnSessionStatisticsQueryResponse, GetTurnSessionStatisticsQueryParams, GetTurnUsageQueryResponse, GetTurnUsageQueryParams, GetUsageRetentionQueryResponse, UpdateUsageRetentionMutationRequest, UpdateUsageRetentionMutationResponse, InstallDriverMutationResponse, QueryDriverStatusQueryResponse, UninstallDriverMutationResponse } from "./types.ts";
+import type { AckSecurityApprovalMutationRequest, AckSecurityApprovalMutationResponse, BatchDeleteDeviceCodesMutationRequest, BatchDeleteDeviceCodesMutationResponse, CancelLocalRecoveryMutationResponse, ChangePasswordMutationRequest, ChangePasswordMutationResponse, ChangePassword401, ChangePassword403, CreatePlatformSkillMutationRequest, CreatePlatformSkillMutationResponse, GetAccessCodeProtectionQueryResponse, GetApprovalRuntimeSettingsQueryResponse, UpdateApprovalRuntimeSettingsMutationRequest, UpdateApprovalRuntimeSettingsMutationResponse, GetApprovalTraceSettingsQueryResponse, UpdateApprovalTraceSettingsMutationRequest, UpdateApprovalTraceSettingsMutationResponse, UpdateAccessCodeProtectionMutationRequest, UpdateAccessCodeProtectionMutationResponse, ListBundledSkillsQueryResponse, SetBundledSkillMutationRequest, SetBundledSkillMutationResponse, SetBundledSkillPathParams, GetPlatformSkillScanQueryResponse, GetAgentSkillSettingsQueryResponse, UpdateAgentSkillSettingsMutationRequest, UpdateAgentSkillSettingsMutationResponse, ListPlatformSkillsQueryResponse, FetchPlatformSkillGithubMutationRequest, FetchPlatformSkillGithubMutationResponse, InspectPlatformSkillArchiveMutationRequest, InspectPlatformSkillArchiveMutationResponse, PreviewPlatformSkillMutationRequest, PreviewPlatformSkillMutationResponse, GetPlatformSkillQueryResponse, GetPlatformSkillPathParams, UpdatePlatformSkillMutationRequest, UpdatePlatformSkillMutationResponse, UpdatePlatformSkillPathParams, DeletePlatformSkillMutationResponse, DeletePlatformSkillPathParams, DeletePlatformSkillQueryParams, ExportPlatformSkillQueryResponse, ExportPlatformSkillPathParams, ExportPlatformSkillQueryParams, GetPlatformSkillIconQueryResponse, GetPlatformSkillIconPathParams, PreviewPlatformSkillVersionMutationRequest, PreviewPlatformSkillVersionMutationResponse, PreviewPlatformSkillVersionPathParams, GetPlatformSkillVersionQueryResponse, GetPlatformSkillVersionPathParams, GetAgentDataPolicyQueryResponse, UpdateAgentDataPolicyMutationRequest, UpdateAgentDataPolicyMutationResponse, GetContextManagementQueryResponse, UpdateContextManagementMutationRequest, UpdateContextManagementMutationResponse, GetAutomationPolicyQueryResponse, UpdateAutomationPolicyMutationRequest, UpdateAutomationPolicyMutationResponse, GetDeviceCodeSettingsQueryResponse, UpdateDeviceCodeSettingsMutationRequest, UpdateDeviceCodeSettingsMutationResponse, GetGoalBudgetPolicyQueryResponse, UpdateGoalBudgetPolicyMutationRequest, UpdateGoalBudgetPolicyMutationResponse, GetIssueConnectionsQueryResponse, UpdateIssueConnectionsMutationRequest, UpdateIssueConnectionsMutationResponse, TestIssueConnectionMutationResponse, TestIssueConnectionPathParams, GetRedactionRulesQueryResponse, UpdateRedactionRulesMutationRequest, UpdateRedactionRulesMutationResponse, GetScheduleBudgetPolicyQueryResponse, UpdateScheduleBudgetPolicyMutationRequest, UpdateScheduleBudgetPolicyMutationResponse, GetSubagentPolicyQueryResponse, UpdateSubagentPolicyMutationRequest, UpdateSubagentPolicyMutationResponse, GetTerminalCompletionQueryResponse, UpdateTerminalCompletionMutationRequest, UpdateTerminalCompletionMutationResponse, GetWebResearchPolicyQueryResponse, UpdateWebResearchPolicyMutationRequest, UpdateWebResearchPolicyMutationResponse, GetWebSearchQueryResponse, UpdateWebSearchMutationRequest, UpdateWebSearchMutationResponse, TestWebSearchMutationRequest, TestWebSearchMutationResponse, FinishLocalRecoveryMutationRequest, FinishLocalRecoveryMutationResponse, StartLocalRecoveryMutationResponse, LoginAccountMutationRequest, LoginAccountMutationResponse, LogoutAccountMutationResponse, GetCurrentUserQueryResponse, GetCurrentUser401, LoginTauriMutationResponse, LoginTauriQueryParams, VerifyConnectionMutationRequest, VerifyConnectionMutationResponse, QueryBackendInfoQueryResponse, ListConnectionsQueryResponse, ListDeviceCodesQueryResponse, ListDeviceCodesQueryParams, CreateDeviceCodeMutationRequest, CreateDeviceCodeMutationResponse, UpdateDeviceCodeMutationRequest, UpdateDeviceCodeMutationResponse, UpdateDeviceCodePathParams, DeleteDeviceCodeMutationResponse, DeleteDeviceCodePathParams, GetDeviceConnectionQueryResponse, GetDeviceConnectionPathParams, GetDeviceConnectionQueryParams, OpenExecPtyCarrierQueryResponse, RetryLocalFileRecoveryCleanupMutationResponse, ConfirmLocalFileRecoveryClockMutationRequest, ConfirmLocalFileRecoveryClockMutationResponse, DiffLocalFileRecoveryEntryMutationRequest, DiffLocalFileRecoveryEntryMutationResponse, DiscardLocalFileRecoveryMutationRequest, DiscardLocalFileRecoveryMutationResponse, QueryLocalFileRecoveryEntriesMutationRequest, QueryLocalFileRecoveryEntriesMutationResponse, ExportLocalFileRecoveryMutationRequest, ExportLocalFileRecoveryMutationResponse, UpdateLocalFileRecoveryPolicyMutationRequest, UpdateLocalFileRecoveryPolicyMutationResponse, QueryLocalFileRecoveryMutationRequest, QueryLocalFileRecoveryMutationResponse, QueryMacosAutologinQueryResponse, RetryManagerLinkMutationResponse, QueryManagerLinkStatusQueryResponse, RedeemCodeMutationRequest, RedeemCodeMutationResponse, QuerySecuritySettingsQueryResponse, UpdateSecuritySettingsMutationRequest, UpdateSecuritySettingsMutationResponse, SubmitSecurityApprovalMutationRequest, SubmitSecurityApprovalMutationResponse, QuerySettingsQueryResponse, UpdateSettingsMutationRequest, UpdateSettingsMutationResponse, QueryAiAgentSettingsQueryResponse, UpdateAiAgentSettingsMutationRequest, UpdateAiAgentSettingsMutationResponse, QueryAiPolicySettingsQueryResponse, UpdateAiPolicySettingsMutationRequest, UpdateAiPolicySettingsMutationResponse, GetSettingsCatalogQueryResponse, GetSettingsCatalogQueryParams, QueryCollectionPolicySettingsQueryResponse, UpdateCollectionPolicySettingsMutationRequest, UpdateCollectionPolicySettingsMutationResponse, UpdateComputerUseSwitchesMutationRequest, UpdateComputerUseSwitchesMutationResponse, UpdateComputerUseApplicationPolicyMutationRequest, UpdateComputerUseApplicationPolicyMutationResponse, QueryComputerUseApplicationPolicyMutationResponse, UpdateComputerUseCommunicationPolicyMutationRequest, UpdateComputerUseCommunicationPolicyMutationResponse, QueryComputerUseCommunicationPolicyMutationResponse, QueryComputerUseSwitchesMutationResponse, QueryDesktopPreferencesQueryResponse, UpdateDesktopPreferencesMutationRequest, UpdateDesktopPreferencesMutationResponse, RevokeExecSandboxLabelsMutationResponse, QueryHostFlagsQueryResponse, UpdateHostFlagsMutationRequest, UpdateHostFlagsMutationResponse, QueryLogSettingsQueryResponse, UpdateLogSettingsMutationRequest, UpdateLogSettingsMutationResponse, QueryOutboundQueryResponse, UpdateOutboundMutationRequest, UpdateOutboundMutationResponse, QuerySignalTokenQueryResponse, QueryTerminalPreferencesQueryResponse, UpdateTerminalPreferencesMutationRequest, UpdateTerminalPreferencesMutationResponse, QueryTurnSettingsQueryResponse, UpdateTurnSettingsMutationRequest, UpdateTurnSettingsMutationResponse, QueryTurnClientSettingsQueryResponse, UpdateTurnClientSettingsMutationRequest, UpdateTurnClientSettingsMutationResponse, RegenerateTurnSecretMutationResponse, QueryVirtualDisplaySettingsQueryResponse, UpdateVirtualDisplaySettingsMutationRequest, UpdateVirtualDisplaySettingsMutationResponse, OpenSignalingHandleQueryResponse, OpenSignalingHandleQueryParams, StartSupportMutationResponse, SupportStatusQueryResponse, StopSupportMutationResponse, QuerySysinfoQueryResponse, UpdateTelemetryConsentMutationRequest, UpdateTelemetryConsentMutationResponse, QueryTelemetryStatusQueryResponse, OpenTerminalSessionQueryResponse, OpenTerminalSessionPathParams, OpenTerminalSessionQueryParams, ListTerminalQueryResponse, ListTerminalPathParams, ListTerminalQueryParams, RequestMacosPermissionsMutationResponse, AuthorizeWaylandMutationRequest, AuthorizeWaylandMutationResponse, CancelWaylandMutationRequest, CancelWaylandMutationResponse, InitSystemMutationRequest, InitSystemMutationResponse, InitSystem403, InitRequirementsQueryResponse, GetApprovalModelProviderQueryResponse, UpdateApprovalModelProviderMutationRequest, UpdateApprovalModelProviderMutationResponse, ReuseAiGatewayForApprovalMutationRequest, ReuseAiGatewayForApprovalMutationResponse, TestApprovalModelProviderMutationRequest, TestApprovalModelProviderMutationResponse, GetApprovalMetricsOverviewQueryResponse, GetApprovalMetricsOverviewQueryParams, GetModelMetricsCallsQueryResponse, GetModelMetricsCallsQueryParams, GetModelMetricsCallQueryResponse, GetModelMetricsCallPathParams, GetModelMetricsModelsQueryResponse, GetModelMetricsModelsQueryParams, GetModelMetricsOverviewQueryResponse, GetModelMetricsOverviewQueryParams, GetModelMetricsRuntimeQueryResponse, GetModelMetricsRuntimeQueryParams, GetModelMetricsSeriesQueryResponse, GetModelMetricsSeriesQueryParams, GetModelMetricsSettingsQueryResponse, UpdateModelMetricsSettingsMutationRequest, UpdateModelMetricsSettingsMutationResponse, GetModelMetricsStatusQueryResponse, GetModelMetricsToolsQueryResponse, GetModelMetricsToolsQueryParams, GetModelMetricsUnassociatedQueryResponse, GetModelMetricsUnassociatedQueryParams, GetModelProviderQueryResponse, UpdateModelProviderMutationRequest, UpdateModelProviderMutationResponse, TestModelProviderMutationRequest, TestModelProviderMutationResponse, GetModelUsageQueryResponse, GetModelUsageQueryParams, ListAiAgentAttentionQueryResponse, ListAiAgentAttentionQueryParams, ListRetainedAgentConversationsQueryResponse, ListRetainedAgentConversationsQueryParams, SearchAgentHistoryMutationRequest, SearchAgentHistoryMutationResponse, GetAgentHistoryWindowQueryResponse, GetAgentHistoryWindowQueryParams, ListMyInvocableSkillsQueryResponse, GetAgentMemoriesQueryResponse, GetAgentMemoriesQueryParams, ClearAgentMemoriesMutationRequest, ClearAgentMemoriesMutationResponse, DeleteAgentMemoryMutationRequest, DeleteAgentMemoryMutationResponse, GetAgentProcessingQueryResponse, GetAiAgentSessionQueryResponse, GetAiAgentSessionQueryParams, CloseAiAgentApprovalDelegationMutationRequest, CloseAiAgentApprovalDelegationMutationResponse, OpenAiAgentApprovalDelegationMutationRequest, OpenAiAgentApprovalDelegationMutationResponse, GetAiAgentApprovalModeQueryResponse, GetAiAgentApprovalModeQueryParams, UpdateAiAgentApprovalModeMutationRequest, UpdateAiAgentApprovalModeMutationResponse, GetApprovalReviewQueryResponse, GetApprovalReviewQueryParams, GetApprovalReviewPartsQueryResponse, GetApprovalReviewPartsQueryParams, ListApprovalReviewsQueryResponse, ListApprovalReviewsQueryParams, GetAgentAttachmentQueryResponse, GetAgentAttachmentQueryParams, ReadAgentAttachmentMutationRequest, ReadAgentAttachmentMutationResponse, ListAgentAttachmentsQueryResponse, ListAgentAttachmentsQueryParams, DeleteAgentAttachmentsMutationRequest, DeleteAgentAttachmentsMutationResponse, ListAiAgentBackgroundServicesQueryResponse, CancelAiAgentBackgroundTaskMutationRequest, CancelAiAgentBackgroundTaskMutationResponse, RevokeAiAgentCapabilityGrantMutationRequest, RevokeAiAgentCapabilityGrantMutationResponse, CancelAiAgentCommandMutationRequest, CancelAiAgentCommandMutationResponse, GetAiAgentContextSummaryQueryResponse, GetAiAgentContextSummaryQueryParams, DeleteAiAgentSessionMutationRequest, DeleteAiAgentSessionMutationResponse, GetAiAgentDeviceRosterQueryResponse, GetAiAgentDeviceRosterQueryParams, UpdateAiAgentDeviceRosterMutationRequest, UpdateAiAgentDeviceRosterMutationResponse, ControlAiAgentDirectoryMutationRequest, ControlAiAgentDirectoryMutationResponse, GetMyGoalBudgetPolicyQueryResponse, ControlAiAgentGoalMutationRequest, ControlAiAgentGoalMutationResponse, DecideAiAgentGoalOpenMutationRequest, DecideAiAgentGoalOpenMutationResponse, GetAgentImageQueryResponse, GetAgentImageQueryParams, GetAgentImage404, DeleteAgentImageMutationResponse, DeleteAgentImageQueryParams, ListAgentImagesQueryResponse, ListAgentImagesQueryParams, GetMyIssueConnectionsQueryResponse, ListAiAgentIssueSubscriptionsQueryResponse, ListAiAgentIssueSubscriptionsQueryParams, SaveAiAgentIssueSubscriptionMutationRequest, SaveAiAgentIssueSubscriptionMutationResponse, GetAiAgentIssueSubscriptionAccountsQueryResponse, GetAiAgentIssueSubscriptionAccountsQueryParams, SetAiAgentIssueSubscriptionEnabledMutationRequest, SetAiAgentIssueSubscriptionEnabledMutationResponse, SetAiAgentIssueSubscriptionEnabledPathParams, DecideAiAgentPermissionMutationRequest, DecideAiAgentPermissionMutationResponse, RespondToOwnerQuestionMutationRequest, RespondToOwnerQuestionMutationResponse, ListAiAgentMainRequestsQueryResponse, ListAiAgentMainRequestsQueryParams, CancelAiAgentMainRequestMutationRequest, CancelAiAgentMainRequestMutationResponse, ResumeAiAgentMainRequestsMutationRequest, ResumeAiAgentMainRequestsMutationResponse, SteerAiAgentMainRequestMutationRequest, SteerAiAgentMainRequestMutationResponse, ListAiAgentSecretsQueryResponse, ListAiAgentSecretsQueryParams, DeleteAiAgentSecretMutationRequest, DeleteAiAgentSecretMutationResponse, DecideAiAgentSkillProposalMutationRequest, DecideAiAgentSkillProposalMutationResponse, ListAiAgentSkillProposalsQueryResponse, StopAiAgentSessionMutationRequest, StopAiAgentSessionMutationResponse, GetMySubagentPolicyQueryResponse, DeleteAiAgentSubagentMutationRequest, DeleteAiAgentSubagentMutationResponse, MarkAiAgentSubagentReadMutationRequest, MarkAiAgentSubagentReadMutationResponse, ListAiAgentSubagentTasksQueryResponse, ListAiAgentSubagentTasksQueryParams, CancelAiAgentSubagentTaskMutationRequest, CancelAiAgentSubagentTaskMutationResponse, ListAiAgentSessionsQueryResponse, ListAiAgentSessionsQueryParams, GetAgentDataSettingsQueryResponse, UpdateAgentDataSettingsMutationRequest, UpdateAgentDataSettingsMutationResponse, GetMySkillCapabilitiesQueryResponse, GetMySkillScanQueryResponse, ListMySkillsQueryResponse, CreateMySkillMutationRequest, CreateMySkillMutationResponse, FetchMySkillGithubMutationRequest, FetchMySkillGithubMutationResponse, InspectMySkillArchiveMutationRequest, InspectMySkillArchiveMutationResponse, PreviewMySkillMutationRequest, PreviewMySkillMutationResponse, GetMySkillQueryResponse, GetMySkillPathParams, UpdateMySkillMutationRequest, UpdateMySkillMutationResponse, UpdateMySkillPathParams, DeleteMySkillMutationResponse, DeleteMySkillPathParams, DeleteMySkillQueryParams, ExportMySkillQueryResponse, ExportMySkillPathParams, ExportMySkillQueryParams, GetMySkillIconQueryResponse, GetMySkillIconPathParams, PreviewMySkillVersionMutationRequest, PreviewMySkillVersionMutationResponse, PreviewMySkillVersionPathParams, GetMySkillVersionQueryResponse, GetMySkillVersionPathParams, GetAgentSourceQueryResponse, GetAgentSourceQueryParams, UploadAgentFileMutationRequest, UploadAgentFileMutationResponse, DeleteAgentUploadsMutationRequest, DeleteAgentUploadsMutationResponse, GetAgentUserInstructionsQueryResponse, UpdateAgentUserInstructionsMutationRequest, UpdateAgentUserInstructionsMutationResponse, ListAiAgentWorkbenchesQueryResponse, CreateAiAgentWorkbenchMutationRequest, CreateAiAgentWorkbenchMutationResponse, ListAiAgentWorkbenchTasksQueryResponse, ListAiAgentWorkbenchTasksPathParams, ListAiAgentWorkbenchTasksQueryParams, RetryFileRecoveryCleanupMutationRequest, RetryFileRecoveryCleanupMutationResponse, ListFileRecoveryCleanupQueryResponse, ListFileRecoveryCleanupQueryParams, ExportDeviceFileRecoveryMutationRequest, ExportDeviceFileRecoveryMutationResponse, ManageDeviceFileRecoveryMutationRequest, ManageDeviceFileRecoveryMutationResponse, QueryServerInfoQueryResponse, InstallServiceMutationRequest, InstallServiceMutationResponse, InstallService503, QueryServiceOperationQueryResponse, QueryServiceOperationPathParams, QueryServiceOperation404, UninstallServiceMutationResponse, UninstallService503, CreateTokenMutationRequest, CreateTokenMutationResponse, GetTurnInfoQueryResponse, GetTurnMetricsQueryResponse, GetTurnMetrics503, GetTurnSessionStatisticsQueryResponse, GetTurnSessionStatisticsQueryParams, GetTurnUsageQueryResponse, GetTurnUsageQueryParams, GetUsageRetentionQueryResponse, UpdateUsageRetentionMutationRequest, UpdateUsageRetentionMutationResponse, InstallDriverMutationResponse, QueryDriverStatusQueryResponse, UninstallDriverMutationResponse } from "./types.ts";
 import type { Client, RequestConfig, ResponseErrorConfig } from "@/lib/kubb-client";
 
 function getGetApprovalRuntimeSettingsUrl() {
@@ -1467,7 +1467,6 @@ function getQuerySettingsUrl() {
 }
 
 /**
- * @summary Query settings
  * {@link /api/desk/settings}
  */
 export async function querySettings(config: Partial<RequestConfig> & { client?: Client } = {}) {
@@ -1480,12 +1479,11 @@ export async function querySettings(config: Partial<RequestConfig> & { client?: 
 }
 
 function getUpdateSettingsUrl() {
-  const res = { method: 'POST', url: `/api/desk/settings` as const }
+  const res = { method: 'PATCH', url: `/api/desk/settings` as const }
   return res
 }
 
 /**
- * @summary Update settings
  * {@link /api/desk/settings}
  */
 export async function updateSettings(data: UpdateSettingsMutationRequest, config: Partial<RequestConfig<UpdateSettingsMutationRequest>> & { client?: Client } = {}) {
@@ -1493,7 +1491,7 @@ export async function updateSettings(data: UpdateSettingsMutationRequest, config
 
   const requestData = data
 
-  const res = await request<UpdateSettingsMutationResponse, ResponseErrorConfig<Error>, UpdateSettingsMutationRequest>({ method : "POST", url : getUpdateSettingsUrl().url.toString(), data : requestData, ... requestConfig })
+  const res = await request<UpdateSettingsMutationResponse, ResponseErrorConfig<Error>, UpdateSettingsMutationRequest>({ method : "PATCH", url : getUpdateSettingsUrl().url.toString(), data : requestData, ... requestConfig })
   return res.data
 }
 
@@ -1566,6 +1564,23 @@ export async function updateAiPolicySettings(data: UpdateAiPolicySettingsMutatio
   const requestData = data
 
   const res = await request<UpdateAiPolicySettingsMutationResponse, ResponseErrorConfig<Error>, UpdateAiPolicySettingsMutationRequest>({ method : "POST", url : getUpdateAiPolicySettingsUrl().url.toString(), data : requestData, ... requestConfig })
+  return res.data
+}
+
+function getGetSettingsCatalogUrl() {
+  const res = { method: 'GET', url: `/api/desk/settings/catalog` as const }
+  return res
+}
+
+/**
+ * {@link /api/desk/settings/catalog}
+ */
+export async function getSettingsCatalog(params?: GetSettingsCatalogQueryParams, config: Partial<RequestConfig> & { client?: Client } = {}) {
+  const { client: request = fetch, ...requestConfig } = config
+
+
+
+  const res = await request<GetSettingsCatalogQueryResponse, ResponseErrorConfig<Error>, unknown>({ method : "GET", url : getGetSettingsCatalogUrl().url.toString(), params, ... requestConfig })
   return res.data
 }
 
@@ -1713,6 +1728,40 @@ export async function queryComputerUseSwitches(config: Partial<RequestConfig> & 
   return res.data
 }
 
+function getQueryDesktopPreferencesUrl() {
+  const res = { method: 'GET', url: `/api/desk/settings/desktop` as const }
+  return res
+}
+
+/**
+ * {@link /api/desk/settings/desktop}
+ */
+export async function queryDesktopPreferences(config: Partial<RequestConfig> & { client?: Client } = {}) {
+  const { client: request = fetch, ...requestConfig } = config
+
+
+
+  const res = await request<QueryDesktopPreferencesQueryResponse, ResponseErrorConfig<Error>, unknown>({ method : "GET", url : getQueryDesktopPreferencesUrl().url.toString(), ... requestConfig })
+  return res.data
+}
+
+function getUpdateDesktopPreferencesUrl() {
+  const res = { method: 'PATCH', url: `/api/desk/settings/desktop` as const }
+  return res
+}
+
+/**
+ * {@link /api/desk/settings/desktop}
+ */
+export async function updateDesktopPreferences(data: UpdateDesktopPreferencesMutationRequest, config: Partial<RequestConfig<UpdateDesktopPreferencesMutationRequest>> & { client?: Client } = {}) {
+  const { client: request = fetch, ...requestConfig } = config
+
+  const requestData = data
+
+  const res = await request<UpdateDesktopPreferencesMutationResponse, ResponseErrorConfig<Error>, UpdateDesktopPreferencesMutationRequest>({ method : "PATCH", url : getUpdateDesktopPreferencesUrl().url.toString(), data : requestData, ... requestConfig })
+  return res.data
+}
+
 function getRevokeExecSandboxLabelsUrl() {
   const res = { method: 'POST', url: `/api/desk/settings/exec-sandbox/revoke-labels` as const }
   return res
@@ -1731,13 +1780,46 @@ export async function revokeExecSandboxLabels(config: Partial<RequestConfig> & {
   return res.data
 }
 
+function getQueryHostFlagsUrl() {
+  const res = { method: 'GET', url: `/api/desk/settings/flags` as const }
+  return res
+}
+
+/**
+ * {@link /api/desk/settings/flags}
+ */
+export async function queryHostFlags(config: Partial<RequestConfig> & { client?: Client } = {}) {
+  const { client: request = fetch, ...requestConfig } = config
+
+
+
+  const res = await request<QueryHostFlagsQueryResponse, ResponseErrorConfig<Error>, unknown>({ method : "GET", url : getQueryHostFlagsUrl().url.toString(), ... requestConfig })
+  return res.data
+}
+
+function getUpdateHostFlagsUrl() {
+  const res = { method: 'PATCH', url: `/api/desk/settings/flags` as const }
+  return res
+}
+
+/**
+ * {@link /api/desk/settings/flags}
+ */
+export async function updateHostFlags(data: UpdateHostFlagsMutationRequest, config: Partial<RequestConfig<UpdateHostFlagsMutationRequest>> & { client?: Client } = {}) {
+  const { client: request = fetch, ...requestConfig } = config
+
+  const requestData = data
+
+  const res = await request<UpdateHostFlagsMutationResponse, ResponseErrorConfig<Error>, UpdateHostFlagsMutationRequest>({ method : "PATCH", url : getUpdateHostFlagsUrl().url.toString(), data : requestData, ... requestConfig })
+  return res.data
+}
+
 function getQueryLogSettingsUrl() {
   const res = { method: 'GET', url: `/api/desk/settings/log` as const }
   return res
 }
 
 /**
- * @summary Query log settings
  * {@link /api/desk/settings/log}
  */
 export async function queryLogSettings(config: Partial<RequestConfig> & { client?: Client } = {}) {
@@ -1750,12 +1832,11 @@ export async function queryLogSettings(config: Partial<RequestConfig> & { client
 }
 
 function getUpdateLogSettingsUrl() {
-  const res = { method: 'POST', url: `/api/desk/settings/log` as const }
+  const res = { method: 'PATCH', url: `/api/desk/settings/log` as const }
   return res
 }
 
 /**
- * @summary Update log settings
  * {@link /api/desk/settings/log}
  */
 export async function updateLogSettings(data: UpdateLogSettingsMutationRequest, config: Partial<RequestConfig<UpdateLogSettingsMutationRequest>> & { client?: Client } = {}) {
@@ -1763,7 +1844,92 @@ export async function updateLogSettings(data: UpdateLogSettingsMutationRequest, 
 
   const requestData = data
 
-  const res = await request<UpdateLogSettingsMutationResponse, ResponseErrorConfig<Error>, UpdateLogSettingsMutationRequest>({ method : "POST", url : getUpdateLogSettingsUrl().url.toString(), data : requestData, ... requestConfig })
+  const res = await request<UpdateLogSettingsMutationResponse, ResponseErrorConfig<Error>, UpdateLogSettingsMutationRequest>({ method : "PATCH", url : getUpdateLogSettingsUrl().url.toString(), data : requestData, ... requestConfig })
+  return res.data
+}
+
+function getQueryOutboundUrl() {
+  const res = { method: 'GET', url: `/api/desk/settings/outbound` as const }
+  return res
+}
+
+/**
+ * {@link /api/desk/settings/outbound}
+ */
+export async function queryOutbound(config: Partial<RequestConfig> & { client?: Client } = {}) {
+  const { client: request = fetch, ...requestConfig } = config
+
+
+
+  const res = await request<QueryOutboundQueryResponse, ResponseErrorConfig<Error>, unknown>({ method : "GET", url : getQueryOutboundUrl().url.toString(), ... requestConfig })
+  return res.data
+}
+
+function getUpdateOutboundUrl() {
+  const res = { method: 'PATCH', url: `/api/desk/settings/outbound` as const }
+  return res
+}
+
+/**
+ * {@link /api/desk/settings/outbound}
+ */
+export async function updateOutbound(data: UpdateOutboundMutationRequest, config: Partial<RequestConfig<UpdateOutboundMutationRequest>> & { client?: Client } = {}) {
+  const { client: request = fetch, ...requestConfig } = config
+
+  const requestData = data
+
+  const res = await request<UpdateOutboundMutationResponse, ResponseErrorConfig<Error>, UpdateOutboundMutationRequest>({ method : "PATCH", url : getUpdateOutboundUrl().url.toString(), data : requestData, ... requestConfig })
+  return res.data
+}
+
+function getQuerySignalTokenUrl() {
+  const res = { method: 'GET', url: `/api/desk/settings/signal-token` as const }
+  return res
+}
+
+/**
+ * {@link /api/desk/settings/signal-token}
+ */
+export async function querySignalToken(config: Partial<RequestConfig> & { client?: Client } = {}) {
+  const { client: request = fetch, ...requestConfig } = config
+
+
+
+  const res = await request<QuerySignalTokenQueryResponse, ResponseErrorConfig<Error>, unknown>({ method : "GET", url : getQuerySignalTokenUrl().url.toString(), ... requestConfig })
+  return res.data
+}
+
+function getQueryTerminalPreferencesUrl() {
+  const res = { method: 'GET', url: `/api/desk/settings/terminal` as const }
+  return res
+}
+
+/**
+ * {@link /api/desk/settings/terminal}
+ */
+export async function queryTerminalPreferences(config: Partial<RequestConfig> & { client?: Client } = {}) {
+  const { client: request = fetch, ...requestConfig } = config
+
+
+
+  const res = await request<QueryTerminalPreferencesQueryResponse, ResponseErrorConfig<Error>, unknown>({ method : "GET", url : getQueryTerminalPreferencesUrl().url.toString(), ... requestConfig })
+  return res.data
+}
+
+function getUpdateTerminalPreferencesUrl() {
+  const res = { method: 'PATCH', url: `/api/desk/settings/terminal` as const }
+  return res
+}
+
+/**
+ * {@link /api/desk/settings/terminal}
+ */
+export async function updateTerminalPreferences(data: UpdateTerminalPreferencesMutationRequest, config: Partial<RequestConfig<UpdateTerminalPreferencesMutationRequest>> & { client?: Client } = {}) {
+  const { client: request = fetch, ...requestConfig } = config
+
+  const requestData = data
+
+  const res = await request<UpdateTerminalPreferencesMutationResponse, ResponseErrorConfig<Error>, UpdateTerminalPreferencesMutationRequest>({ method : "PATCH", url : getUpdateTerminalPreferencesUrl().url.toString(), data : requestData, ... requestConfig })
   return res.data
 }
 
@@ -1773,7 +1939,6 @@ function getQueryTurnSettingsUrl() {
 }
 
 /**
- * @summary Query turn settings
  * {@link /api/desk/settings/turn}
  */
 export async function queryTurnSettings(config: Partial<RequestConfig> & { client?: Client } = {}) {
@@ -1786,12 +1951,11 @@ export async function queryTurnSettings(config: Partial<RequestConfig> & { clien
 }
 
 function getUpdateTurnSettingsUrl() {
-  const res = { method: 'POST', url: `/api/desk/settings/turn` as const }
+  const res = { method: 'PATCH', url: `/api/desk/settings/turn` as const }
   return res
 }
 
 /**
- * @summary Update turn settings
  * {@link /api/desk/settings/turn}
  */
 export async function updateTurnSettings(data: UpdateTurnSettingsMutationRequest, config: Partial<RequestConfig<UpdateTurnSettingsMutationRequest>> & { client?: Client } = {}) {
@@ -1799,7 +1963,7 @@ export async function updateTurnSettings(data: UpdateTurnSettingsMutationRequest
 
   const requestData = data
 
-  const res = await request<UpdateTurnSettingsMutationResponse, ResponseErrorConfig<Error>, UpdateTurnSettingsMutationRequest>({ method : "POST", url : getUpdateTurnSettingsUrl().url.toString(), data : requestData, ... requestConfig })
+  const res = await request<UpdateTurnSettingsMutationResponse, ResponseErrorConfig<Error>, UpdateTurnSettingsMutationRequest>({ method : "PATCH", url : getUpdateTurnSettingsUrl().url.toString(), data : requestData, ... requestConfig })
   return res.data
 }
 
@@ -1876,7 +2040,7 @@ export async function queryVirtualDisplaySettings(config: Partial<RequestConfig>
 }
 
 function getUpdateVirtualDisplaySettingsUrl() {
-  const res = { method: 'POST', url: `/api/desk/settings/virtual-display` as const }
+  const res = { method: 'PATCH', url: `/api/desk/settings/virtual-display` as const }
   return res
 }
 
@@ -1889,7 +2053,7 @@ export async function updateVirtualDisplaySettings(data: UpdateVirtualDisplaySet
 
   const requestData = data
 
-  const res = await request<UpdateVirtualDisplaySettingsMutationResponse, ResponseErrorConfig<Error>, UpdateVirtualDisplaySettingsMutationRequest>({ method : "POST", url : getUpdateVirtualDisplaySettingsUrl().url.toString(), data : requestData, ... requestConfig })
+  const res = await request<UpdateVirtualDisplaySettingsMutationResponse, ResponseErrorConfig<Error>, UpdateVirtualDisplaySettingsMutationRequest>({ method : "PATCH", url : getUpdateVirtualDisplaySettingsUrl().url.toString(), data : requestData, ... requestConfig })
   return res.data
 }
 

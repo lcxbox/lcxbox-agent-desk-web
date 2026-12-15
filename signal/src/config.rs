@@ -415,7 +415,9 @@ pub(crate) fn invalid(field: &str) -> DbErr {
 #[async_trait]
 pub trait ConfigPersistence: Send + Sync {
     /// Save the complete document and publish host settings before returning.
-    async fn persist(&self, candidate: &GlobalConfig) -> Result<(), DbErr>;
+    /// The outer error precedes replacement. The inner result reports the
+    /// directory sync of an already replaced document.
+    async fn persist(&self, candidate: &GlobalConfig) -> Result<std::io::Result<()>, DbErr>;
 }
 
 pub type ConfigRead = Arc<OwnedRwLockReadGuard<GlobalConfig>>;
@@ -462,18 +464,31 @@ impl ConfigContext {
         E: From<DbErr>,
         F: FnOnce(&mut GlobalConfig) -> Result<Option<R>, E>,
     {
-        let mut live = self.state.write().await;
+        let mut live = self.state.clone().write_owned().await;
         let mut candidate = live.clone();
         let Some(result) = change(&mut candidate)? else {
             return Ok(None);
         };
         candidate.validate().map_err(E::from)?;
         candidate.reconcile_fingerprints(false).map_err(E::from)?;
-        self.persistence
-            .persist(&candidate)
-            .await
-            .map_err(E::from)?;
-        *live = candidate;
+        let persistence = self.persistence.clone();
+        // Hand off the write guard together with the candidate. A disconnected
+        // caller must not strand a newer file behind an older signal snapshot.
+        tokio::spawn(async move {
+            let durability = persistence.persist(&candidate).await?;
+            let rules_changed = candidate.redaction.revision != live.redaction.revision;
+            *live = candidate;
+            if rules_changed {
+                crate::redaction_rules_config::install_loaded(&live);
+            }
+            durability.map_err(|_| {
+                DbErr::Custom(
+                    "OSS configuration applied but storage sync failed; refresh settings".into(),
+                )
+            })
+        })
+        .await
+        .map_err(|_| DbErr::Custom("OSS configuration task failed".into()))??;
         Ok(Some(result))
     }
 }

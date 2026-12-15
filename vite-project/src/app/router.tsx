@@ -148,6 +148,11 @@ export const router = createBrowserRouter([
                         }),
                     },
                     {
+                        path: 'flags',
+                        handle: crumbs({ titleKey: 'flags.title' }),
+                        lazy: async () => ({ Component: (await import('@/features/flags/host-flags')).default }),
+                    },
+                    {
                         path: 'settings',
                         handle: crumbs({ titleKey: 'menu.settings.system' }),
                         lazy: async () => ({

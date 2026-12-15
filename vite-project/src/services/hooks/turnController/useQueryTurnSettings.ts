@@ -27,7 +27,6 @@ export function queryTurnSettingsQueryOptions(config: Partial<RequestConfig> & {
 }
 
 /**
- * @summary Query turn settings
  * {@link /api/desk/settings/turn}
  */
 export function useQueryTurnSettings<TData = QueryTurnSettingsQueryResponse, TQueryData = QueryTurnSettingsQueryResponse, TQueryKey extends QueryKey = QueryTurnSettingsQueryKey>(options: 

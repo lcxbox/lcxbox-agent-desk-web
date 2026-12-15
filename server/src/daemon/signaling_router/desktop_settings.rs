@@ -613,7 +613,7 @@ async fn handle_virtual_display_mode(
     // operator's next legitimate slot.
     if payload.auto {
         let min_interval =
-            Duration::from_millis(settings_snapshot.virtual_display.adaptive_throttle_ms);
+            Duration::from_millis(settings_snapshot.virtual_display.adaptive_throttle_ms());
         if !supervisor.try_consume_auto_slot(tokio::time::Instant::now(), min_interval) {
             emit_error_response(
                 ctx,

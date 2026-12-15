@@ -16,7 +16,7 @@ use super::*;
 /// degraded video-only stream is preferable to the connection
 /// crashing.
 pub(super) async fn audio_pipeline_loop(
-    base_settings: DeskSettings,
+    base_settings: Arc<PipelineSettings>,
     payload: StartMediaPayload,
     media_sender: Arc<dyn MediaSender>,
     error_tx: mpsc::UnboundedSender<WorkerToService>,
@@ -36,7 +36,8 @@ pub(super) async fn audio_pipeline_loop(
         return Err("unsupported audio codec".to_string());
     }
 
-    let mut effective_settings = base_settings;
+    let mut effective_settings = base_settings.desk.clone();
+    base_settings.encoders.apply_audio(&mut effective_settings);
     effective_settings.audio_capture = Some(audio.pipeline.audio_capture.clone());
     effective_settings.audio_device = Some(audio.pipeline.audio_device.clone());
     effective_settings.audio_encoder = Some(audio.pipeline.audio_encoder.setting_name().into());

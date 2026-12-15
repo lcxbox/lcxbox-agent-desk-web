@@ -1,3 +1,5 @@
+import { useSettingsDraft } from "@/features/flags/settings-drafts"
+import { changedFields, markSaved } from "./settings-payload"
 import { useEffect, useMemo, useRef, useState } from "react"
 import { useForm, useFieldArray } from "react-hook-form"
 import { zodResolver } from "@hookform/resolvers/zod"
@@ -12,7 +14,7 @@ import { useUpdateTurnSettings } from "@/services/hooks/turnController/useUpdate
 import { useRegenerateTurnSecret } from "@/services/hooks/turnController/useRegenerateTurnSecret"
 import { useGetTurnSessionStatistics } from "@/services/hooks/turnController/useGetTurnSessionStatistics"
 import { getTurnInfoQueryKey } from "@/services/hooks/turnController/useGetTurnInfo"
-import { deskErrorCodeEnum, type TurnDirectionalCounters, type TurnSettings } from "@/services/types"
+import { deskErrorCodeEnum, type TurnDirectionalCounters } from "@/services/types"
 import { RestResponseError } from "@/lib/kubb-client"
 
 import { Button } from "@/components/ui/button"
@@ -96,7 +98,7 @@ export function TurnSettings() {
 
     const queryClient = useQueryClient()
 
-    const { data: turnSettingsResponse, isLoading, refetch: refetchSettings } = useQueryTurnSettings()
+    const { data: turnSettingsResponse, isLoading, isFetching: refreshingSettings, refetch: refetchSettings } = useQueryTurnSettings()
     const { mutateAsync: updateTurnSettings, isPending: isUpdating } = useUpdateTurnSettings()
     const { mutateAsync: regenerateSecret, isPending: isRegenerating } = useRegenerateTurnSecret()
     const [regenerateDialogOpen, setRegenerateDialogOpen] = useState(false)
@@ -139,8 +141,10 @@ export function TurnSettings() {
     })
 
     // Update form values once data is loaded
+    const { isDirty, defaultValues } = form.formState
+    useSettingsDraft(isDirty)
     useEffect(() => {
-        if (turnSettingsResponse?.data && !form.formState.isDirty && !isLoading) {
+        if (turnSettingsResponse?.data && !isDirty && !isLoading) {
             const data = turnSettingsResponse.data
             form.reset({
                 realm: data.realm || "localhost",
@@ -155,13 +159,10 @@ export function TurnSettings() {
     const onSubmit = async (values: TurnSettingsFormValues) => {
         let saved = false
         try {
-            // merge with existing settings to keep static_credentials and static_auth_secret untouched by frontend
-            const currentSettings = turnSettingsResponse?.data || {}
-            const payload: TurnSettings = {
-                ...currentSettings,
-                ...values,
-            } as TurnSettings;
+            if (!turnSettingsResponse?.data) return
+            const payload = changedFields<TurnSettingsFormValues>(defaultValues as Partial<TurnSettingsFormValues>, values)
             await updateTurnSettings({ data: payload })
+            markSaved(form, values)
             saved = true
             rereadRuntime()
             await refetchSettings({ throwOnError: true })
@@ -211,6 +212,8 @@ export function TurnSettings() {
         )
     }
 
+    if (!turnSettingsResponse?.data) return <Button variant="outline" onClick={() => void refetchSettings()}>{t("settings.choice.retry")}</Button>
+
     return (
         <div className="container mx-auto max-w-4xl py-8">
             <div className="mb-8">
@@ -243,7 +246,7 @@ export function TurnSettings() {
                                     control={form.control}
                                     name="realm"
                                     render={({ field }) => (
-                                        <FormItem>
+                                        <FormItem data-setting-key="turn.realm">
                                             <FormLabel>{t("pages.turn.settings.realm")}</FormLabel>
                                             <FormControl>
                                                 <Input {...field} />
@@ -259,7 +262,7 @@ export function TurnSettings() {
                                     control={form.control}
                                     name="relay_min_port"
                                     render={({ field }) => (
-                                        <FormItem>
+                                        <FormItem data-setting-key="turn.relay_min_port">
                                             <FormLabel>{t("pages.turn.settings.relayMinPort")}</FormLabel>
                                             <FormControl>
                                                 <Input type="number" {...field} onChange={e => field.onChange(e.target.value === '' ? 0 : Number(e.target.value))} />
@@ -272,7 +275,7 @@ export function TurnSettings() {
                                     control={form.control}
                                     name="relay_max_port"
                                     render={({ field }) => (
-                                        <FormItem>
+                                        <FormItem data-setting-key="turn.relay_max_port">
                                             <FormLabel>{t("pages.turn.settings.relayMaxPort")}</FormLabel>
                                             <FormControl>
                                                 <Input type="number" {...field} onChange={e => field.onChange(e.target.value === '' ? 0 : Number(e.target.value))} />
@@ -288,7 +291,7 @@ export function TurnSettings() {
                                     control={form.control}
                                     name="enable_turn"
                                     render={({ field }) => (
-                                        <FormItem className="flex flex-row items-center justify-between rounded-lg p-3 shadow-sm">
+                                        <FormItem data-setting-key="turn.enable_turn" className="flex flex-row items-center justify-between rounded-lg p-3 shadow-sm">
                                             <div className="space-y-0.5 pr-4">
                                                 <FormLabel>{t("pages.turn.settings.enableTurn")}</FormLabel>
                                                 <FormDescription>
@@ -390,8 +393,8 @@ export function TurnSettings() {
                                 <p className="text-sm text-muted-foreground text-right">
                                     {t('pages.turn.settings.restartNotice')}
                                 </p>
-                                <Button type="submit" disabled={isUpdating || form.formState.isSubmitting}>
-                                    {isUpdating || form.formState.isSubmitting ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Save className="mr-2 h-4 w-4" />}
+                                <Button type="submit" disabled={isUpdating || refreshingSettings || form.formState.isSubmitting}>
+                                    {isUpdating || refreshingSettings || form.formState.isSubmitting ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Save className="mr-2 h-4 w-4" />}
                                     {t('pages.turn.settings.save')}
                                 </Button>
                             </div>

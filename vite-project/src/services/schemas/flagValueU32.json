@@ -1,0 +1,1 @@
+{"type":"object","required":["invalid"],"properties":{"default":{"type":"integer","format":"int32","minimum":0},"invalid":{"type":"boolean"},"override":{"type":"integer","format":"int32","minimum":0}},"x-readme-ref-name":"FlagValue_u32"}

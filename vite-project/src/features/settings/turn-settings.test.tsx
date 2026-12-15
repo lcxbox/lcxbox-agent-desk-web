@@ -107,9 +107,7 @@ describe("TurnSettings — the TURN service switch", () => {
         await waitFor(async () => expect(await turnSwitch()).not.toBeChecked())
     })
 
-    /// STUN is no longer separately switchable, so the form must not send a
-    /// key for it — and it still has to carry through the fields it does not
-    /// render, notably the server-held secret.
+    // Only the edited switch may cross the wire, even if a stale mock contains a secret.
     it("saves the switch, keeps untouched fields, and sends nothing about STUN", async () => {
         turnQuery.data = { data: { ...SAVED, enable_turn: true } }
         render(<TurnSettings />)
@@ -122,8 +120,7 @@ describe("TurnSettings — the TURN service switch", () => {
             .data
         expect(payload.enable_turn).toBe(false)
         expect(payload).not.toHaveProperty("enable_stun")
-        expect(payload.static_auth_secret).toBe("server-side-secret")
-        expect(payload.realm).toBe("example.org")
+        expect(payload).toEqual({ enable_turn: false })
     })
 })
 

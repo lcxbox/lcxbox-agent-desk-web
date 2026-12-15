@@ -1,3 +1,4 @@
+import { useSettingsDraft } from "@/features/flags/settings-drafts"
 import { useConfirm } from '@/components/confirm-dialog';
 import { useEffect } from "react"
 import { useForm } from "react-hook-form"
@@ -14,7 +15,8 @@ import { useQueryBackendInfo } from "@/services/hooks/systemController/useQueryB
 import { useQueryMacosAutologin } from "@/services/hooks/systemController/useQueryMacosAutologin"
 import { useQueryTelemetryStatus } from "@/services/hooks/telemetryController/useQueryTelemetryStatus"
 import { useUpdateTelemetryConsent } from "@/services/hooks/telemetryController/useUpdateTelemetryConsent"
-import { mergeSystemSettings } from "@/features/settings/settings-payload"
+import { DefaultSwitch } from "./default-switch"
+import { changedFields, markSaved } from "@/features/settings/settings-payload"
 
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
@@ -33,6 +35,7 @@ import { BackendDiagnosticsCard } from "@/features/settings/backend-diagnostics-
 import { PageTitle } from "@/features/layout/shell-header"
 const systemSettingsSchema = z.object({
     enable_ipv6: z.boolean(),
+    display_name: z.string().nullable(),
     auto_start: z.boolean().nullable(),
     host_access_indicator_enabled: z.boolean(),
     listen_addr_ipv4: z.string().min(1, "IPv4 address is required"),
@@ -47,7 +50,7 @@ export function SystemSettings() {
     const { confirm, dialog } = useConfirm();
     const { toast } = useToast()
 
-    const { data: settingsResponse, isLoading, refetch: refetchSettings } = useQuerySettings()
+    const { data: settingsResponse, isLoading, isFetching: refreshingSettings, refetch: refetchSettings } = useQuerySettings()
     const { mutateAsync: updateSettings, isPending: isUpdating } = useUpdateSettings()
     const { data: serverInfoResp, refetch: refetchServerInfo } = useQueryServerInfo()
     const requestMacosPermissions = useRequestMacosPermissions()
@@ -66,6 +69,7 @@ export function SystemSettings() {
         resolver: zodResolver(systemSettingsSchema),
         defaultValues: {
             enable_ipv6: true,
+            display_name: null,
             auto_start: null,
             host_access_indicator_enabled: true,
             listen_addr_ipv4: "0.0.0.0",
@@ -75,11 +79,14 @@ export function SystemSettings() {
     })
 
     // Update form values once data is loaded
+    const { isDirty, defaultValues } = form.formState
+    useSettingsDraft(isDirty)
     useEffect(() => {
-        if (settingsResponse?.data && !form.formState.isDirty && !isLoading) {
+        if (settingsResponse?.data && !isDirty && !isLoading) {
             const data = settingsResponse.data
             form.reset({
                 enable_ipv6: data.enable_ipv6 ?? true,
+                display_name: data.display_name ?? null,
                 auto_start: data.auto_start ?? null,
                 host_access_indicator_enabled: data.host_access_indicator_enabled ?? true,
                 listen_addr_ipv4: data.listen_addr_ipv4 || "0.0.0.0",
@@ -91,16 +98,12 @@ export function SystemSettings() {
 
     const onSubmit = async (values: SystemSettingsFormValues) => {
         let saved = false
+        let changingStartup = false
         try {
-            // `update_settings` is a full-struct replace: the payload must carry
-            // EVERY SystemSettings field, not just the ones this page renders.
-            // Refetch the latest settings and merge this page's edits on top so
-            // fields owned by other pages (outbound connection, signal token)
-            // and config-only fields (worker_heartbeat_*, webrtc_ice_*) are not
-            // wiped. Refetching first also shrinks the lost-update window when a
-            // sibling settings page saved concurrently.
-            const fresh = await refetchSettings()
-            const base = fresh.data?.data ?? settingsResponse?.data ?? {}
+            const base = settingsResponse?.data
+            if (!base) return
+            const patch = changedFields<SystemSettingsFormValues>(defaultValues ?? {}, values)
+            if (!Object.keys(patch).length) return
             if (
                 base.host_access_indicator_enabled !== false
                 && !values.host_access_indicator_enabled
@@ -108,9 +111,12 @@ export function SystemSettings() {
             ) {
                 return
             }
-            await updateSettings({ data: mergeSystemSettings(base, values) })
+            changingStartup = typeof patch.auto_start === "boolean"
+            await updateSettings({ data: patch })
+            markSaved(form, values)
             saved = true
             await refetchSettings({ throwOnError: true })
+            if (isMac && patch.auto_start != null) await refetchServerInfo({ throwOnError: true })
             toast({
                 title: t('pages.system.settings.success'),
                 description: t('pages.system.settings.updateSucceedMessage'),
@@ -119,7 +125,8 @@ export function SystemSettings() {
             toast({
                 variant: "destructive",
                 title: t('pages.system.settings.error'),
-                description: t(saved ? 'pages.system.settings.savedButRefreshFailedMessage' : 'pages.system.settings.updateFailedMessage'),
+                description: t(saved ? 'pages.system.settings.savedButRefreshFailedMessage' :
+                    changingStartup ? 'settings.choice.verifyStartup' : 'pages.system.settings.updateFailedMessage'),
             })
         }
     }
@@ -131,6 +138,8 @@ export function SystemSettings() {
             </div>
         )
     }
+
+    if (!settingsResponse?.data) return <Button variant="outline" onClick={() => void refetchSettings()}>{t("settings.choice.retry")}</Button>
 
     return (
         <div className="container mx-auto max-w-4xl py-8">
@@ -158,12 +167,12 @@ export function SystemSettings() {
                     <Form {...form}>
                         <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-6">
 
-                            <div className="grid gap-6 md:grid-cols-2">
+                            {settingsResponse?.data?.port != null && <div className="grid gap-6 md:grid-cols-2">
                                 <FormField
                                     control={form.control}
                                     name="port"
                                     render={({ field }) => (
-                                        <FormItem>
+                                        <FormItem data-setting-key="system.port">
                                             <FormLabel>{t("pages.system.settings.port")}</FormLabel>
                                             <FormControl>
                                                 <Input type="number" {...field} onChange={e => field.onChange(e.target.value === '' ? 0 : Number(e.target.value))} />
@@ -177,7 +186,7 @@ export function SystemSettings() {
                                     control={form.control}
                                     name="listen_addr_ipv4"
                                     render={({ field }) => (
-                                        <FormItem>
+                                        <FormItem data-setting-key="system.listen_addr_ipv4">
                                             <FormLabel>{t("pages.system.settings.listenAddrIpv4")}</FormLabel>
                                             <FormControl>
                                                 <Input {...field} placeholder="0.0.0.0" />
@@ -191,7 +200,7 @@ export function SystemSettings() {
                                     control={form.control}
                                     name="listen_addr_ipv6"
                                     render={({ field }) => (
-                                        <FormItem>
+                                        <FormItem data-setting-key="system.listen_addr_ipv6">
                                             <FormLabel>{t("pages.system.settings.listenAddrIpv6")}</FormLabel>
                                             <FormControl>
                                                 <Input {...field} placeholder="::" />
@@ -201,15 +210,15 @@ export function SystemSettings() {
                                     )}
                                 />
 
-                            </div>
+                            </div>}
 
                             <div className="space-y-4 rounded-md border p-4">
 
-                                <FormField
+                                {settingsResponse?.data?.enable_ipv6 != null && <FormField
                                     control={form.control}
                                     name="enable_ipv6"
                                     render={({ field }) => (
-                                        <FormItem className="flex flex-row items-center justify-between rounded-lg p-3 shadow-sm">
+                                        <FormItem data-setting-key="system.enable_ipv6" className="flex flex-row items-center justify-between rounded-lg p-3 shadow-sm">
                                             <div className="space-y-0.5">
                                                 <FormLabel>{t("pages.system.settings.enableIpv6")}</FormLabel>
                                             </div>
@@ -218,13 +227,22 @@ export function SystemSettings() {
                                             </FormControl>
                                         </FormItem>
                                     )}
-                                />
+                                />}
 
-                                <FormField
+                                {settingsResponse?.data?.host_access_indicator_enabled != null && (
+                                    <FormField control={form.control} name="display_name" render={({ field }) => (
+                                        <FormItem data-setting-key="desk.display_name">
+                                            <FormLabel>{t('settings.choice.display')}</FormLabel>
+                                            <FormControl><Input value={field.value ?? ''} placeholder={t('settings.choice.host')}
+                                                onChange={e => field.onChange(e.target.value || null)} /></FormControl>
+                                        </FormItem>
+                                    )} />
+                                )}
+                                {settingsResponse?.data?.host_access_indicator_enabled != null && <FormField
                                     control={form.control}
                                     name="host_access_indicator_enabled"
                                     render={({ field }) => (
-                                        <FormItem className="flex flex-row items-center justify-between rounded-lg p-3 shadow-sm">
+                                        <FormItem data-setting-key="system.host_access_indicator_enabled" className="flex flex-row items-center justify-between rounded-lg p-3 shadow-sm">
                                             <div className="space-y-0.5">
                                                 <FormLabel>{t("pages.system.settings.hostAccessIndicator")}</FormLabel>
                                                 <FormDescription>{t("pages.system.settings.hostAccessIndicator.description")}</FormDescription>
@@ -234,28 +252,30 @@ export function SystemSettings() {
                                             </FormControl>
                                         </FormItem>
                                     )}
-                                />
+                                />}
 
-                                <FormField
+                                {settingsResponse?.data?.auto_start_supported && <FormField
                                     control={form.control}
                                     name="auto_start"
                                     render={({ field }) => (
-                                        <FormItem className="flex flex-row items-center justify-between rounded-lg p-3 shadow-sm">
+                                        <FormItem data-setting-key="system.auto_start" className="flex flex-row items-center justify-between rounded-lg p-3 shadow-sm">
                                             <div className="space-y-0.5">
                                                 <FormLabel>{t("pages.system.settings.auto_start")}</FormLabel>
                                                 <FormDescription>{t("pages.system.settings.auto_start.tooltip")}</FormDescription>
                                             </div>
                                             <FormControl>
-                                                <Switch checked={field.value ?? false} onCheckedChange={field.onChange} />
+                                                {settingsResponse.data?.system_managed_start
+                                                    ? <Switch checked={field.value ?? false} onCheckedChange={field.onChange} />
+                                                    : <DefaultSwitch value={field.value} onChange={field.onChange} label={t('pages.system.settings.auto_start')} defaultLabel={t('settings.choice.os')} />}
                                             </FormControl>
                                         </FormItem>
                                     )}
-                                />
+                                />}
                             </div>
 
                             <div className="flex justify-end">
-                                <Button type="submit" disabled={isUpdating || form.formState.isSubmitting}>
-                                    {isUpdating || form.formState.isSubmitting ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Save className="mr-2 h-4 w-4" />}
+                                <Button type="submit" disabled={!settingsResponse?.data || isUpdating || refreshingSettings || form.formState.isSubmitting}>
+                                    {isUpdating || refreshingSettings || form.formState.isSubmitting ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Save className="mr-2 h-4 w-4" />}
                                     {t('pages.system.settings.save')}
                                 </Button>
                             </div>
@@ -463,10 +483,15 @@ function TelemetrySettingsCard() {
     const { mutateAsync, isPending } = useUpdateTelemetryConsent()
     const status = data?.data
 
+    const [refreshing, setRefreshing] = useState(false)
     const updateConsent = async (consent: boolean) => {
+        if (refreshing || isPending) return
+        let saved = false
+        setRefreshing(true)
         try {
             await mutateAsync({ data: { consent } })
-            await refetch()
+            saved = true
+            await refetch({ throwOnError: true })
             toast({
                 title: t("pages.system.settings.telemetry.saved"),
                 description: t("pages.system.settings.telemetry.restartRequired"),
@@ -474,13 +499,13 @@ function TelemetrySettingsCard() {
         } catch {
             toast({
                 variant: "destructive",
-                title: t("pages.system.settings.telemetry.error"),
+                title: t(saved ? "pages.system.settings.savedButRefreshFailedMessage" : "pages.system.settings.telemetry.error"),
             })
-        }
+        } finally { setRefreshing(false) }
     }
 
     return (
-        <Card className="mt-6">
+        <Card className="mt-6" data-setting-key="system.telemetry_consent">
             <CardHeader>
                 <CardTitle className="flex items-center gap-2">
                     {t("pages.system.settings.telemetry.title")}
@@ -511,11 +536,10 @@ function TelemetrySettingsCard() {
                                             : t("pages.system.settings.telemetry.disabled")}
                                 </p>
                             </div>
-                            <Switch
-                                checked={status.consented === true}
-                                disabled={isPending}
-                                onCheckedChange={(checked) => void updateConsent(checked)}
-                            />
+                            {status.needed ? <div className="flex gap-2">
+                                <Button type="button" variant="outline" disabled={isPending || refreshing} onClick={() => void updateConsent(false)}>{t('settings.choice.no')}</Button>
+                                <Button type="button" disabled={isPending || refreshing} onClick={() => void updateConsent(true)}>{t('settings.choice.yes')}</Button>
+                            </div> : <Switch checked={status.consented === true} disabled={isPending || refreshing} onCheckedChange={checked => void updateConsent(checked)} />}
                         </div>
                         <Alert>
                             <AlertTitle>{t("pages.system.settings.telemetry.effectTitle")}</AlertTitle>

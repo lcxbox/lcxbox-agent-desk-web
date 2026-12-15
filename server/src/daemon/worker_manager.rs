@@ -28,7 +28,7 @@ use tokio::sync::{Mutex, RwLock, mpsc, oneshot, watch};
 /// it. Worker heartbeats every 5s, so 30s ≈ 6 missed beats — wide
 /// enough that transient stalls don't trigger restarts but tight
 /// enough that a real hang gets cleared in well under a minute.
-const DEFAULT_WORKER_HEARTBEAT_TIMEOUT_SECS: u64 = 30;
+pub(crate) const DEFAULT_WORKER_HEARTBEAT_TIMEOUT_SECS: u64 = 30;
 /// How often the watchdog re-checks staleness. Independent of the
 /// timeout itself — finer granularity costs nothing meaningful and
 /// keeps recovery latency bounded.
@@ -4571,6 +4571,9 @@ mod tests;
 
 #[cfg(test)]
 mod bridge_tests;
+
+#[cfg(test)]
+mod encoder_settings_tests;
 
 #[cfg(test)]
 mod incarnation_tests;

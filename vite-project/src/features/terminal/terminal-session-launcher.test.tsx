@@ -20,7 +20,7 @@ vi.mock('@/features/desk/device-target-context', async (importOriginal) => ({
 vi.mock('@/services/hooks/terminalController/useListTerminal', () => ({
     useListTerminal: () => ({
         data: {
-            commands: [['pwsh', '-NoLogo']],
+            commands: [['pwsh', '-NoLogo'], ['bash']], current: 1,
         },
         isLoading: false,
     }),
@@ -35,7 +35,7 @@ vi.mock('./terminal-session', () => ({
 import TerminalSessionLauncher from './terminal-session-launcher';
 
 describe('TerminalSessionLauncher', () => {
-    it('loads the terminal runtime only after selecting a shell', async () => {
+    it('loads the terminal runtime only after confirming a preselected or changed shell', async () => {
         render(
             <MemoryRouter initialEntries={['/desk/device/device-1/terminal']}>
                 <Routes>
@@ -49,8 +49,11 @@ describe('TerminalSessionLauncher', () => {
 
         expect(screen.queryByTestId('terminal-runtime')).not.toBeInTheDocument();
 
+        expect(screen.getByRole('combobox')).toHaveTextContent('bash');
         await selectOption(screen.getByRole('combobox'), 'pwsh');
 
+        expect(screen.queryByTestId('terminal-runtime')).not.toBeInTheDocument();
+        fireEvent.click(screen.getByRole('button', {name: 'pages.deskTerminal.connect'}));
         expect(await screen.findByTestId('terminal-runtime')).toHaveTextContent(
             'pwsh,-NoLogo:Mac',
         );

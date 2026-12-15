@@ -1,10 +1,10 @@
 //! Virtual-display REST endpoints. Five handlers:
 //!
 //! * `GET  /api/virtual-display/driver/status`      — driver status, never errors
-//! * `POST /api/virtual-display/driver/install`     — service-daemon only, opt-in install
-//! * `POST /api/virtual-display/driver/uninstall`   — service-daemon only, force uninstall + reset enabled
-//! * `GET  /api/desk/settings/virtual-display`      — read VirtualDisplaySettings
-//! * `POST /api/desk/settings/virtual-display`      — write VirtualDisplaySettings
+//! * `POST /api/virtual-display/driver/install`     — daemon or elevated Default app
+//! * `POST /api/virtual-display/driver/uninstall`   — same permission, also reset enabled
+//! * `GET  /api/desk/settings/virtual-display`      — Windows daemon preferences
+//! * `PATCH /api/desk/settings/virtual-display`     — Windows daemon preference updates
 //!
 //! HTTP status stays 200 across the board (matching the rest of
 //! `DeskError`'s behaviour); business outcomes are reported via the
@@ -15,7 +15,8 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use crate::daemon::virtual_display::SupervisorSlot;
-use actix_web::{HttpResponse, get, post, web};
+use crate::model::settings_coordinator::SettingsCoordinator;
+use actix_web::{HttpResponse, get, patch, post, web};
 use desk_utils::error::DeskErrorCode;
 use desk_utils::rest::RestResponse;
 use desk_virtual_display_driver_ops::{
@@ -265,6 +266,7 @@ pub async fn install_driver(
 )]
 #[post("/virtual-display/driver/uninstall")]
 pub async fn uninstall_driver(
+    coordinator: web::Data<SettingsCoordinator>,
     settings: web::Data<SharedSettings>,
     tauri_is_admin: Option<web::Data<TauriIsAdminOverride>>,
     virtual_display: Option<web::Data<SupervisorSlot>>,
@@ -315,41 +317,84 @@ pub async fn uninstall_driver(
         }
     }
 
-    // Driver gone → settings.virtual_display.enabled must not stay
-    // `true`, otherwise a daemon restart would try (and fail) to bring
-    // the IDD up. We do this best-effort; a save() failure is logged
-    // but does not turn a successful uninstall into an error.
-    {
-        let mut s = settings.write().await;
-        if s.virtual_display.enabled {
-            s.virtual_display.enabled = false;
-            if let Err(e) = s.save() {
-                log::warn!(
-                    "[virtual-display] settings.save() after uninstall failed: {e}; \
-                     virtual_display.enabled flipped in memory only"
-                );
-            }
-        }
+    // The driver operation has already succeeded. Surface any remaining
+    // settings error rather than claiming that the reset was persisted.
+    if settings.read().await.virtual_display.enabled {
+        coordinator
+            .commit(|candidate| {
+                candidate.virtual_display.enabled = false;
+                Ok(())
+            })
+            .await?;
     }
 
     let st = build_status(startup_mode, tauri_is_admin).await?;
     Ok(HttpResponse::Ok().json(RestResponse::succeed_with_data(st)))
 }
 
+fn require_display_settings(mode: &StartupMode, windows: bool) -> Result<(), DeskError> {
+    if !windows || *mode != StartupMode::ServiceDaemon {
+        return DeskError::custom_error(
+            DeskErrorCode::FEATURE_UNAVAILABLE,
+            "Virtual display settings require a Windows service daemon",
+        );
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone, Copy, Serialize, ToSchema)]
+pub struct VirtualDisplayView {
+    pub enabled: bool,
+    pub exclusive: bool,
+    pub prompt_ms: u32,
+}
+
+impl From<&VirtualDisplaySettings> for VirtualDisplayView {
+    fn from(value: &VirtualDisplaySettings) -> Self {
+        Self {
+            enabled: value.enabled,
+            exclusive: value.exclusive,
+            prompt_ms: value.prompt_ms,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct VirtualDisplayPatch {
+    #[serde(default, deserialize_with = "desk_utils::patch::value")]
+    #[schema(nullable = false)]
+    pub enabled: Option<bool>,
+    #[serde(default, deserialize_with = "desk_utils::patch::value")]
+    #[schema(nullable = false)]
+    pub exclusive: Option<bool>,
+    #[serde(default, deserialize_with = "desk_utils::patch::value")]
+    #[schema(nullable = false)]
+    pub prompt_ms: Option<u32>,
+}
+
 #[utoipa::path(
     tag = TAG,
     summary = "Get virtual display settings",
     responses(
-        (status = 200, description = "VirtualDisplaySettings", body = RestResponse<VirtualDisplaySettings>),
+        (status = 200, description = "Virtual display preferences", body = RestResponse<VirtualDisplayView>),
     ),
 )]
 #[get("/settings/virtual-display")]
 pub async fn query_virtual_display_settings(
     settings: web::Data<SharedSettings>,
 ) -> Result<HttpResponse, DeskError> {
+    read_preferences(settings, cfg!(windows)).await
+}
+
+async fn read_preferences(
+    settings: web::Data<SharedSettings>,
+    windows: bool,
+) -> Result<HttpResponse, DeskError> {
     let value = {
         let s = settings.read().await;
-        s.virtual_display.clone()
+        require_display_settings(&s.args.startup_mode, windows)?;
+        VirtualDisplayView::from(&s.virtual_display)
     };
     Ok(HttpResponse::Ok().json(RestResponse::succeed_with_data(value)))
 }
@@ -378,25 +423,29 @@ fn check_enable_precondition(
 #[utoipa::path(
     tag = TAG,
     summary = "Update virtual display settings",
-    request_body = VirtualDisplaySettings,
+    request_body = VirtualDisplayPatch,
     responses(
-        (status = 200, description = "Update result (check body `code`: 0=ok, 8=driver not staged)", body = RestResponse<VirtualDisplaySettings>),
+        (status = 200, description = "Update result (check body `code`: 0=ok, 8=driver not staged)", body = RestResponse<VirtualDisplayView>),
     ),
 )]
-#[post("/settings/virtual-display")]
+#[patch("/settings/virtual-display")]
 pub async fn update_virtual_display_settings(
     settings: web::Data<SharedSettings>,
-    body: web::Json<VirtualDisplaySettings>,
+    coordinator: web::Data<SettingsCoordinator>,
+    body: web::Json<VirtualDisplayPatch>,
 ) -> Result<HttpResponse, DeskError> {
-    let mut new_value = body.into_inner();
-    // Clamp any out-of-range fields (e.g. `prompt_ms` > 60_000) BEFORE
-    // they reach disk. Without this the boundary value would land in
-    // `config.toml` verbatim and only get clamped by `Settings::new`
-    // on the next daemon boot — meanwhile the live runtime would keep
-    // serving the unclamped value back to the browser.
-    new_value.sanitize();
+    update_preferences(settings, coordinator, body, cfg!(windows)).await
+}
 
-    if new_value.enabled {
+async fn update_preferences(
+    settings: web::Data<SharedSettings>,
+    coordinator: web::Data<SettingsCoordinator>,
+    body: web::Json<VirtualDisplayPatch>,
+    windows: bool,
+) -> Result<HttpResponse, DeskError> {
+    require_display_settings(&settings.read().await.args.startup_mode, windows)?;
+    let changes = body.into_inner();
+    if changes.enabled == Some(true) {
         let status_join = tokio::time::timeout(
             INSTALLER_TIMEOUT,
             tokio::task::spawn_blocking(installer::query_install_status),
@@ -406,21 +455,28 @@ pub async fn update_virtual_display_settings(
             Ok(Ok(Ok(s))) => s.installed,
             _ => None,
         };
-        check_enable_precondition(new_value.enabled, installed)?;
+        check_enable_precondition(true, installed)?;
     }
 
-    {
-        let mut s = settings.write().await;
-        s.virtual_display = new_value.clone();
-        if let Err(e) = s.save() {
-            log::error!("[virtual-display] settings.save() failed: {e}");
-            return DeskError::custom_error(
-                DeskErrorCode::SYSTEM_ERROR,
-                &format!("settings.save() failed: {e}"),
-            );
-        }
-    }
-    Ok(HttpResponse::Ok().json(RestResponse::succeed_with_data(new_value)))
+    let (_, view) = coordinator
+        .commit_and_read(
+            move |candidate| {
+                let display = &mut candidate.virtual_display;
+                if let Some(enabled) = changes.enabled {
+                    display.enabled = enabled;
+                }
+                if let Some(exclusive) = changes.exclusive {
+                    display.exclusive = exclusive;
+                }
+                if let Some(prompt_ms) = changes.prompt_ms {
+                    display.prompt_ms = prompt_ms.min(VirtualDisplaySettings::PROMPT_MAX_MS);
+                }
+                Ok(())
+            },
+            |applied| VirtualDisplayView::from(&applied.virtual_display),
+        )
+        .await?;
+    Ok(HttpResponse::Ok().json(RestResponse::succeed_with_data(view)))
 }
 
 #[cfg(test)]
@@ -477,6 +533,10 @@ mod tests {
                     .cookie_secure(false)
                     .build(),
             )
+            .app_data(web::Data::new(SettingsCoordinator::new(
+                settings.clone(),
+                Default::default(),
+            )))
             .app_data(web::Data::from(settings))
             .service(query_driver_status)
             .service(install_driver)
@@ -484,7 +544,18 @@ mod tests {
             .service(
                 web::scope("/api/desk")
                     .service(query_virtual_display_settings)
-                    .service(update_virtual_display_settings),
+                    .service(update_virtual_display_settings)
+                    // Exercise the service workflow on every development platform.
+                    .route(
+                        "/windows",
+                        web::get().to(|settings| read_preferences(settings, true)),
+                    )
+                    .route(
+                        "/windows",
+                        web::patch().to(|settings, coordinator, body| {
+                            update_preferences(settings, coordinator, body, true)
+                        }),
+                    ),
             );
         if let Some(b) = tauri_is_admin {
             let override_data: TauriIsAdminOverride = Arc::new(std::sync::Mutex::new(Some(b)));
@@ -606,7 +677,7 @@ mod tests {
         // error rather than a panic.
         let settings = build_settings(StartupMode::Default, false);
         let app = test::init_service(build_app(settings, Some(true))).await;
-        let req = test::TestRequest::post()
+        let req = test::TestRequest::patch()
             .uri("/api/desk/settings/virtual-display")
             .insert_header(("content-type", "application/json"))
             .set_payload("not json")
@@ -624,18 +695,20 @@ mod tests {
         let cfg = dir.path().join("config.toml");
 
         let mut settings_value = Settings::for_test_config(&cfg);
-        settings_value.args.startup_mode = StartupMode::Default;
+        settings_value.args.startup_mode = StartupMode::ServiceDaemon;
         settings_value.virtual_display.enabled = true;
+        settings_value.virtual_display.exclusive = true;
+        settings_value.virtual_display.prompt_ms = 42;
+        settings_value.virtual_display.adaptive_debounce_ms = Some(155);
+        settings_value.virtual_display.adaptive_throttle_ms = Some(0);
+        settings_value.virtual_display.adaptive_min_delta_px = Some(9);
         let settings: Arc<SharedSettings> = Arc::new(SharedSettings::from(settings_value));
 
         let settings_for_app = Arc::clone(&settings);
         let app = test::init_service(build_app(settings_for_app, Some(true))).await;
-        let req = test::TestRequest::post()
-            .uri("/api/desk/settings/virtual-display")
-            .set_json(&VirtualDisplaySettings {
-                enabled: false,
-                ..Default::default()
-            })
+        let req = test::TestRequest::patch()
+            .uri("/api/desk/windows")
+            .set_json(serde_json::json!({"enabled": false}))
             .to_request();
         let resp = test::call_service(&app, req).await;
         assert_eq!(resp.status(), 200);
@@ -643,6 +716,15 @@ mod tests {
         assert_eq!(body["code"].as_i64(), Some(0));
         let s = settings.read().await;
         assert!(!s.virtual_display.enabled);
+        assert_eq!(
+            body["data"],
+            serde_json::json!({"enabled":false,"exclusive":true,"prompt_ms":42})
+        );
+        let disk = Settings::load_readonly(&s.args).unwrap();
+        assert_eq!(disk.virtual_display, s.virtual_display);
+        assert_eq!(disk.virtual_display.adaptive_debounce_ms, Some(155));
+        assert_eq!(disk.virtual_display.adaptive_throttle_ms, Some(0));
+        assert_eq!(disk.virtual_display.adaptive_min_delta_px, Some(9));
     }
 
     /// Status endpoint returns 200 + a body shape with `code = 0` even
@@ -683,10 +765,10 @@ mod tests {
     /// currently held in `Settings.virtual_display`.
     #[actix_web::test]
     async fn query_virtual_display_settings_returns_stored_value() {
-        let settings = build_settings(StartupMode::Default, true);
+        let settings = build_settings(StartupMode::ServiceDaemon, true);
         let app = test::init_service(build_app(settings, Some(true))).await;
         let req = test::TestRequest::get()
-            .uri("/api/desk/settings/virtual-display")
+            .uri("/api/desk/windows")
             .to_request();
         let resp = test::call_service(&app, req).await;
         assert_eq!(resp.status(), 200);
@@ -695,27 +777,17 @@ mod tests {
         assert_eq!(body["data"]["enabled"], serde_json::Value::Bool(true));
     }
 
-    /// POST a body with `exclusive: true` and a custom `prompt_ms`
-    /// persists both fields through `Settings::save()`. Uses
-    /// `enabled: false` to skip the daemon-side driver-installed
-    /// precondition check (line 379-390) which would otherwise
-    /// return PRECONDITION_FAILED on a CI/dev machine without the
-    /// IDD driver installed.
+    /// Partial updates preserve the existing activation state.
     #[actix_web::test]
     async fn update_virtual_display_settings_persists_exclusive_and_prompt_ms() {
         let dir = tempfile::tempdir().unwrap();
         let cfg = dir.path().join("config.toml");
-        let settings = build_settings_with_config(StartupMode::Default, false, cfg.clone());
+        let settings = build_settings_with_config(StartupMode::ServiceDaemon, false, cfg.clone());
 
         let app = test::init_service(build_app(Arc::clone(&settings), Some(true))).await;
-        let req = test::TestRequest::post()
-            .uri("/api/desk/settings/virtual-display")
-            .set_json(&VirtualDisplaySettings {
-                enabled: false,
-                exclusive: true,
-                prompt_ms: 3_000,
-                ..Default::default()
-            })
+        let req = test::TestRequest::patch()
+            .uri("/api/desk/windows")
+            .set_json(serde_json::json!({"exclusive":true, "prompt_ms":3000}))
             .to_request();
         let resp = test::call_service(&app, req).await;
         assert_eq!(resp.status(), 200);
@@ -730,24 +802,18 @@ mod tests {
         assert_eq!(s.virtual_display.prompt_ms, 3_000);
     }
 
-    /// POST a `prompt_ms` above the [0, 60_000] sanitize ceiling is
+    /// PATCH a `prompt_ms` above the [0, 60_000] sanitize ceiling is
     /// clamped to 60_000 by the handler BEFORE it lands on disk.
-    /// The previous behaviour wrote the unclamped value, which the
-    /// model layer would only correct on the next daemon boot.
     #[actix_web::test]
     async fn update_virtual_display_settings_clamps_prompt_ms_above_maximum() {
         let dir = tempfile::tempdir().unwrap();
         let cfg = dir.path().join("config.toml");
-        let settings = build_settings_with_config(StartupMode::Default, false, cfg.clone());
+        let settings = build_settings_with_config(StartupMode::ServiceDaemon, false, cfg.clone());
 
         let app = test::init_service(build_app(Arc::clone(&settings), Some(true))).await;
-        let req = test::TestRequest::post()
-            .uri("/api/desk/settings/virtual-display")
-            .set_json(&VirtualDisplaySettings {
-                enabled: false,
-                prompt_ms: 300_000,
-                ..Default::default()
-            })
+        let req = test::TestRequest::patch()
+            .uri("/api/desk/windows")
+            .set_json(serde_json::json!({"prompt_ms":300_000}))
             .to_request();
         let resp = test::call_service(&app, req).await;
         assert_eq!(resp.status(), 200);
@@ -768,10 +834,10 @@ mod tests {
     /// model-layer reshuffle does not silently change them.
     #[actix_web::test]
     async fn query_virtual_display_settings_returns_default_exclusive_and_prompt() {
-        let settings = build_settings(StartupMode::Default, false);
+        let settings = build_settings(StartupMode::ServiceDaemon, false);
         let app = test::init_service(build_app(settings, Some(true))).await;
         let req = test::TestRequest::get()
-            .uri("/api/desk/settings/virtual-display")
+            .uri("/api/desk/windows")
             .to_request();
         let resp = test::call_service(&app, req).await;
         assert_eq!(resp.status(), 200);
@@ -779,5 +845,58 @@ mod tests {
         assert_eq!(body["code"].as_i64(), Some(0));
         assert_eq!(body["data"]["exclusive"], serde_json::Value::Bool(false));
         assert_eq!(body["data"]["prompt_ms"].as_u64(), Some(5_000));
+    }
+
+    #[actix_web::test]
+    async fn null_and_out_of_group_updates_are_rejected() {
+        let settings = build_settings(StartupMode::Default, false);
+        let app = test::init_service(build_app(settings, None)).await;
+        for payload in [
+            serde_json::json!({"adaptive_debounce_ms": 3000}),
+            serde_json::json!({"enabled": null}),
+            serde_json::json!({"exclusive": null}),
+            serde_json::json!({"prompt_ms": null}),
+        ] {
+            let req = test::TestRequest::patch()
+                .uri("/api/desk/settings/virtual-display")
+                .set_json(payload)
+                .to_request();
+            assert!(
+                test::call_service(&app, req)
+                    .await
+                    .status()
+                    .is_client_error()
+            );
+        }
+    }
+
+    #[actix_web::test]
+    async fn unsupported_role_cannot_read_or_write_display_preferences() {
+        assert!(require_display_settings(&StartupMode::ServiceDaemon, false).is_err());
+        assert!(require_display_settings(&StartupMode::ServiceDaemon, true).is_ok());
+        for mode in [
+            StartupMode::Default,
+            StartupMode::Signaling,
+            StartupMode::DeskServer,
+            StartupMode::SessionWorker,
+        ] {
+            assert!(require_display_settings(&mode, true).is_err());
+            let settings = build_settings(mode, false);
+            let app = test::init_service(build_app(settings, None)).await;
+            let url = "/api/desk/settings/virtual-display";
+            for req in [
+                test::TestRequest::get().uri(url).to_request(),
+                test::TestRequest::patch()
+                    .uri(url)
+                    .set_json(serde_json::json!({"enabled":true}))
+                    .to_request(),
+            ] {
+                let body: serde_json::Value = test::call_and_read_body_json(&app, req).await;
+                assert_eq!(
+                    body["code"],
+                    serde_json::json!(DeskErrorCode::FEATURE_UNAVAILABLE)
+                );
+            }
+        }
     }
 }

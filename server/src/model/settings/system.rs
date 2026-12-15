@@ -123,8 +123,6 @@ pub struct SystemSettings {
     /// duplication for the next session. Lower it too far and a real
     /// network blip will tear down a healthy session.
     ///
-    /// Not surfaced in the settings UI yet — edit the config file
-    /// directly or rely on the default.
     pub webrtc_ice_disconnected_timeout_secs: Option<u64>,
 
     /// Override for the daemon-side WebRTC ICE `failed` timeout (the
@@ -139,8 +137,6 @@ pub struct SystemSettings {
     /// timeouts and triggers cleanup in milliseconds; this fallback
     /// only matters when signaling itself is gone too.
     ///
-    /// Not surfaced in the settings UI yet — edit the config file
-    /// directly or rely on the default.
     pub webrtc_ice_failed_timeout_secs: Option<u64>,
 
     /// Whether the host refuses to dial a remote signaling server / manager over
@@ -252,69 +248,6 @@ impl SystemSettings {
         self.client_id = Some(new_id.clone());
         new_id
     }
-
-    /// Carry over the auto-generated, internally-managed fields that the console
-    /// settings form never sends in its payload. Without this, a full-struct
-    /// replace from `POST /settings` resets them to `None`, which drops the
-    /// persisted `client_id` (silently breaking the manager signaling proxy, as
-    /// it returns early before even attempting to connect), the local signaling
-    /// token, the Tauri IPC token and the session signing key.
-    ///
-    /// `client_id` and `local_signaling_token` are restored only when the
-    /// incoming value is absent, so a payload that legitimately carries them
-    /// (they are present in the settings response) still takes effect.
-    ///
-    /// `tauri_ipc_token` and `session_secret_key` are restored
-    /// **unconditionally**, overriding any incoming value. These two are dropped
-    /// from the settings response ([`Self::without_internal_secrets`]), so the
-    /// console never holds them to send back — an incoming value can only be a
-    /// spurious or malicious one. Letting an explicit value win would let an
-    /// authenticated settings write pin an attacker-known cookie signing key or
-    /// IPC identity, which survives a restart and enables session forgery.
-    ///
-    /// `telemetry_consent` is owned by the dedicated consent endpoint and is
-    /// also restored unconditionally. This prevents an unrelated settings save
-    /// from clearing consent when the general form omits the field, and prevents
-    /// that broad endpoint from bypassing the dedicated consent workflow.
-    pub fn preserve_internal_fields(&mut self, previous: &SystemSettings) {
-        if self.client_id.is_none() {
-            self.client_id = previous.client_id.clone();
-        }
-        if self.local_signaling_token.is_none() {
-            self.local_signaling_token = previous.local_signaling_token.clone();
-        }
-        self.tauri_ipc_token = previous.tauri_ipc_token.clone();
-        self.session_secret_key = previous.session_secret_key.clone();
-        self.telemetry_consent = previous.telemetry_consent;
-    }
-
-    /// A copy safe to serialize into an HTTP response: the secrets the console
-    /// has no use for are dropped.
-    ///
-    /// Redacting here rather than with `skip_serializing` on the fields is
-    /// deliberate — the same `Serialize` impl writes `config.toml`
-    /// ([`Settings::save`](crate::model::settings::Settings)), so skipping a
-    /// field would stop persisting it. The session key and IPC token would then
-    /// be regenerated on every restart, invalidating every session and changing
-    /// the IPC identity.
-    ///
-    /// Only the two purely-internal secrets are dropped. The other three the
-    /// masked `Debug` covers must stay in the response, and each for its own
-    /// reason: `signaling_token` and `manager_api_token` are typed by the user
-    /// into the connection form, which reloads them to edit; and
-    /// `local_signaling_token` is shown deliberately, so the operator can
-    /// configure a desk server against the co-located signaling server. Dropping
-    /// any of those breaks a feature rather than closing an exposure.
-    ///
-    /// Round-tripping stays safe because both dropped fields arrive back as
-    /// `None` and are restored by [`Self::preserve_internal_fields`].
-    pub fn without_internal_secrets(&self) -> SystemSettings {
-        SystemSettings {
-            tauri_ipc_token: None,
-            session_secret_key: None,
-            ..self.clone()
-        }
-    }
 }
 
 impl Default for SystemSettings {
@@ -359,155 +292,6 @@ mod tests {
     }
 
     #[test]
-    fn preserve_internal_fields_keeps_secrets_when_update_omits_them() {
-        let previous = SystemSettings {
-            client_id: Some("cid".to_string()),
-            local_signaling_token: Some("lst".to_string()),
-            tauri_ipc_token: Some("tit".to_string()),
-            session_secret_key: Some("ssk".to_string()),
-            ..SystemSettings::default()
-        };
-
-        // Simulates the console payload: a real form field is set, the
-        // auto-generated internal fields are absent (deserialized to None).
-        let mut incoming = SystemSettings {
-            manager_url: Some("ws://manager/api/desk/signaling".to_string()),
-            ..SystemSettings::default()
-        };
-
-        incoming.preserve_internal_fields(&previous);
-
-        assert_eq!(incoming.client_id.as_deref(), Some("cid"));
-        assert_eq!(incoming.local_signaling_token.as_deref(), Some("lst"));
-        assert_eq!(incoming.tauri_ipc_token.as_deref(), Some("tit"));
-        assert_eq!(incoming.session_secret_key.as_deref(), Some("ssk"));
-        // The actual form field still takes effect.
-        assert_eq!(
-            incoming.manager_url.as_deref(),
-            Some("ws://manager/api/desk/signaling")
-        );
-    }
-
-    #[test]
-    fn preserve_internal_fields_respects_explicit_response_visible_values() {
-        // `client_id` and `local_signaling_token` are returned in the settings
-        // response, so a payload may legitimately carry them; an explicit value
-        // still wins.
-        let previous = SystemSettings {
-            client_id: Some("old".to_string()),
-            local_signaling_token: Some("old-lst".to_string()),
-            ..SystemSettings::default()
-        };
-        let mut incoming = SystemSettings {
-            client_id: Some("new".to_string()),
-            local_signaling_token: Some("new-lst".to_string()),
-            ..SystemSettings::default()
-        };
-
-        incoming.preserve_internal_fields(&previous);
-
-        assert_eq!(incoming.client_id.as_deref(), Some("new"));
-        assert_eq!(incoming.local_signaling_token.as_deref(), Some("new-lst"));
-    }
-
-    #[test]
-    fn preserve_internal_fields_rejects_explicit_internal_secret_overrides() {
-        // The two purely-internal secrets are redacted from the response, so an
-        // incoming value is spurious/malicious. An explicit override must NOT win
-        // — otherwise an authenticated settings write could pin an attacker-known
-        // session signing key / IPC token that survives a restart.
-        let previous = SystemSettings {
-            tauri_ipc_token: Some("real-ipc".to_string()),
-            session_secret_key: Some("real-session-key".to_string()),
-            ..SystemSettings::default()
-        };
-        let mut incoming = SystemSettings {
-            tauri_ipc_token: Some("attacker-ipc".to_string()),
-            session_secret_key: Some("attacker-key".to_string()),
-            ..SystemSettings::default()
-        };
-
-        incoming.preserve_internal_fields(&previous);
-
-        assert_eq!(incoming.tauri_ipc_token.as_deref(), Some("real-ipc"));
-        assert_eq!(
-            incoming.session_secret_key.as_deref(),
-            Some("real-session-key")
-        );
-    }
-
-    #[test]
-    fn preserve_internal_fields_keeps_telemetry_consent_when_omitted() {
-        let previous = SystemSettings {
-            telemetry_consent: Some(true),
-            ..SystemSettings::default()
-        };
-        let mut incoming = SystemSettings::default();
-
-        incoming.preserve_internal_fields(&previous);
-
-        assert_eq!(incoming.telemetry_consent, Some(true));
-    }
-
-    #[test]
-    fn preserve_internal_fields_rejects_telemetry_consent_override() {
-        let previous = SystemSettings {
-            telemetry_consent: Some(true),
-            ..SystemSettings::default()
-        };
-        let mut incoming = SystemSettings {
-            telemetry_consent: Some(false),
-            ..SystemSettings::default()
-        };
-
-        incoming.preserve_internal_fields(&previous);
-
-        assert_eq!(incoming.telemetry_consent, Some(true));
-    }
-
-    #[test]
-    fn api_view_drops_only_the_purely_internal_secrets() {
-        let settings = SystemSettings {
-            signaling_token: Some("sig-secret".to_string()),
-            manager_api_token: Some("mgr-secret".to_string()),
-            local_signaling_token: Some("local-secret".to_string()),
-            tauri_ipc_token: Some("tauri-secret".to_string()),
-            session_secret_key: Some("session-secret".to_string()),
-            ..SystemSettings::default()
-        };
-
-        let view = settings.without_internal_secrets();
-
-        assert_eq!(view.tauri_ipc_token, None);
-        assert_eq!(view.session_secret_key, None);
-        // The console needs these three: two are edited in the connection form,
-        // and the local token is displayed on purpose.
-        assert_eq!(view.signaling_token.as_deref(), Some("sig-secret"));
-        assert_eq!(view.manager_api_token.as_deref(), Some("mgr-secret"));
-        assert_eq!(view.local_signaling_token.as_deref(), Some("local-secret"));
-    }
-
-    /// The response body must not contain the dropped values in any form — the
-    /// point is what crosses the wire, not what the struct field holds.
-    #[test]
-    fn serialized_api_view_carries_no_internal_secret() {
-        let settings = SystemSettings {
-            tauri_ipc_token: Some("tauri-secret".to_string()),
-            session_secret_key: Some("session-secret".to_string()),
-            ..SystemSettings::default()
-        };
-
-        let json = serde_json::to_string(&settings.without_internal_secrets()).unwrap();
-
-        assert!(!json.contains("tauri-secret"), "leaked in: {json}");
-        assert!(!json.contains("session-secret"), "leaked in: {json}");
-    }
-
-    /// Redaction must not reach persistence. `config.toml` is written through
-    /// this same `Serialize`, so a `skip_serializing` on the fields would stop
-    /// storing them — regenerating the session key on every restart (logging
-    /// everyone out) and changing the IPC identity.
-    #[test]
     fn persistence_still_serializes_the_secrets() {
         let settings = SystemSettings {
             tauri_ipc_token: Some("tauri-secret".to_string()),
@@ -523,24 +307,6 @@ mod tests {
 
     /// The console reads the redacted view and posts the whole struct back, so
     /// the dropped fields return as `None`. They must survive that round trip.
-    #[test]
-    fn round_tripping_the_api_view_keeps_the_stored_secrets() {
-        let stored = SystemSettings {
-            tauri_ipc_token: Some("tauri-secret".to_string()),
-            session_secret_key: Some("session-secret".to_string()),
-            ..SystemSettings::default()
-        };
-
-        let mut incoming = stored.without_internal_secrets();
-        incoming.preserve_internal_fields(&stored);
-
-        assert_eq!(incoming.tauri_ipc_token.as_deref(), Some("tauri-secret"));
-        assert_eq!(
-            incoming.session_secret_key.as_deref(),
-            Some("session-secret")
-        );
-    }
-
     #[test]
     fn debug_masks_secret_fields() {
         let settings = SystemSettings {

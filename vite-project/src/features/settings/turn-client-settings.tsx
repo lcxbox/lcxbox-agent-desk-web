@@ -1,3 +1,5 @@
+import { useSettingsDraft } from "@/features/flags/settings-drafts"
+import { markSaved } from "./settings-payload"
 import { useEffect } from "react"
 import { useForm } from "react-hook-form"
 import { zodResolver } from "@hookform/resolvers/zod"
@@ -26,7 +28,7 @@ export function TurnClientSettingsPage() {
     const { t } = useTranslation()
     const { toast } = useToast()
 
-    const { data: turnClientSettingsResponse, isLoading, refetch: refetchSettings } = useQueryTurnClientSettings()
+    const { data: turnClientSettingsResponse, isLoading, isFetching: refreshingSettings, refetch: refetchSettings } = useQueryTurnClientSettings()
     const { mutateAsync: updateTurnClientSettings, isPending: isUpdating } = useUpdateTurnClientSettings()
 
     const form = useForm<TurnClientSettingsFormValues>({
@@ -36,6 +38,7 @@ export function TurnClientSettingsPage() {
         },
     })
 
+    useSettingsDraft(form.formState.isDirty)
     useEffect(() => {
         if (turnClientSettingsResponse?.data && !isLoading && !form.formState.isDirty) {
             const data = turnClientSettingsResponse.data
@@ -52,6 +55,7 @@ export function TurnClientSettingsPage() {
                 ...values,
             } as TurnClientSettings;
             await updateTurnClientSettings({ data: payload })
+            markSaved(form, values)
             saved = true
             await refetchSettings({ throwOnError: true })
             toast({
@@ -122,8 +126,8 @@ export function TurnClientSettingsPage() {
                             </div>
 
                             <div className="flex justify-end">
-                                <Button type="submit" disabled={isUpdating || form.formState.isSubmitting}>
-                                    {isUpdating || form.formState.isSubmitting ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Save className="mr-2 h-4 w-4" />}
+                                <Button type="submit" disabled={isUpdating || refreshingSettings || form.formState.isSubmitting}>
+                                    {isUpdating || refreshingSettings || form.formState.isSubmitting ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Save className="mr-2 h-4 w-4" />}
                                     {t('common.save')}
                                 </Button>
                             </div>

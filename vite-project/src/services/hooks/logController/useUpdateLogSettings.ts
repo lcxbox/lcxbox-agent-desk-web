@@ -26,7 +26,6 @@ export function updateLogSettingsMutationOptions<TContext = unknown>(config: Par
 }
 
 /**
- * @summary Update log settings
  * {@link /api/desk/settings/log}
  */
 export function useUpdateLogSettings<TContext>(options: 

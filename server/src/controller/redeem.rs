@@ -281,8 +281,8 @@ mod tests {
         async fn persist(
             &self,
             _: &desk_signal::config::GlobalConfig,
-        ) -> Result<(), sea_orm::DbErr> {
-            Ok(())
+        ) -> Result<std::io::Result<()>, sea_orm::DbErr> {
+            Ok(Ok(()))
         }
     }
     fn configuration() -> web::Data<desk_signal::config::ConfigContext> {

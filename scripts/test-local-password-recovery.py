@@ -111,7 +111,7 @@ def run(binary, root):
 
     with running():
         args = dict(username="owner", password=passwords[0], telemetry_consent=False,
-                    host_access_indicator_enabled=True, bootstrap_token=bootstrap)
+                    bootstrap_token=bootstrap)
         assert call("/api/init", args)[0]["success"]
         first_hash = field("login_password_hash")
         assert first_hash.startswith("$argon2id$")
