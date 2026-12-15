@@ -350,3 +350,47 @@ it('shares one read and one write guard between namespaces using the same endpoi
     expect(name).toHaveValue('Pending');
     expect(load).toHaveBeenCalledTimes(2);
 });
+
+it('steps numeric drafts within bounds and keeps focus for Enter or Escape', async () => {
+    const save = vi.fn();
+    mount([entries[0]], () => ({ id: 'decimal', load: async () => ({
+        [entries[0].key]: { kind: 'number', label: 'Budget', value: 0.25, min: 0.25, max: 0.75, step: 0.25, save },
+    }) }));
+    const input = await screen.findByRole('spinbutton', { name: 'Budget' });
+    const up = screen.getByRole('button', { name: 'Increase Budget' });
+    const down = screen.getByRole('button', { name: 'Decrease Budget' });
+    expect(down).toBeDisabled();
+    fireEvent.click(up);
+    expect(input).toHaveValue(0.5);
+    expect(input).toHaveFocus();
+    fireEvent.click(up);
+    expect(up).toBeDisabled();
+    expect(input).toHaveValue(0.75);
+    fireEvent.click(down);
+    expect(input).toHaveValue(0.5);
+    fireEvent.keyDown(input, { key: 'Escape' });
+    expect(input).toHaveValue(0.25);
+    expect(save).not.toHaveBeenCalled();
+    fireEvent.click(up);
+    fireEvent.keyDown(input, { key: 'Enter' });
+    await waitFor(() => expect(save).toHaveBeenCalledWith(0.5, expect.any(Function)));
+});
+
+it('steps list numbers independently and disables both arrows on a read-only column', async () => {
+    const save = vi.fn();
+    mount([entries[0]], () => ({ id: 'list-numbers', load: async () => ({
+        [entries[0].key]: { kind: 'list', fixed: true, value: [{ amount: 1, limit: 5 }],
+            columns: [
+                { kind: 'number', name: 'amount', label: 'Amount', min: 0, step: 0.001 },
+                { kind: 'number', name: 'limit', label: 'Limit', readOnly: true },
+            ], save },
+    }) }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
+    expect(screen.getByRole('button', { name: 'Increase Limit' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Decrease Limit' })).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Decrease Amount' }));
+    expect(screen.getByRole('spinbutton', { name: 'Amount' })).toHaveValue(0.999);
+    expect(save).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(save).toHaveBeenCalledWith([{ amount: 0.999, limit: 5 }], expect.any(Function)));
+});

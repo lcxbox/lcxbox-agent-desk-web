@@ -1,4 +1,6 @@
 export default {
+  'flags.increase': "Increase {{label}}",
+  'flags.decrease': "Decrease {{label}}",
   'flags.module.system': "System",
   'flags.module.desk': "Remote desktop",
   'flags.module.billing': "Billing",
