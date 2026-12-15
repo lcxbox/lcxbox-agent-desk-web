@@ -4,11 +4,11 @@ Server settings use a startup-mode-independent platform default: `%ProgramData%\
 
 ## Edit settings in the console {#advanced-settings}
 
-Sign in as the device administrator and open **System settings → Advanced settings** (`/system/flags`). Search by name or key, expand the group, and save your changes there. The advanced view and the individual settings pages share the same configuration. Each group saves separately. If a save succeeds but the refresh fails, reload the page to check the result.
+Sign in as the device administrator and open **System settings → Advanced settings** (`/system/flags`). Search by name or configuration key and edit the value in its row. The advanced view shares its configuration with the individual settings pages.
 
-Select a key to find its setting. Filtering results or collapsing a group keeps your edits. If you see an unsaved changes prompt when leaving, choose Cancel to keep editing.
+Selecting an option submits it immediately. For numbers and single-line text, press Enter or select **Save**. For lists and multi-line text, select **Save**. Press Esc to discard the draft in that row. Filtering preserves drafts. You can cancel navigation to keep editing. Review the prompt before confirming changes to permissions or credentials.
 
-- Select the default and save to clear an override. Choosing an explicit value keeps the override even if it matches today's default. Use **Customized only** to review or reset explicit values.
+- Select **Default** or use the reset button in the row to clear an override. An explicit choice stays customized even if it matches the current default. Use **Customized only** to review or reset overrides.
 - Turn on **Show settings for other roles** to check when settings apply. Grayed-out entries show only their descriptions. Changing modes preserves the original settings.
 - To edit `config.toml` directly, stop the service, save the file and restart. Omit an optional key to follow its default.
 - The root-level `enable_d3d_debug` switch enables D3D debugging for Windows DXGI capture. It defaults to off. Place it before the first section and restart the host or service after changing it.

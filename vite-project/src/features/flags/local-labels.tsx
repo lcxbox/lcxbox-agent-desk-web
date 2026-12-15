@@ -1,4 +1,3 @@
-import { useTranslation } from 'react-i18next'
 import type { TFunction } from 'i18next'
 
 import type { DesktopPatch, LogPatch, OutboundPatch, SystemPatch, TerminalPatch, TurnPatch, VirtualDisplayPatch } from '@/services/types'
@@ -13,6 +12,21 @@ type LocalKey = `system.${Exclude<keyof SystemPatch,'display_name'>}`
 
 // Search by the same names users see on the dedicated settings pages.
 const labels: Record<string, string> = {
+    'system.local_signaling_token': 'flags.group.signal-token',
+    'turn_client.traversal_mode': 'pages.turnClient.settings.traversalMode',
+    'ai_agent.enabled': 'pages.aiPolicy.aiAgent.switch',
+    'ai_policy.allow_secrets_over_lan_plain_ws': 'pages.aiPolicy.lanSecrets',
+    'computer_use.allowed_application_paths': 'pages.applicationPolicy.title',
+    'computer_use.browser_semantic': 'pages.communicationPolicy.browser_semantic',
+    'computer_use.communication_handoff': 'pages.communicationPolicy.communication_handoff',
+    'device_codes.length': 'pages.deviceCodeSettings.length',
+    'access_code_protection.policy.request_window_sec': 'pages.accessCodeProtection.requestWindow',
+    'access_code_protection.policy.network_max_attempts': 'pages.accessCodeProtection.networkAttempts',
+    'access_code_protection.policy.backoff_enabled': 'pages.accessCodeProtection.enabled',
+    'access_code_protection.policy.failure_window_sec': 'pages.accessCodeProtection.failureWindow',
+    'access_code_protection.policy.max_failures': 'pages.accessCodeProtection.maxFailures',
+    'access_code_protection.policy.lock_base_sec': 'pages.accessCodeProtection.lockBase',
+    'access_code_protection.policy.lock_max_sec': 'pages.accessCodeProtection.lockMax',
     'system.listen_addr_ipv4': 'pages.system.settings.listenAddrIpv4',
     'system.listen_addr_ipv6': 'pages.system.settings.listenAddrIpv6',
     'system.port': 'pages.system.settings.port',
@@ -72,16 +86,5 @@ export function localSettingTitle(key: string, t: TFunction): string | undefined
     if (key.endsWith('.enable_thinking')) return t('flags.enableThinking')
     if (key.endsWith('.thinking_budget')) return t('flags.thinkingBudget')
     if (Object.hasOwn(labels,key)) return t(labels[key])
-}
-
-export function DeploymentNote({keys}: {keys:string[]}) {
-    const {t} = useTranslation()
-    return <div className="space-y-3 text-sm">
-        <p>{t(keys.includes("LADM_*") ? "flags.deployment.cluster" : "flags.deployment.local")}</p>
-        {keys.filter(k => k.startsWith("desk.")).map(k =>
-            <p key={k} tabIndex={-1} data-setting-key={k}>
-                <code className="mr-2 break-all">{k}</code>
-                {localSettingTitle(k, t)}
-            </p>)}
-    </div>
+    if (key.startsWith('computer_use.')) return t('pages.computerUseSwitches.' + key.split('.')[1])
 }
