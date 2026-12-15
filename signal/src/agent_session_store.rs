@@ -730,9 +730,23 @@ impl SignalAgentSessionStore {
             .await
             .map_err(|error| internal(format!("append permission event: {error}")))?;
         }
+        // A selected read can pause before the first model dispatch. Commit
+        // its steering claim together with the authoritative permission card.
+        use desk_agent_data_store::main_request::steering;
+        let preparing = steering::stream::preparing();
+        if preparing {
+            desk_diagnose_core::future::send_phase(|| {
+                steering::release_on(&txn, Some(session.lease_token))
+            })
+            .await
+            .map_err(|error| error.into_agent_error())?;
+        }
         txn.commit()
             .await
             .map_err(|error| internal(format!("commit permission transaction: {error}")))?;
+        if preparing {
+            steering::stream::started();
+        }
         session.version = new_version;
         Ok(())
     }

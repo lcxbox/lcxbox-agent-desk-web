@@ -95,6 +95,7 @@ fn original(read_tool: &str, object_ref: ObjectRef) -> ReadContextSelection {
         external_issue_sources: Vec::new(),
         tool_names: vec![read_tool.into()],
         expires_at: None,
+        terminal_outputs: Vec::new(),
         object_attachments: vec![],
         live_targets: vec![LiveReadTarget {
             device_id: "device".into(),
@@ -336,6 +337,7 @@ fn changed_or_missing_original_live_target_fails_closed() {
                 external_issue_sources: Vec::new(),
                 tool_names: vec!["inspect_live_document".into()],
                 expires_at: None,
+                terminal_outputs: Vec::new(),
                 object_attachments: vec![],
                 live_targets: vec![],
             },
@@ -545,6 +547,7 @@ fn file_copy_calls_require_the_exact_selected_file_and_directory() {
             external_issue_sources: Vec::new(),
             tool_names: vec![read_tool.into()],
             expires_at: None,
+            terminal_outputs: Vec::new(),
             object_attachments: vec![],
             live_targets: vec![],
         };

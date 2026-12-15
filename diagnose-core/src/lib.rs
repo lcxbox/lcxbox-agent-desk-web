@@ -142,7 +142,6 @@ pub mod spreadsheet_formula;
 pub mod stream;
 pub mod subagent;
 pub mod task_status_tools;
-pub mod terminal_ai_agent;
 pub mod terminal_complete;
 pub mod terminal_completion_policy;
 #[cfg(any(test, feature = "test-support"))]

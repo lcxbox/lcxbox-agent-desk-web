@@ -8,7 +8,7 @@ import {
     type SignalingMessage,
     type SignalingSubscriber,
 } from '../desk/use-desk-signaling';
-import type { ExecDecision, RiskLevel, AgentError } from './use-terminal-ai-agent';
+import type { RiskLevel, AgentError } from '../exec/use-confirm-exec';
 import type { AiProvenance } from '@/components/ai-generated-mark';
 
 // Wire types — mirror `desk_agent_protocol::terminal_complete`. They ride the
@@ -31,7 +31,7 @@ export type CommandCompletion = {
     completion: string;
     note: string;
     risk: RiskLevel;
-    decision: ExecDecision;
+    decision: 'confirm_required' | 'not_executable' | 'blocked';
 };
 
 export type TerminalCompleteResult = {

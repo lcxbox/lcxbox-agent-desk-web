@@ -1083,7 +1083,7 @@ mod tests {
             Err(ScheduleStoreError::NotFound)
         ));
         session.actor_id = "1".into();
-        session.surface = AgentSessionSurface::TerminalAiAgent;
+        session.surface = AgentSessionSurface::Unknown;
         let mut changed: session_row::ActiveModel = row.into();
         changed.state_json = Set(session.encode_json_for_storage().unwrap());
         changed.update(&db).await.unwrap();

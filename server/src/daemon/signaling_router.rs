@@ -34,7 +34,6 @@ use desk_agent_protocol::exec::{
     ConfirmExecData, ExecDecision, ExecPlan, ExecPreview, ExecResultPayload, ResolveExecData,
 };
 
-use crate::terminal_ai_agent::agent_signaling_sink;
 use desk_agent_protocol::exec_lifecycle::{ExecControlAction, ExecControlPayload};
 use desk_agent_protocol::{
     ActorRef, ActorType, AgentEnvelope, AgentError, AgentErrorKind, AgentOperation, AgentOutcome,
@@ -207,7 +206,6 @@ pub fn classify(signaling_type: SignalingType) -> RouteOwnership {
         | SignalingType::TerminalStarted
         | SignalingType::TerminalClosed
         | SignalingType::AgentCapabilityCompleted
-        | SignalingType::TerminalAiAgentUpdated
         | SignalingType::TerminalCompletionsGenerated
         | SignalingType::ExecutionPreviewGenerated
         | SignalingType::ExecutionCompleted
@@ -230,27 +228,7 @@ pub fn classify(signaling_type: SignalingType) -> RouteOwnership {
         | SignalingType::UpdateAdaptiveVideoQuality
         | SignalingType::SystemAudioCaptureStateChanged => RouteOwnership::Daemon,
 
-        // AI Diagnose request: control end → daemon. Unlike `InvokeAgentCapability`
-        // (worker-bound raw capability call), the diagnose orchestrator runs
-        // daemon-side (it owns the model call + redaction + streaming), so this
-        // is handled inline against the daemon's orchestrator rather than
-        // forwarded over IPC.
-        // DiagnoseCancel stops a run the control end abandoned by starting over;
-        // handle it inline against the daemon's orchestrator, like `Diagnose`.
-
-        // In-Terminal AI Agent: control end → daemon. Like `Diagnose`, the
-        // agent orchestrator runs daemon-side (model call + redaction +
-        // streaming) in Default / DeskServer, so this is handled inline rather
-        // than forwarded over IPC. `TerminalAiAgentCancel` dismisses an in-flight
-        // turn, handled inline like `DiagnoseCancel`.
-        SignalingType::AskTerminalAiAgent | SignalingType::CancelTerminalAiAgent => {
-            RouteOwnership::Daemon
-        }
-
-        // In-terminal AI command completion: control end → daemon. Like the
-        // agent, the completion turn runs daemon-side (a single tool-free model
-        // call + redaction) in Default / DeskServer, so it is handled inline
-        // rather than forwarded over IPC.
+        // Completion is owned by the central host. Reject a misrouted frame locally.
         SignalingType::GenerateTerminalCompletions => RouteOwnership::Daemon,
 
         // AI confirmed-execution: control end → daemon. The approval state
@@ -1239,9 +1217,6 @@ pub async fn route(model: &SignalingModel, ctx: &RouterContext) -> Result<(), Ro
         | SignalingType::AgentCapabilityCompleted
         // DiagnoseEvent only flows host → control end (streamed); an
         // inbound copy is a protocol error — swallow it.
-        // TerminalAiAgentEvent only flows host → control end (streamed); an
-        // inbound copy is a protocol error — swallow it.
-        | SignalingType::TerminalAiAgentUpdated
         // TerminalCompleteResult only flows host → control end; an inbound copy
         // is a protocol error — swallow it.
         | SignalingType::TerminalCompletionsGenerated
@@ -1296,23 +1271,7 @@ pub async fn route(model: &SignalingModel, ctx: &RouterContext) -> Result<(), Ro
         // AI agent capability request: two-phase parse + trusted-field
         // stamp, then ship a typed `ServiceToWorker::InvokeAgentCapability`.
         SignalingType::InvokeAgentCapability => handle_invoke_agent_capability_inbound(ctx, model).await,
-        // AI Diagnose: run the daemon-side orchestrator (Default / DeskServer)
-        // or reply `FEATURE_UNAVAILABLE` (ServiceDaemon, where the orchestrator
-        // is not injected). Streams `DiagnoseEvent` frames back to the browser.
-        // AI Diagnose cancellation: stop the run abandoned by a UI start-over and
-        // record an `ai.task.cancelled` audit; no `DiagnoseEvent` is streamed back.
-        // In-Terminal AI Agent: run the daemon-side orchestrator (Default /
-        // DeskServer) or reply `FEATURE_UNAVAILABLE` (ServiceDaemon, where the
-        // orchestrator is not injected). Streams `TerminalAiAgentEvent` frames
-        // back to the control end.
-        SignalingType::AskTerminalAiAgent => handle_terminal_ai_agent_inbound(ctx, model).await,
-        // Agent dismissal: a UI-side action with no orchestrator state branch
-        // yet; recorded as a no-op cancellation, like `DiagnoseCancel`.
-        SignalingType::CancelTerminalAiAgent => Ok(()),
-        // In-terminal AI command completion: run the daemon-side single-shot
-        // completion (Default / DeskServer) or reply with an error result
-        // (ServiceDaemon, where the runtime is not injected). Answers with one
-        // `TerminalCompleteResult` frame back to the control end.
+        // Answer a misrouted completion without forwarding it to the worker.
         SignalingType::GenerateTerminalCompletions => handle_terminal_complete_inbound(ctx, model).await,
         // AI confirmed-execution: classify the command, store an immutable
         // pending approval, and stream an `ExecPreview` back (Default /

@@ -64,6 +64,7 @@ struct StoredInput {
 
 pub(super) fn payload_version(selection: Option<&ReadContextSelection>) -> i32 {
     match selection {
+        Some(selection) if !selection.terminal_outputs.is_empty() => 6,
         Some(selection) if !selection.live_targets.is_empty() => {
             desk_diagnose_core::input_read_context::live_read::INPUT_PAYLOAD_VERSION
         }
@@ -185,7 +186,10 @@ pub(super) fn validate_selection(
     {
         return Err(internal("original read context expired"));
     }
-    if selection.object_attachments.is_empty() && selection.live_targets.is_empty() {
+    if selection.terminal_outputs.is_empty()
+        && selection.object_attachments.is_empty()
+        && selection.live_targets.is_empty()
+    {
         return Ok(());
     }
     let destinations = &message
@@ -196,6 +200,11 @@ pub(super) fn validate_selection(
     let [destination @ DestinationIdentity::Model { .. }] = destinations.as_slice() else {
         return Err(internal("object input has no exact model destination"));
     };
+    selection.validate_terminal(
+        session,
+        destination,
+        u64::try_from(now.timestamp_millis()).map_err(|_| internal("invalid input time"))?,
+    )?;
     desk_diagnose_core::input_read_context::live_read::validate_input(
         selection,
         message,
@@ -463,6 +472,36 @@ async fn original_with_time_on(
     };
     validate_replay(row, &params, session)?;
 
+    let mut selection = selection;
+    if let Some(reads) = &mut selection {
+        let members = session.preceding_adjustments(&params.message.message_id);
+        if !members.is_empty() {
+            let previous = agent_run_event::Entity::find()
+                .filter(agent_run_event::Column::RunId.eq(&session.conversation_id))
+                .filter(
+                    agent_run_event::Column::InputRevision
+                        .is_in(members.iter().map(|(rev, _)| *rev as i64)),
+                )
+                .filter(agent_run_event::Column::Kind.eq(AgentRunEventKind::UserFollowup.as_str()))
+                .all(txn)
+                .await
+                .map_err(|_| internal("adjustment input storage unavailable"))?;
+            for row in &previous {
+                let (event, earlier) = decode_event(row)?;
+                if !members.contains(&(event.event.input_revision, event.message_id.as_str()))
+                    || event.actor_id != session.actor_id
+                {
+                    return Err(internal("invalid adjustment input"));
+                }
+                if let Some(earlier) = earlier {
+                    reads.include_terminal_outputs(earlier.terminal_outputs);
+                }
+            }
+            if previous.len() != members.len() {
+                return Err(internal("adjustment input missing"));
+            }
+        }
+    }
     Ok((selection, row.created_at))
 }
 
@@ -518,6 +557,7 @@ impl SignalAgentRunEventStore {
                 .and_then(|(selection, _)| selection);
             if session.input_revision != input_revision
                 || current.as_ref() != Some(original)
+                || !original.terminal_outputs.is_empty()
                 || !original.live_targets.is_empty()
                 || original.expires_at.as_ref().is_some_and(|expiry| {
                     parse_time(expiry)
@@ -566,6 +606,13 @@ impl SignalAgentRunEventStore {
             })
         {
             return Err(internal("original object input changed or expired"));
+        }
+        if original.terminal_outputs.iter().any(|item| {
+            !session.conversation.iter().any(|m| {
+                m.tool_call_id.as_ref() == Some(&item.attachment_id) && m.tool_ok == Some(true)
+            })
+        }) {
+            original.validate_terminal(&session, destination, now)?;
         }
         if subject.device_id.is_empty()
             && (!session.has_admitted_personal_input()

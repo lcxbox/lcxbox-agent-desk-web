@@ -1,8 +1,8 @@
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { useState } from 'react';
 import { deskErrorCodeEnum } from '@/services/types';
 import type { SignalingSubscriber } from '../desk/use-desk-signaling';
-import { SIGNALING_TYPE_CODE_GENERATE_TERMINAL_COMPLETIONS, SIGNALING_TYPE_CODE_TERMINAL_COMPLETIONS_GENERATED, SIGNALING_TYPE_CODE_AI_AGENT_OBJECT_CONTEXT_UPDATED } from '../desk/constants';
+import { SIGNALING_TYPE_CODE_GENERATE_TERMINAL_COMPLETIONS, SIGNALING_TYPE_CODE_TERMINAL_COMPLETIONS_GENERATED, SIGNALING_TYPE_CODE_ASK_AI_AGENT } from '../desk/constants';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 // Stable like the real hook, so effects keyed on `t` do not re-run every render.
@@ -40,6 +40,7 @@ vi.mock('@xterm/addon-web-links', () => ({ WebLinksAddon: class {} }));
 vi.mock('@xterm/xterm/css/xterm.css', () => ({}));
 
 const sendMessage = vi.fn<(type: number, data: unknown) => string>(() => 'request-1');
+const sampleOutput = vi.fn();
 const handlers = new Set<SignalingSubscriber>();
 const signaling = {
     subscribe(handler: SignalingSubscriber) {
@@ -52,13 +53,21 @@ vi.mock('../desk/use-desk-signaling', async (importOriginal) => ({
     ...(await importOriginal<typeof import('../desk/use-desk-signaling')>()),
     useDeskSignaling: () => signaling,
 }));
-const currentUser = { data: { data: { user_id: 1 } } };
-vi.mock('@/services/hooks/userController/useGetCurrentUser', () => ({
-    useGetCurrentUser: () => currentUser,
+const profile = { turn_stream: true, capability_inventory: true, full_session_snapshot: true, object_context: true };
+let enabled = true;
+vi.mock('@/services/hooks/systemController/useQueryServerInfo', () => ({
+    useQueryServerInfo: () => ({ data: { data: { ai_agent: profile } } }),
 }));
-vi.mock('./terminal-ai-agent-panel', () => ({
-    TerminalAiAgentPanel: ({ onFill }: { onFill: (command: string) => void }) =>
-        <button onClick={() => onFill('pwd')}>Fill</button>,
+vi.mock('../desk/ai-agent-page', () => ({
+    AiAgentWorkspace: ({ terminal, deskId }: { terminal: {
+        available: boolean; output: () => unknown; included: boolean; toggle: () => void;
+    }; deskId: string }) => <>
+        <input aria-label="Draft" />
+        <button onClick={terminal.toggle} aria-pressed={terminal.included}>Include</button>
+        <button onClick={() => sampleOutput(deskId, terminal.output())}>
+            {terminal.available ? 'Output ready' : 'Output absent'}
+        </button>
+    </>,
 }));
 
 let requesterIsOwner: boolean | undefined;
@@ -70,7 +79,7 @@ vi.mock('@/features/desk/device-target-context', () => ({
     useOptionalDeviceTarget: () => {
         target ??= {
             connectionId: 'connection-1',
-            connection: requesterIsOwner === undefined ? undefined : { requester_is_owner: requesterIsOwner },
+            connection: requesterIsOwner === undefined ? undefined : { requester_is_owner: requesterIsOwner, ai_agent_settings: { enabled } },
             assertCurrent,
             refresh,
         };
@@ -81,7 +90,6 @@ vi.mock('@/features/desk/device-target-context', () => ({
 import { TerminalView } from './terminal-session';
 
 const AI_ENTRIES = [
-    'pages.deskTerminal.agent.add',
     'pages.deskTerminal.completion.title',
     'pages.deskTerminal.agent.title',
 ];
@@ -145,9 +153,11 @@ describe('TerminalView AI entries', () => {
     beforeEach(() => {
         vi.useFakeTimers();
         sendMessage.mockClear();
+        sampleOutput.mockClear();
         focus.mockClear();
         modes.applicationCursorKeysMode = false;
         requesterIsOwner = true;
+        enabled = true;
         vi.stubGlobal('matchMedia', vi.fn(() => Object.assign(new EventTarget(), { matches: true })));
         vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 404 })));
         FakeSocket.last = null;
@@ -213,7 +223,7 @@ describe('TerminalView AI entries', () => {
         expect(next.defaultPrevented).toBe(false);
     });
 
-    it('shows the AI panel, completion and add-to-AI entries to the device owner', async () => {
+    it('shows the shared agent and completion entries to the device owner', async () => {
         requesterIsOwner = true;
         renderTerminal();
         for (const key of AI_ENTRIES) {
@@ -361,12 +371,13 @@ describe('TerminalView AI entries', () => {
         expect(ws.input().at(-1)).toBe('tus');
     });
 
-    it('drops pending completion when filling an agent suggestion or disabling assistance', async () => {
+    it('drops pending completion when opening the agent or disabling assistance', async () => {
         renderTerminal();
         const ws = await typeAfterStart('git sta');
         click('agent.title');
-        fireEvent.click(screen.getByText('Fill'));
-        expect(ws.input()).toEqual(['git sta', 'pwd']);
+        expect(ws.input()).toEqual(['git sta']);
+        fireEvent.click(screen.getByLabelText('pages.deskTerminal.agent.close'));
+        expect(focus).toHaveBeenCalled();
         expect(screen.queryByText('pages.deskTerminal.completion.accept')).toBeNull();
         act(() => typeIntoTerminal?.('\rgit sta'));
         click('completion.title');
@@ -395,7 +406,9 @@ describe('TerminalView AI entries', () => {
         expect(selector.closest('[data-state="closed"].absolute')).not.toBeNull();
         click('more');
         expect(selector.closest('[data-state="open"].absolute')).not.toBeNull();
-        expect(!!screen.queryByText('pages.deskTerminal.agent.addPersonal')).toBe(!orgId);
+        expect(screen.queryByText('pages.deskTerminal.agent.addPersonal')).toBeNull();
+        expect(screen.queryByText('pages.deskTerminal.agent.add')).toBeNull();
+        expect(!!screen.queryByText('pages.deskTerminal.agent.title')).toBe(!orgId);
         fireEvent.keyDown(selector, { key: 'ArrowDown' });
         fireEvent.click(screen.getByRole('option', { name: /First/ }));
         expect(fetchModel).toHaveBeenCalledWith(url.replace('/models', '/model-preference'),
@@ -410,24 +423,86 @@ describe('TerminalView AI entries', () => {
         expect(fetchModel.mock.calls.filter(([path]) => path === url)).toHaveLength(1);
     });
 
-    it('omits the model on OSS and shows the attachment result on the selected target', async () => {
-        localStorage.setItem('ai-agent-conversation:personal:1', 'shared');
+    it('retains completion when the device agent is disabled', async () => {
+        enabled = false;
+        renderTerminal();
+        expect(screen.queryByText('pages.deskTerminal.agent.title')).toBeNull();
+        await typeAfterStart('git sta');
+        expect(completionAsks()).toHaveLength(1);
+    });
+
+    it('uses only the latest output, clears unreferenced frames and expires the snapshot', async () => {
         renderTerminal();
         const ws = await typeAfterStart('git sta');
         expect(JSON.stringify(completionAsks()[0][1])).not.toContain('model_id');
-        act(() => ws.onmessage?.({ data: JSON.stringify({
-            signaling_type: 10011, signaling_data: { content: 'test', agent_object_ref: {
-                token: 'opaque', object_kind: 'terminal_output', snapshot_id: 's', expires_at: '2030-01-01',
-            } },
-        }) }));
-        click('more');
-        click('agent.addPersonal');
-        act(() => handlers.forEach(handler => handler({
-            signaling_type: SIGNALING_TYPE_CODE_AI_AGENT_OBJECT_CONTEXT_UPDATED,
-            request_id: 'request-1', signaling_data: {},
-        })));
-        expect(screen.getByText('pages.deskTerminal.agent.addedPersonal')).toBeInTheDocument();
-        expect(screen.getByText('pages.deskTerminal.agent.add')).toBeInTheDocument();
+        function output(token?: string) {
+            const ref = token ? { token, object_kind: 'terminal_output', snapshot_id: 's-' + token,
+                expires_at: new Date(Date.now() + 1000).toISOString() } : undefined;
+            act(() => ws.onmessage?.({ data: JSON.stringify({
+                signaling_type: 10011, signaling_data: {
+                    content: 'private', agent_object_ref: ref && { ...ref, unexpected: 'private' },
+                },
+            }) }));
+            return ref;
+        }
+        output('a');
+        click('agent.title');
+        expect(sendMessage.mock.calls.filter(call => call[0] === SIGNALING_TYPE_CODE_ASK_AI_AGENT)).toHaveLength(0);
+        const latest = output('b');
+        fireEvent.click(screen.getByText('Output ready'));
+        expect(sampleOutput).toHaveBeenLastCalledWith('connection-1', latest);
+        output();
+        fireEvent.click(screen.getByText('Output absent'));
+        expect(sampleOutput).toHaveBeenLastCalledWith('connection-1', undefined);
+        output('c');
+        act(() => vi.advanceTimersByTime(1001));
+        expect(screen.getByText('Output absent')).toBeInTheDocument();
+        output('d');
+        ws.close();
+        act(() => ws.onclose?.());
+        output('after-close');
+        expect(screen.getByText('Output absent')).toBeInTheDocument();
+    });
+
+    it('isolates output between two terminals on the same device', async () => {
+        const open = async () => {
+            const view = within(renderTerminal().container);
+            const socket = await typeAfterStart('');
+            fireEvent.click(view.getByText('pages.deskTerminal.agent.title'));
+            const write = (token: string) => act(() => socket.onmessage?.({ data: JSON.stringify({
+                signaling_type: 10011, signaling_data: {
+                    content: 'private',
+                    agent_object_ref: { token, object_kind: 'terminal_output', snapshot_id: token,
+                        expires_at: new Date(Date.now() + 60_000).toISOString() },
+                },
+            }) }));
+            return { write, read: () => fireEvent.click(view.getByText('Output ready')) };
+        };
+        const first = await open();
+        const second = await open();
+        first.write('A');
+        second.write('B');
+        first.write('C');
+        second.read();
+        first.read();
+        expect(sampleOutput.mock.calls.map(([, ref]) => ref.token)).toEqual(['B', 'C']);
+    });
+
+    it('keeps the draft and terminal alive while hidden, resetting output opt-in on reopen', async () => {
+        renderTerminal();
+        const ws = await typeAfterStart('git');
+        click('agent.title');
+        fireEvent.change(screen.getByLabelText('Draft'), { target: { value: 'unfinished' } });
+        fireEvent.click(screen.getByText('Include'));
+        expect(screen.getByText('Include')).toHaveAttribute('aria-pressed', 'false');
+        fireEvent.click(screen.getByLabelText('pages.deskTerminal.agent.close'));
+        expect(screen.getByLabelText('Draft')).not.toBeVisible();
+        fireEvent.click(screen.getByRole('button', { name: 'pages.deskTerminal.agent.title' }));
+        expect(screen.getByDisplayValue('unfinished')).toBeVisible();
+        expect(screen.getByText('Include')).toHaveAttribute('aria-pressed', 'true');
+        expect(FakeSocket.last).toBe(ws);
+        expect(ws.readyState).toBe(1);
+        expect(ws.input()).toEqual(['git']);
     });
 
     it.each([deskErrorCodeEnum.SUCCESS, deskErrorCodeEnum.PERMISSION_ERROR,

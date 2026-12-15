@@ -196,7 +196,7 @@ fn tool_advertisement_uses_current_flags_and_original_unexpired_consent() {
             .any(|tool| tool.name() == SEARCH_MEMORIES)
     );
     assert!(data_tools::for_session(&session, &settings, true, true, false, 2000).is_empty());
-    session.surface = crate::session::AgentSessionSurface::TerminalAiAgent;
+    session.surface = crate::session::AgentSessionSurface::Unknown;
     assert!(data_tools::for_session(&session, &settings, true, true, false, 1000).is_empty());
 }
 

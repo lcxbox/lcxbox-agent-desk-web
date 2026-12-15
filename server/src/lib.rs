@@ -29,7 +29,6 @@ pub mod openapi;
 pub(crate) mod redacted_placeholder;
 pub mod service;
 pub mod telemetry;
-pub mod terminal_ai_agent;
 pub mod terminal_complete;
 pub mod transport_guard;
 pub(crate) mod user_home;

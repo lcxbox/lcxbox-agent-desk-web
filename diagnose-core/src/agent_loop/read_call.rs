@@ -286,6 +286,9 @@ pub(super) async fn run<F: FnMut() -> String>(
             current_input_revision,
         }));
     }
+    if call.name == terminal_input::TOOL {
+        record_tool_completion(session, &call.id, ok);
+    }
     // Persist each read-only result before advancing to the
     // next call. On a crash, the OSS recovery layer can then
     // distinguish the still-unstarted calls from any later

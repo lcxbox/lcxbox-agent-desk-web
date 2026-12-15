@@ -70,4 +70,8 @@ The fetcher reads bounded public text and checks connection addresses and redire
 
 ## Attach terminal output
 
-In Web or Tauri, select a device in the multi-device chat and open that device's terminal. Choose **More → Add to multi-device chat** to attach the bounded recent output to the current chat. The agent can read that snapshot for requests that still select the device.
+Open a remote terminal on your own device and choose **Terminal AI Agent** to continue the single-device conversation. On the web and desktop, **Current terminal output** is selected each time you open the panel. Click it before sending to leave output out until you select it again or reopen the panel.
+
+Each new question uses the latest output snapshot from that terminal at send time. A snapshot holds up to 16 KiB and is valid for five minutes. Queuing and resending after a disconnect use the same snapshot. You can still ask a question when no snapshot is available. If the snapshot expires or the read fails after sending, generate fresh output or deselect the option and ask again.
+
+Check the output first. The shell may echo commands or sensitive data, and credential masking can miss secrets. Reading the output requires permission and may prompt for approval. The snapshot applies only to that question. Normal conversation history rules still apply. The agent never types or submits commands in your current terminal.

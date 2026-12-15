@@ -13,15 +13,19 @@ import { readSessionGrant } from "@/features/desk/session-grant"
 import { Button } from "@/components/ui/button"
 import { v4 } from "uuid"
 import { useDeskSignaling } from "../desk/use-desk-signaling"
-import { useTerminalAiAgent, type TerminalAiAgentMode, type TerminalContext } from "./use-terminal-ai-agent"
-import { TerminalAiAgentPanel } from "./terminal-ai-agent-panel"
+import { AiAgentWorkspace } from '../desk/ai-agent-page'
+import { hasAiAgentBrowserEntry, type AiAgentFeatureProfile } from '../desk/ai-agent-features'
+import { isAiAgentEnabled } from '../desk/ai-agent-switch'
+import { useRestrictedSession } from '../desk/restricted-session'
+import { useQueryServerInfo } from '@/services/hooks/systemController/useQueryServerInfo'
+import { TerminalAgentPanel } from './terminal-agent-panel'
+import { useTerminalOutput } from './use-terminal-output'
 import { AiGeneratedMark, type AiProvenance } from "@/components/ai-generated-mark"
 import { TerminalToolbar } from './terminal-toolbar'
 import { TerminalKeys } from './terminal-keys'
 import { useTerminalViewport } from './use-terminal-viewport'
 import { trackTerminalInput } from './terminal-input'
 import './terminal-controls.css'
-import { useConfirmExec } from "../exec/use-confirm-exec"
 import { onPageFrozen } from "@/lib/page-lifecycle"
 import { deskErrorCodeEnum } from "@/services/types"
 import { AdmissionRetrySchedule } from "../desk/admission-retry"
@@ -34,23 +38,18 @@ import {
 import { terminalWelcomeBanner } from "./terminal-welcome"
 import { terminalStartOutcome } from "./terminal-start-result"
 import { useTerminalSessionGuard } from "./use-terminal-session-guard"
-import { useGetCurrentUser } from '@/services/hooks/userController/useGetCurrentUser';
 import type { OperationSystemEnum } from "@/services/types"
 import { terminalOs, terminalShell } from "./terminal-environment"
-import {
-    type AgentTerminalObjectRef,
-    useAiAgentTerminalContext,
-} from './use-ai-agent-terminal-context'
 import {
     SessionTargetDialog,
     parseSessionTargetList,
     type SessionTargetDescriptor,
 } from '@/features/desk/session-target-selection'
 
-// Max bytes of recent terminal scrollback kept as a non-authoritative agent
+// Max bytes of recent terminal scrollback kept as a non-authoritative completion
 // prompt hint (the server re-redacts and re-caps it). Bounded so the ring buffer
 // never grows without limit on a chatty session.
-const AI_AGENT_RECENT_OUTPUT_LIMIT = 8_192
+const COMPLETION_RECENT_OUTPUT_LIMIT = 8_192
 
 // Legacy Signaling Constants
 const SIGNALING_TYPE_CODE_REPLY = 10011
@@ -61,14 +60,23 @@ const SIGNALING_TYPE_CODE_TERMINAL_CLOSED = 10014
 const SIGNALING_TYPE_CODE_SEND_HEARTBEAT = 1
 const TERMINAL_HEARTBEAT_INTERVAL_MS = 30_000
 
-export function TerminalView({ connectionId, deviceId, command, operationSystem, onClose, orgId }: { connectionId: string; deviceId?: string; command: string; operationSystem?: OperationSystemEnum; onClose: () => void; orgId?: number }) {
+export function TerminalView({ connectionId, deviceId, command, operationSystem, onClose, orgId, agentFeatureProfile }: { connectionId: string; deviceId?: string; command: string; operationSystem?: OperationSystemEnum; onClose: () => void; orgId?: number; agentFeatureProfile?: AiAgentFeatureProfile | null }) {
     const target = useOptionalDeviceTarget();
     const assertCurrent = target?.assertCurrent;
     const refreshTarget = target?.refresh;
     // AI works only on the requester's own device. The target detail says whether
     // the requester owns it (a UI hint; the server enforces ownership); access-code
     // sessions have no detail and never show AI entries.
-    const aiAvailable = target?.connection?.requester_is_owner === true;
+    const restricted = useRestrictedSession(connectionId)
+    const aiAvailable = target?.connection?.requester_is_owner === true && restricted.ownerPlaneVisible
+    const personalOwner = aiAvailable && orgId == null && target?.orgId == null
+    const serverInfo = useQueryServerInfo({ query: { enabled: personalOwner && agentFeatureProfile === undefined } })
+    const profile = agentFeatureProfile === undefined ? serverInfo.data?.data?.ai_agent : agentFeatureProfile
+    const agentAvailable = personalOwner && isAiAgentEnabled(target?.connection?.ai_agent_settings)
+        && hasAiAgentBrowserEntry(profile)
+    const { available, update: updateOutput, output } = useTerminalOutput()
+    const [agentMounted, setAgentMounted] = useState(false)
+    const [included, setIncluded] = useState(true)
     const { t } = useTranslation()
     const terminalRef = useRef<HTMLDivElement>(null)
     const [isConnected, setIsConnected] = useState(false)
@@ -83,30 +91,8 @@ export function TerminalView({ connectionId, deviceId, command, operationSystem,
     const [sessionTargets, setSessionTargets] = useState<SessionTargetDescriptor[]>([])
     const { isAlive, markStarted: markTerminalStarted, markClosed: markTerminalClosed } = useTerminalSessionGuard()
 
-    // Agent: a control-plane signaling connection (separate from the terminal
-    // I/O WS above) plus a bounded ring buffer of recent output and the last
-    // submitted command line, all fed to the agent as non-authoritative hints.
+    // Command completion uses its own connection, independent of agent availability.
     const { subscribe, sendMessage } = useDeskSignaling()
-    const account = useGetCurrentUser().data?.data;
-    const personalScope = orgId == null && account && account.target_connection_id == null
-        ? `personal:${account.user_id ?? 'owner'}` : undefined;
-    const agentContext = useAiAgentTerminalContext({
-        deskId: connectionId,
-        personalScope,
-        subscribe,
-        sendMessage,
-    })
-    const agent = useTerminalAiAgent({ connectionId, subscribe, sendMessage })
-    // Confirmed execution of an operator-promoted agent suggestion: ConfirmExec
-    // -> ExecPreview -> ResolveExec -> ExecResult, keyed by suggestion index. The
-    // host re-classifies the command and gates it on the device execution ceiling;
-    // the browser only relays and renders.
-    const exec = useConfirmExec({
-        deskId: connectionId,
-        deviceId,
-        subscribe,
-        sendMessage,
-    })
     // The manager-selected completion model, or null when the selector is hidden
     // (open-source signal) — then no `model_id` rides the completion ask.
     const [completionModelId, setCompletionModelId] = useState<number | null>(null)
@@ -119,9 +105,6 @@ export function TerminalView({ connectionId, deviceId, command, operationSystem,
     })
     const [showAgent, setShowAgent] = useState(false)
     const recentOutputRef = useRef<string>("")
-    const [agentObjectRef, setAgentObjectRef] =
-        useState<AgentTerminalObjectRef | null>(null)
-    const lastCommandRef = useRef<string>("")
     const inputLineRef = useRef<string | null>("")
     const { host, top, bottom, left, right, compact } = useTerminalViewport()
     const [expanded, setExpanded] = useState<'more' | 'ctrl' | null>(null)
@@ -136,7 +119,7 @@ export function TerminalView({ connectionId, deviceId, command, operationSystem,
         pointer.addEventListener('change', update)
         return () => pointer.removeEventListener('change', update)
     }, [])
-    const agentVisible = aiAvailable && showAgent
+    const agentVisible = agentAvailable && showAgent
     const covered = compact && agentVisible
     const restoreFocus = useRef(false)
     useLayoutEffect(() => {
@@ -174,34 +157,13 @@ export function TerminalView({ connectionId, deviceId, command, operationSystem,
         }
     }, [connectionId])
 
-    // The shell comes from the selected command, while the OS comes from the
-    // remote host's connection handshake. Shell names are cross-platform (macOS
-    // ships bash, and pwsh runs on Unix), so they cannot identify the OS.
-    const buildContext = useCallback((mode: TerminalAiAgentMode): TerminalContext => {
-        const shell = terminalShell(command)
-        const recent = recentOutputRef.current.slice(-AI_AGENT_RECENT_OUTPUT_LIMIT)
-        return {
-            os: terminalOs(operationSystem),
-            shell,
-            recent_output: recent,
-            last_command: lastCommandRef.current || undefined,
-            // In explain mode the recent scrollback IS the error passage the
-            // operator is asking about; the server caps it again.
-            error_text: mode === "explain_error" ? recent : undefined,
-        }
-    }, [command, operationSystem])
-
-    const askAgent = useCallback((mode: TerminalAiAgentMode, question: string, modelId: number | null) => {
-        agent.ask({ mode, question: question || undefined, context: buildContext(mode), modelId, orgId })
-    }, [agent, buildContext, orgId])
-
     // The (non-authoritative) environment hint for a completion ask.
     const completeContext = useCallback((): TerminalCompletionContext => {
         const shell = terminalShell(command)
         return {
             os: terminalOs(operationSystem),
             shell,
-            recent_output: recentOutputRef.current.slice(-AI_AGENT_RECENT_OUTPUT_LIMIT),
+            recent_output: recentOutputRef.current.slice(-COMPLETION_RECENT_OUTPUT_LIMIT),
         }
     }, [command, operationSystem])
 
@@ -216,7 +178,6 @@ export function TerminalView({ connectionId, deviceId, command, operationSystem,
         const { line, submitted } = trackTerminalInput(inputLineRef.current, data)
         inputLineRef.current = line
         if (submitted.length) {
-            lastCommandRef.current = submitted[submitted.length - 1]
             historyRef.current = [...historyRef.current, ...submitted].slice(-100)
         }
         invalidateCompletion()
@@ -307,6 +268,7 @@ export function TerminalView({ connectionId, deviceId, command, operationSystem,
         // shell open (see `page-lifecycle`); it reloads when restored.
         const offPageFrozen = onPageFrozen(() => {
             disposed = true;
+            updateOutput()
             clearTimeout(connectTimer);
             if (admissionRetryTimer !== null) {
                 clearTimeout(admissionRetryTimer)
@@ -354,8 +316,11 @@ export function TerminalView({ connectionId, deviceId, command, operationSystem,
                     if (sessionTargetIdRef.current) {
                         connectUrl.searchParams.set("session_target_id", sessionTargetIdRef.current);
                     }
-                    ws = new WebSocket(connectUrl.toString());
-                    socketRef.current = ws;
+                    updateOutput()
+                    recentOutputRef.current = ""
+                    const socket = new WebSocket(connectUrl.toString());
+                    ws = socket;
+                    socketRef.current = socket;
 
                     ws.onopen = () => {
                         console.log("Terminal WebSocket connected")
@@ -383,6 +348,7 @@ export function TerminalView({ connectionId, deviceId, command, operationSystem,
                     }
 
                     ws.onmessage = (event) => {
+                        if (disposed || socket !== ws || socket.readyState !== WebSocket.OPEN) return
                         if (typeof event.data === 'string') {
                             try {
                                 const msg = JSON.parse(event.data)
@@ -400,6 +366,7 @@ export function TerminalView({ connectionId, deviceId, command, operationSystem,
                                 ) {
                                     const list = parseSessionTargetList(msg.signaling_data)
                                     sessionTargetIdRef.current = undefined
+                                    updateOutput()
                                     ws!.onclose = null
                                     ws!.close()
                                     setIsConnected(false)
@@ -416,6 +383,7 @@ export function TerminalView({ connectionId, deviceId, command, operationSystem,
                                     }
                                 } else if (startOutcome?.kind === 'retry') {
                                     const delay = admissionRetry.nextDelay();
+                                    updateOutput()
                                     ws!.onclose = null;
                                     ws!.close();
                                     if (delay === null) {
@@ -431,26 +399,19 @@ export function TerminalView({ connectionId, deviceId, command, operationSystem,
                                 } else if (msg.signaling_type === SIGNALING_TYPE_CODE_REPLY) {
                                     const content = msg.signaling_data.content
                                     term.write(content)
-                                    // Tap a bounded ring buffer of recent output for the agent hint.
+                                    // Tap a bounded ring buffer of recent output for command completion.
                                     if (typeof content === 'string') {
                                         recentOutputRef.current = (recentOutputRef.current + content)
-                                            .slice(-AI_AGENT_RECENT_OUTPUT_LIMIT)
+                                            .slice(-COMPLETION_RECENT_OUTPUT_LIMIT)
                                     }
-                                    const agentRef = msg.signaling_data.agent_object_ref
-                                    if (
-                                        agentRef?.object_kind === 'terminal_output'
-                                        && typeof agentRef.token === 'string'
-                                        && typeof agentRef.snapshot_id === 'string'
-                                        && typeof agentRef.expires_at === 'string'
-                                    ) {
-                                        setAgentObjectRef(agentRef)
-                                    }
+                                    updateOutput(msg.signaling_data.agent_object_ref)
                                 } else if (startOutcome?.kind === 'failed') {
                                     // The device refused the start, e.g. its security
                                     // policy denied the terminal or no local user approved it.
                                     term.write(`\r\n\x1b[31m${startOutcome.message}\x1b[0m\r\n`)
                                     // Keep the reason on screen: no reconnect spinner and no
                                     // automatic return to the shell selection.
+                                    updateOutput()
                                     terminalStarted.current = false
                                     ws!.onclose = null
                                     ws!.close()
@@ -467,16 +428,19 @@ export function TerminalView({ connectionId, deviceId, command, operationSystem,
                                     sendResize({ rows: term.rows, cols: term.cols })
                                 } else if (msg.signaling_type === SIGNALING_TYPE_CODE_TERMINAL_CLOSED) {
                                     console.log("terminal closed")
+                                    updateOutput()
                                     terminalStarted.current = false
                                     markTerminalClosed()
                                     term.write('\r\n\x1b[31mTerminal connection closed by server.\x1b[0m\r\n')
                                     ws?.close()
                                 }
                             } catch (e) {
+                                updateOutput()
                                 console.error('Error parsing JSON message:', e)
                                 term.write(event.data)
                             }
                         } else {
+                            updateOutput()
                             const reader = new FileReader();
                             reader.onload = () => {
                                 if (reader.result instanceof ArrayBuffer) {
@@ -490,6 +454,7 @@ export function TerminalView({ connectionId, deviceId, command, operationSystem,
                     }
 
                     ws.onclose = () => {
+                        updateOutput()
                         void refreshTarget?.();
                         console.log("Terminal WebSocket disconnected")
                         if (xtermRef.current) {
@@ -592,7 +557,9 @@ export function TerminalView({ connectionId, deviceId, command, operationSystem,
             console.log("Cleaning up terminal session")
             offPageFrozen();
             disposed = true;
+            updateOutput()
             resumeSessionTargetRef.current = null
+            sessionTargetIdRef.current = undefined
             setSessionTargets([])
             terminalStarted.current = false
             markTerminalClosed()
@@ -620,7 +587,7 @@ export function TerminalView({ connectionId, deviceId, command, operationSystem,
             xtermRef.current = null
             term.dispose()
         }
-    }, [assertCurrent, refreshTarget, connectionId, deviceId, orgId, command, onClose, t, markTerminalStarted, markTerminalClosed])
+    }, [assertCurrent, refreshTarget, connectionId, deviceId, orgId, command, onClose, t, markTerminalStarted, markTerminalClosed, updateOutput])
 
     const selectSessionTarget = useCallback((targetId: string) => {
         const resume = resumeSessionTargetRef.current
@@ -644,7 +611,7 @@ export function TerminalView({ connectionId, deviceId, command, operationSystem,
                     }}>
                     <TerminalToolbar shell={terminalShell(command)} aiAvailable={aiAvailable}
                         completionEnabled={completionEnabled} showAgent={agentVisible}
-                        context={agentContext} output={agentObjectRef} orgId={orgId}
+                        agentAvailable={agentAvailable} orgId={orgId}
                         more={expanded === 'more'} onMore={open => setExpanded(open ? 'more' : null)}
                         showKeys={showKeys}
                         onKeys={() => {
@@ -661,7 +628,12 @@ export function TerminalView({ connectionId, deviceId, command, operationSystem,
                         onAgent={() => {
                             setExpanded(null)
                             if (showAgent) closeAgent()
-                            else setShowAgent(true)
+                            else {
+                                invalidateCompletion()
+                                setIncluded(true)
+                                setAgentMounted(true)
+                                setShowAgent(true)
+                            }
                         }}
                         onSwitch={onClose}
                     />
@@ -702,23 +674,21 @@ export function TerminalView({ connectionId, deviceId, command, operationSystem,
                         applicationCursor={() => !!xtermRef.current?.modes.applicationCursorKeysMode}
                     />}
                 </div>
-                {agentVisible && (
-                    <TerminalAiAgentPanel
-                        compact={compact}
-                        state={agent.state}
-                        onAsk={askAgent}
-                        onReset={agent.reset}
-                        onClose={closeAgent}
-                        onFill={text => {
-                            inputLineRef.current = null
-                            invalidateCompletion()
-                            fillCommand(text)
-                            if (compact) closeAgent()
-                            else xtermRef.current?.focus()
-                        }}
-                        exec={exec}
-                        orgId={orgId}
-                    />
+                {agentAvailable && agentMounted && profile && (
+                    <TerminalAgentPanel compact={compact} open={agentVisible} onClose={closeAgent}>
+                        <AiAgentWorkspace key={connectionId} deskId={connectionId}
+                            stableDeviceId={deviceId ?? target?.connection?.device_id ?? ''}
+                            featureProfile={profile} agentEnabled
+                            terminal={{
+                                visible: agentVisible,
+                                targetId: sessionTargetIdRef.current,
+                                available,
+                                included,
+                                toggle: () => setIncluded(value => !value),
+                                output,
+                            }}
+                        />
+                    </TerminalAgentPanel>
                 )}
             </div>
         </div>

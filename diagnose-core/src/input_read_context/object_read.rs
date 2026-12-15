@@ -68,6 +68,23 @@ impl ObjectReadBinding<'_> {
         if !self.original.tool_names.contains(&call.name) {
             return Err(denied());
         }
+        if call.name == "read_terminal_output" && !self.original.terminal_outputs.is_empty() {
+            let item = self
+                .original
+                .terminal_outputs
+                .iter()
+                .find(|item| item.attachment_id == call.id && item.device_id == self.device_id)
+                .ok_or_else(denied)?;
+            if !item.is_active_at(self.now_unix_ms)
+                || !crate::model_egress::bound_to(
+                    &item.envelope.allowed_destinations,
+                    self.destination,
+                )
+            {
+                return Err(denied());
+            }
+            return Ok(vec![item]);
+        }
         let kind = match call.name.as_str() {
             "read_terminal_output" => ContextAttachmentKind::TerminalSessionRef,
             crate::tool_names::READ_CURRENT_SCREEN => ContextAttachmentKind::WindowSelection,

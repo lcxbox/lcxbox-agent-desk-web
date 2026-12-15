@@ -574,7 +574,7 @@ mod tests {
         external.trigger_origin = crate::session::TriggerOrigin::IssueSubscription;
         assert!(!facts.opens_default_delegation(&external));
         let mut other_surface = session;
-        other_surface.surface = AgentSessionSurface::TerminalAiAgent;
+        other_surface.surface = AgentSessionSurface::Unknown;
         assert!(!facts.opens_default_delegation(&other_surface));
     }
 

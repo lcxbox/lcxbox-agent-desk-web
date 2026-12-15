@@ -240,6 +240,7 @@ fn prepare_live_targets(
             external_issue_sources: Vec::new(),
             tool_names: names,
             expires_at: None,
+            terminal_outputs: Vec::new(),
             object_attachments: vec![],
             live_targets: vec![],
         },
@@ -1025,7 +1026,7 @@ pub(crate) async fn submit_owner_turn(
 ) {
     let queue = main_request::accepts_owner_ask(&ask).then(|| {
         Box::new(OwnerQueueTurn::Submit {
-            ask: ask.clone(),
+            ask: Box::new(ask.clone()),
             reply_connection_id: browser_connection_id.clone(),
         })
     });
@@ -2009,7 +2010,29 @@ async fn prepare_composed_turn(
                     .map(|object| object.attachment_id.clone())
                     .collect();
             }
-            let mut selected_terminal_roots = Vec::new();
+            // The frozen read selection of a queued input, read once here.
+            let frozen_selection = if original_read_context.is_none() {
+                main_request::frozen_read_selection(
+                    &db,
+                    owner_queue.as_deref(),
+                    &actor_id,
+                    &conversation_id,
+                    &target_device_id,
+                    &ask,
+                )
+                .await
+                .map_err(|error| error.into_agent_error())?
+                .map(Box::new)
+            } else {
+                None
+            };
+            let has_terminal_input = original_read_context
+                .as_ref()
+                .or(frozen_selection.as_deref())
+                .map_or_else(
+                    || ask.terminal_output_ref.is_some(),
+                    |selection| !selection.terminal_outputs.is_empty(),
+                );
             let mut selected_window_roots = Vec::new();
             for attachment in &selected_objects {
                 if attachment.kind == ContextAttachmentKind::InteractiveSession {
@@ -2039,7 +2062,9 @@ async fn prepare_composed_turn(
                     }
                 };
                 if attachment.kind == ContextAttachmentKind::TerminalSessionRef {
-                    selected_terminal_roots.push(reference);
+                    return Err(transport_error(
+                        "Terminal output must be selected with the current question.",
+                    ));
                 } else if attachment.kind == ContextAttachmentKind::WindowSelection {
                     selected_window_roots.push(reference);
                 }
@@ -2248,22 +2273,6 @@ async fn prepare_composed_turn(
                         })
                         .cloned()
                         .collect::<Vec<_>>();
-                    // The frozen read selection of a queued input, read once here.
-                    let frozen_selection = if original_read_context.is_none() {
-                        main_request::frozen_read_selection(
-                            &db,
-                            owner_queue.as_deref(),
-                            &actor_id,
-                            &conversation_id,
-                            &target_device_id,
-                            &ask,
-                        )
-                        .await
-                        .map_err(|error| error.into_agent_error())?
-                        .map(Box::new)
-                    } else {
-                        None
-                    };
                     let resumed_desktop_reads = resumed_desktop_reads(
                         &provider_registry,
                         &current_desktop_grants,
@@ -2299,7 +2308,7 @@ async fn prepare_composed_turn(
                             }) { selected_source_tools.insert(item.tool_name.clone()); }
                         }
                     }
-                    if !selected_terminal_roots.is_empty() {
+                    if has_terminal_input {
                         selected_source_tools.insert("read_terminal_output".into());
                     }
                     if selected_browser_surface.is_some() {
@@ -2535,7 +2544,7 @@ async fn prepare_composed_turn(
         desk_diagnose_core::ai_agent::FILE_ARTIFACT_CREATE_CAPABILITY_ID.into(),
         desk_diagnose_core::ai_agent::LOCAL_COMMUNICATION_DRAFT_CREATE_CAPABILITY_ID.into(),
     ]);
-                            if !selected_terminal_roots.is_empty() {
+                            if has_terminal_input {
                                 selected_tool_capability_ids.push(
                                     desk_diagnose_core::ai_agent::TERMINAL_OUTPUT_CAPABILITY_ID
                                         .into(),
@@ -2828,6 +2837,24 @@ async fn prepare_composed_turn(
                                             selection.include_selectable_object_tools();
                                         }
                                         let frozen = frozen_selection;
+                                        if let Some(saved) =
+                                            original_read_context.as_ref().or(frozen.as_deref())
+                                        {
+                                            selection.include_terminal_outputs(
+                                                saved.terminal_outputs.iter().cloned(),
+                                            );
+                                        } else if let Some(reference) =
+                                            ask.terminal_output_ref.as_ref()
+                                        {
+                                            selection.select_terminal(
+                                                reference,
+                                                &ask.client_message_id,
+                                                &actor_id,
+                                                &target_device_id,
+                                                &destination,
+                                                now_unix_ms,
+                                            )?;
+                                        }
                                         let targets = if target_device_id.is_empty() {
                                             if original_read_context.is_some() {
                                                 live_targets
@@ -2916,7 +2943,6 @@ async fn prepare_composed_turn(
                                         selected_live_spreadsheet,
                                         selected_live_document,
                                         selected_live_presentation,
-                                        selected_terminal_roots,
                                         selected_browser_surface,
                                         selected_outlook_surface,
                                         ask.question.clone(),
@@ -2948,7 +2974,8 @@ async fn prepare_composed_turn(
                                                 destination.clone(),
                                                 client_conversation_id.clone(),
                                             )?;
-                                            if !original.object_attachments.is_empty()
+                                            if !original.terminal_outputs.is_empty()
+                                                || !original.object_attachments.is_empty()
                                                 || !original.live_targets.is_empty()
                                             {
                                                 desk_diagnose_core::future::boxed(|| async {
@@ -3495,7 +3522,7 @@ async fn prepare_composed_turn(
             surface: AgentSessionSurface::AiAgent,
             policy_revision: PERSONAL_AGENT_POLICY_REVISION,
             current_scope: scope.clone(),
-            read_context: Some(read_context.clone()),
+            read_context: Some(read_context.clone().for_message(&user.message_id)),
             message: *user,
             created_at: accepted_at.clone(),
             entered_secret_refs,

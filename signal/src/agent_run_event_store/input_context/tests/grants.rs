@@ -103,6 +103,7 @@ async fn all_object_read_grants_ignore_later_objects_display_names_and_ambient_r
                     .unwrap()
                     .to_rfc3339(),
             ),
+            terminal_outputs: Vec::new(),
             object_attachments: vec![selected.clone()],
             live_targets: Vec::new(),
         };

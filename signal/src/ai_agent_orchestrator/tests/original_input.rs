@@ -2758,8 +2758,35 @@ async fn personal_selected_window_capture_resumes_on_the_observed_device() {
     run_selected_device_reads(SelectedReadScenario::Window).await;
 }
 
+fn current_terminal_ref() -> ObjectRef {
+    ObjectRef {
+        token: "selected-terminal-reference".into(),
+        snapshot_id: "terminal-snapshot".into(),
+        object_kind: ObjectKind::TerminalOutput,
+        expires_at: desk_utils::datetime::rfc3339(
+            jiff::Timestamp::now() + jiff::SignedDuration::from_mins(5),
+        ),
+    }
+}
+
+#[test]
+fn personal_input_rejects_terminal_snapshot_even_with_one_selected_device() {
+    let mut ask = AiAgentAsk {
+        question: "Read the latest output".into(),
+        conversation_id: Some("personal-terminal".into()),
+        client_message_id: "personal-terminal-message".into(),
+        client_timezone: "UTC".into(),
+        target_refs: vec!["selected-terminal-device".into()],
+        ..Default::default()
+    };
+    let owner = crate::control_authorizer::SINGLE_ACCOUNT_USER_ID;
+    validate_input_source(&ask, owner, true, "", None, false).unwrap();
+    ask.terminal_output_ref = Some(current_terminal_ref());
+    assert!(validate_input_source(&ask, owner, true, "", None, false).is_err());
+}
+
 #[actix_web::test]
-async fn personal_selected_terminal_snapshot_resumes_on_signal() {
+async fn fixed_terminal_snapshot_resumes_before_the_first_model_call() {
     run_selected_device_reads(SelectedReadScenario::Terminal).await;
 }
 
@@ -3042,27 +3069,29 @@ async fn run_selected_device_reads(scenario: SelectedReadScenario) {
                 })
                 .await;
             }
-            capture_request_with_tool_or_describe(&listener, name, |request| {
-                if name == "inspect_spreadsheets" {
-                    assert!(
-                        request["messages"].as_array().unwrap().iter().any(|m| {
-                            m["tool_call_id"] == "mixed-file-devices" && m["role"] == "tool"
-                        }),
-                        "the mismatched device must return to the model before any approval"
-                    );
-                }
-                if name == "inspect_files" {
-                    directory_exact = Some(json!({"directory":directory}));
-                    assert!(request["messages"].to_string().contains(directory));
-                }
-                // A directory or file handle identifies the device for the direct read.
-                let mut direct = directory_exact.as_ref().unwrap_or(&exact).clone();
-                if !files {
-                    direct["target_ref"] = json!(target);
-                }
-                tool_reply_with_id(&read_id, name, direct)
-            })
-            .await;
+            if !terminal {
+                capture_request_with_tool_or_describe(&listener, name, |request| {
+                    if name == "inspect_spreadsheets" {
+                        assert!(
+                            request["messages"].as_array().unwrap().iter().any(|m| {
+                                m["tool_call_id"] == "mixed-file-devices" && m["role"] == "tool"
+                            }),
+                            "the mismatched device must return to the model before any approval"
+                        );
+                    }
+                    if name == "inspect_files" {
+                        directory_exact = Some(json!({"directory":directory}));
+                        assert!(request["messages"].to_string().contains(directory));
+                    }
+                    // A directory or file handle identifies the device for the direct read.
+                    let mut direct = directory_exact.as_ref().unwrap_or(&exact).clone();
+                    if !files {
+                        direct["target_ref"] = json!(target);
+                    }
+                    tool_reply_with_id(&read_id, name, direct)
+                })
+                .await;
+            }
             // Once approved, the server runs the paused read; the next model
             // request already carries its result.
             capture_one_openai_request_with_reply(&listener, |body| {
@@ -3104,6 +3133,7 @@ async fn run_selected_device_reads(scenario: SelectedReadScenario) {
                     );
                 } else if terminal {
                     assert!(messages.contains("selected-terminal-marker"), "{messages}");
+                    assert!(!messages.contains("selected-terminal-reference"));
                 } else if window {
                     assert!(messages.contains("Fixture Calendar window"), "{messages}");
                 } else {
@@ -3146,7 +3176,13 @@ async fn run_selected_device_reads(scenario: SelectedReadScenario) {
             format!("selected-desktop-run-{index}")
         };
         let actor = owner.to_string();
-        let run = derive_agent_conversation_key(&actor, AgentConversationScope::Personal, &intent);
+        let storage = if terminal { target } else { "" };
+        let connection = terminal.then(|| format!("live-{target}"));
+        let run = if terminal {
+            derive_conversation_key(&actor, target, Some(&intent), "desktop-0")
+        } else {
+            derive_agent_conversation_key(&actor, AgentConversationScope::Personal, &intent)
+        };
         let store = crate::agent_session_store::SignalAgentSessionStore::new(db.clone());
         let targets = if files {
             vec!["selected-file-device".into(), "selected-file-peer".into()]
@@ -3165,52 +3201,7 @@ async fn run_selected_device_reads(scenario: SelectedReadScenario) {
             .await
             .unwrap();
         }
-        let attachment_ids = if terminal {
-            use desk_agent_data_store::device_roster::{personal_selection_key, replace};
-            use desk_agent_protocol::ai_agent::{
-                AiAgentConversationTarget, AiAgentObjectContextOperation,
-                AiAgentObjectContextUpdate,
-            };
-            replace(
-                &db,
-                &actor,
-                &personal_selection_key(&run),
-                0,
-                vec![target.into()],
-            )
-            .await
-            .unwrap();
-            apply_object_context_update(
-                db.clone(),
-                owner,
-                target.into(),
-                &AiAgentObjectContextUpdate {
-                    conversation_id: intent.clone(),
-                    conversation_target: AiAgentConversationTarget::SelectableDevices,
-                    client_request_id: "terminal-selection".into(),
-                    operation: AiAgentObjectContextOperation::AttachTerminalOutput {
-                        object_ref: ObjectRef {
-                            token: "selected-terminal-reference".into(),
-                            snapshot_id: "terminal-snapshot".into(),
-                            object_kind: ObjectKind::TerminalOutput,
-                            expires_at: desk_utils::datetime::rfc3339(
-                                jiff::Timestamp::now() + jiff::SignedDuration::from_mins(5),
-                            ),
-                        },
-                        display_summary: "Selected terminal".into(),
-                    },
-                },
-            )
-            .await
-            .unwrap();
-            let snapshot = store
-                .read_snapshot_for_subject(&run, &actor, "")
-                .await
-                .unwrap()
-                .unwrap();
-            assert_eq!(snapshot.context_attachments[0].device_id, target);
-            vec![snapshot.context_attachments[0].attachment_id.clone()]
-        } else if live {
+        let attachment_ids = if live {
             use desk_agent_data_store::device_roster::{personal_selection_key, replace};
             use desk_agent_protocol::ai_agent::{AiAgentContextUpdate, AiAgentConversationTarget};
             replace(
@@ -3239,7 +3230,7 @@ async fn run_selected_device_reads(scenario: SelectedReadScenario) {
             )
             .await;
             let snapshot = store
-                .read_snapshot_for_subject(&run, &actor, "")
+                .read_snapshot_for_subject(&run, &actor, storage)
                 .await
                 .unwrap()
                 .expect("live selection created the account conversation");
@@ -3256,11 +3247,12 @@ async fn run_selected_device_reads(scenario: SelectedReadScenario) {
             db.clone(),
             format!("desktop-{index}"),
             "owner-browser".into(),
-            String::new(),
+            connection.clone().unwrap_or_default(),
             owner,
-            String::new(),
+            storage.into(),
             AiAgentAsk {
-                target_refs: targets,
+                terminal_output_ref: terminal.then(current_terminal_ref),
+                target_refs: if terminal { Vec::new() } else { targets },
                 selected_attachment_ids: attachment_ids,
                 question: if terminal {
                     "Read the selected terminal output"
@@ -3297,7 +3289,7 @@ async fn run_selected_device_reads(scenario: SelectedReadScenario) {
                 .await;
                 let (id, revision) = loop {
                     let snapshot = store
-                        .read_snapshot_for_subject(&run, &actor, "")
+                        .read_snapshot_for_subject(&run, &actor, storage)
                         .await
                         .unwrap()
                         .unwrap();
@@ -3372,7 +3364,7 @@ async fn run_selected_device_reads(scenario: SelectedReadScenario) {
         } else {
             turn.await;
             let pending = store
-                .read_snapshot_for_subject(&run, &actor, "")
+                .read_snapshot_for_subject(&run, &actor, storage)
                 .await
                 .unwrap()
                 .unwrap();
@@ -3393,11 +3385,23 @@ async fn run_selected_device_reads(scenario: SelectedReadScenario) {
                         .collect::<Vec<_>>()
                 );
             };
-            assert_eq!(request.selected_device_id(), Some(target));
+            if terminal {
+                assert_eq!(request.items[0].tool_name, "read_terminal_output");
+                assert!(pending.context_attachments.is_empty());
+                assert!(
+                    crate::entity::model_egress_receipt::Entity::find()
+                        .one(&db)
+                        .await
+                        .unwrap()
+                        .is_none()
+                );
+            } else {
+                assert_eq!(request.selected_device_id(), Some(target));
+            }
             if index == 0 || files {
                 let item = &request.items[0];
                 let body: PermissionDecisionBody = serde_json::from_value(json!({
-                    "conversation":intent, "requestId":request.request_id, "items":[{
+                    "conversation":intent, "connection":connection, "requestId":request.request_id, "items":[{
                         "itemId":item.item_id,"decision":"approve","resource_scope":item.resource_scope,
                         "operation_scope":item.operation_scope,"ttl_seconds":60,"max_uses":1
                     }]
@@ -3487,7 +3491,7 @@ async fn run_selected_device_reads(scenario: SelectedReadScenario) {
         let snapshot = tokio::time::timeout(SCENARIO_TIMEOUT, async {
             loop {
                 let snapshot = store
-                    .read_snapshot_for_subject(&run, &actor, "")
+                    .read_snapshot_for_subject(&run, &actor, storage)
                     .await
                     .unwrap()
                     .unwrap();
@@ -4755,16 +4759,16 @@ async fn production_input_entry_freezes_objects_and_rejects_changed_retry_withou
         conversation_target: desk_agent_protocol::ai_agent::AiAgentConversationTarget::FixedDevice,
         conversation_id: client_id.into(),
         client_request_id: "original-object".into(),
-        operation: AiAgentObjectContextOperation::AttachTerminalOutput {
+        operation: AiAgentObjectContextOperation::AttachWindow {
             object_ref: ObjectRef {
-                token: "opaque-original-file".into(),
+                token: "opaque-original-window".into(),
                 snapshot_id: "worker".into(),
-                object_kind: ObjectKind::TerminalOutput,
+                object_kind: ObjectKind::Window,
                 expires_at: desk_utils::datetime::rfc3339(
                     jiff::Timestamp::now() + jiff::SignedDuration::from_mins(5),
                 ),
             },
-            display_summary: "not-file-type-authority".into(),
+            display_summary: "Selected window".into(),
         },
     };
     apply_object_context_update(
@@ -4822,7 +4826,7 @@ async fn production_input_entry_freezes_objects_and_rejects_changed_retry_withou
         serde_json::from_str::<serde_json::Value>(&body).unwrap()["max_tokens"],
         128_000
     );
-    assert!(!body.contains("opaque-original-file"));
+    assert!(!body.contains("opaque-original-window"));
     let events = SignalAgentRunEventStore::new(db.clone());
     let frozen = events
         .original_read_context(

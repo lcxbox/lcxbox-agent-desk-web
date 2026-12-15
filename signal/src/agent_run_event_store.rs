@@ -2763,6 +2763,7 @@ pub(crate) mod tests {
             external_issue_sources: Vec::new(),
             tool_names: vec![desk_diagnose_core::web_research::WEB_FETCH_TOOL_NAME.into()],
             expires_at: None,
+            terminal_outputs: Vec::new(),
             object_attachments: vec![],
             live_targets: vec![],
         });
@@ -2934,6 +2935,7 @@ pub(crate) mod tests {
             external_issue_sources: Vec::new(),
             tool_names: vec![tool.into()],
             expires_at: None,
+            terminal_outputs: Vec::new(),
             object_attachments: vec![],
             live_targets: vec![],
         });
@@ -2973,7 +2975,6 @@ pub(crate) mod tests {
             None,
             None,
             None,
-            vec![],
             None,
             None,
             input.message.text.clone(),

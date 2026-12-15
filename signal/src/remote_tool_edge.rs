@@ -43,7 +43,7 @@ use desk_agent_protocol::computer_use::{
     DocumentCopyPatchAction, DocumentLivePatchAction, FilePatchAction, LiveDocumentInspectParams,
     ObjectKind, ObjectRef, PresentationCopyPatchAction, PresentationLivePatchAction,
     SealedComputerActionPlan, SpreadsheetCopyPatchAction, SpreadsheetLivePatchAction,
-    TerminalOutputInspectParams, UiSemanticAction,
+    UiSemanticAction,
 };
 use desk_agent_protocol::data_lineage::{
     ContentRef, DATA_ENVELOPE_SCHEMA_VERSION, DataEnvelope, DataProvenance, RetentionBoundary,
@@ -356,7 +356,6 @@ pub struct SignalAiAgentToolState {
     selected_live_spreadsheet: Option<ObjectRef>,
     selected_live_document: Option<ObjectRef>,
     selected_live_presentation: Option<ObjectRef>,
-    selected_terminal_roots: Vec<ObjectRef>,
     selected_browser_surface: Option<ObjectRef>,
     selected_outlook_surface: Option<ObjectRef>,
     current_user_message: String,
@@ -480,7 +479,6 @@ impl SignalAiAgentTools {
         selected_live_spreadsheet: Option<ObjectRef>,
         selected_live_document: Option<ObjectRef>,
         selected_live_presentation: Option<ObjectRef>,
-        selected_terminal_roots: Vec<ObjectRef>,
         selected_browser_surface: Option<ObjectRef>,
         selected_outlook_surface: Option<ObjectRef>,
         current_user_message: String,
@@ -523,7 +521,6 @@ impl SignalAiAgentTools {
             selected_live_spreadsheet,
             selected_live_document,
             selected_live_presentation,
-            selected_terminal_roots,
             selected_browser_surface,
             selected_outlook_surface,
             current_user_message,
@@ -717,17 +714,6 @@ impl SignalAiAgentTools {
                 Err(error(
                     AgentErrorKind::PermissionDenied,
                     "no fresh Keynote slide was paired with this turn",
-                    false,
-                    true,
-                ))
-            }
-            desk_agent_protocol::Capability::TerminalOutputRead
-                if self.selected_device_fence.is_none()
-                    && self.selected_terminal_roots.is_empty() =>
-            {
-                Err(error(
-                    AgentErrorKind::PermissionDenied,
-                    "no active terminal output attachment was selected for this turn",
                     false,
                     true,
                 ))

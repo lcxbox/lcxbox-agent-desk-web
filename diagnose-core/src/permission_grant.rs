@@ -615,10 +615,14 @@ pub fn build_permission_grants(
                 .ok_or_else(|| internal("original object read selection is missing"))?;
             original.validate()?;
             let destination = original
-                .object_attachments
+                .terminal_outputs
                 .first()
+                .or_else(|| original.object_attachments.first())
                 .and_then(|object| object.envelope.allowed_destinations.first())
                 .ok_or_else(|| internal("original object destination is missing"))?;
+            if requested.tool_name == "read_terminal_output" {
+                original.validate_terminal(session, destination, context.now_unix_ms)?;
+            }
             crate::input_read_context::validate_current_device_objects(
                 session,
                 &original.object_attachments,

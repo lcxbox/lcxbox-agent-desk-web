@@ -21,6 +21,7 @@ fn word_approval_requires_authenticated_read_selected_source_and_current_directo
         external_issue_sources: Vec::new(),
         tool_names: vec![docx::INSPECT_TOOL.into()],
         expires_at: None,
+        terminal_outputs: Vec::new(),
         object_attachments: vec![],
         live_targets: vec![],
     };

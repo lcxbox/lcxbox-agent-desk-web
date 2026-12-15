@@ -27,6 +27,7 @@
 mod compression;
 mod phases;
 mod repeat;
+mod terminal_input;
 mod title;
 mod toggle_readback;
 

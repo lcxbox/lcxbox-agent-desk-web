@@ -25,6 +25,11 @@ fn canonical_mobile_contract_decodes_with_the_shared_protocol() {
     let full: AiAgentAsk = serde_json::from_value(root["asks"]["full"].clone()).expect("full ask");
     minimal.validate().expect("minimal ask is valid");
     full.validate().expect("full ask is valid");
+    assert!(minimal.terminal_output_ref.is_none());
+    assert_eq!(
+        serde_json::to_value(&full).unwrap()["terminal_output_ref"],
+        root["asks"]["full"]["terminal_output_ref"]
+    );
     assert!(minimal.selected_issues.is_empty());
     assert_eq!(full.selected_issues[0].connection_ref, "forge");
     assert_eq!(full.selected_issues[0].issue_number, 4);

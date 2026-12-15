@@ -379,16 +379,12 @@ async fn authorizer_reject_answers_requests_with_their_registered_response_type(
     }
 
     // A refused command has no response: it is dropped without a reply.
-    for command in [
-        SignalingType::CancelTerminalAiAgent,
-        SignalingType::CancelAiAgent,
-    ] {
-        send(&mut browser, &frame(command, "command", Some("host-a")))
-            .await
-            .unwrap();
-        assert!(next_frame(&mut browser_body).await.is_none());
-        assert!(next_frame(&mut host_body).await.is_none());
-    }
+    let command = SignalingType::CancelAiAgent;
+    send(&mut browser, &frame(command, "command", Some("host-a")))
+        .await
+        .unwrap();
+    assert!(next_frame(&mut browser_body).await.is_none());
+    assert!(next_frame(&mut host_body).await.is_none());
 }
 
 #[actix_web::test]
@@ -465,7 +461,11 @@ async fn ai_frames_without_an_authorizer_keep_the_lock_pre_check() {
 async fn admit_remote_access_runs_the_handler_admission_or_allows_without_one() {
     let map = web::Data::new(SharedConnectionMap::new());
     let (_body, browser) = browser("browser", map.clone()).await;
-    let model = frame(SignalingType::AskTerminalAiAgent, "ask", Some("host-a"));
+    let model = frame(
+        SignalingType::GenerateTerminalCompletions,
+        "ask",
+        Some("host-a"),
+    );
     assert!(matches!(
         admit_remote_access(None, &browser.connection_state, &map, &model).await,
         RemoteAccessAdmissionOutcome::Allow

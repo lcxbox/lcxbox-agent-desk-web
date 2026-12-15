@@ -308,11 +308,8 @@ fn interactive_home_is_a_short_lived_sensitive_model_projection() {
 
 #[test]
 fn selected_object_lineage_keeps_explicit_sources_without_later_context_expansion() {
-    use crate::object_context::{
-        ObjectContextBuild, ObjectContextMutation, build_object_context_mutation,
-    };
+    use crate::object_context::{ObjectContextBuild, build_read_attachment};
     use desk_agent_protocol::{
-        ai_agent::{AiAgentObjectContextOperation, AiAgentObjectContextUpdate},
         computer_use::{ObjectKind, ObjectRef},
         data_lineage::DestinationIdentity,
     };
@@ -336,23 +333,15 @@ fn selected_object_lineage_keeps_explicit_sources_without_later_context_expansio
     );
     session.adopt_client_metadata(Some("client"), crate::session::AgentSessionSurface::AiAgent);
     for id in ["selected", "unselected"] {
-        let update = AiAgentObjectContextUpdate {
-            conversation_target:
-                desk_agent_protocol::ai_agent::AiAgentConversationTarget::FixedDevice,
-            conversation_id: "client".into(),
-            client_request_id: id.into(),
-            operation: AiAgentObjectContextOperation::AttachTerminalOutput {
-                object_ref: ObjectRef {
-                    token: id.into(),
-                    snapshot_id: "snapshot".into(),
-                    object_kind: ObjectKind::TerminalOutput,
-                    expires_at: "2030-01-01T00:00:00Z".into(),
-                },
-                display_summary: "file".into(),
+        let object = build_read_attachment(
+            id,
+            &ObjectRef {
+                token: id.into(),
+                snapshot_id: "snapshot".into(),
+                object_kind: ObjectKind::TerminalOutput,
+                expires_at: "2030-01-01T00:00:00Z".into(),
             },
-        };
-        let ObjectContextMutation::Attach(object) = build_object_context_mutation(
-            &update,
+            "file",
             ObjectContextBuild {
                 actor_id: "actor",
                 device_id: "device",
@@ -362,9 +351,7 @@ fn selected_object_lineage_keeps_explicit_sources_without_later_context_expansio
                 observation_id: id,
             },
         )
-        .unwrap() else {
-            panic!("attachment");
-        };
+        .unwrap();
         session.context_attachments.push(object);
     }
     let user = crate::model_message_labels::model_bound_user_message(
@@ -3973,6 +3960,186 @@ async fn steering_targets_expire_at_each_serial_dispatch_and_return_to_planning(
     planning.accept_adjustment(&fresh, "b", "b").unwrap();
 }
 
+#[tokio::test]
+async fn terminal_material_precedes_the_first_model_call_and_failure_stops_it() {
+    use crate::input_read_context::ReadContextSelection;
+    use desk_agent_protocol::computer_use::{ObjectKind, ObjectRef};
+    struct TerminalRead {
+        input: ReadContextSelection,
+        fail_at: Option<usize>,
+        calls: std::cell::Cell<usize>,
+    }
+    #[async_trait(?Send)]
+    impl ToolSeam for TerminalRead {
+        fn original_read_context(&self) -> Option<&ReadContextSelection> {
+            Some(&self.input)
+        }
+        async fn run_read(&self, call: &ToolCall) -> Result<ToolRunOutput, AgentError> {
+            self.calls.set(self.calls.get() + 1);
+            let attachment = self
+                .input
+                .terminal_outputs
+                .iter()
+                .find(|item| item.attachment_id == call.id)
+                .unwrap();
+            if self.fail_at == Some(self.calls.get()) {
+                return Err(AgentError {
+                    kind: AgentErrorKind::PermissionDenied,
+                    message: "expired".into(),
+                    retryable: false,
+                    safe_for_model: false,
+                    error_code: None,
+                });
+            }
+            Ok(ToolRunOutput {
+                directory_registration: false,
+                authorization: None,
+                format: crate::seam::ToolOutputFormat::Text,
+                content: format!("terminal-output-sample-{}", attachment.client_request_id),
+                image_data_url: None,
+                document_preview: None,
+            })
+        }
+    }
+    let destination = desk_agent_protocol::data_lineage::DestinationIdentity::Model {
+        connection_id: "gateway".into(),
+        connection_revision: 1,
+        model_id: "model".into(),
+        profile_revision: 1,
+    };
+    for (earlier, fail_at) in [
+        (false, None),
+        (false, Some(1)),
+        (true, None),
+        (true, Some(2)),
+    ] {
+        let mut input = ReadContextSelection::default();
+        for message in ["user", "earlier"]
+            .into_iter()
+            .take(if earlier { 2 } else { 1 })
+        {
+            input
+                .select_terminal(
+                    &ObjectRef {
+                        token: format!("ref-{message}"),
+                        snapshot_id: "worker".into(),
+                        object_kind: ObjectKind::TerminalOutput,
+                        expires_at: "2030-01-01T00:00:00Z".into(),
+                    },
+                    message,
+                    "actor",
+                    "device",
+                    &destination,
+                    1000,
+                )
+                .unwrap();
+        }
+        let tools = TerminalRead {
+            input,
+            fail_at,
+            calls: Default::default(),
+        };
+        let sess = MemSession::default();
+        let model = ScriptModel {
+            turns: RefCell::new([answer("done")].into()),
+            requests: Rc::new(RefCell::new(vec![])),
+        };
+        let reg = vec![read_tool(
+            "read_terminal_output",
+            Capability::TerminalOutputRead,
+        )];
+        let clock = || "2026-09-03T00:00:01Z".to_string();
+        let mut sink = Collector(Rc::new(RefCell::new(String::new())));
+        let user = crate::model_message_labels::model_bound_user_message(
+            "user".into(),
+            "what failed?".into(),
+            destination.clone(),
+        )
+        .unwrap();
+        let mut owner = claim();
+        owner
+            .current_pdp_scope
+            .granted
+            .push(Capability::TerminalOutputRead);
+        if earlier {
+            let mut seeded = PersistedAgentSession::new(
+                "conv",
+                "actor",
+                "device",
+                1,
+                owner.current_pdp_scope.clone(),
+                owner.now.clone(),
+            );
+            seeded.conversation.push(
+                crate::model_message_labels::model_bound_user_message(
+                    "earlier".into(),
+                    "inspect this first".into(),
+                    destination.clone(),
+                )
+                .unwrap()
+                .with_turn_id("turn-1"),
+            );
+            *sess.inner.borrow_mut() = Some(seeded);
+        }
+        let result = run_agent_turn(
+            &deps(&sess, &model, &tools, &reg, &clock),
+            owner,
+            user,
+            &mut sink,
+        )
+        .await;
+        assert_eq!(
+            tools.calls.get(),
+            tools.input.terminal_outputs.len(),
+            "{result:?}"
+        );
+        let success = fail_at.is_none();
+        assert_eq!(
+            model.requests.borrow().len(),
+            usize::from(success),
+            "{result:?}"
+        );
+        if success {
+            assert_eq!(result.unwrap(), LoopOutcome::Answered("done".into()));
+            let projected = crate::ui_model_ids::project_request(&model.requests.borrow()[0]);
+            let pairs: Vec<_> = projected
+                .messages
+                .windows(2)
+                .filter(|pair| pair[1].role == ChatRole::UntrustedOutput)
+                .collect();
+            assert_eq!(pairs.len(), tools.calls.get(), "{:?}", projected.messages);
+            for (index, pair) in pairs.iter().enumerate() {
+                let id = if earlier && index == 0 {
+                    "earlier"
+                } else {
+                    "user"
+                };
+                assert_eq!(pair[0].role, ChatRole::User);
+                assert_eq!(pair[0].message_id, id);
+                assert!(
+                    pair[1]
+                        .text
+                        .contains(&format!("terminal-output-sample-{id}"))
+                );
+            }
+            assert!(
+                projected
+                    .messages
+                    .iter()
+                    .all(|message| message.tool_calls.is_empty())
+            );
+            assert!(
+                !projected
+                    .tools
+                    .iter()
+                    .any(|t| t.name == "read_terminal_output")
+            );
+        } else {
+            assert!(result.is_err());
+        }
+    }
+}
+
 /// A tool turn followed by an answer: the read tool runs, its result is
 /// appended, and the second model call sees user+agent+tool+...
 #[tokio::test]
@@ -4256,7 +4423,7 @@ async fn step_budget_circuit_breaks() {
     );
 }
 
-/// A tighter per-turn budget (the Terminal AI Agent uses 2) circuit-breaks
+/// A tighter per-turn budget circuit-breaks
 /// sooner than the diagnose default, proving `LoopDeps.max_steps_per_turn`
 /// is honored per call.
 #[tokio::test]

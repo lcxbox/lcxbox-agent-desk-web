@@ -49,8 +49,7 @@ type RestResponse<T> = {
 
 type SaveState = "idle" | "saving" | "error"
 
-/** The AI role slot a selector targets. Diagnose and the Terminal AI Agent both use
- *  the `agent` model; terminal completion is a separate slot. */
+/** Terminal completion has a separate model preference. */
 export type ModelRole = "agent" | "completion"
 
 type ModelSelectorProps = {

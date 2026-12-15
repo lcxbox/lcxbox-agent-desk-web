@@ -342,6 +342,9 @@ async fn propose<F: FnMut() -> String>(
                 issuing_message_id,
                 remaining,
             ));
+            if terminal_input::owns(deps, &call.id) {
+                session.advance_steering_phase();
+            }
             session.last_event_seq = event_seq;
             deps.session_seam
                 .save_permission_request(session, &event)

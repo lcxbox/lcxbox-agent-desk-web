@@ -44,14 +44,14 @@ async fn original_input_permission_decision_resumes_model_and_reads_original_obj
 #[actix_web::test]
 // A changed model of the gateway family resumes like the original one.
 async fn changed_object_input_subject_or_decision_cannot_resume_or_read() {
-    for change in ["detach", "new_input", "subject", "decision"] {
+    for change in ["expired", "new_input", "subject", "decision"] {
         run_case(Some(change), ResumeMode::Direct).await;
     }
 }
 
 #[actix_web::test]
 async fn stale_readiness_or_legacy_input_cannot_restore_object_read_authority() {
-    for change in ["readiness", "legacy"] {
+    for change in ["readiness", "legacy", "denied"] {
         run_case(Some(change), ResumeMode::Direct).await;
     }
 }
@@ -63,7 +63,7 @@ async fn scanner_recovers_committed_decision_once_with_original_model_and_object
 
 #[actix_web::test]
 async fn scanner_rechecks_original_object_and_input_before_resuming() {
-    for change in ["detach", "new_input"] {
+    for change in ["expired", "new_input"] {
         run_case(Some(change), ResumeMode::Scan).await;
     }
 }
@@ -177,6 +177,9 @@ async fn run_case_with_live_inner(change: Option<&str>, mode: ResumeMode, live: 
         ResumeMode::Scheduled | ResumeMode::ScheduledScan | ResumeMode::ScheduledLoop
     ) {
         replies.insert(1, tool_reply(read_name, serde_json::json!({})));
+    }
+    if !live {
+        replies.remove(0);
     }
     let answer_index = replies.len() - 1;
     let expect_title = !matches!(
@@ -415,32 +418,8 @@ async fn run_case_with_live_inner(change: Option<&str>, mode: ResumeMode, live: 
             )))
         .to_rfc3339(),
     };
-    apply_object_context_update(
-        db.clone(),
-        1,
-        "device".into(),
-        &AiAgentObjectContextUpdate {
-            conversation_target:
-                desk_agent_protocol::ai_agent::AiAgentConversationTarget::FixedDevice,
-            conversation_id: client_id.into(),
-            client_request_id: "attach-original".into(),
-            operation: AiAgentObjectContextOperation::AttachTerminalOutput {
-                object_ref: reference.clone(),
-                display_summary: "selected".into(),
-            },
-        },
-    )
-    .await
-    .unwrap();
     let sessions = crate::agent_session_store::SignalAgentSessionStore::new(db.clone())
         .with_client_metadata(Some(client_id.into()), AgentSessionSurface::AiAgent);
-    let selected = sessions
-        .read_snapshot(&run_id)
-        .await
-        .unwrap()
-        .unwrap()
-        .context_attachments
-        .remove(0);
     // The real input controller starts an independent task. Keep this large
     // multi-phase fixture off the production input driver's poll stack too.
     let initial = tokio::time::timeout(
@@ -459,11 +438,7 @@ async fn run_case_with_live_inner(change: Option<&str>, mode: ResumeMode, live: 
                 question: "Read only my selected terminal output".into(),
                 client_message_id: "original-user".into(),
                 conversation_id: Some(client_id.into()),
-                selected_attachment_ids: if live {
-                    vec![]
-                } else {
-                    vec![selected.attachment_id.clone()]
-                },
+                terminal_output_ref: (!live).then(|| reference.clone()),
                 selected_capability_ids: if live {
                     vec![capability.wire.capability_id.clone()]
                 } else {
@@ -483,6 +458,21 @@ async fn run_case_with_live_inner(change: Option<&str>, mode: ResumeMode, live: 
     initial.unwrap().unwrap();
     let snapshot = sessions.read_snapshot(&run_id).await.unwrap().unwrap();
     assert_eq!(snapshot.permission_requests.len(), 1, "{snapshot:?}");
+    if !live {
+        assert!(snapshot.context_attachments.is_empty());
+        assert!(
+            crate::entity::model_egress_receipt::Entity::find()
+                .all(&db)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            tokio::time::timeout(Duration::from_millis(25), socket.next())
+                .await
+                .is_err()
+        );
+    }
     let request = &snapshot.permission_requests[0];
     let scheduled_run = if matches!(
         mode,
@@ -494,7 +484,8 @@ async fn run_case_with_live_inner(change: Option<&str>, mode: ResumeMode, live: 
     };
     // A later attachment is not part of the input awaiting this decision.
     let later_reference = ObjectRef {
-        token: "later-unselected-terminal".into(),
+        token: "later-unselected-window".into(),
+        object_kind: ObjectKind::Window,
         ..reference.clone()
     };
     apply_object_context_update(
@@ -506,7 +497,7 @@ async fn run_case_with_live_inner(change: Option<&str>, mode: ResumeMode, live: 
                 desk_agent_protocol::ai_agent::AiAgentConversationTarget::FixedDevice,
             conversation_id: client_id.into(),
             client_request_id: "attach-later".into(),
-            operation: AiAgentObjectContextOperation::AttachTerminalOutput {
+            operation: AiAgentObjectContextOperation::AttachWindow {
                 object_ref: later_reference,
                 display_summary: "not selected for the original input".into(),
             },
@@ -529,12 +520,16 @@ async fn run_case_with_live_inner(change: Option<&str>, mode: ResumeMode, live: 
             &request.request_id,
             vec![PermissionDecisionItem {
                 item_id: request.items[0].item_id.clone(),
-                decision: PermissionItemDecision::Approve {
-                    resource_scope: request.items[0].resource_scope.clone(),
-                    operation_scope: request.items[0].operation_scope.clone(),
-                    export_destinations: vec![],
-                    ttl_seconds: 120,
-                    max_uses: 1,
+                decision: if change == Some("denied") {
+                    PermissionItemDecision::Deny
+                } else {
+                    PermissionItemDecision::Approve {
+                        resource_scope: request.items[0].resource_scope.clone(),
+                        operation_scope: request.items[0].operation_scope.clone(),
+                        export_destinations: vec![],
+                        ttl_seconds: 120,
+                        max_uses: 1,
+                    }
                 },
             }],
             crate::agent_session_store::PermissionGrantIssuanceContext {
@@ -557,13 +552,17 @@ async fn run_case_with_live_inner(change: Option<&str>, mode: ResumeMode, live: 
         .list_for_subject(&run_id, "1", "device")
         .await
         .unwrap();
-    assert_eq!(grants.len(), 1);
-    assert_eq!(
-        grants[0].resource_scope,
-        desk_diagnose_core::capability_grant::fresh_object_resource_scope(std::slice::from_ref(
-            if live { &live_reference } else { &reference }
-        ))
-    );
+    if change == Some("denied") {
+        assert!(grants.is_empty());
+    } else {
+        assert_eq!(grants.len(), 1);
+        assert_eq!(
+            grants[0].resource_scope,
+            desk_diagnose_core::capability_grant::fresh_object_resource_scope(
+                std::slice::from_ref(if live { &live_reference } else { &reference })
+            )
+        );
+    }
     let executor = crate::permission_resume_executor::SignalPermissionResumeExecutor::new(
         if scanner {
             crate::config::test_support::Database::connect(&url)
@@ -846,7 +845,7 @@ async fn run_case_with_live_inner(change: Option<&str>, mode: ResumeMode, live: 
         })
     };
 
-    if matches!(change, Some("readiness" | "legacy")) {
+    if matches!(change, Some("readiness" | "legacy" | "denied")) {
         if change == Some("readiness") {
             let cache = crate::computer_use_readiness::global_computer_use_readiness_cache();
             let mut readiness = cache
@@ -857,7 +856,7 @@ async fn run_case_with_live_inner(change: Option<&str>, mode: ResumeMode, live: 
             cache
                 .update(&host, readiness, jiff::Timestamp::now())
                 .unwrap();
-        } else {
+        } else if change == Some("legacy") {
             use sea_orm::{ActiveModelTrait, ColumnTrait, QueryFilter, Set};
             let row = crate::entity::agent_run_event::Entity::find()
                 .filter(crate::entity::agent_run_event::Column::EventId.eq("original-user"))
@@ -875,42 +874,14 @@ async fn run_case_with_live_inner(change: Option<&str>, mode: ResumeMode, live: 
         tokio::time::timeout(MODEL_IO_TIMEOUT, resume())
             .await
             .unwrap();
-        if change == Some("legacy") {
-            // An unsupported original input format is rejected before any
-            // model request or device read; the approved use stays unspent.
-            let mut capture = capture;
-            assert!(
-                tokio::time::timeout(Duration::from_millis(200), &mut capture)
-                    .await
-                    .is_err()
-            );
-            capture.abort();
-            assert!(
-                tokio::time::timeout(Duration::from_millis(25), socket.next())
-                    .await
-                    .is_err()
-            );
-            let grants = crate::capability_grant_store::SignalCapabilityGrantStore::new(db.clone())
-                .list_for_subject(&run_id, "1", "device")
-                .await
-                .unwrap();
-            assert_eq!(grants[0].remaining_uses, 1);
-            socket.send(awc::ws::Message::Close(None)).await.unwrap();
-            drop(socket);
-            map.write().await.clear();
-            crate::test_server::stop_and_join(&handle, task).await;
-            db.close().await.unwrap();
-            return;
-        }
-        let (bodies, title) = tokio::time::timeout(MODEL_IO_TIMEOUT, capture)
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(bodies.len(), answer_index + 1);
-        assert_eq!(title.is_some(), expect_title);
         assert!(
-            !String::from_utf8_lossy(&bodies[answer_index]).contains("synthetic-original-marker")
+            crate::entity::model_egress_receipt::Entity::find()
+                .all(&db)
+                .await
+                .unwrap()
+                .is_empty()
         );
+        capture.abort();
         assert!(
             tokio::time::timeout(Duration::from_millis(25), socket.next())
                 .await
@@ -920,12 +891,11 @@ async fn run_case_with_live_inner(change: Option<&str>, mode: ResumeMode, live: 
             .list_for_subject(&run_id, "1", "device")
             .await
             .unwrap();
-        assert_eq!(grants[0].remaining_uses, 1);
-        assert_eq!(
-            latest_committed_answer(&sessions.read_snapshot(&run_id).await.unwrap().unwrap())
-                .as_deref(),
-            Some("object-read-unavailable")
-        );
+        if change == Some("denied") {
+            assert!(grants.is_empty());
+        } else {
+            assert_eq!(grants[0].remaining_uses, 1);
+        }
         socket.send(awc::ws::Message::Close(None)).await.unwrap();
         drop(socket);
         map.write().await.clear();
@@ -933,7 +903,7 @@ async fn run_case_with_live_inner(change: Option<&str>, mode: ResumeMode, live: 
         db.close().await.unwrap();
         return;
     }
-    if change == Some("scheduled_revoke") {
+    if matches!(change, Some("scheduled_revoke" | "scheduled_terminal")) {
         tokio::time::timeout(MODEL_IO_TIMEOUT, resume())
             .await
             .unwrap();
@@ -958,7 +928,10 @@ async fn run_case_with_live_inner(change: Option<&str>, mode: ResumeMode, live: 
             .await
             .unwrap();
         assert_eq!(grants[0].remaining_uses, 1);
-        assert!(grants[0].revoked_at_unix_ms.is_some());
+        assert_eq!(
+            grants[0].revoked_at_unix_ms.is_some(),
+            change == Some("scheduled_revoke")
+        );
         socket.send(awc::ws::Message::Close(None)).await.unwrap();
         drop(socket);
         map.write().await.clear();
@@ -1024,23 +997,20 @@ async fn run_case_with_live_inner(change: Option<&str>, mode: ResumeMode, live: 
                 )
                 .await;
             }
-            "detach" => {
-                apply_object_context_update(
-                    db.clone(),
-                    1,
-                    "device".into(),
-                    &AiAgentObjectContextUpdate {
-                        conversation_target:
-                            desk_agent_protocol::ai_agent::AiAgentConversationTarget::FixedDevice,
-                        conversation_id: client_id.into(),
-                        client_request_id: "withdraw-original".into(),
-                        operation: AiAgentObjectContextOperation::Detach {
-                            attachment_id: selected.attachment_id.clone(),
-                        },
-                    },
-                )
-                .await
-                .unwrap();
+            "expired" => {
+                use sea_orm::{ActiveModelTrait, Set};
+                let row = crate::entity::agent_run_event::Entity::find()
+                    .filter(crate::entity::agent_run_event::Column::EventId.eq("original-user"))
+                    .one(&db)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                let mut payload: serde_json::Value =
+                    serde_json::from_str(&row.payload_json).unwrap();
+                payload["read_context"]["terminal_outputs"][0]["expires_at_unix_ms"] = 1.into();
+                let mut row: crate::entity::agent_run_event::ActiveModel = row.into();
+                row.payload_json = Set(payload.to_string());
+                row.update(&db).await.unwrap();
             }
             "new_input" => {
                 let destination = crate::model_provider::load(&db)
@@ -1067,6 +1037,7 @@ async fn run_case_with_live_inner(change: Option<&str>, mode: ResumeMode, live: 
                             external_issue_sources: Vec::new(),
                             tool_names: vec![],
                             expires_at: None,
+                            terminal_outputs: Vec::new(),
                             object_attachments: vec![],
                             live_targets: vec![],
                         }),
@@ -1141,7 +1112,11 @@ async fn run_case_with_live_inner(change: Option<&str>, mode: ResumeMode, live: 
                 Some("object-read-unavailable")
             );
         } else {
-            assert_eq!(receipt_count, 1, "{change}: unexpected model request");
+            assert_eq!(
+                receipt_count,
+                usize::from(live),
+                "{change}: unexpected model request"
+            );
             assert_eq!(after, before, "{change}: unexpected resume mutation");
             capture.abort();
             let _ = capture.await;
@@ -1184,7 +1159,7 @@ async fn run_case_with_live_inner(change: Option<&str>, mode: ResumeMode, live: 
                 panic!("wrong read")
             };
             assert_eq!(read.roots.as_slice(), std::slice::from_ref(&reference));
-            assert!(u64::from(read.max_bytes) <= selected.bounds.max_bytes);
+            assert!(read.max_bytes <= 32 * 1024);
         }
         let output = RemoteToolOutput {
             outcome: AgentOutcome::Ok(desk_agent_protocol::OperationOutput::ReadContext(if live {
@@ -1285,6 +1260,14 @@ async fn run_case_with_live_inner(change: Option<&str>, mode: ResumeMode, live: 
             .iter()
             .any(|body| String::from_utf8_lossy(body).contains("UNTRUSTED REPLAY TEXT"))
     );
+    if !live {
+        let first = String::from_utf8_lossy(&bodies[0]);
+        assert!(
+            first.contains(desk_diagnose_core::chat::UNTRUSTED_OUTPUT_OPEN),
+            "{first}"
+        );
+        assert!(!first.contains("original-terminal"));
+    }
     let final_snapshot = sessions.read_snapshot(&run_id).await.unwrap().unwrap();
     assert_eq!(final_snapshot.input_revision, 1);
     assert_eq!(
@@ -1323,7 +1306,8 @@ async fn run_case_with_live_inner(change: Option<&str>, mode: ResumeMode, live: 
         durable
             .conversation
             .iter()
-            .filter(|message| message.tool_call_id.as_deref() == Some("call-proposal"))
+            .filter(|message| message.tool_call_id.as_deref()
+                == Some(request.items[0].item_id.as_str()))
             .count(),
         1
     );

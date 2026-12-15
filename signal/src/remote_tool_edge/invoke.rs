@@ -104,25 +104,6 @@ impl SignalAiAgentTools {
                 },
             });
         }
-        if capability == desk_agent_protocol::Capability::TerminalOutputRead
-            && self.selected_device_fence.is_none()
-        {
-            if self.selected_terminal_roots.is_empty() {
-                return Err(error(
-                    AgentErrorKind::PermissionDenied,
-                    "no active terminal output attachment was selected for this turn",
-                    false,
-                    true,
-                )
-                .into());
-            }
-            input = OperationInput::ReadContext(ReadContextInput {
-                kind: ContextKind::TerminalOutputInspect(TerminalOutputInspectParams {
-                    roots: self.selected_terminal_roots.clone(),
-                    max_bytes: 32 * 1024,
-                }),
-            });
-        }
         desk_diagnose_core::observation_policy::require_device_observation(capability)?;
         let uses_selected_objects = self.uses_selected_objects(call)?;
         let object_expiry =

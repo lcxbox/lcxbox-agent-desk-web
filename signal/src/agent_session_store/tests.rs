@@ -2063,7 +2063,7 @@ async fn agent_policy_upgrade_requires_user_input_and_preserves_original_history
 
     let ordinary = store
         .clone()
-        .with_client_metadata(None, AgentSessionSurface::TerminalAiAgent);
+        .with_client_metadata(None, AgentSessionSurface::Unknown);
     let mut legacy = claim("ordinary");
     legacy.conversation_id = "ordinary-conversation".into();
     legacy.policy_revision = 0;
@@ -2498,18 +2498,18 @@ async fn history_is_subject_scoped_and_excludes_other_surfaces() {
     );
     diagnose.save(&mut session).await.unwrap();
 
-    let terminal = SignalAgentSessionStore::new(db).with_client_metadata(
-        Some("terminal-conv-1".into()),
-        AgentSessionSurface::TerminalAiAgent,
+    let unassigned = SignalAgentSessionStore::new(db).with_client_metadata(
+        Some("unassigned-conv-1".into()),
+        AgentSessionSurface::Unknown,
     );
-    let mut terminal_claim = claim("terminal-turn");
-    terminal_claim.conversation_id = "terminal-session".into();
-    let mut terminal_session = terminal.claim_turn(terminal_claim).await.unwrap();
-    terminal_session.finish_turn(
+    let mut unassigned_claim = claim("unassigned-turn");
+    unassigned_claim.conversation_id = "unassigned-session".into();
+    let mut unassigned_session = unassigned.claim_turn(unassigned_claim).await.unwrap();
+    unassigned_session.finish_turn(
         TurnState::Idle,
         desk_utils::datetime::rfc3339(jiff::Timestamp::now()),
     );
-    terminal.save(&mut terminal_session).await.unwrap();
+    unassigned.save(&mut unassigned_session).await.unwrap();
 
     let initial = diagnose
         .list_ai_agent_sessions("1", "device-1", 30)
@@ -2522,7 +2522,7 @@ async fn history_is_subject_scoped_and_excludes_other_surfaces() {
             agent_session::Column::StateJson,
             Expr::value("{not valid json"),
         )
-        .filter(agent_session::Column::ConversationId.eq("terminal-session"))
+        .filter(agent_session::Column::ConversationId.eq("unassigned-session"))
         .exec(&diagnose.db)
         .await
         .unwrap();

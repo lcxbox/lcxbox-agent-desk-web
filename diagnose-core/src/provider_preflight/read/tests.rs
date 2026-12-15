@@ -128,6 +128,7 @@ fn live_read_authority_uses_original_targets_on_both_surfaces() {
             external_issue_sources: Vec::new(),
             tool_names: vec![name.into()],
             expires_at: None,
+            terminal_outputs: Vec::new(),
             object_attachments: vec![],
             live_targets: vec![LiveReadTarget {
                 device_id: "42".into(),
@@ -204,6 +205,7 @@ fn selected_device_read_is_bounded_and_mutations_or_unselected_calls_are_refused
         external_issue_sources: Vec::new(),
         tool_names: vec!["read_system_info".into()],
         expires_at: None,
+        terminal_outputs: Vec::new(),
         object_attachments: vec![],
         live_targets: vec![],
     };
@@ -291,6 +293,7 @@ fn web_fetch_preflight_reuses_host_scope_on_both_surfaces_and_freezes_each_input
         external_issue_sources: Vec::new(),
         tool_names: vec![crate::web_research::WEB_FETCH_TOOL_NAME.into()],
         expires_at: None,
+        terminal_outputs: Vec::new(),
         object_attachments: vec![],
         live_targets: vec![],
     };
@@ -391,6 +394,7 @@ fn central_web_authority_is_exact_and_fixes_the_search_destination() {
         external_issue_sources: Vec::new(),
         tool_names: vec!["search_public_web".into()],
         expires_at: None,
+        terminal_outputs: Vec::new(),
         object_attachments: vec![],
         live_targets: vec![],
     };
@@ -457,128 +461,101 @@ fn central_web_authority_is_exact_and_fixes_the_search_destination() {
 
 #[test]
 fn terminal_authority_uses_only_original_attachment_refs() {
-    use crate::object_context::{
-        ObjectContextBuild, ObjectContextMutation, build_object_context_mutation,
-    };
-    use desk_agent_protocol::ai_agent::{
-        AiAgentObjectContextOperation as Op, AiAgentObjectContextUpdate,
-    };
     let registry = ai_agent_provider_registry();
     let destination = destination();
-    for name in ["read_terminal_output"] {
-        let reference = ObjectRef {
-            token: format!("original-{name}"),
-            snapshot_id: "snapshot".into(),
-            object_kind: ObjectKind::TerminalOutput,
-            expires_at: "2030-01-01T00:00:00Z".into(),
-        };
-        let operation = Op::AttachTerminalOutput {
-            object_ref: reference.clone(),
-            display_summary: "fixture".into(),
-        };
-        let ObjectContextMutation::Attach(attachment) = build_object_context_mutation(
-            &AiAgentObjectContextUpdate {
-                conversation_target:
-                    desk_agent_protocol::ai_agent::AiAgentConversationTarget::FixedDevice,
-                conversation_id: "client".into(),
-                client_request_id: "selection".into(),
-                operation,
-            },
-            ObjectContextBuild {
-                actor_id: "7",
-                device_id: "42",
-                destination: &destination,
-                now_unix_ms: 1000,
-                attachment_id: "attachment",
-                observation_id: "observation",
-            },
-        )
-        .unwrap() else {
-            panic!("attachment");
-        };
-        let original = ReadContextSelection {
-            external_issues: Vec::new(),
-            external_issue_sources: Vec::new(),
-            tool_names: vec![name.into()],
-            expires_at: None,
-            object_attachments: vec![attachment],
-            live_targets: vec![],
-        };
-        let call = ToolCall {
-            id: "call".into(),
-            name: name.into(),
-            arguments_json: if name == "preview_spreadsheet_merge" {
-                r#"{"columns":[{"output_header":"Region","source_headers":["Region"]}]}"#
-            } else {
-                "{}"
-            }
-            .into(),
-        };
-        let binding = ObjectReadBinding {
-            device_id: "42",
-            original: &original,
-            destination: &destination,
-            now_unix_ms: 1000,
-        };
-        if name == "inspect_presentation_file" {
-            let (_, mut input) = crate::read_tools::build_read_operation(&call).unwrap();
-            binding.bind(&call, &mut input).unwrap();
-            let desk_agent_protocol::OperationInput::ReadContext(
-                desk_agent_protocol::ReadContextInput {
-                    kind: desk_agent_protocol::ContextKind::PresentationCopyInspect(params),
-                },
-            ) = input
-            else {
-                panic!("expected file-bound presentation read")
-            };
-            assert_eq!(params.file.as_ref(), Some(&reference));
-            assert_eq!(
-                reference.object_kind,
-                desk_agent_protocol::computer_use::ObjectKind::File
-            );
-        }
-        for surface in [
-            ProductSurface::OssPersonalOwner,
-            ProductSurface::ManagerPersonalOwner,
-        ] {
-            let preflight = ReadCallPreflight::build(&registry, surface, &call, &binding)
-                .unwrap_or_else(|e| panic!("{name}: {e:?}"));
-            let selected =
-                ReadCallPreflight::build_selected_device(&registry, surface, &call, &binding)
-                    .unwrap();
-            assert_eq!(selected.resource_scope(), preflight.resource_scope());
-            assert!(
-                ReadCallPreflight::build_selected_device(
-                    &registry,
-                    surface,
-                    &call,
-                    &ObjectReadBinding {
-                        device_id: "other",
-                        ..binding
-                    },
-                )
-                .is_err()
-            );
-            assert_eq!(
-                preflight.resource_scope(),
-                fresh_object_resource_scope(std::slice::from_ref(&reference))
-            );
-        }
-        let mut missing = original.clone();
-        missing.object_attachments.clear();
+    let name = "read_terminal_output";
+    let reference = ObjectRef {
+        token: format!("original-{name}"),
+        snapshot_id: "snapshot".into(),
+        object_kind: ObjectKind::TerminalOutput,
+        expires_at: "2030-01-01T00:00:00Z".into(),
+    };
+    let mut original = ReadContextSelection {
+        tool_names: vec![name.into()],
+        ..Default::default()
+    };
+    original
+        .select_terminal(&reference, "selection", "7", "42", &destination, 1000)
+        .unwrap();
+    let call = ToolCall {
+        id: original.terminal_outputs[0].attachment_id.clone(),
+        name: name.into(),
+        arguments_json: "{}".into(),
+    };
+    let binding = ObjectReadBinding {
+        device_id: "42",
+        original: &original,
+        destination: &destination,
+        now_unix_ms: 1000,
+    };
+    let (_, mut input) = crate::read_tools::build_read_operation(&call).unwrap();
+    binding.bind(&call, &mut input).unwrap();
+    let desk_agent_protocol::OperationInput::ReadContext(desk_agent_protocol::ReadContextInput {
+        kind: desk_agent_protocol::ContextKind::TerminalOutputInspect(params),
+    }) = input
+    else {
+        panic!("expected a bound terminal read")
+    };
+    assert_eq!(params.roots.as_slice(), std::slice::from_ref(&reference));
+    let forged = ToolCall {
+        id: "model-supplied".into(),
+        ..call.clone()
+    };
+    assert!(binding.selected(&forged).is_err());
+    let mut round = original.clone();
+    let next = ObjectRef {
+        token: "next".into(),
+        ..reference.clone()
+    };
+    round
+        .select_terminal(&next, "next-message", "7", "42", &destination, 1000)
+        .unwrap();
+    round.validate().unwrap();
+    assert_eq!(round.clone().for_message("selection"), original);
+    assert_eq!(
+        round.for_message("no-selection"),
+        ReadContextSelection::default()
+    );
+    for surface in [
+        ProductSurface::OssPersonalOwner,
+        ProductSurface::ManagerPersonalOwner,
+    ] {
+        let preflight = ReadCallPreflight::build(&registry, surface, &call, &binding)
+            .unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        let selected =
+            ReadCallPreflight::build_selected_device(&registry, surface, &call, &binding).unwrap();
+        assert_eq!(selected.resource_scope(), preflight.resource_scope());
         assert!(
-            ReadCallPreflight::build(
+            ReadCallPreflight::build_selected_device(
                 &registry,
-                ProductSurface::ManagerPersonalOwner,
+                surface,
                 &call,
                 &ObjectReadBinding {
-                    original: &missing,
+                    device_id: "other",
                     ..binding
-                }
+                },
             )
             .is_err()
         );
+        assert_eq!(
+            preflight.resource_scope(),
+            fresh_object_resource_scope(std::slice::from_ref(&reference))
+        );
     }
+    let mut missing = original.clone();
+    missing.terminal_outputs.clear();
+    assert!(
+        ReadCallPreflight::build(
+            &registry,
+            ProductSurface::ManagerPersonalOwner,
+            &call,
+            &ObjectReadBinding {
+                original: &missing,
+                ..binding
+            }
+        )
+        .is_err()
+    );
 }
 
 #[test]
@@ -590,6 +567,7 @@ fn unselected_desktop_preflight_requires_explicit_r1_authority_on_both_surfaces(
         external_issue_sources: Vec::new(),
         tool_names: vec![],
         expires_at: None,
+        terminal_outputs: Vec::new(),
         object_attachments: vec![],
         live_targets: vec![],
     };

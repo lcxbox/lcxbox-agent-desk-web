@@ -216,7 +216,7 @@ export default {
   'flags.readOnly': '只读',
   'flags.group.billing-plans': '套餐、价格与汇率',
   'flags.group.accounts': '计费账户与结算模式',
-  'flags.group.terminal-ai': '终端智能体和补全',
+  'flags.group.terminal-ai': '智能体与命令补全',
   'flags.group.auth': '登录、注册与验证',
   'flags.group.messaging': '邮件和消息服务',
   'flags.group.oauth': 'OAuth 登录',

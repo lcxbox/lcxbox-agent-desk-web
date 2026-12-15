@@ -24,6 +24,8 @@ Open the remote terminal in your phone’s browser and select a shell. The short
 - Tap **Esc** to leave insert mode in Vim. Use ↑ and ↓ for command history and ← and → to move the cursor.
 - On your own device, you can toggle **AI Completion** in the toolbar. Tap **Accept** or press **Tab** to fill in a suggestion. Review the command before pressing Enter to run it. When there’s no suggestion, Tab goes to the shell.
 
+Open a remote terminal on your own device and choose **Terminal AI Agent** to continue its single-device conversation. New questions [include current terminal output](/features/agent-context) by default. Deselect it before sending to omit the output.
+
 On narrow screens, Terminal AI Agent fills the terminal area. Close the panel to return to your session. To change shells, choose **Switch Shell** in the toolbar or under **More**. Save your work first because switching ends the current session.
 
 On wide screens, resize the Terminal AI Agent panel by dragging its left

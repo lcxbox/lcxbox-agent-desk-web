@@ -16,7 +16,6 @@ import { AGENT_SECRET_ERROR_KEYS, AGENT_UPLOAD_ERROR_KEYS, deskErrorMessage, typ
 const CODE_TO_KEY: ErrorCodeKeyMap = {
     [deskErrorCodeEnum.SCHEDULE_MODEL_BUDGET_EXCEEDED]:
         'pages.agentError.scheduleModelBudgetExceeded',
-    [deskErrorCodeEnum.TERMINAL_AI_AGENT_DISABLED]: 'pages.agentError.terminalAiAgentDisabled',
     [deskErrorCodeEnum.AI_MODEL_NOT_CONFIGURED]: 'pages.agentError.aiModelNotConfigured',
     [deskErrorCodeEnum.AI_AGENT_STEP_LIMIT_EXCEEDED]: 'pages.agentError.agentStepLimit',
     [deskErrorCodeEnum.AI_AGENT_RESPONSE_TRUNCATED]: 'pages.agentError.agentTruncated',

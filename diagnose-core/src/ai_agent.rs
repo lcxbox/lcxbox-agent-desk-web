@@ -4514,7 +4514,7 @@ mod tests {
                 "need not appear in the owner's current message",
             ),
             ("search_public_web", "verbatim"),
-            ("read_terminal_output", "explicitly attached by the owner"),
+            ("read_terminal_output", "selected with this owner message"),
             ("inspect_spreadsheet_cell", "without opening an application"),
         ] {
             assert!(tool_text(tool, false).contains(rule), "{tool}: {rule}");

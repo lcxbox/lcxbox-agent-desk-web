@@ -40,7 +40,16 @@ fn agent_ready(manager: &WorkerManager, key: &WorkerKey) {
 }
 
 fn read(request_id: &str) -> ServiceToWorker {
+    use desk_agent_protocol::{ContextKind, SystemInfoParams};
+    read_context(
+        request_id,
+        ContextKind::SystemInfo(SystemInfoParams::default()),
+    )
+}
+
+fn read_context(request_id: &str, kind: desk_agent_protocol::ContextKind) -> ServiceToWorker {
     use desk_agent_protocol::*;
+    let input = OperationInput::ReadContext(ReadContextInput { kind });
     let envelope = AgentEnvelope {
         protocol_version: ProtocolVersion::default(),
         request_id: RequestId(request_id.into()),
@@ -57,15 +66,13 @@ fn read(request_id: &str) -> ServiceToWorker {
             adapter: None,
         },
         scope: AgentScope {
-            granted: vec![Capability::SystemInfo],
+            granted: vec![input.capability().unwrap()],
             expires_at: None,
             policy_name: None,
         },
         operation: AgentOperation {
             risk_hint: None,
-            input: OperationInput::ReadContext(ReadContextInput {
-                kind: ContextKind::SystemInfo(SystemInfoParams::default()),
-            }),
+            input,
         },
         audit: AuditMeta {
             approval_id: None,
@@ -214,6 +221,10 @@ async fn a_failed_send_leaves_the_dispatch_unbound() {
 
 #[tokio::test]
 async fn several_ready_sessions_are_refused_rather_than_guessed_between() {
+    use desk_agent_protocol::{
+        ContextKind,
+        computer_use::{ObjectKind, ObjectRef, TerminalOutputInspectParams},
+    };
     let (manager, _messages) = test_manager();
     manager.enable_session_targeting_for_test();
     let mut receivers = Vec::new();
@@ -223,11 +234,23 @@ async fn several_ready_sessions_are_refused_rather_than_guessed_between() {
         manager.install_resident_for_test(key(name), tx).await;
         receivers.push(rx);
     }
-    let error = manager
-        .send_to_central_worker(read("read-1"))
-        .await
-        .unwrap_err();
-    assert!(error.contains("several desktop sessions"), "{error}");
+    let terminal = ContextKind::TerminalOutputInspect(TerminalOutputInspectParams {
+        roots: vec![ObjectRef {
+            token: "opaque-terminal".into(),
+            snapshot_id: "first".into(),
+            object_kind: ObjectKind::TerminalOutput,
+            expires_at: desk_utils::datetime::rfc3339(
+                jiff::Timestamp::now() + jiff::SignedDuration::from_mins(5),
+            ),
+        }],
+        max_bytes: 4096,
+    });
+    // An opaque snapshot ID matching a desktop is not a routing instruction.
+    for request in [read("read-1"), read_context("read-terminal", terminal)] {
+        let error = manager.send_to_central_worker(request).await.unwrap_err();
+        assert!(error.contains("several desktop sessions"), "{error}");
+        assert!(!error.contains("opaque-terminal"));
+    }
     for mut rx in receivers {
         assert!(rx.try_recv().is_err());
     }

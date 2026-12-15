@@ -216,7 +216,7 @@ export default {
   'flags.readOnly': 'Read only',
   'flags.group.billing-plans': 'Plans, pricing and exchange rates',
   'flags.group.accounts': 'Billing accounts and settlement',
-  'flags.group.terminal-ai': 'Terminal agent and completion',
+  'flags.group.terminal-ai': 'Agent and Command Completion',
   'flags.group.auth': 'Sign-in, registration and verification',
   'flags.group.messaging': 'Messaging and email',
   'flags.group.oauth': 'OAuth sign-in',

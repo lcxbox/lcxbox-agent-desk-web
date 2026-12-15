@@ -55,7 +55,7 @@ pub fn accepts_owner_ask(ask: &AiAgentAsk) -> bool {
 
 pub enum OwnerQueueTurn {
     Submit {
-        ask: AiAgentAsk,
+        ask: Box<AiAgentAsk>,
         reply_connection_id: String,
     },
     Activate {
@@ -258,7 +258,16 @@ pub async fn frozen_read_selection(
     if frozen.ask.selected_issues != ask.selected_issues {
         return Err(AgentStoreError::Inaccessible);
     }
-    Ok(Some(frozen.reads))
+    let mut reads = frozen.reads;
+    if matches!(queue, Some(OwnerQueueTurn::Activate { .. })) && row.steering_head_id.is_some() {
+        let previous = steering::earlier_inputs(db, &row).await?;
+        reads.include_terminal_outputs(
+            previous
+                .into_iter()
+                .flat_map(|input| input.reads.terminal_outputs),
+        );
+    }
+    Ok(Some(reads))
 }
 
 impl<R> OwnerAdmissionResult<R> {
@@ -699,9 +708,14 @@ impl FrozenRequestInput {
                     .map(desk_utils::datetime::unix_millis)
             })
             .is_some_and(|ms| ms <= now_ms)
-            || self.reads.object_attachments.iter().any(|attachment| {
-                !attachment.is_active_at(u64::try_from(now_ms).unwrap_or_default())
-            })
+            || self
+                .reads
+                .object_attachments
+                .iter()
+                .chain(&self.reads.terminal_outputs)
+                .any(|attachment| {
+                    !attachment.is_active_at(u64::try_from(now_ms).unwrap_or_default())
+                })
     }
 
     pub async fn roster_matches(

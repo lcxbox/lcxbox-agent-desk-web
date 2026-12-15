@@ -197,6 +197,7 @@ mod tests {
                 external_issue_sources: Vec::new(),
                 tool_names: Vec::new(),
                 expires_at: None,
+                terminal_outputs: Vec::new(),
                 object_attachments: Vec::new(),
                 live_targets: Vec::new(),
             },

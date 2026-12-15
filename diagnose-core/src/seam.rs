@@ -314,10 +314,6 @@ pub trait TurnSink {
         let _ = text;
     }
 
-    /// Host-only handle for a committed answer whose caller performs the final
-    /// output parsing. This callback must not emit a UI or device frame.
-    fn on_answer_observation(&mut self, _context: crate::model_observability::ObservationContext) {}
-
     /// The persisted floor for this turn advanced before the provider dial.
     fn on_context_trimmed(&mut self, turn_id: &str) {
         let _ = turn_id;

@@ -1,8 +1,8 @@
-//! Worker-lifetime references for explicitly attached terminal output.
+//! Worker-lifetime references for owner-selected terminal output.
 //!
 //! The PTY reader keeps only a bounded recent suffix in memory and issues an
 //! immutable short-lived reference with each output update. The Agent can
-//! later resolve only a reference the browser explicitly attached; raw output
+//! later resolve only a reference the owner selected for this input; raw output
 //! is never persisted in the Agent session and is redacted before it leaves the
 //! edge.
 
@@ -88,13 +88,7 @@ pub fn append_and_issue(terminal_id: &str, chunk: &str) -> Result<ObjectRef, Age
     let now = jiff::Timestamp::now();
     let mut state = store().lock().map_err(|_| unavailable())?;
     state.objects.retain(|_, object| object.expires_at > now);
-    if state.objects.len() >= MAX_TERMINAL_REFS {
-        return Err(error(
-            AgentErrorKind::OutputLimitExceeded,
-            "terminal reference store reached its bounded capacity",
-            true,
-        ));
-    }
+    let full = state.objects.len() >= MAX_TERMINAL_REFS;
     let recent = state
         .recent_by_terminal
         .entry(terminal_id.to_string())
@@ -102,6 +96,13 @@ pub fn append_and_issue(terminal_id: &str, chunk: &str) -> Result<ObjectRef, Age
     recent.content.push_str(chunk);
     recent.truncated |= recent.content.len() > MAX_RECENT_OUTPUT_BYTES;
     truncate_utf8_prefix(&mut recent.content, MAX_RECENT_OUTPUT_BYTES);
+    if full {
+        return Err(error(
+            AgentErrorKind::OutputLimitExceeded,
+            "terminal reference store reached its bounded capacity",
+            true,
+        ));
+    }
     let content = recent.content.clone();
     let source_truncated = recent.truncated;
     state.sequence = state.sequence.saturating_add(1);
@@ -161,7 +162,7 @@ pub fn inspect(
         total_bytes = total_bytes.saturating_add(content.len());
         entries.push(TerminalOutputProjection {
             snapshot_id: object_ref.snapshot_id.clone(),
-            display_summary: "explicitly attached recent terminal output".into(),
+            display_summary: "recent terminal output".into(),
             content,
             redaction_count: redacted.kinds.len() as u32,
             recent_tail: true,
@@ -317,6 +318,26 @@ mod tests {
         reset_terminal("tail");
         let fresh = append_and_issue("tail", "new").unwrap();
         assert!(!resolve(&fresh).unwrap().source_truncated);
+    }
+
+    #[test]
+    fn a_full_pool_does_not_leave_a_gap_in_the_next_snapshot() {
+        let _guard = test_lock();
+        reset_worker_incarnation();
+        let first = append_and_issue("tail", "before ").unwrap();
+        let value = resolve(&first).unwrap();
+        {
+            let mut state = store().lock().unwrap();
+            for i in 1..MAX_TERMINAL_REFS {
+                state.objects.insert(i.to_string(), value.clone());
+            }
+        }
+        assert!(append_and_issue("tail", "during ").is_err());
+        store().lock().unwrap().objects.remove("1");
+        let last = append_and_issue("tail", "after").unwrap();
+        assert_eq!(resolve(&last).unwrap().content, "before during after");
+        assert_eq!(resolve(&first).unwrap().content, "before ");
+        reset_worker_incarnation();
     }
 
     #[test]

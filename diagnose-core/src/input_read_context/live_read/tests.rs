@@ -70,6 +70,7 @@ fn selection(names: &[&str]) -> ReadContextSelection {
         external_issue_sources: Vec::new(),
         tool_names: names.iter().map(|s| (*s).into()).collect(),
         expires_at: None,
+        terminal_outputs: Vec::new(),
         object_attachments: vec![],
         live_targets: vec![],
     }

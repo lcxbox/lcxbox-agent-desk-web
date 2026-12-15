@@ -311,10 +311,6 @@ impl TurnSink for DisplaySink<'_> {
         self.inner.on_answer_committed(text);
     }
 
-    fn on_answer_observation(&mut self, context: crate::model_observability::ObservationContext) {
-        self.inner.on_answer_observation(context);
-    }
-
     fn on_context_trimmed(&mut self, turn_id: &str) {
         self.inner.on_context_trimmed(turn_id);
     }

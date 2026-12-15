@@ -26,6 +26,9 @@ pub struct ReadContextSelection {
     pub expires_at: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub object_attachments: Vec<ContextAttachment>,
+    /// Input-local snapshots, one per owner message in an adjustment round.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub terminal_outputs: Vec<ContextAttachment>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub live_targets: Vec<live_read::LiveReadTarget>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -35,18 +38,106 @@ pub struct ReadContextSelection {
 }
 
 impl ReadContextSelection {
+    pub fn select_terminal(
+        &mut self,
+        reference: &ObjectRef,
+        message: &str,
+        actor: &str,
+        device: &str,
+        destination: &DestinationIdentity,
+        now_unix_ms: u64,
+    ) -> Result<(), AgentError> {
+        use crate::{
+            native_ids::{Kind, stable},
+            object_context::{ObjectContextBuild, build_read_attachment},
+        };
+        let id = stable(Kind::Attachment, &("terminal", message));
+        let observation = stable(Kind::Lineage, &("terminal", message));
+        let object = build_read_attachment(
+            message,
+            reference,
+            "Current terminal output",
+            ObjectContextBuild {
+                actor_id: actor,
+                device_id: device,
+                destination,
+                now_unix_ms,
+                attachment_id: &id,
+                observation_id: &observation,
+            },
+        )?;
+        self.include_terminal_outputs([object]);
+        Ok(())
+    }
+
+    pub fn include_terminal_outputs(
+        &mut self,
+        outputs: impl IntoIterator<Item = ContextAttachment>,
+    ) {
+        self.terminal_outputs.extend(outputs);
+        if !self.terminal_outputs.is_empty() {
+            self.terminal_outputs
+                .sort_by(|a, b| a.attachment_id.cmp(&b.attachment_id));
+            let name = "read_terminal_output";
+            if let Err(index) = self
+                .tool_names
+                .binary_search_by(|tool| tool.as_str().cmp(name))
+            {
+                self.tool_names.insert(index, name.into());
+            }
+        }
+    }
+
+    /// The receipt records one input even when a single planning step serves
+    /// several adjustments. Do not widen the driver's own frozen selection.
+    pub fn for_message(mut self, message: &str) -> Self {
+        if !self.terminal_outputs.is_empty() {
+            self.terminal_outputs
+                .retain(|item| item.client_request_id == message);
+            if self.terminal_outputs.is_empty() {
+                self.tool_names
+                    .retain(|tool| tool != "read_terminal_output");
+            }
+        }
+        self
+    }
+
+    pub fn validate_terminal(
+        &self,
+        session: &PersistedAgentSession,
+        destination: &DestinationIdentity,
+        now: u64,
+    ) -> Result<(), AgentError> {
+        for item in &self.terminal_outputs {
+            if session.device_id.is_empty()
+                || !session.agent_role.is_main()
+                || item.device_id != session.device_id
+                || item.actor_id != session.actor_id
+                || !item.is_active_at(now)
+                || !crate::model_egress::bound_to(&item.envelope.allowed_destinations, destination)
+            {
+                return Err(invalid(
+                    "The selected terminal output expired or is unavailable. Refresh the terminal or remove the output and ask again.",
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// Account-scoped inputs may include device resources without granting a
     /// device capability to the conversation itself.
     pub fn is_selectable_input(&self) -> bool {
-        self.tool_names.iter().all(|name| {
-            crate::web_research::is_web_tool(name) || self.is_selected_object_tool(name)
-        }) && self.live_targets.iter().all(|target| {
-            self.object_attachments.iter().any(|attachment| {
-                selectable_live_metadata(attachment)
-                    && attachment.device_id == target.device_id
-                    && attachment.envelope.provenance.source_tool_name == target.tool_name
+        self.terminal_outputs.is_empty()
+            && self.tool_names.iter().all(|name| {
+                crate::web_research::is_web_tool(name) || self.is_selected_object_tool(name)
             })
-        })
+            && self.live_targets.iter().all(|target| {
+                self.object_attachments.iter().any(|attachment| {
+                    selectable_live_metadata(attachment)
+                        && attachment.device_id == target.device_id
+                        && attachment.envelope.provenance.source_tool_name == target.tool_name
+                })
+            })
     }
 
     pub fn is_selected_object_tool(&self, name: &str) -> bool {
@@ -84,10 +175,14 @@ impl ReadContextSelection {
         self.live_targets
             .iter()
             .any(|target| target.device_id == device_id && target.tool_name == name)
-            || self.object_attachments.iter().any(|object| {
-                object.device_id == device_id
-                    && object_read::supports_implicit_object(name, object.kind)
-            })
+            || self
+                .object_attachments
+                .iter()
+                .chain(&self.terminal_outputs)
+                .any(|object| {
+                    object.device_id == device_id
+                        && object_read::supports_implicit_object(name, object.kind)
+                })
     }
 
     pub fn validate_object_devices(
@@ -124,6 +219,7 @@ impl ReadContextSelection {
                 .into_iter()
                 .collect(),
             expires_at: scope.expires_at.clone(),
+            terminal_outputs: Vec::new(),
             object_attachments: Vec::new(),
             live_targets: Vec::new(),
             external_issues: Vec::new(),
@@ -153,6 +249,14 @@ impl ReadContextSelection {
             return Err(invalid("invalid original issue source references"));
         }
         validate_objects(&self.object_attachments)?;
+        validate_objects(&self.terminal_outputs)?;
+        if self
+            .terminal_outputs
+            .iter()
+            .any(|item| item.kind != ContextAttachmentKind::TerminalSessionRef)
+        {
+            return Err(invalid("invalid terminal input selection"));
+        }
         live_read::validate_targets(self)?;
         let providers = crate::ai_agent::ai_agent_provider_registry_ref();
         if self.tool_names.len() > MAX_READ_TOOLS

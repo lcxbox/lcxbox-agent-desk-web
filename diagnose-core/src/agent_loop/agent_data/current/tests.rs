@@ -759,7 +759,7 @@ async fn a_failed_source_cas_stops_before_current_text_or_a_model_call_and_ineli
     for variant in 0..5 {
         let (mut session, store, mut model, mut request) = fixture(Mode::Valid, false);
         match variant {
-            0 => session.surface = AgentSessionSurface::TerminalAiAgent,
+            0 => session.surface = AgentSessionSurface::Unknown,
             1 => {
                 let data = session.agent_data.as_mut().unwrap();
                 data.temporary = true;

@@ -107,7 +107,7 @@ mod tests {
                 0 => session.actor_id = "other".into(),
                 1 => session.device_id = "other".into(),
                 2 => session.conversation_id = "other".into(),
-                _ => session.surface = AgentSessionSurface::TerminalAiAgent,
+                _ => session.surface = AgentSessionSurface::Unknown,
             }
             assert_eq!(
                 classify(&query, "device", Some(&session)),

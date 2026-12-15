@@ -2,9 +2,8 @@
 //!
 //! The portable signal server is the OSS central brain (thin-edge model): it
 //! authorizes and wraps control-end capability and execution frames as they are
-//! relayed to the edge, and owns AI Agent / terminal AI frames which it
-//! runs centrally rather than
-//! relaying. This mirrors the manager's `ManagerControlAuthorizer`, but as a
+//! relayed to the edge, and handles AI Agent and command completion requests
+//! centrally. This mirrors the manager's `ManagerControlAuthorizer`, but as a
 //! **separate, much simpler implementation**: OSS signal is single-account, so
 //! there is no organization governance matrix, no cross-instance ledger / quota /
 //! presence routing — the one account is treated as the owner of every device it
@@ -60,8 +59,6 @@ const AUTHZ_TTL_SECS: i64 = 300;
 const NOT_PERMITTED: &str = "not permitted by policy";
 /// The orchestrator-layer permission gating AI Agent.
 const AI_AGENT_GRANT: &str = "ai.agent";
-/// The orchestrator-layer permission gating the Terminal AI Agent / completion.
-const AI_AI_AGENT_GRANT: &str = "ai.terminal_ai_agent";
 
 fn starts_ai_agent_work(signaling_type: SignalingType) -> bool {
     matches!(
@@ -120,11 +117,7 @@ fn single_account_decision(commands_enabled: bool) -> (AgentScope, Vec<String>, 
     };
     (
         scope,
-        vec![
-            AI_AGENT_GRANT.to_string(),
-            AI_AI_AGENT_GRANT.to_string(),
-            "shell.plan".to_string(),
-        ],
+        vec![AI_AGENT_GRANT.to_string(), "shell.plan".to_string()],
         RiskLevel::Critical,
     )
 }
@@ -263,10 +256,8 @@ pub struct SignalControlAuthorizer {
     db: DatabaseConnection,
     issuer: String,
     ai_agent_gate: std::sync::Arc<crate::ai_agent_gate::AiAgentGate>,
-    /// Connection map handle used to stream centrally-orchestrated terminal
-    /// agent / completion results back to the asking browser. Held (not just
-    /// borrowed per call) so a spawned, `!Send` model dial can reach the browser
-    /// after `authorize` returns.
+    /// Agent and completion calls send results through this map after
+    /// `authorize` returns.
     connection_map: web::Data<SharedConnectionMap>,
 }
 
@@ -292,15 +283,6 @@ impl SignalControlAuthorizer {
                 crate::ai_agent_orchestrator::reject_ask(
                     actor,
                     model,
-                    rejection_error(code, message),
-                )
-                .await;
-            }
-            SignalingType::AskTerminalAiAgent => {
-                crate::terminal_orchestrator::reject_agent(
-                    &self.connection_map,
-                    &actor.model.connection_id,
-                    &model.request_id,
                     rejection_error(code, message),
                 )
                 .await;
@@ -514,11 +496,6 @@ impl ControlFrameAuthorizer for SignalControlAuthorizer {
                 )
                 .await;
             }
-            // A agent cancel is consumed centrally (the agent runs on signal,
-            // not the edge); best-effort no-op, never relayed.
-            if model.signaling_type == SignalingType::CancelTerminalAiAgent {
-                return ControlFrameOutcome::Handled;
-            }
             // Main stops need durable input/control fences and an explicit child
             // scope, committed by the owner REST endpoint before token delivery.
             if model.signaling_type == SignalingType::CancelAiAgent {
@@ -638,12 +615,7 @@ impl ControlFrameAuthorizer for SignalControlAuthorizer {
                         expires_at,
                     )
                 }
-                // The Terminal AI Agent / completion run centrally too: signal
-                // dials its own model over the inline terminal context the browser
-                // supplied (no edge round-trip) and streams the result back. The
-                // dial is `!Send` and latency-sensitive, so it is spawned and the
-                // frame reported `Handled`. The relay wrapper / audience are not
-                // used on this path (the question is never relayed to the edge).
+                // Completion uses the configured model and the inline context only.
                 SignalingType::GenerateTerminalCompletions => {
                     let ask = match model
                         .get_data::<desk_agent_protocol::terminal_complete::TerminalCompleteAsk>()
@@ -661,31 +633,6 @@ impl ControlFrameAuthorizer for SignalControlAuthorizer {
                         }
                     };
                     actix_web::rt::spawn(crate::terminal_orchestrator::run_completion(
-                        self.connection_map.clone(),
-                        self.db.clone(),
-                        model.request_id.clone(),
-                        actor.model.connection_id.clone(),
-                        ask,
-                    ));
-                    ControlFrameOutcome::Handled
-                }
-                SignalingType::AskTerminalAiAgent => {
-                    let ask = match model
-                        .get_data::<desk_agent_protocol::terminal_ai_agent::TerminalAiAgentAsk>()
-                    {
-                        Ok(a) => a,
-                        Err(e) => {
-                            return self
-                                .reject_frame(
-                                    actor,
-                                    model,
-                                    DeskErrorCode::INVALID_PARAMS,
-                                    format!("invalid TerminalAiAgentAsk payload: {e}"),
-                                )
-                                .await;
-                        }
-                    };
-                    actix_web::rt::spawn(crate::terminal_orchestrator::run_agent(
                         self.connection_map.clone(),
                         self.db.clone(),
                         model.request_id.clone(),
@@ -940,7 +887,6 @@ mod tests {
         assert!(scope.granted.contains(&Capability::ShellExecConfirmed));
         assert_eq!(scope.policy_name.as_deref(), Some("single-account"));
         assert!(grants.contains(&AI_AGENT_GRANT.to_string()));
-        assert!(grants.contains(&AI_AI_AGENT_GRANT.to_string()));
         assert_eq!(max_risk, RiskLevel::Critical);
     }
 
@@ -1234,10 +1180,8 @@ mod tests {
         use std::pin::Pin;
         use std::sync::{Arc, Mutex};
 
-        const AI_FRAMES: [SignalingType; 20] = [
+        const AI_FRAMES: [SignalingType; 18] = [
             SignalingType::InvokeAgentCapability,
-            SignalingType::AskTerminalAiAgent,
-            SignalingType::CancelTerminalAiAgent,
             SignalingType::GenerateTerminalCompletions,
             SignalingType::PreviewExecution,
             SignalingType::ControlExecution,

@@ -173,40 +173,73 @@ async fn attach(store: &SignalAgentRunEventStore, id: &str, kind: ObjectKind) ->
             jiff::Timestamp::now() + jiff::SignedDuration::from_mins(10),
         ),
     };
-    let operation = match kind {
-        ObjectKind::TerminalOutput => AiAgentObjectContextOperation::AttachTerminalOutput {
-            object_ref: reference,
-            display_summary: "Selected terminal output".into(),
+    // Seed durable objects for selection and revocation tests independently
+    // of the user-facing context operations.
+    use desk_diagnose_core::object_context::{ObjectContextBuild, build_read_attachment};
+    let owner = subject();
+    let timestamp = desk_agent_data_store::datetime::utc_now();
+    let object = build_read_attachment(
+        id,
+        &reference,
+        match kind {
+            ObjectKind::TerminalOutput => "Selected terminal output",
+            ObjectKind::Window => "Selected window",
+            _ => panic!("expected terminal output or window"),
         },
-        ObjectKind::Window => AiAgentObjectContextOperation::AttachWindow {
-            object_ref: reference,
-            display_summary: "Selected window".into(),
+        ObjectContextBuild {
+            actor_id: owner.actor_id,
+            device_id: owner.device_id,
+            destination: &destination(),
+            now_unix_ms: jiff::Timestamp::now().as_millisecond() as u64,
+            attachment_id: &format!("attachment-{id}"),
+            observation_id: &format!("observation-{id}"),
         },
-        _ => panic!("expected terminal output or window"),
-    };
-    sessions(store)
-        .update_object_context(&UpdateObjectContext {
-            run_id: "run".into(),
-            actor_id: "1".into(),
-            device_id: "device".into(),
-            update: AiAgentObjectContextUpdate {
-                conversation_target:
-                    desk_agent_protocol::ai_agent::AiAgentConversationTarget::FixedDevice,
-                conversation_id: "client-run".into(),
-                client_request_id: id.into(),
-                operation,
-            },
-            destination: Some(destination()),
-            created_at: desk_utils::datetime::rfc3339(jiff::Timestamp::now()),
-        })
+    )
+    .unwrap();
+    let existing = agent_session::Entity::find()
+        .filter(agent_session::Column::ConversationId.eq(owner.run_id))
+        .one(&store.db)
         .await
         .unwrap();
-    state(store)
-        .await
-        .context_attachments
-        .into_iter()
-        .find(|object| object.client_request_id == id)
-        .unwrap()
+    let (mut session, mut active) = if let Some(row) = existing {
+        let mut session = PersistedAgentSession::decode_json(&row.state_json).unwrap();
+        session.version = row.version + 1;
+        (session, row.into())
+    } else {
+        let mut session = PersistedAgentSession::new(
+            owner.run_id,
+            owner.actor_id,
+            owner.device_id,
+            0,
+            AgentScope {
+                granted: vec![],
+                expires_at: None,
+                policy_name: None,
+            },
+            timestamp.to_rfc3339(),
+        );
+        session.adopt_client_metadata(Some("client-run"), AgentSessionSurface::AiAgent);
+        (
+            session,
+            agent_session::ActiveModel {
+                conversation_id: Set(owner.run_id.into()),
+                actor_id: Set(owner.actor_id.into()),
+                device_id: Set(owner.device_id.into()),
+                conversation_schema_version: Set(Some(i32::from(
+                    desk_diagnose_core::session::CONVERSATION_SCHEMA_VERSION,
+                ))),
+                lease_token: Set(0),
+                created_at: Set(timestamp),
+                ..Default::default()
+            },
+        )
+    };
+    session.attach_context(object.clone()).unwrap();
+    active.state_json = Set(session.encode_json_for_storage().unwrap());
+    active.version = Set(session.version);
+    active.updated_at = Set(timestamp);
+    active.save(&store.db).await.unwrap();
+    object
 }
 
 async fn detach(store: &SignalAgentRunEventStore, object: &ContextAttachment) {
@@ -254,6 +287,7 @@ fn input(id: &str, mut objects: Vec<ContextAttachment>) -> AppendUserFollowupPar
             external_issue_sources: Vec::new(),
             tool_names: vec!["read_terminal_output".into()],
             expires_at: None,
+            terminal_outputs: Vec::new(),
             object_attachments: objects,
             live_targets: Vec::new(),
         }),
@@ -537,6 +571,7 @@ async fn selected_terminal_read_clamps_bytes_and_rejects_expired_or_changed_dest
         external_issue_sources: Vec::new(),
         tool_names: vec![name.into()],
         expires_at: None,
+        terminal_outputs: Vec::new(),
         object_attachments: vec![object.clone()],
         live_targets: Vec::new(),
     };

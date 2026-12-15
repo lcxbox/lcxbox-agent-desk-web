@@ -1177,8 +1177,7 @@ fn stage_computer_action_payload_requires_wrapper_and_exact_audience() {
 
 // A ConfirmExec carrying the operator-promoted agent command, wrapped by the
 // central brain exactly as `control_authorizer::build_wrapper_outcome` emits
-// it. Gating it proves the Terminal AI Agent exec path is reachable on the
-// same links as diagnose exec.
+// it. The same signature check applies on each trusted signaling link.
 fn wrapped_confirm_exec_model(request_id: &str, audience: &str) -> SignalingModel {
     use desk_agent_protocol::exec::ConfirmExecData;
     use desk_agent_protocol::{AgentOperation, ExecInput, ExecTarget, OperationInput};

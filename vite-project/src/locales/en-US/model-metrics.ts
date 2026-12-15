@@ -803,7 +803,6 @@ export default {
     "modelMetrics.runtimeValue.usage": "Usage",
     "modelMetrics.runtimeValue.release": "Release",
     "modelMetrics.runtimeValue.agent_answer": "Agent answer",
-    "modelMetrics.runtimeValue.terminal_ai_agent": "Terminal ai agent",
     "modelMetrics.runtimeValue.ai_agent": "Ai agent",
     "modelMetrics.runtimeValue.terminal_completion": "Terminal completion",
     "modelMetrics.runtimeValue.automation": "Automation",

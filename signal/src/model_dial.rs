@@ -6,8 +6,8 @@
 //! The manager has its own seam (its model dialect); signal's is separate.
 //!
 //! The dial **streams** the provider response over Server-Sent Events: each text
-//! delta is forwarded to the [`TurnSink`] as it arrives (so the Terminal AI Agent
-//! can render the explanation live), while the call still assembles and returns the
+//! delta is forwarded to the [`TurnSink`] as it arrives, while the call
+//! still assembles and returns the
 //! complete, normalized [`ModelTurn`] (the structured answer parse runs on the full
 //! text). A caller that does not want streaming passes a no-op sink.
 //!

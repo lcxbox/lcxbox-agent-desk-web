@@ -239,7 +239,7 @@ async fn other_surfaces_keep_their_original_local_history_limits() {
     let clock = || "2026-10-20T00:00:00Z".into();
     let deps = deps(&store, &model, &tools, &[], &clock);
     let mut session = personal_session("actor", "root", "device");
-    session.surface = crate::session::AgentSessionSurface::TerminalAiAgent;
+    session.surface = crate::session::AgentSessionSurface::Unknown;
     session.agent_data = None;
     let call = read(
         "legacy",
