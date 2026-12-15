@@ -1,3 +1,5 @@
+import { markSaved } from './settings-payload';
+import { useSettingsDraft } from '@/features/flags/settings-drafts';
 import { ModelThinkingSettings } from '@/components/model-thinking-settings';
 import { PromptCacheSettings } from '@/components/prompt-cache-settings';
 import { Textarea } from '@/components/ui/textarea';
@@ -187,6 +189,7 @@ export function AiModelSettings() {
         },
     })
 
+    useSettingsDraft(form.formState.isDirty);
     const [hydrated, setHydrated] = useState(false)
     useEffect(() => {
         if (providerResponse?.data && !isLoading && !hydrated) {
@@ -268,8 +271,9 @@ export function AiModelSettings() {
             // Reflect the new key state and reset the transient secret inputs.
             if (values.clear_api_key) setApiKeySet(false)
             else if (api_key) setApiKeySet(true)
-            form.setValue("api_key", "")
-            form.setValue("clear_api_key", false)
+            if (form.getValues("api_key") === values.api_key) form.setValue("api_key", "")
+            if (form.getValues("clear_api_key") === values.clear_api_key) form.setValue("clear_api_key", false)
+            markSaved(form, { ...values, api_key: "", clear_api_key: false })
             toast({
                 title: t("pages.system.settings.success"),
                 description: t("pages.aiModel.settings.updateSucceedMessage"),
@@ -589,11 +593,11 @@ export function AiModelSettings() {
                             </div>
 
                             <ModelThinkingSettings protocol={form.watch('wire_protocol')} contract={form.watch('reasoning_contract')} prefixBinding={form.watch('anthropic_prefix_binding')}
-                                value={form.watch('request_options_text')} onContractChange={value => form.setValue('reasoning_contract', value)}
-                                onPrefixBindingChange={value => form.setValue('anthropic_prefix_binding', value)} onChange={value => { form.setValue('request_options_text', value); form.setValue('profile_preset', 'custom'); }} />
+                                value={form.watch('request_options_text')} onContractChange={value => form.setValue('reasoning_contract', value, { shouldDirty: true })}
+                                onPrefixBindingChange={value => form.setValue('anthropic_prefix_binding', value, { shouldDirty: true })} onChange={value => { form.setValue('request_options_text', value, { shouldDirty: true }); form.setValue('profile_preset', 'custom'); }} />
                             {form.watch('wire_protocol') === 'anthropic_messages' && <PromptCacheSettings
                                 value={form.watch('request_options_text')}
-                                onChange={value => { form.setValue('request_options_text', value); form.setValue('profile_preset', 'custom'); }}
+                                onChange={value => { form.setValue('request_options_text', value, { shouldDirty: true }); form.setValue('profile_preset', 'custom'); }}
                             />}
                             <FormField
                                 control={form.control}

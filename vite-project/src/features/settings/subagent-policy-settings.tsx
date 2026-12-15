@@ -1,3 +1,4 @@
+import { useSettingsDraft } from '@/features/flags/settings-drafts';
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
@@ -57,6 +58,7 @@ export default function SubAgentPolicySettings() {
     } : undefined;
     const valid = validLimits(next);
     const dirty = !!current && !!next && fields.some(({ key }) => current.limits[key] !== next[key]);
+    useSettingsDraft(dirty || (!current && !!input));
     const save = async () => {
         if (!current || !next || !valid || !dirty || busy) return;
         setBusy(true); setError(''); setSaved(false);
@@ -81,7 +83,7 @@ export default function SubAgentPolicySettings() {
             {fields.map(({ key, label, maximum }) => <div key={key} className="space-y-1">
                 <div className="flex flex-wrap items-center gap-3">
                     <label htmlFor={key} className="min-w-56">{t(`pages.aiAgent.${label}`)}</label>
-                    <Input id={key} className="w-32" type="number" min={1} max={maximum} step={1}
+                    <Input id={key} data-setting-key={`subagent_policy.limits.${key.replace(/[A-Z]/g, c => '_' + c.toLowerCase())}`} className="w-32" type="number" min={1} max={maximum} step={1}
                         value={input?.[key] ?? ''} disabled={!current || busy}
                         onChange={(event) => { setSaved(false); setInput(previous => previous && ({ ...previous, [key]: event.target.value })); }} />
                 </div>

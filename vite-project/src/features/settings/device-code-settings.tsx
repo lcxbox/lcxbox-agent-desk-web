@@ -1,3 +1,4 @@
+import { useSettingsDraft } from '@/features/flags/settings-drafts';
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { getDeviceCodeSettings, updateDeviceCodeSettings } from '@/services/clients';
@@ -29,6 +30,7 @@ export function DeviceCodeSettingsCard({ loadSettings = getDeviceCodeSettings, s
     }, [loadSettings]);
     const value = Number(length);
     const valid = /^\d+$/.test(length) && Number.isInteger(value) && value >= 6 && value <= 64;
+    useSettingsDraft(!!config && length !== String(config.length));
     const save = async () => {
         if (!config || !valid) return;
         setBusy(true); setError(false); setSaved(false);
@@ -47,7 +49,7 @@ export function DeviceCodeSettingsCard({ loadSettings = getDeviceCodeSettings, s
             <p className="text-sm text-muted-foreground">{t('pages.deviceCodeSettings.description')}</p>
             <label className="block space-y-2">
                 <span>{t('pages.deviceCodeSettings.length')}</span>
-                <Input type="number" min={6} max={64} step={1} value={length} disabled={!config || busy}
+                <Input type="number" min={6} max={64} step={1} data-setting-key="device_codes.length" data-setting-keys="config.device_codes.length" value={length} disabled={!config || busy}
                     aria-label={t('pages.deviceCodeSettings.length')}
                     onChange={event => { setLength(event.target.value); setSaved(false); }} />
             </label>

@@ -6,6 +6,8 @@ Server settings use a startup-mode-independent platform default: `%ProgramData%\
 
 Sign in as the device administrator and open **System settings → Advanced settings** (`/system/flags`). Search by name or key, expand the group, and save your changes there. The advanced view and the individual settings pages share the same configuration. Each group saves separately. If a save succeeds but the refresh fails, reload the page to check the result.
 
+Select a key to find its setting. Filtering results or collapsing a group keeps your edits. If you see an unsaved changes prompt when leaving, choose Cancel to keep editing.
+
 - Select the default and save to clear an override. Choosing an explicit value keeps the override even if it matches today's default. Use **Customized only** to review or reset explicit values.
 - Turn on **Show settings for other roles** to check when settings apply. Grayed-out entries show only their descriptions. Changing modes preserves the original settings.
 - To edit `config.toml` directly, stop the service, save the file and restart. Omit an optional key to follow its default.

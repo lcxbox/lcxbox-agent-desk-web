@@ -1,3 +1,4 @@
+import { useSettingsDraft } from '@/features/flags/settings-drafts';
 import { Checkbox } from '@/components/ui/checkbox';
 import { AlertTriangle } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
@@ -19,6 +20,8 @@ const groups = [
 export function ComputerUseCommunicationPolicySettings() {
     const { t } = useTranslation();
     const [policy, setPolicy] = useState<ComputerUseCommunicationPolicy | null>(null);
+    const [saved, setSaved] = useState<ComputerUseCommunicationPolicy | null>(null);
+    useSettingsDraft(!!policy && JSON.stringify(policy) !== JSON.stringify(saved));
     const [busy, setBusy] = useState(false);
     const [status, setStatus] = useState<'saved' | 'failed' | null>(null);
     const pending = useRef(false);
@@ -44,6 +47,7 @@ export function ComputerUseCommunicationPolicySettings() {
                 : await queryComputerUseCommunicationPolicy();
             if (!response.data) throw new Error('Missing local communication policy');
             if (generation.current !== current) return;
+            setSaved(response.data);
             setPolicy(response.data);
             setStatus(save ? 'saved' : null);
         } catch {
@@ -69,7 +73,7 @@ export function ComputerUseCommunicationPolicySettings() {
                     <AlertTriangle className="h-4 w-4" aria-hidden="true" />
                     <AlertDescription>{t('pages.communicationPolicy.localOnly')}</AlertDescription>
                 </Alert>
-                <Button variant="outline" disabled={busy} onClick={() => void perform(false)}>{t('pages.communicationPolicy.load')}</Button>
+                <Button data-setting-keys={!policy ? 'computer_use.communication_handoff computer_use.browser_semantic' : undefined} variant="outline" disabled={busy} onClick={() => void perform(false)}>{t('pages.communicationPolicy.load')}</Button>
                 {policy && <form className="space-y-3" onSubmit={(event) => { event.preventDefault(); void perform(true); }}>
                     {!policy.enabled && <p className="text-sm text-muted-foreground">{t('pages.communicationPolicy.masterOff')}</p>}
                     {groups.map((group) => <fieldset key={group.name} className="min-w-0 rounded-lg border p-4">
@@ -77,7 +81,7 @@ export function ComputerUseCommunicationPolicySettings() {
                         <div className="space-y-4">
                             {group.flags.map((flag) => <div key={flag}>
                                 <label className="flex items-start gap-3 text-sm">
-                                    <Checkbox  className="mt-1 shrink-0" checked={policy[flag]} disabled={busy} aria-describedby={`computer-use-${flag}-help`} onCheckedChange={nextChecked => {
+                                    <Checkbox className="mt-1 shrink-0" data-setting-key={`computer_use.${flag}`} checked={policy[flag]} disabled={busy} aria-describedby={`computer-use-${flag}-help`} onCheckedChange={nextChecked => {
                                         setPolicy({ ...policy, [flag]: (nextChecked === true) });
                                         setStatus(null);
                                     }} />

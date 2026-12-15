@@ -1,3 +1,4 @@
+import { useSettingsDraft } from '@/features/flags/settings-drafts';
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { getTerminalCompletion, updateTerminalCompletion } from '@/services/clients';
@@ -24,6 +25,7 @@ export function TerminalCompletionSettings() {
         return () => { cancelled = true; };
     }, []);
     const parsed = parseOutputTokens(tokens);
+    useSettingsDraft(!!config && parsed !== config.maxOutputTokens);
     const save = async () => {
         if (!config || parsed === null) return;
         setBusy(true); setError(false); setSaved(false);
@@ -44,7 +46,7 @@ export function TerminalCompletionSettings() {
             <p className="text-sm text-muted-foreground">{t('pages.terminalCompletion.description')}</p>
             <label className="block space-y-2">
                 <span>{t('pages.terminalCompletion.outputTokens')}</span>
-                <Input type="number" min={1} max={4294967295} step={1} value={tokens} disabled={!config || busy} onChange={event => { setTokens(event.target.value); setSaved(false); }} aria-label={t('pages.terminalCompletion.outputTokens')} />
+                <Input type="number" min={1} max={4294967295} step={1} data-setting-key="terminal_completion.max_output_tokens" value={tokens} disabled={!config || busy} onChange={event => { setTokens(event.target.value); setSaved(false); }} aria-label={t('pages.terminalCompletion.outputTokens')} />
             </label>
             {config && parsed === null && <p role="alert">{t('pages.outputTokens.invalid')}</p>}
             {error && <p role="alert">{t('pages.terminalCompletion.error')}</p>}

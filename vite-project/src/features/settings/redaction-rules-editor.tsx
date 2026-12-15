@@ -108,7 +108,7 @@ export function RedactionRulesEditor({ api }: { api: RedactionRulesApi }) {
     const reason = (value: RedactionRuleErrorReason) => t(REASON_KEYS[value]);
 
     return <div className="p-4 max-w-4xl space-y-4">
-        <Card>
+        <Card data-setting-key="redaction.rules">
             <CardHeader>
                 <CardTitle>{t('pages.redactionRules.title')}</CardTitle>
                 <CardDescription>{t('pages.redactionRules.description')}</CardDescription>

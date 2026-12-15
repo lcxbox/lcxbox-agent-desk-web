@@ -306,7 +306,7 @@ export function TurnSettings() {
                                 />
                             </div>
 
-                            <div className="space-y-4">
+                            <div data-setting-key="turn.interfaces" className="space-y-4">
                                 <div className="flex items-center justify-between">
                                     <h3 className="text-lg font-medium">{t("pages.turn.settings.interfaces")}</h3>
                                     <Button

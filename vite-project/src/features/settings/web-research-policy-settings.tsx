@@ -1,3 +1,4 @@
+import { useSettingsDraft } from '@/features/flags/settings-drafts';
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
@@ -46,6 +47,7 @@ export default function WebResearchPolicySettings() {
     const next = Number(input);
     const valid = validLimit(next);
     const dirty = !!current && current.maxFetchBytes !== next * 1024;
+    useSettingsDraft(dirty || (!current && !!input));
     const save = async () => {
         if (!current || !valid || !dirty || busy) return;
         setBusy(true); setError(''); setSaved(false);
@@ -69,7 +71,7 @@ export default function WebResearchPolicySettings() {
             <p className="text-sm text-muted-foreground">{t('pages.aiAgent.webResearchPolicyDescription')}</p>
             <div className="flex flex-wrap items-center gap-3">
                 <label htmlFor="max-fetch-kib" className="min-w-56">{t('pages.aiAgent.webResearchPolicyMaxFetch')}</label>
-                <Input id="max-fetch-kib" className="w-32" type="number" min={minimum} max={maximum} step={1}
+                <Input id="max-fetch-kib" data-setting-key="web_research_policy.max_fetch_bytes" className="w-32" type="number" min={minimum} max={maximum} step={1}
                     value={input} disabled={!current || busy}
                     onChange={(event) => { setSaved(false); setInput(event.target.value); }} />
             </div>

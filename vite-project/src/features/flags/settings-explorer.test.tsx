@@ -1,3 +1,4 @@
+import { Disclosure } from '@/components/ui/disclosure';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter } from 'react-router-dom';
@@ -106,4 +107,37 @@ it('allows read-only groups to open without making them editable', async () => {
     </QueryClientProvider></MemoryRouter>);
     fireEvent.click(await screen.findByRole('button', { name: /Deployment and startup.*Read only/ }));
     expect(screen.getByText('Deploy at startup')).toBeVisible();
+});
+
+it('opens nested disclosures once per request, including after delayed rendering', async () => {
+    const key = 'ice.enabled';
+    const load = async () => ({ data: { entries: [{ ...entries[0], key }] } });
+    const action = vi.fn();
+    function Editor() {
+        const [ready, setReady] = useState(false);
+        return ready ? <>
+            <input name="enabled" aria-label="other" />
+            <button onClick={action}>Reveal</button>
+            <Disclosure title="Outer"><Disclosure title="Inner">
+                <input data-setting-key={key} aria-label="target" />
+            </Disclosure></Disclosure>
+        </> : <button onClick={() => setReady(true)}>Load</button>;
+    }
+    render(<MemoryRouter initialEntries={['/system/flags#' + key]}><QueryClientProvider client={new QueryClient()}>
+        <SettingsExplorer scope="local" identity="test" editors={{ ice: Editor }} load={load} />
+    </QueryClientProvider></MemoryRouter>);
+    fireEvent.click(await screen.findByText('Load'));
+    const input = screen.getByLabelText('target');
+    await waitFor(() => expect(input).toHaveFocus());
+    for (const title of ['Outer', 'Inner']) {
+        expect(screen.getByRole('button', { name: title })).toHaveAttribute('aria-expanded', 'true');
+    }
+    const search = screen.getByRole('searchbox');
+    search.focus();
+    fireEvent.change(search, { target: { value: 'unknown' } });
+    fireEvent.change(search, { target: { value: '' } });
+    expect(search).toHaveFocus();
+    fireEvent.click(screen.getByRole('button', { name: key }));
+    expect(input).toHaveFocus();
+    expect(action).not.toHaveBeenCalled();
 });

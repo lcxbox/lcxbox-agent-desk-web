@@ -1,3 +1,4 @@
+import { useSettingsDraft } from '@/features/flags/settings-drafts';
 import { useEffect, useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
@@ -14,6 +15,7 @@ import { PageTitle } from '@/features/layout/shell-header';
 function MetricsSettingsForm({ settings, save, reload }: { settings: MetricsSettings; save: (value: MetricsSettings) => Promise<MetricsSettings>; reload: () => void }) {
     const { t } = useTranslation();
     const [draft, setDraft] = useState(settings);
+    useSettingsDraft(JSON.stringify(draft) !== JSON.stringify(settings));
     const [pending, setPending] = useState(false);
     const [failed, setFailed] = useState<'failed' | 'conflict' | null>(null);
     const fields = {

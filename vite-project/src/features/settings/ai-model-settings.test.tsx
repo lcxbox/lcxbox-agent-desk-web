@@ -157,6 +157,25 @@ describe("AiModelSettings", () => {
         })))
     })
 
+    it("keeps edits made while the previous model is being saved", async () => {
+        let finish!: (value: unknown) => void
+        h.providerMutateAsync.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+        render(<AiModelSettings />)
+        const model = await screen.findByDisplayValue("gpt-4o-mini")
+        const save = screen.getByRole("button", { name: "Save Settings" })
+        fireEvent.change(model, { target: { value: "submitted-model" } })
+        fireEvent.click(save)
+        await waitFor(() => expect(h.providerMutateAsync).toHaveBeenCalledOnce())
+        fireEvent.change(model, { target: { value: "gpt-4o-mini" } })
+        await act(async () => finish({ success: true, data: { ...h.providerData, model: "submitted-model", profile_revision: 2 } }))
+        expect(model).toHaveValue("gpt-4o-mini")
+        fireEvent.click(save)
+        await waitFor(() => expect(h.providerMutateAsync).toHaveBeenCalledTimes(2))
+        expect(h.providerMutateAsync.mock.calls[1][0]).toMatchObject({
+            data: { expected_profile_revision: 2, model: "gpt-4o-mini" },
+        })
+    })
+
     it("prevents another save or probe while the previous save is completing", async () => {
         let finish!: (value: unknown) => void
         h.providerMutateAsync.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))

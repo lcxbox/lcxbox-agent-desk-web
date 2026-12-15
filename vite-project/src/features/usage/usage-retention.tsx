@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { useSettingsDraft } from '@/features/flags/settings-drafts';
+import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Loader2, Archive } from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
@@ -33,18 +34,13 @@ export function UsageRetentionPage() {
     const { data, isLoading } = useGetUsageRetention();
     const update = useUpdateUsageRetention();
 
-    const [turnDays, setTurnDays] = useState('');
-    const [agentSessionDays, setAgentSessionDays] = useState('');
+    const [turnDraft, setTurnDays] = useState<string>();
+    const [sessionDraft, setAgentSessionDays] = useState<string>();
+    const turnDays = turnDraft ?? String(data?.data?.turn_days ?? '');
+    const agentSessionDays = sessionDraft ?? String(data?.data?.agent_session_days ?? '');
 
-    // Seed the form once the current config loads.
-    useEffect(() => {
-        const cfg = data?.data;
-        if (cfg) {
-            setTurnDays(String(cfg.turn_days));
-            setAgentSessionDays(String(cfg.agent_session_days));
-        }
-    }, [data]);
-
+    useSettingsDraft(!!data?.data && (turnDays !== String(data.data.turn_days)
+        || agentSessionDays !== String(data.data.agent_session_days)));
     const onSave = () => {
         const turn = Number(turnDays);
         const agentSession = Number(agentSessionDays);
@@ -65,6 +61,10 @@ export function UsageRetentionPage() {
             {
                 onSuccess: () => {
                     toast({ title: t('pages.usageRetention.saved') });
+                    queryClient.setQueryData(getUsageRetentionQueryKey(), { ...data,
+                        data: { ...data?.data, turn_days: turn, agent_session_days: agentSession } });
+                    setTurnDays(value => value === turnDraft ? undefined : value);
+                    setAgentSessionDays(value => value === sessionDraft ? undefined : value);
                     void queryClient.invalidateQueries({ queryKey: getUsageRetentionQueryKey() });
                 },
                 onError: (err) => {
@@ -102,7 +102,7 @@ export function UsageRetentionPage() {
                                     type="number"
                                     min={MIN_DAYS}
                                     max={MAX_DAYS}
-                                    value={turnDays}
+                                    data-setting-key="usage_retention.turn_days" value={turnDays}
                                     disabled={update.isPending}
                                     onChange={(e) => setTurnDays(e.target.value)}
                                 />
@@ -116,7 +116,7 @@ export function UsageRetentionPage() {
                                     type="number"
                                     min={MIN_DAYS}
                                     max={MAX_DAYS}
-                                    value={agentSessionDays}
+                                    data-setting-key="usage_retention.agent_session_days" value={agentSessionDays}
                                     disabled={update.isPending}
                                     onChange={(e) => setAgentSessionDays(e.target.value)}
                                 />
