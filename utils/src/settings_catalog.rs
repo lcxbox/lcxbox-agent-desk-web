@@ -21,6 +21,15 @@ pub enum SettingOrigin {
 }
 
 impl SettingOrigin {
+    /// Fixed fields have no inherited state. Only a different value is customized.
+    pub fn from_difference(changed: bool) -> Self {
+        if changed {
+            Self::Overridden
+        } else {
+            Self::Required
+        }
+    }
+
     pub fn from_override(present: bool) -> Self {
         if present {
             Self::Overridden
@@ -28,6 +37,21 @@ impl SettingOrigin {
             Self::Default
         }
     }
+}
+
+/// Compare one catalog path in two serialized instances of the same config type.
+/// Sibling fields and document revisions do not affect the result.
+pub fn field_origin(
+    current: &serde_json::Value,
+    defaults: &serde_json::Value,
+    path: &str,
+) -> SettingOrigin {
+    let (mut value, mut default) = (current, defaults);
+    for segment in path.split('.') {
+        value = &value[segment];
+        default = &default[segment];
+    }
+    SettingOrigin::from_difference(value != default)
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -80,8 +104,10 @@ impl SettingsCatalog {
 
     pub fn filtered(mut self, query: &CatalogQuery) -> Self {
         if matches!(query.view, Some(CatalogView::Customized)) {
-            self.entries
-                .retain(|entry| entry.origin == Some(SettingOrigin::Overridden));
+            self.entries.retain(|entry| {
+                entry.access == SettingAccess::Editable
+                    && entry.origin == Some(SettingOrigin::Overridden)
+            });
         }
         self
     }
@@ -231,3 +257,51 @@ pub const POLICY_FIELDS: &[(&str, &[&str])] = &[
     ),
     ("redaction", &["redaction.rules"]),
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn customized_compares_individual_fields_and_retains_explicit_choices() {
+        let current = json!({"limits":{"days":0,"enabled":false},"revision":2});
+        let defaults = json!({"limits":{"days":1,"enabled":false},"revision":1});
+        let mut catalog = SettingsCatalog::default();
+        for path in ["limits.days", "limits.enabled", "limits.optional"] {
+            catalog.add(
+                "local",
+                "test",
+                path,
+                field_origin(&current, &defaults, path),
+            );
+        }
+        catalog.add(
+            "local",
+            "test",
+            "explicit",
+            SettingOrigin::from_override(true),
+        );
+        catalog.add(
+            "local",
+            "test",
+            "inherited",
+            SettingOrigin::from_override(false),
+        );
+        for access in [SettingAccess::ReadOnly, SettingAccess::Inapplicable] {
+            catalog
+                .add("local", "test", "status", SettingOrigin::Overridden)
+                .access = access;
+        }
+        let only = catalog.filtered(&CatalogQuery {
+            view: Some(CatalogView::Customized),
+        });
+        assert_eq!(
+            only.entries
+                .iter()
+                .map(|e| e.key.as_str())
+                .collect::<Vec<_>>(),
+            ["limits.days", "explicit"]
+        );
+    }
+}

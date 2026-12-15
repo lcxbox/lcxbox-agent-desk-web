@@ -10,7 +10,7 @@ import type { CatalogEntry } from '@/services/types';
 import { localSettingTitle } from './local-labels';
 import { InfoLine, SourceRows, readQueue, type Line } from './flat-source';
 import type { FlatSource, Resolver } from './flat-types';
-import { controllerSource } from './controller-preferences';
+import { useControllerPreferences } from './controller-preferences';
 
 export type Entry = CatalogEntry;
 type Props = {
@@ -65,6 +65,8 @@ function ScopedExplorer({ scope, identity, resolve, readOnly, load, labelFor, us
         enabled: custom, retry: false,
     });
     const entries = catalog.data ?? [];
+    const controller = useControllerPreferences(identity, scope, user,
+        entries.some(e => e.group === 'controller' && e.access === 'editable'));
     const lookup = (key: string) => {
         const label = localSettingTitle(key, t);
         if (label) return label;
@@ -118,19 +120,21 @@ function ScopedExplorer({ scope, identity, resolve, readOnly, load, labelFor, us
         const text = normalize([key, title, name, section.label, topic,
             key === 'config.registry_timing' ? 'heartbeat_interval_secs liveness_window_secs ' + t('flags.heartbeat') + ' ' + t('flags.window') : '',
         ].join(' '));
-        const visible = !pending && !failed && (access !== 'inapplicable' || (inactive && !custom))
-            && (!keys || keys.has(key)) && words.every(w => text.includes(w));
+        const customized = access === 'editable' && (group === 'controller'
+            ? controller.customized.has(key) : keys ? keys.has(key) : entry.origin === 'overridden');
+        const visible = !pending && !failed && (custom ? customized : access !== 'inapplicable' || inactive)
+            && words.every(w => text.includes(w));
         if (visible) {
             count++;
             section.visible = true;
         }
         if (visible && key === anchor && access !== 'inapplicable') permitted = true;
-        const source = access === 'editable' ? controllerSource(entry, ctx) ?? resolve(entry, ctx)
+        const source = access === 'editable' ? group === 'controller' ? controller.source : resolve(entry, ctx)
             : access === 'read_only' ? readOnly?.(entry, ctx) : undefined;
         const id = source?.id ?? 'info:' + key;
         const { batches } = section;
         const batch = batches.get(id) ?? { source, lines: [] };
-        batch.lines.push({ entry: keys?.has(key) ? { ...entry, origin: 'overridden' } : entry, title, visible });
+        batch.lines.push({ entry: customized ? { ...entry, origin: 'overridden' } : entry, title, visible });
         batches.set(id, batch);
     }
     const root = useRef<HTMLDivElement>(null);

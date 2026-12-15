@@ -7,7 +7,7 @@ import { useToast } from '@/hooks/use-toast';
 import type { CatalogEntry } from '@/services/types';
 import { useSettingsDraft } from './settings-drafts';
 import { FlatControl, FlatSelect, type RowDraft } from './flat-control';
-import { FlatInputError, type Fields, type FlatSource, type FlatField, type Value } from './flat-types';
+import { FlatInputError, flatSettingsKey, type Fields, type FlatSource, type FlatField, type Value } from './flat-types';
 
 // Limit distinct group reads during a fast scroll. TanStack Query deduplicates equal keys.
 export function readQueue(limit: number) {
@@ -85,7 +85,7 @@ export function SourceRows({ source, identity, lines, anchor, run, selected, sel
         observer.observe(root.current);
         return () => observer.disconnect();
     }, [visible, direct, seen, source.manual]);
-    const queryKey = ['flat-settings', identity, source.id, i18n.language, lines[0].entry.access];
+    const queryKey = flatSettingsKey(identity, source.id, i18n.language, lines[0].entry.access);
     const query = useQuery({
         queryKey, queryFn: ({ signal }) => run(source, signal), retry: false,
         enabled: source.manual ? manual : seen || direct, staleTime: Infinity, gcTime: 0,

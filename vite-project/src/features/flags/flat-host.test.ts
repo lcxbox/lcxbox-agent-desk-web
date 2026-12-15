@@ -38,6 +38,16 @@ it('shows live macOS auto-start and an optional override elsewhere, with a separ
     expect(typeof indicator.confirm === 'function' && indicator.confirm(false)).toBeTruthy();
 });
 
+it('shows a single 30-second choice for a normalized approval timeout', async () => {
+    api.querySecuritySettings.mockResolvedValueOnce({ data: { approval_timeout: null } });
+    const field = await load('security', 'security.approval_timeout');
+    expect(field.value).toBe(30);
+    expect(field.defaultLabel).toBeUndefined();
+    expect(field.choices?.map(option => option.value)).toEqual([0, 10, 30, 60, 120, 300]);
+    await field.save!(30, accept);
+    expect(api.updateSecuritySettings).toHaveBeenLastCalledWith({ approval_timeout: 30 });
+});
+
 it('lets an undecided user decline telemetry without making undecided a writable value', async () => {
     api.queryTelemetryStatus.mockResolvedValue({ data: { needed: true } });
     const choice = await load('system', 'system.telemetry_consent');

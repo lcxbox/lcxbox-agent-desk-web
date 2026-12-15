@@ -8,10 +8,12 @@ export const hostPolicy: Resolver = ({ group, key }, { t }) => {
         const d = (await api.querySecuritySettings({ signal })).data!;
         const fields: Fields = {
             'security.approval_timeout': {
-                kind: 'select', value: d.approval_timeout ?? null,
-                defaultLabel: t('flags.choiceDefault', { value: DEFAULT_APPROVAL_TIMEOUT + 's' }),
-                choices: [0, 10, 30, 60, 120, 300].map(value => ({ value, label: value ? value + 's' : t('security.timeout.never') })),
-                save: value => api.updateSecuritySettings({ ...d, approval_timeout: value as number | null }),
+                kind: 'select', value: d.approval_timeout ?? DEFAULT_APPROVAL_TIMEOUT,
+                choices: [0, 10, DEFAULT_APPROVAL_TIMEOUT, 60, 120, 300].map(value => ({
+                    value, label: value === DEFAULT_APPROVAL_TIMEOUT ? t('flags.choiceDefault', { value: value + 's' })
+                        : value ? value + 's' : t('security.timeout.never'),
+                })),
+                save: value => api.updateSecuritySettings({ ...d, approval_timeout: Number(value) }),
             },
         };
         for (const name of ['allow_remote_control', 'allow_clipboard_sync', 'allow_system_audio_capture', 'allow_private_screen',

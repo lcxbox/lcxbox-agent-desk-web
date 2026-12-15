@@ -14,6 +14,10 @@ const HOST: &[&str] = &["default", "desk-server", "service-daemon"];
 const SIGNAL: &[&str] = &["default", "signaling", "service-daemon"];
 const DAEMON: &[&str] = &["service-daemon"];
 
+// A pristine in-memory snapshot includes host-specific defaults such as the
+// enabled AI gate. Never read the settings file or serialize the live host.
+static DEFAULTS: std::sync::LazyLock<Settings> = std::sync::LazyLock::new(Settings::default);
+
 fn build_catalog(s: &Settings) -> SettingsCatalog {
     let mut catalog = SettingsCatalog::default();
     let mode = &s.args.startup_mode;
@@ -38,20 +42,25 @@ fn build_catalog(s: &Settings) -> SettingsCatalog {
         add(HOST, "deployment", key, SettingOrigin::Required);
     }
     let optional = SettingOrigin::from_override;
+    let text =
+        |value: &Option<String>| optional(value.as_ref().is_some_and(|v| !v.trim().is_empty()));
     let sys = &s.system;
-    for key in [
-        "listen_addr_ipv4",
-        "listen_addr_ipv6",
-        "enable_ipv6",
-        "port",
-    ] {
-        add(
-            &["default", "signaling", "desk-server"],
-            "system",
-            &format!("system.{key}"),
-            SettingOrigin::Required,
-        );
+    let fixed = SettingOrigin::from_difference;
+    macro_rules! fields {
+        ($roles:expr, $group:literal, $section:ident, $($field:ident),+ $(,)?) => {
+            $(add($roles, $group, concat!(stringify!($section), ".", stringify!($field)),
+                fixed(s.$section.$field != DEFAULTS.$section.$field));)+
+        };
     }
+    fields!(
+        &["default", "signaling", "desk-server"],
+        "system",
+        system,
+        listen_addr_ipv4,
+        listen_addr_ipv6,
+        enable_ipv6,
+        port
+    );
     add(
         &["default"],
         "system",
@@ -66,19 +75,14 @@ fn build_catalog(s: &Settings) -> SettingsCatalog {
         ALL,
         "system",
         "system.telemetry_consent",
-        SettingOrigin::Required,
+        optional(sys.telemetry_consent.is_some()),
     );
-    add(
-        HOST,
-        "system",
-        "system.host_access_indicator_enabled",
-        SettingOrigin::Required,
-    );
+    fields!(HOST, "system", system, host_access_indicator_enabled);
     add(
         HOST,
         "system",
         "desk.display_name",
-        optional(s.desk.display_name.is_some()),
+        text(&s.desk.display_name),
     );
     add(
         HOST,
@@ -90,13 +94,13 @@ fn build_catalog(s: &Settings) -> SettingsCatalog {
         HOST,
         "outbound",
         "system.manager_url",
-        optional(sys.manager_url.is_some()),
+        text(&sys.manager_url),
     );
     add(
         HOST,
         "outbound",
         "system.signaling_url",
-        optional(sys.signaling_url.is_some()),
+        text(&sys.signaling_url),
     );
     for (key, token) in [
         ("system.signaling_token", sys.signaling_token.as_deref()),
@@ -109,62 +113,45 @@ fn build_catalog(s: &Settings) -> SettingsCatalog {
             optional(token.is_some_and(|s| !s.is_empty())),
         );
     }
-    add(
-        HOST,
-        "outbound",
-        "system.require_secure_signaling",
-        SettingOrigin::Required,
+    fields!(HOST, "outbound", system, require_secure_signaling);
+    fields!(
+        ALL,
+        "log",
+        log,
+        log_level,
+        traceback,
+        log_retention_days,
+        log_cleanup_threshold_percent,
+        log_cleanup_interval_hours
     );
-    for key in [
-        "log_level",
-        "traceback",
-        "log_retention_days",
-        "log_cleanup_threshold_percent",
-        "log_cleanup_interval_hours",
-    ] {
-        add(ALL, "log", &format!("log.{key}"), SettingOrigin::Required);
-    }
-    for key in [
-        "enable_turn",
-        "realm",
-        "interfaces",
-        "relay_min_port",
-        "relay_max_port",
-    ] {
-        add(
-            &["default", "signaling"],
-            "turn",
-            &format!("turn.{key}"),
-            SettingOrigin::Required,
-        );
-    }
-    add(
-        HOST,
-        "traversal",
-        "turn_client.traversal_mode",
-        SettingOrigin::Required,
+    fields!(
+        &["default", "signaling"],
+        "turn",
+        turn,
+        enable_turn,
+        realm,
+        interfaces,
+        relay_min_port,
+        relay_max_port
     );
+    fields!(HOST, "traversal", turn_client, traversal_mode);
     add(
         HOST,
         "terminal",
         "terminal.current_terminal",
         optional(s.terminal.current_terminal.is_some()),
     );
-    for key in [
-        "video_device_name",
-        "video_quality",
-        "video_fps",
-        "show_mouse",
-        "enable_dirty_rect",
-        "adaptive_bitrate",
-    ] {
-        add(
-            HOST,
-            "desktop",
-            &format!("desk.{key}"),
-            SettingOrigin::Required,
-        );
-    }
+    fields!(
+        HOST,
+        "desktop",
+        desk,
+        video_device_name,
+        video_quality,
+        video_fps,
+        show_mouse,
+        enable_dirty_rect,
+        adaptive_bitrate
+    );
     for (key, present) in [
         ("image_capture", s.desk.image_capture.is_some()),
         ("audio_capture", s.desk.audio_capture.is_some()),
@@ -208,33 +195,42 @@ fn build_catalog(s: &Settings) -> SettingsCatalog {
         HOST,
         "security",
         "security.approval_timeout",
-        SettingOrigin::Required,
+        fixed(
+            security.approval_timeout.is_some()
+                && security.approval_timeout != DEFAULTS.security.approval_timeout,
+        ),
     );
-    add(
-        ALL,
+    fields!(ALL, "ai-policy", ai_agent, enabled);
+    fields!(
+        HOST,
         "ai-policy",
-        "ai_agent.enabled",
-        SettingOrigin::Required,
+        ai_policy,
+        exec_enabled,
+        max_concurrent_executions,
+        max_background_executions,
+        max_command_runtime_seconds,
+        exec_pty_enabled,
+        interactive_elevation_enabled,
+        allow_secrets_over_lan_plain_ws
     );
-    for key in [
-        "ai_policy.exec_enabled",
-        "ai_policy.max_concurrent_executions",
-        "ai_policy.max_background_executions",
-        "ai_policy.max_command_runtime_seconds",
-        "ai_policy.exec_pty_enabled",
-        "ai_policy.interactive_elevation_enabled",
-        "ai_policy.allow_secrets_over_lan_plain_ws",
-        "collection_policy.allow_logs",
-        "collection_policy.allow_screen",
-        "computer_use.enabled",
-        "computer_use.observe",
-        "computer_use.office_semantic",
-        "computer_use.generic_semantic_ui",
-        "computer_use.browser_semantic",
-        "computer_use.communication_handoff",
-    ] {
-        add(HOST, "ai-policy", key, SettingOrigin::Required);
-    }
+    fields!(
+        HOST,
+        "ai-policy",
+        collection_policy,
+        allow_logs,
+        allow_screen
+    );
+    fields!(
+        HOST,
+        "ai-policy",
+        computer_use,
+        enabled,
+        observe,
+        office_semantic,
+        generic_semantic_ui,
+        browser_semantic,
+        communication_handoff
+    );
     add(
         HOST,
         "ai-policy",
@@ -242,28 +238,24 @@ fn build_catalog(s: &Settings) -> SettingsCatalog {
         optional(!s.computer_use.allowed_application_paths.is_empty()),
     );
     if cfg!(target_os = "macos") {
-        add(
-            HOST,
-            "ai-policy",
-            "computer_use.iwork_semantic",
-            SettingOrigin::Required,
-        );
+        fields!(HOST, "ai-policy", computer_use, iwork_semantic);
     }
     if cfg!(windows) {
-        for key in [
-            "ai_policy.windows_sandbox_label_idle_minutes",
-            "computer_use.raw_input_fallback",
-        ] {
-            add(HOST, "ai-policy", key, SettingOrigin::Required);
-        }
-        for key in ["enabled", "exclusive", "prompt_ms"] {
-            add(
-                DAEMON,
-                "virtual",
-                &format!("virtual_display.{key}"),
-                SettingOrigin::Required,
-            );
-        }
+        fields!(
+            HOST,
+            "ai-policy",
+            ai_policy,
+            windows_sandbox_label_idle_minutes
+        );
+        fields!(HOST, "ai-policy", computer_use, raw_input_fallback);
+        fields!(
+            DAEMON,
+            "virtual",
+            virtual_display,
+            enabled,
+            exclusive,
+            prompt_ms
+        );
     }
     for (key, origin) in flag_origins(s) {
         let (roles, group) = if key.starts_with("worker_") {
@@ -308,6 +300,76 @@ pub async fn get_settings_catalog(
 mod tests {
     use super::*;
     use desk_utils::settings_catalog::CatalogView;
+    #[test]
+    fn customized_host_tracks_real_defaults_explicit_overrides_and_applicable_roles() {
+        use std::collections::BTreeSet;
+        let keys = |s: &Settings| {
+            build_catalog(s)
+                .filtered(&CatalogQuery {
+                    view: Some(CatalogView::Customized),
+                })
+                .entries
+                .into_iter()
+                .map(|entry| entry.key)
+                .collect::<BTreeSet<_>>()
+        };
+        let mut s = Settings::default();
+        s.security.approval_timeout = None;
+        s.system.manager_url = Some("  ".into());
+        s.desk.display_name = Some(String::new());
+        s.desk.adaptive_web_page_resolution = true;
+        s.ai_agent.revision += 1;
+        s.computer_use.revision += 1;
+        assert!(keys(&s).is_empty());
+        s.system.port += 1;
+        s.system.require_secure_signaling = false;
+        s.system.telemetry_consent = Some(false);
+        s.system.auto_start = Some(false);
+        s.log.traceback = false;
+        s.turn.enable_turn = false;
+        s.desk.video_fps += 1;
+        s.security.approval_timeout = Some(0);
+        s.security.allow_terminal = Some(false);
+        s.ai_agent.enabled = false;
+        s.ai_policy.exec_enabled = true;
+        s.collection_policy.allow_logs = true;
+        s.computer_use.enabled = !s.computer_use.enabled;
+        let mut expected = [
+            "system.port",
+            "system.require_secure_signaling",
+            "system.telemetry_consent",
+            "log.traceback",
+            "turn.enable_turn",
+            "desk.video_fps",
+            "security.approval_timeout",
+            "security.allow_terminal",
+            "ai_agent.enabled",
+            "ai_policy.exec_enabled",
+            "collection_policy.allow_logs",
+            "computer_use.enabled",
+        ]
+        .map(String::from)
+        .into_iter()
+        .collect::<BTreeSet<_>>();
+        if !cfg!(target_os = "macos") {
+            expected.insert("system.auto_start".into());
+        }
+        assert_eq!(keys(&s), expected);
+        s.args.startup_mode = StartupMode::ServiceDaemon;
+        expected.retain(|name| {
+            !matches!(
+                name.as_str(),
+                "system.port" | "system.auto_start" | "turn.enable_turn"
+            )
+        });
+        assert_eq!(keys(&s), expected);
+        s.ai_agent.enabled = DEFAULTS.ai_agent.enabled;
+        s.security.approval_timeout = DEFAULTS.security.approval_timeout;
+        expected.remove("ai_agent.enabled");
+        expected.remove("security.approval_timeout");
+        assert_eq!(keys(&s), expected);
+    }
+
     #[test]
     fn role_explanations_do_not_reveal_overrides() {
         let mut s = Settings::default();
