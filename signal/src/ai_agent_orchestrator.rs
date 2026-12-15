@@ -1921,15 +1921,18 @@ async fn prepare_composed_turn(
                 } else {
                     None
                 };
-                let objects = if resume_conversation_id.is_some()
+                let (objects, replayed_outputs) = if resume_conversation_id.is_some()
                     || scheduled.is_some()
                     || goal_resume.is_some()
                     || delegated.is_some()
                 {
-                    original
-                        .as_ref()
-                        .map(|selection| selection.object_attachments.clone())
-                        .unwrap_or_default()
+                    (
+                        original
+                            .as_ref()
+                            .map(|selection| selection.object_attachments.clone())
+                            .unwrap_or_default(),
+                        Vec::new(),
+                    )
                 } else {
                     desk_diagnose_core::future::boxed(|| async {
                         event_store
@@ -1937,16 +1940,17 @@ async fn prepare_composed_turn(
                                 subject,
                                 &ask.client_message_id,
                                 &ask.selected_attachment_ids,
+                                ask.terminal_output_ref.as_ref(),
                                 now_unix_ms,
                             )
                             .await
                     })
                     .await?
                 };
-                Ok::<_, AgentError>((objects, original))
+                Ok::<_, AgentError>((objects, original, replayed_outputs))
             }
             .await;
-            let (selected_objects, original_read_context) = match selection {
+            let (selected_objects, original_read_context, replayed_outputs) = match selection {
                 Ok(selection) => selection,
                 Err(error) => {
                     desk_diagnose_core::future::boxed(|| async {
@@ -2843,6 +2847,8 @@ async fn prepare_composed_turn(
                                             selection.include_terminal_outputs(
                                                 saved.terminal_outputs.iter().cloned(),
                                             );
+                                        } else if !replayed_outputs.is_empty() {
+                                            selection.include_terminal_outputs(replayed_outputs);
                                         } else if let Some(reference) =
                                             ask.terminal_output_ref.as_ref()
                                         {

@@ -8,7 +8,25 @@ import type { SignalingSubscriber } from './use-desk-signaling';
 import { SIGNALING_TYPE_CODE_AI_AGENT_SESSION_SELECTED, SIGNALING_TYPE_CODE_ASK_AI_AGENT, SIGNALING_TYPE_CODE_AI_AGENT_UPDATED } from './constants';
 import { resetAgentSecretsAvailability } from './agent-secret-input';
 import { fullSnapshotSections } from '@/test-utils/agent-snapshot';
+import { DeviceTargetProvider } from './device-target-context';
+import type { ConnectionModel } from '@/services/types';
+import { TerminalView } from '../terminal/terminal-session';
 
+let terminalInput: (text: string) => void;
+vi.mock('@xterm/xterm', () => ({ Terminal: class {
+    cols = 80;
+    rows = 24;
+    open() {}
+    loadAddon() {}
+    write() {}
+    focus() {}
+    onData(handler: (text: string) => void) { terminalInput = handler; }
+    onResize() {}
+    attachCustomKeyEventHandler() {}
+    dispose() {}
+} }));
+vi.mock('@xterm/addon-fit', () => ({ FitAddon: class { fit() {} } }));
+vi.mock('@xterm/addon-web-links', () => ({ WebLinksAddon: class {} }));
 vi.mock('react-i18next', () => import('@/test-utils/i18n-mock').then(module => module.reactI18nextMock()));
 const account = vi.hoisted(() => ({ user_id: null as number | null, name: 'Owner' }));
 const listeners = vi.hoisted(() => new Set<SignalingSubscriber>());
@@ -60,6 +78,70 @@ vi.mock('@/services/hooks/systemController/useQueryServerInfo', () => ({
 afterEach(() => {
     listeners.clear(); secretSettings.available = false; resetAgentSecretsAvailability(); sessionStorage.clear();
     vi.unstubAllGlobals(); localStorage.clear(); signaling.sendMessage.mockClear(); connections.data = []; selections.clear();
+});
+
+it('keeps the terminal socket and draft alive when opening agent pages under the console basename', async () => {
+    const open = vi.fn().mockReturnValue(null);
+    const close = vi.fn();
+    const sockets: TerminalSocket[] = [];
+    class TerminalSocket {
+        static OPEN = 1;
+        readyState = 1;
+        onopen?: () => void;
+        onmessage?: (event: { data: string }) => void;
+        constructor() { sockets.push(this); }
+        send = vi.fn((_frame: string) => {});
+        close = close;
+    }
+    vi.stubGlobal('WebSocket', TerminalSocket);
+    vi.stubGlobal('open', open);
+    vi.stubGlobal('matchMedia', () => Object.assign(new EventTarget(), { matches: false }));
+    localStorage.setItem('ai-agent-conversation:stable', 'original');
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => ({ success: true, data: {
+        ...fullSnapshotSections(), sessionId: 'original', seq: 1, inputRevision: 2, controlRevision: 1,
+        mainStopped: false, active: false, messages: [], subagents: { subagents: [], parent_session_id: null, subagent_id: null },
+    } }) }));
+    const connection = { peer: { display_name: 'Desktop' }, requester_is_owner: true, ai_agent_settings: { enabled: true } } as ConnectionModel;
+    const view = render(<QueryClientProvider client={new QueryClient()}>
+        <MemoryRouter basename="/console" initialEntries={['/console/terminal']}>
+            <Routes><Route path="/terminal" element={
+                <DeviceTargetProvider value={{ kind: 'device', connectionId: 'desk', deviceId: 'stable', connection,
+                    path: () => '/terminal', basePath: '/terminal', exitPath: '/', assertCurrent: async () => {}, refresh: async () => {},
+                    resolution: { status: 'persistent', connection, deviceKey: 'stable' } }}>
+                    <TerminalView connectionId="desk" deviceId="stable" command="bash" onClose={vi.fn()} />
+                </DeviceTargetProvider>
+            } /></Routes>
+        </MemoryRouter>
+    </QueryClientProvider>);
+    await waitFor(() => expect(sockets).toHaveLength(1));
+    act(() => {
+        sockets[0].onopen?.();
+        sockets[0].onmessage?.({ data: JSON.stringify({ signaling_type: 10013 }) });
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Terminal AI Agent' }));
+    const draft = await screen.findByRole('textbox');
+    await waitFor(() => expect(draft).toBeEnabled());
+    fireEvent.change(draft, { target: { value: 'Keep this draft' } });
+    for (const [label, path] of [
+        ['Personalization', '/ai-agent/personalization'],
+        ['My skills', '/ai-agent/skills'],
+        ['Schedule this conversation', '/schedules?resume_conversation=original&resume_device=stable&resume_revision=2'],
+    ]) {
+        fireEvent.keyDown(screen.getByRole('button', { name: 'Conversation actions' }), { key: 'Enter' });
+        fireEvent.click(await screen.findByRole('menuitem', { name: label }));
+        expect(open).toHaveBeenLastCalledWith('/console' + path, '_blank', 'noopener,noreferrer');
+        expect(screen.getByRole('textbox')).toHaveValue('Keep this draft');
+        expect(close).not.toHaveBeenCalled();
+        expect(sockets).toHaveLength(1);
+    }
+    fireEvent.focus(window);
+    fireEvent.click(screen.getByRole('button', { name: 'Close Terminal AI Agent' }));
+    act(() => terminalInput('pwd\r'));
+    expect(JSON.parse(sockets[0].send.mock.calls.at(-1)![0])).toMatchObject({
+        signaling_type: 10008, to_connection_id: 'desk', signaling_data: { content: 'pwd\r' },
+    });
+    view.unmount();
+    expect(close).toHaveBeenCalledOnce();
 });
 
 it.each(['include', 'exclude', 'other-desktop', 'unsupported'])('selects terminal output inside the fixed-device composer (%s)', async mode => {
@@ -241,6 +323,31 @@ it('points to the model settings while no model is configured', () => {
         expect(screen.getByRole('textbox')).toBeDisabled();
         expect(screen.getByText(/No AI model is configured yet/)).toHaveAttribute('role', 'status');
         expect(screen.getByRole('link', { name: 'Configure' })).toHaveAttribute('href', '/system/ai-model');
+        expect(screen.getByRole('link', { name: 'Configure' })).not.toHaveAttribute('target');
+    } finally {
+        provider.api_key_set = true;
+    }
+});
+
+it('opens model settings in the terminal session browser instead of handing the link to the system opener', () => {
+    const open = vi.fn().mockReturnValue(null);
+    vi.stubGlobal('open', open);
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => ({}) }));
+    vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
+    provider.api_key_set = false;
+    try {
+        render(<QueryClientProvider client={new QueryClient()}><MemoryRouter>
+            <AiAgentWorkspace deskId="desk" stableDeviceId="stable" agentEnabled
+                featureProfile={{ schema_version: 1, turn_stream: true, capability_inventory: true, full_session_snapshot: true,
+                    permission_decision: true, approval_delegation: true, grant_revoke: true,
+                    background_task_cancel: true, object_context: true, exec_pty: true, device_settings: true }}
+                terminal={{ visible: true, available: false, output: () => undefined, included: true, toggle: vi.fn() }} />
+        </MemoryRouter></QueryClientProvider>);
+        const link = screen.getByRole('link', { name: 'Configure' });
+        expect(link).toHaveAttribute('target', '_blank');
+        expect(fireEvent.click(link)).toBe(false);
+        expect(open).toHaveBeenCalledWith(window.location.origin + '/system/ai-model', '_blank', 'noopener,noreferrer');
+        expect(link).toBeInTheDocument();
     } finally {
         provider.api_key_set = true;
     }

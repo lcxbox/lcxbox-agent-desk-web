@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, type LinkProps } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
 import type { AiAgentToolActivity } from '@/features/desk/use-ai-agent-chat';
@@ -23,7 +23,10 @@ export function UntilLines({ until, zone }: { until: ScheduleUntil; zone: string
 }
 
 /** Enabled periodic conversation resumes created in this conversation, as their receipts reported them. */
-export function PeriodicResumeReceipts({ tools }: { tools: AiAgentToolActivity[] }) {
+export function PeriodicResumeReceipts({ tools, linkProps }: {
+    tools: AiAgentToolActivity[];
+    linkProps?: Pick<LinkProps, 'target' | 'rel' | 'onClick'>;
+}) {
     const { t, i18n } = useTranslation();
     const [receipts, setReceipts] = useState<PeriodicReceipt[]>([]);
     const seen = useRef(new Set<string>());
@@ -42,7 +45,7 @@ export function PeriodicResumeReceipts({ tools }: { tools: AiAgentToolActivity[]
             <p className="text-sm">{intervalText(t, receipt.everySeconds)}</p>
             <UntilLines until={receipt.until} zone={zone} />
             {receipt.firstRunAt && <p className="text-sm">{t('schedules.periodic.firstRun', { time: formatTime(receipt.firstRunAt, zone, i18n.language) })}</p>}
-            <Button asChild variant="link" size="sm" className="px-0"><Link to="/schedules?kind=conversation_resume">{t('schedules.periodic.openTask')}</Link></Button>
+            <Button asChild variant="link" size="sm" className="px-0"><Link to="/schedules?kind=conversation_resume" {...linkProps}>{t('schedules.periodic.openTask')}</Link></Button>
         </article>)}
     </>;
 }

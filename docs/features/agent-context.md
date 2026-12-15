@@ -72,6 +72,8 @@ The fetcher reads bounded public text and checks connection addresses and redire
 
 Open a remote terminal on your own device and choose **Terminal AI Agent** to continue the single-device conversation. On the web and desktop, **Current terminal output** is selected each time you open the panel. Click it before sending to leave output out until you select it again or reopen the panel.
 
+On Android and iOS, close the chat and reopen it in the same terminal to continue editing your draft. If a message is accepted while the chat is closed, its attachments are removed from the draft.
+
 Each new question uses the latest output snapshot from that terminal at send time. A snapshot holds up to 16 KiB and is valid for five minutes. Queuing and resending after a disconnect use the same snapshot. You can still ask a question when no snapshot is available. If the snapshot expires or the read fails after sending, generate fresh output or deselect the option and ask again.
 
 Check the output first. The shell may echo commands or sensitive data, and credential masking can miss secrets. Reading the output requires permission and may prompt for approval. The snapshot applies only to that question. Normal conversation history rules still apply. The agent never types or submits commands in your current terminal.

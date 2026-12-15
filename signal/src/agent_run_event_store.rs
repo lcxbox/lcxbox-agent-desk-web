@@ -4637,6 +4637,124 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn accepted_terminal_goal_replays_its_original_snapshot_after_expiry() {
+        use desk_agent_protocol::computer_use::{ObjectKind, ObjectRef};
+        let db = crate::config::test_support::Database::connect("sqlite::memory:")
+            .await
+            .unwrap();
+        crate::db::initialize_schema(&db).await.unwrap();
+        let store = SignalAgentRunEventStore::new(db);
+        let mut params = goal_input("goal-message", "goal-message", "Inspect this output");
+        let start = StartUserGoal {
+            goal_id: "goal-1".into(),
+            previous_completed_goal_id: None,
+            model_binding: GoalModelBinding {
+                connection_id: "gateway".into(),
+                connection_revision: 1,
+                profile_revision: 1,
+                model_id: "model".into(),
+            },
+        };
+
+        let reference = ObjectRef {
+            token: "original".into(),
+            snapshot_id: "worker".into(),
+            object_kind: ObjectKind::TerminalOutput,
+            expires_at: "2026-09-01T00:00:00Z".into(),
+        };
+        let now = params
+            .created_at
+            .parse::<jiff::Timestamp>()
+            .unwrap()
+            .as_millisecond() as u64;
+        let mut selection = desk_diagnose_core::input_read_context::ReadContextSelection::default();
+        selection
+            .select_terminal(
+                &reference,
+                &params.message.message_id,
+                &params.actor_id,
+                &params.device_id,
+                &params
+                    .message
+                    .data_envelope
+                    .as_ref()
+                    .unwrap()
+                    .allowed_destinations[0],
+                now,
+            )
+            .unwrap();
+        params
+            .current_scope
+            .granted
+            .push(desk_agent_protocol::Capability::TerminalOutputRead);
+        params.read_context = Some(selection.clone());
+        let first = store
+            .append_user_goal(&params, start.clone())
+            .await
+            .unwrap();
+        assert!(first.newly_appended);
+        // A concurrent intake missed the receipt lookup before the first commit.
+        params.read_context.as_mut().unwrap().terminal_outputs[0].created_at_unix_ms += 1;
+        let parallel = store
+            .append_user_goal(&params, start.clone())
+            .await
+            .unwrap();
+        assert!(!parallel.newly_appended);
+        assert_eq!(first.input_revision, parallel.input_revision);
+        params.read_context.as_mut().unwrap().terminal_outputs[0].expires_at_unix_ms += 1;
+        assert!(
+            store
+                .append_user_goal(&params, start.clone())
+                .await
+                .is_err()
+        );
+        params.created_at = "2026-09-02T00:00:00Z".into();
+        let later = params
+            .created_at
+            .parse::<jiff::Timestamp>()
+            .unwrap()
+            .as_millisecond() as u64;
+        assert!(!selection.terminal_outputs[0].is_active_at(later));
+        let changed = ObjectRef {
+            token: "changed".into(),
+            ..reference.clone()
+        };
+        for reference in [None, Some(&changed)] {
+            assert!(
+                store
+                    .select_objects(
+                        InputSubject::from(&params),
+                        &params.event_id,
+                        &[],
+                        reference,
+                        later
+                    )
+                    .await
+                    .is_err()
+            );
+        }
+        let outputs = store
+            .select_objects(
+                InputSubject::from(&params),
+                &params.event_id,
+                &[],
+                Some(&reference),
+                later,
+            )
+            .await
+            .unwrap()
+            .1;
+        assert_eq!(outputs, selection.terminal_outputs);
+        params.read_context.as_mut().unwrap().terminal_outputs = outputs;
+        let retry = store
+            .append_user_goal(&params, start.clone())
+            .await
+            .unwrap();
+        assert!(!retry.newly_appended);
+        assert_eq!(first.input_revision, retry.input_revision);
+    }
+
+    #[tokio::test]
     async fn direct_goal_input_and_opening_are_one_idempotent_transaction() {
         let db = crate::config::test_support::Database::connect("sqlite::memory:")
             .await

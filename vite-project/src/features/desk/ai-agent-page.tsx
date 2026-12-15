@@ -60,8 +60,8 @@ import { AgentComposerMenu, type AgentMenuSection } from './agent-composer-menu'
 import { AgentComposerStatus } from './agent-composer-status';
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sheet';
 import { capabilityDescriptionKey } from './agent-capability-copy';
-import { type FormEvent, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
-import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
+import { type FormEvent, type MouseEvent, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
+import { Link, useHref, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { BookOpen, Bot, Check, ArrowDown, ArrowLeft, CalendarClock, Eye, FolderKey, KeyRound, ListTodo, ListTree, LoaderCircle, Monitor, Paperclip, RefreshCw, Settings2, ShieldCheck, SlidersHorizontal, X } from 'lucide-react';
 
@@ -303,6 +303,21 @@ export function AiAgentWorkspace({
         sendMessage,
     });
     const navigate = useNavigate();
+    const appRoot = useHref('/');
+    // Replacing the terminal route disposes its PTY, even when the new page belongs to the same app.
+    const openTab = (href: string) => { window.open(href, '_blank', 'noopener,noreferrer'); };
+    const newTab = terminal ? {
+        target: '_blank', rel: 'noopener noreferrer',
+        onClick: (event: MouseEvent<HTMLAnchorElement>) => {
+            // The Tauri opener plugin otherwise routes _blank anchor clicks to the system browser.
+            event.preventDefault();
+            openTab(event.currentTarget.href);
+        },
+    } : undefined;
+    const openPage = (path: string) => {
+        if (terminal) openTab(appRoot.replace(/\/$/, '') + path);
+        else navigate(path);
+    };
     const setupOrigin = useLocation();
     const target = useOptionalDeviceTarget();
     const draftScope = personalScope ?? (target?.accountKey
@@ -724,7 +739,7 @@ export function AiAgentWorkspace({
             ] : []),
             ...((hasDevice || personalScope) ? [{ label: t('schedules.createResume'), icon: CalendarClock,
                 disabled: !agentEnabled || chat.running || chat.hydrating || !chat.sessionId || !chat.inputRevision || (!hasDevice && !requestDevices.selected.length),
-                onSelect: () => { if (chat.sessionId && chat.inputRevision) navigate(`/schedules?${new URLSearchParams({
+                onSelect: () => { if (chat.sessionId && chat.inputRevision) openPage(`/schedules?${new URLSearchParams({
                     resume_conversation: chat.sessionId,
                     ...(hasDevice ? {resume_device: stableDeviceId} : {resume_devices: requestDevices.selected.map(device => device.id).join(',')}),
                     resume_revision: String(chat.inputRevision),
@@ -738,9 +753,9 @@ export function AiAgentWorkspace({
             ...(approvalSettingsAvailable ? [{ label: t('pages.aiAgent.approvalMode.title'), icon: Bot,
                 onSelect: () => setApprovalSettingsOpen(true) }] : []),
             { label: t('pages.aiAgent.personalization.title'), icon: SlidersHorizontal,
-                onSelect: () => navigate('/ai-agent/personalization') },
+                onSelect: () => openPage('/ai-agent/personalization') },
             { label: t('pages.agentSkills.personal.title'), icon: BookOpen,
-                onSelect: () => navigate('/ai-agent/skills') },
+                onSelect: () => openPage('/ai-agent/skills') },
             ...(hasDevice ? [{ label: t('pages.aiAgent.workspace.deviceSettings'), icon: Settings2,
                 onSelect: () => setDeviceSettingsOpen(true) }] : []),
         ] },
@@ -937,7 +952,7 @@ export function AiAgentWorkspace({
                 </Alert>
             )}
             {browserTakeoverRequired && (
-                <Link to={devicePath(stableDeviceId, 'browser-setup', target?.orgId)}
+                <Link to={devicePath(stableDeviceId, 'browser-setup', target?.orgId)} {...newTab}
                     state={{ returnTo: setupOrigin.pathname + setupOrigin.search }} data-testid="browser-remote-takeover"
                     className="flex w-full shrink-0 items-center gap-2 border bg-muted/40 px-3 py-2 text-sm hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
                     <Monitor className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
@@ -1015,7 +1030,7 @@ export function AiAgentWorkspace({
                         <ScheduleProposalCards key={permissionHistoryKey} tools={chat.tools} running={chat.running}
                             awaitingOwnerId={pause?.kind === 'schedule' && pause.awaitingOwner ? pause.requestId : null}
                             deviceId={stableDeviceId} connectionId={deskId} onPendingCountChange={setPendingScheduleCount} />
-                        <PeriodicResumeReceipts key={`periodic-${permissionHistoryKey}`} tools={chat.tools} />
+                        <PeriodicResumeReceipts key={`periodic-${permissionHistoryKey}`} tools={chat.tools} linkProps={newTab} />
                         <SkillProposalCards proposals={chat.skillProposals}
                             onRefresh={chat.refreshSnapshot} onDecided={chat.refreshSnapshot} />
                         {chat.contextCompressing && <p role="status" data-testid="agent-context-compressing"
@@ -1236,7 +1251,7 @@ export function AiAgentWorkspace({
                         {provider.isSuccess && modelMissing && (
                             <p role="status" className="text-sm text-muted-foreground">
                                 {t('pages.aiAgent.modelNotConfigured')}{' '}
-                                <Link to="/system/ai-model" className="text-primary underline-offset-4 hover:underline">
+                                <Link to="/system/ai-model" {...newTab} className="text-primary underline-offset-4 hover:underline">
                                     {t('pages.aiAgent.configureModel')}
                                 </Link>
                             </p>

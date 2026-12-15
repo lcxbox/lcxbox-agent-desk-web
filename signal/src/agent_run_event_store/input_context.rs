@@ -157,7 +157,7 @@ pub(super) fn validate_replay(
         || event.message_id != params.message.message_id
         || params.message.data_envelope.as_ref() != Some(&event.message_envelope)
         || stored != expected
-        || selection != params.read_context
+        || !ReadContextSelection::matches_receipt(selection, params.read_context.as_ref())
         || !session.matches_message_uploads(&params.message.message_id, &params.upload_ids)
         || !event.matches_targets(&params.target_refs, session)
         || event.input_seq > session.latest_input_seq
@@ -295,8 +295,9 @@ impl SignalAgentRunEventStore {
         subject: InputSubject<'_>,
         event_id: &str,
         ids: &[String],
+        reference: Option<&desk_agent_protocol::computer_use::ObjectRef>,
         now: u64,
-    ) -> Result<Vec<ContextAttachment>, AgentError> {
+    ) -> Result<(Vec<ContextAttachment>, Vec<ContextAttachment>), AgentError> {
         let canonical: std::collections::BTreeSet<_> = ids.iter().collect();
         if ids.len() > MAX_CONTEXT_ATTACHMENTS
             || ids.len() != canonical.len()
@@ -316,7 +317,7 @@ impl SignalAgentRunEventStore {
             .map_err(|_| internal("input session storage unavailable"))?;
         let Some(row) = row else {
             if ids.is_empty() {
-                return Ok(vec![]);
+                return Ok((vec![], vec![]));
             }
             return Err(internal("selected attachment session missing"));
         };
@@ -326,14 +327,15 @@ impl SignalAgentRunEventStore {
             .one(&txn)
             .await
             .map_err(|_| internal("input event storage unavailable"))?;
+        let mut terminal_outputs = Vec::new();
         let objects = if let Some(row) = previous {
             let (event, selection) = decode_event(&row)?;
             if event.event.run_id != subject.run_id || event.actor_id != subject.actor_id {
                 return Err(internal("input selection subject mismatch"));
             }
-            let objects = selection
-                .map(|selection| selection.object_attachments)
-                .unwrap_or_default();
+            let mut selection = selection.unwrap_or_default();
+            let objects = std::mem::take(&mut selection.object_attachments);
+            terminal_outputs = selection.replay_terminal_outputs(event_id, reference)?;
             if objects
                 .iter()
                 .map(|object| &object.attachment_id)
@@ -360,7 +362,7 @@ impl SignalAgentRunEventStore {
         txn.commit()
             .await
             .map_err(|_| internal("input selection storage unavailable"))?;
-        Ok(objects)
+        Ok((objects, terminal_outputs))
     }
 
     /// Only the current original input may resume; a later follow-up fences it.

@@ -354,6 +354,7 @@ async fn original_input_survives_reopen_and_later_unselected_context_without_ren
                 subject(),
                 "message",
                 &[chosen.attachment_id.clone(), later.attachment_id],
+                None,
                 jiff::Timestamp::now().as_millisecond() as u64
             )
             .await
@@ -365,6 +366,7 @@ async fn original_input_survives_reopen_and_later_unselected_context_without_ren
                 subject(),
                 "message",
                 &[],
+                None,
                 jiff::Timestamp::now().as_millisecond() as u64
             )
             .await

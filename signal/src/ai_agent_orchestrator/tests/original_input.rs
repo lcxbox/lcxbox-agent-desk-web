@@ -3387,6 +3387,7 @@ async fn run_selected_device_reads(scenario: SelectedReadScenario) {
             };
             if terminal {
                 assert_eq!(request.items[0].tool_name, "read_terminal_output");
+                assert!(request.items[0].suggested_max_uses > 1);
                 assert!(pending.context_attachments.is_empty());
                 assert!(
                     crate::entity::model_egress_receipt::Entity::find()
@@ -3400,10 +3401,11 @@ async fn run_selected_device_reads(scenario: SelectedReadScenario) {
             }
             if index == 0 || files {
                 let item = &request.items[0];
+                let uses = if terminal { item.suggested_max_uses } else { 1 };
                 let body: PermissionDecisionBody = serde_json::from_value(json!({
                     "conversation":intent, "connection":connection, "requestId":request.request_id, "items":[{
                         "itemId":item.item_id,"decision":"approve","resource_scope":item.resource_scope,
-                        "operation_scope":item.operation_scope,"ttl_seconds":60,"max_uses":1
+                        "operation_scope":item.operation_scope,"ttl_seconds":60,"max_uses":uses
                     }]
                 }))
                 .unwrap();

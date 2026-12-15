@@ -26,6 +26,10 @@ Open the remote terminal in your phone’s browser and select a shell. The short
 
 Open a remote terminal on your own device and choose **Terminal AI Agent** to continue its single-device conversation. New questions [include current terminal output](/features/agent-context) by default. Deselect it before sending to omit the output.
 
+In a browser, opening personalization, skills or schedules from the terminal agent opens a separate tab or window. Your terminal stays connected.
+
+To use AI command completion on Android or iOS, clear the current terminal line first. Enter the start of the command in the completion panel, for example `git ` with a trailing space. Review the suggestion and tap **Fill** to insert the entire command at the cursor. Press Enter when you are ready to run it.
+
 On narrow screens, Terminal AI Agent fills the terminal area. Close the panel to return to your session. To change shells, choose **Switch Shell** in the toolbar or under **More**. Save your work first because switching ends the current session.
 
 On wide screens, resize the Terminal AI Agent panel by dragging its left
