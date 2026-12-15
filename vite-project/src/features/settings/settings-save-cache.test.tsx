@@ -443,7 +443,6 @@ it('shares the Manager revision and override between the regular page and an adv
     expect(await field()).toHaveTextContent('Off')
     expect(screen.queryByLabelText('Log Retention Days')).toBeNull()
     await selectOption(await field(), /^Default/)
-    fireEvent.click(screen.getByRole('button', { name: 'Save Settings' }))
     await waitFor(() => expect(h.toast).toHaveBeenCalledTimes(2))
     expect(writes[1].data).toEqual({ manager: { expected_revision: 'manager:1' }, manager_enabled: null })
     advanced.unmount()
