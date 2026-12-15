@@ -1,6 +1,6 @@
 //! XLSX observations and pending edits bound to Windows file-store snapshots.
 //! The broker owns authorization; no native activation or publication occurs here.
-use super::file_reference_store::windows_batch::{self, Format, Snapshot};
+use super::file_reference_store::office_source::{self, Format, Snapshot};
 use desk_agent_protocol::{
     AgentError, AgentErrorKind,
     computer_use::{BatchDocumentSourceProjection, ObjectRef},
@@ -16,6 +16,7 @@ use std::sync::Arc;
 
 pub struct CellObservation {
     snapshot: Arc<Snapshot>,
+    pub table_name: Option<String>,
     sheet: String,
     address: String,
     projection: Option<Observation>,
@@ -31,7 +32,10 @@ pub struct PreparedSpreadsheet {
     formulas: Inventory,
 }
 impl PreparedSpreadsheet {
-    pub fn pin_source(&self) -> Result<windows_batch::PinnedSource, AgentError> {
+    pub fn revalidate_source(&self) -> Result<(), AgentError> {
+        self.source.revalidate()
+    }
+    pub fn pin_source(&self) -> Result<office_source::PinnedSource, AgentError> {
         self.source.pin()
     }
     pub fn bytes(&self) -> &[u8] {
@@ -62,11 +66,21 @@ pub fn observe_cell(
     address: &str,
     limit: usize,
 ) -> Result<CellObservation, AgentError> {
-    let snapshot = windows_batch::capture(source, Format::Spreadsheet)?;
-    let projection =
-        xlsx_cells::inspect(snapshot.bytes(), sheet, address, limit).map_err(format_error)?;
+    let snapshot = office_source::capture(source, Format::Spreadsheet)?;
+    let (table_name, projection) = if snapshot.iwork {
+        let (name, cell) =
+            desk_office_batch::iwork_read::numbers(snapshot.bytes(), sheet, address, limit)
+                .map_err(format_error)?;
+        (Some(name), Some(cell))
+    } else {
+        (
+            None,
+            xlsx_cells::inspect(snapshot.bytes(), sheet, address, limit).map_err(format_error)?,
+        )
+    };
     snapshot.revalidate()?;
     Ok(CellObservation {
+        table_name,
         snapshot: Arc::new(snapshot),
         sheet: sheet.to_owned(),
         address: address.to_owned(),
@@ -144,7 +158,7 @@ pub(crate) mod tests {
     pub(crate) fn fixture(formula: &str) -> Vec<u8> {
         let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
         for (name, text) in [
-            ("[Content_Types].xml", "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Override PartName=\"/xl/workbook.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml\"/><Override PartName=\"/xl/data.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\"/></Types>".to_owned()),
+            ("[Content_Types].xml", "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Override PartName=\"/xl/workbook.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml\"/><Override PartName=\"/xl/data.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\"/></Types>".to_owned()),
             ("_rels/.rels", "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"main\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"xl/workbook.xml\"/></Relationships>".to_owned()),
             ("xl/workbook.xml", "<workbook xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><sheets><sheet name=\"数据\" sheetId=\"1\" r:id=\"data\"/></sheets></workbook>".to_owned()),
             ("xl/_rels/workbook.xml.rels", "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"data\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" Target=\"data.xml\"/></Relationships>".to_owned()),
@@ -164,14 +178,20 @@ pub(crate) mod tests {
             .prepare_value(Value::Number("22"))
             .unwrap();
         let pin = prepared.pin_source().unwrap();
+        #[cfg(windows)]
         assert!(std::fs::OpenOptions::new().write(true).open(&path).is_err());
+        #[cfg(unix)]
+        {
+            std::fs::write(&path, fixture("A1*3")).unwrap();
+            assert!(prepared.revalidate_source().is_err());
+        }
         drop(pin);
         std::fs::write(&path, fixture("A1*3")).unwrap();
         assert!(prepared.pin_source().is_err());
     }
 
     #[test]
-    fn windows_excel_snapshot_prepares_bound_value_and_formula_without_publication() {
+    fn xlsx_snapshot_prepares_bound_value_and_formula_without_publication() {
         let _guard = file_reference_store::file_store_test_lock();
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("源文件.xlsx");
@@ -269,7 +289,7 @@ pub(crate) mod tests {
         );
     }
     #[test]
-    fn windows_excel_preparation_rejects_unsafe_other_formula_and_wrong_selection() {
+    fn xlsx_preparation_rejects_unsafe_other_formula_and_wrong_selection() {
         let _guard = file_reference_store::file_store_test_lock();
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("input.xlsx");

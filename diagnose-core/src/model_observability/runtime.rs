@@ -42,7 +42,6 @@ pub enum AiAgentProviderFamily {
     Iwork,
     Artifact,
     Communication,
-    LegacyOffice,
     ApplicationLaunch,
 }
 

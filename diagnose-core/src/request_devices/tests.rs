@@ -285,7 +285,6 @@ async fn every_request_device_read_projects_parses_and_keeps_its_exact_target() 
             | "read_network_ports"
             | "read_container_list"
             | "inspect_desktop_session"
-            | "inspect_office_selection"
             | "inspect_live_document"
             | "inspect_live_spreadsheet"
             | "inspect_live_presentation"
@@ -2008,8 +2007,8 @@ fn c2_projected_exec_command_and_platform_specific_sandbox_notes() {
         "projected description should stay slim: {}",
         desc.len()
     );
-    assert!(desc.contains("or has write roots but runs outside the sandbox"));
-    assert!(desc.contains("When approval is required, it binds the complete arguments"));
+    assert!(!desc.contains("command template"));
+    assert!(!desc.contains("approval"));
     assert!(desc.contains("it is not a security boundary"));
     assert!(!desc.contains("describe_tools"));
 
@@ -2021,7 +2020,7 @@ fn c2_projected_exec_command_and_platform_specific_sandbox_notes() {
     assert!(
         mac_cat
             .text()
-            .contains("a command that does not match a command template is approved when called")
+            .contains("Choose a bounded, non-modifying command")
     );
     assert!(mac_cat.text().contains("user temporary directory"));
     assert!(!mac_cat.text().contains("named-pipe services"));
@@ -2157,6 +2156,23 @@ fn prerequisite_hints_distinguish_each_subagents_file_selection_and_directory_to
     devices[0].native_readiness.as_mut().unwrap().capabilities[0].reason =
         Some(Reason::AdapterUnavailable);
     assert!(hints(&devices, true, 2048).contains("adapter_unavailable"));
+    for (reason, tag) in [
+        (
+            Reason::SupportedInstallationMissing,
+            "supported_installation_missing",
+        ),
+        (Reason::ApplicationNotRunning, "application_not_running"),
+        (Reason::AdapterMismatch, "adapter_mismatch"),
+        (Reason::PermissionMissing, "system_permission_missing"),
+        (Reason::NoActiveDocument, "no_active_document"),
+    ] {
+        devices[0].native_readiness.as_mut().unwrap().capabilities[0].reason = Some(reason);
+        assert!(hints(&devices, true, 2048).contains(tag));
+    }
+    devices[1].online = false;
+    let small = hints(&devices, true, 80);
+    assert!(small.len() <= 80);
+    assert!(small.contains("dev2") && !small.contains("dev1"), "{small}");
     devices[0].read_target = None;
     assert!(hints(&devices, true, 2048).contains("no_current_report"));
     devices[0].online = false;

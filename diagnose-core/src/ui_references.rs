@@ -107,7 +107,7 @@ pub(crate) fn object_kind_prefix(kind: ObjectKind) -> &'static str {
         ObjectKind::Window => "w",
         ObjectKind::UiElement => "e",
         ObjectKind::DesktopOutput => "o",
-        ObjectKind::OfficeDocument | ObjectKind::Document => "doc",
+        ObjectKind::Document => "doc",
         ObjectKind::Worksheet => "ws",
         ObjectKind::Range => "r",
         ObjectKind::Presentation => "pr",

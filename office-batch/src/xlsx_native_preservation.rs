@@ -25,12 +25,15 @@ pub fn validate(prepared: &[u8], saved: &[u8]) -> PackageResult<()> {
     let inventory = xlsx_formula_inventory::inspect(prepared)?;
     let mut formula_cells: BTreeMap<String, HashSet<String>> = BTreeMap::new();
     for formula in inventory.formulas {
-        let selection = xlsx_parts::locate(&before, &formula.sheet)?;
         formula_cells
-            .entry(selection.worksheet)
+            .entry(formula.sheet)
             .or_default()
             .insert(formula.address);
     }
+    let formula_cells = formula_cells
+        .into_iter()
+        .map(|(sheet, cells)| Ok((xlsx_parts::locate(&before, &sheet)?.worksheet, cells)))
+        .collect::<PackageResult<BTreeMap<_, _>>>()?;
     let chain = |parts: &rel::Parts| -> PackageResult<Option<String>> {
         let main = rel::main_part(parts)?;
         let links = rel::relationships_optional(parts, &main)?;

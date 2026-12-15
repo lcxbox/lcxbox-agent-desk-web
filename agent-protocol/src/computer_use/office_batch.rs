@@ -1,14 +1,14 @@
 //! Versioned file-only Office adapter contracts; these never imply readiness.
 use super::{ComputerActionKind, ComputerUseAdapterKind, ComputerUseAdapterRef};
 
-pub const PPTX_ADAPTER_VERSION: &str = "office-pptx-batch/v1";
+pub const PPTX_ADAPTER_VERSION: &str = "file-pptx/v2";
 pub const PPTX_MEDIA_TYPE: &str =
     "application/vnd.openxmlformats-officedocument.presentationml.presentation";
-const PPTX_VERSION_FAMILY: &str = "office-pptx-batch/";
-pub const DOCX_ADAPTER_VERSION: &str = "office-docx-batch/v1";
+const PPTX_VERSION_FAMILY: &str = "file-pptx/";
+pub const DOCX_ADAPTER_VERSION: &str = "file-docx/v2";
 pub const DOCX_MEDIA_TYPE: &str =
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
-pub const XLSX_ADAPTER_VERSION: &str = "office-xlsx-batch/v1";
+pub const XLSX_ADAPTER_VERSION: &str = "file-xlsx/v2";
 pub const XLSX_MEDIA_TYPE: &str =
     "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 
@@ -25,6 +25,17 @@ pub fn is_pptx(adapter: &ComputerUseAdapterRef) -> bool {
         && adapter.version == PPTX_ADAPTER_VERSION
 }
 
+/// Only one exact adapter may serve a file action, including during redispatch.
+pub fn matches_capability(capability: crate::Capability, adapter: &ComputerUseAdapterRef) -> bool {
+    use crate::Capability::*;
+    match capability {
+        SpreadsheetCopyInspect | SpreadsheetCopyPatchConfirmed => is_xlsx(adapter),
+        DocumentCopyInspect | DocumentCopyPatchConfirmed => is_docx(adapter),
+        PresentationCopyInspect | PresentationCopyPatchConfirmed => is_pptx(adapter),
+        _ => true,
+    }
+}
+
 pub(super) fn action_support(
     adapter: &ComputerUseAdapterRef,
     action: &ComputerActionKind,
@@ -34,7 +45,7 @@ pub(super) fn action_support(
         ComputerActionKind::SpreadsheetLive(a) => {
             matches!(a, A::SetCellNumber { .. } | A::SetCellBoolean { .. })
         }
-        ComputerActionKind::SpreadsheetLiveBatch(a) => matches!(
+        ComputerActionKind::SpreadsheetCopy(a) => matches!(
             &a.action,
             A::SetCellNumber { .. } | A::SetCellBoolean { .. }
         ),
@@ -43,20 +54,16 @@ pub(super) fn action_support(
     if explicit_scalar && !is_xlsx(adapter) {
         return Some(false);
     }
-    if adapter.version.starts_with("office-xlsx-batch/") {
-        return Some(
-            is_xlsx(adapter) && matches!(action, ComputerActionKind::SpreadsheetLiveBatch(_)),
-        );
+    if adapter.version.starts_with("file-xlsx/") {
+        return Some(is_xlsx(adapter) && matches!(action, ComputerActionKind::SpreadsheetCopy(_)));
     }
-    if adapter.version.starts_with("office-docx-batch/") {
-        return Some(
-            is_docx(adapter) && matches!(action, ComputerActionKind::DocumentLiveBatch(_)),
-        );
+    if adapter.version.starts_with("file-docx/") {
+        return Some(is_docx(adapter) && matches!(action, ComputerActionKind::DocumentCopy(_)));
     }
     adapter
         .version
         .starts_with(PPTX_VERSION_FAMILY)
-        .then(|| is_pptx(adapter) && matches!(action, ComputerActionKind::PresentationLiveBatch(_)))
+        .then(|| is_pptx(adapter) && matches!(action, ComputerActionKind::PresentationCopy(_)))
 }
 
 pub fn valid_pptx_leaf(name: &str) -> bool {
@@ -130,17 +137,15 @@ mod tests {
             data_egress: false,
             actions: vec![ComputerActionStep {
                 target: object(ObjectKind::Slide, "slide"),
-                action: ComputerActionKind::PresentationLiveBatch(
-                    PresentationLiveBatchPatchAction {
-                        output: BatchDocumentOutput {
-                            destination_parent: object(ObjectKind::Directory, "output"),
-                            native_file_name: "reviewed.PPTX".into(),
-                        },
-                        action: PresentationLivePatchAction::SetPresenterNotes {
-                            text: "notes".into(),
-                        },
+                action: ComputerActionKind::PresentationCopy(PresentationCopyPatchAction {
+                    output: BatchDocumentOutput {
+                        destination_parent: object(ObjectKind::Directory, "output"),
+                        native_file_name: "reviewed.PPTX".into(),
                     },
-                ),
+                    action: PresentationLivePatchAction::SetPresenterNotes {
+                        text: "notes".into(),
+                    },
+                }),
                 before_summary: "original notes".into(),
                 after_intent: "new copy".into(),
                 verification: "read back".into(),
@@ -152,15 +157,9 @@ mod tests {
         let good = draft();
         good.validate().unwrap();
         for (kind, version) in [
-            (
-                ComputerUseAdapterKind::OfficePowerPoint,
-                "office-pptx-batch/v2",
-            ),
+            (ComputerUseAdapterKind::OfficePowerPoint, "file-pptx/v99"),
             (ComputerUseAdapterKind::IworkKeynote, PPTX_ADAPTER_VERSION),
-            (
-                ComputerUseAdapterKind::OfficePowerPoint,
-                "office-js-bridge-read/v1",
-            ),
+            (ComputerUseAdapterKind::OfficePowerPoint, "unsupported/v1"),
         ] {
             let mut changed = good.clone();
             changed.adapter.kind = kind;
@@ -174,7 +173,9 @@ mod tests {
             ComputerActionKind::PresentationLive(PresentationLivePatchAction::SetPresenterNotes {
                 text: "live".into(),
             }),
-            ComputerActionKind::PowerPoint(PowerPointPatchAction::DeleteShape),
+            ComputerActionKind::SpreadsheetLive(SpreadsheetLivePatchAction::SetCellValue {
+                value: "x".into(),
+            }),
         ] {
             let mut changed = good.clone();
             changed.actions[0].action = action;
@@ -194,8 +195,7 @@ mod tests {
             ("CON.pptx".into(), false),
         ] {
             let mut request = draft();
-            let ComputerActionKind::PresentationLiveBatch(batch) = &mut request.actions[0].action
-            else {
+            let ComputerActionKind::PresentationCopy(batch) = &mut request.actions[0].action else {
                 unreachable!()
             };
             batch.output.native_file_name = name.clone();
@@ -243,7 +243,7 @@ mod tests {
             ".pptx",
         ] {
             let mut changed = draft();
-            let ComputerActionKind::PresentationLiveBatch(action) = &mut changed.actions[0].action
+            let ComputerActionKind::PresentationCopy(action) = &mut changed.actions[0].action
             else {
                 unreachable!()
             };

@@ -201,30 +201,23 @@ impl Dispatch<'_> {
     ComputerActionKind::SpreadsheetLive(_)
     | ComputerActionKind::DocumentLive(_)
     | ComputerActionKind::PresentationLive(_)
-    | ComputerActionKind::SpreadsheetLiveBatch(_)
-    | ComputerActionKind::DocumentLiveBatch(_)
-    | ComputerActionKind::PresentationLiveBatch(_) => {
-        #[cfg(windows)]
-        {
-            crate::worker::agent::windows_office_batch::preflight(computer_use_broker, &plan, &ceiling)
-                .map_err(|error| error.message)
-        }
+    => {
         #[cfg(target_os = "macos")]
         {
-            computer_use_broker
-                .preflight_iwork_action(
-                    &plan.actions[0].target,
-                    &plan.actions[0].action,
-                    &ceiling,
-                )
-                .map_err(|error| error.message)
+            computer_use_broker.preflight_iwork_action(&plan.actions[0].target,&plan.actions[0].action,&ceiling).map_err(|error|error.message)
         }
-        #[cfg(not(any(target_os = "macos", windows)))]
-        {
-            Err("the live document adapter is unavailable on this platform".to_string())
-        }
+        #[cfg(not(target_os = "macos"))]
+        { Err("the live document adapter is unavailable on this platform".to_string()) }
     }
-    _ => Err("this Computer Action adapter is not enabled".to_string()),
+    ComputerActionKind::SpreadsheetCopy(_)
+    | ComputerActionKind::DocumentCopy(_)
+    | ComputerActionKind::PresentationCopy(_) => {
+        #[cfg(any(windows,target_os="linux",target_os="macos"))]
+        { crate::worker::agent::office_files::preflight(computer_use_broker,&plan,&ceiling).map_err(|error| error.message) }
+        #[cfg(not(any(windows,target_os="linux",target_os="macos")))]
+        { Err("office files unavailable on this platform".into()) }
+    }
+
 }
 });
         let preflight = action_preflight.and_then(|()| {
@@ -484,12 +477,12 @@ impl Dispatch<'_> {
                 ));
                 return;
             }
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
             if desk_agent_protocol::computer_use::office_batch::is_pptx(&plan.adapter)
                 || desk_agent_protocol::computer_use::office_batch::is_docx(&plan.adapter)
                 || desk_agent_protocol::computer_use::office_batch::is_xlsx(&plan.adapter)
             {
-                let completed = crate::worker::agent::windows_office_batch::execute_admitted(
+                let completed = crate::worker::agent::office_files::execute_admitted(
                     action_broker.clone(),
                     plan.clone(),
                     ceiling.clone(),
@@ -509,9 +502,9 @@ impl Dispatch<'_> {
                 ComputerActionKind::SpreadsheetLive(_)
                     | ComputerActionKind::DocumentLive(_)
                     | ComputerActionKind::PresentationLive(_)
-                    | ComputerActionKind::SpreadsheetLiveBatch(_)
-                    | ComputerActionKind::DocumentLiveBatch(_)
-                    | ComputerActionKind::PresentationLiveBatch(_)
+                    | ComputerActionKind::SpreadsheetCopy(_)
+                    | ComputerActionKind::DocumentCopy(_)
+                    | ComputerActionKind::PresentationCopy(_)
             ) {
                 #[cfg(target_os = "macos")]
                 let result = {

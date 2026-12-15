@@ -94,11 +94,10 @@ fn read_evidence_capabilities() -> [Capability; 8] {
 /// These grants only let an authorized request reach the edge PEP. The worker's
 /// dynamic Computer Use readiness and fail-closed local settings still decide
 /// whether the requested observation is supported and ready for this session.
-fn computer_use_observation_capabilities() -> [Capability; 3] {
+fn computer_use_observation_capabilities() -> [Capability; 2] {
     [
         Capability::DesktopSessionInspect,
         Capability::DesktopUiInspect,
-        Capability::OfficeDocumentInspect,
     ]
 }
 
@@ -1215,7 +1214,6 @@ mod tests {
         let (scope, _, _) = single_account_decision(false);
         assert!(scope.granted.contains(&Capability::DesktopSessionInspect));
         assert!(scope.granted.contains(&Capability::DesktopUiInspect));
-        assert!(scope.granted.contains(&Capability::OfficeDocumentInspect));
         assert!(
             !scope
                 .granted

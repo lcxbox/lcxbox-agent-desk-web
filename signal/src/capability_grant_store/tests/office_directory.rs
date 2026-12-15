@@ -65,16 +65,16 @@ async fn office_directory_revocation_blocks_both_dispatch_boundaries_and_restart
             ObjectKind::File,
         ),
         (
-            "replace_word_copy_body",
-            "office.docx.batch",
-            "office.docx.batch.patch",
+            "replace_document_copy_body",
+            "document.copy",
+            "document.copy.patch",
             "docx",
             ObjectKind::Document,
         ),
         (
-            "patch_powerpoint_copy",
-            "office.pptx.batch",
-            "office.pptx.batch.patch",
+            "patch_presentation_copy",
+            "presentation.copy",
+            "presentation.copy.patch",
             "pptx",
             ObjectKind::Slide,
         ),
@@ -97,19 +97,8 @@ async fn office_directory_revocation_blocks_both_dispatch_boundaries_and_restart
                 target.clone(),
                 directory.clone(),
             ]);
-            let operations = vec![
-                if tool == "convert_document" {
-                    "create_new_artifact"
-                } else {
-                    "use_selected_object"
-                }
-                .into(),
-            ];
-            let effect = if tool == "convert_document" {
-                CapabilityEffect::WriteArtifact
-            } else {
-                CapabilityEffect::MutateApplication
-            };
+            let operations = vec!["create_new_artifact".to_string()];
+            let effect = CapabilityEffect::WriteArtifact;
             let mut args = serde_json::json!({"target":target,"output":{"destination_parent":directory,"native_file_name":format!("copy.{extension}")}});
             if tool == "convert_document" {
                 args = serde_json::json!({"source":{"kind":"artifact_result","file_result_call_id":"source-read"},

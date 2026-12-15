@@ -3,11 +3,13 @@
 use desk_agent_protocol::{
     AgentError, AgentErrorKind,
     computer_use::{
-        BatchDocumentSourceProjection, ComputerUseAdapterKind, ComputerUseAdapterRef,
-        LiveDocumentInspectOutput, LiveDocumentProjection, ObjectKind, ObjectRef, office_batch,
+        BatchDocumentSourceProjection, ComputerUseAdapterRef, LiveDocumentInspectOutput,
+        LiveDocumentProjection, ObjectKind, ObjectRef, office_batch,
     },
 };
 
+#[cfg(test)]
+use desk_agent_protocol::computer_use::ComputerUseAdapterKind;
 pub struct PresentationReadBinding {
     source: BatchDocumentSourceProjection,
     target: ObjectRef,
@@ -52,12 +54,7 @@ impl PresentationReadBinding {
         {
             return Err(denied());
         }
-        let supported = office_batch::is_pptx(&output.adapter)
-            || (output.adapter.kind == ComputerUseAdapterKind::IworkKeynote
-                && output.adapter.version == crate::ai_agent::IWORK_ADAPTER_VERSION);
-        if !supported
-            || (office_batch::is_pptx(&output.adapter) && source.byte_len > 16 * 1024 * 1024)
-        {
+        if !office_batch::is_pptx(&output.adapter) || source.byte_len > 16 * 1024 * 1024 {
             return Err(denied());
         }
         let LiveDocumentProjection::Presentation {
@@ -187,12 +184,7 @@ pub fn resolve_presentation_read_on_device(
             .flat_map(|entry| &entry.tool_calls)
             .filter(|call| call.id == call_id);
         let Some(call) = calls.next() else { continue };
-        if calls.next().is_some()
-            || !matches!(
-                call.name.as_str(),
-                "inspect_keynote_file" | "inspect_powerpoint_file"
-            )
-        {
+        if calls.next().is_some() || !matches!(call.name.as_str(), "inspect_presentation_file") {
             continue;
         }
         let Some(capability) = registry.capability_for_tool(&call.name) else {
@@ -217,17 +209,12 @@ pub fn resolve_presentation_read_on_device(
             continue;
         }
         let Ok(desk_agent_protocol::OperationOutput::ReadContext(
-            desk_agent_protocol::ReadContextOutput::PresentationLiveInspect(output),
+            desk_agent_protocol::ReadContextOutput::PresentationCopyInspect(output),
         )) = serde_json::from_str(&message.trusted_tool_result().text)
         else {
             continue;
         };
-        let expected_adapter = if call.name == "inspect_keynote_file" {
-            ComputerUseAdapterKind::IworkKeynote
-        } else {
-            ComputerUseAdapterKind::OfficePowerPoint
-        };
-        if output.adapter.kind != expected_adapter {
+        if !office_batch::is_pptx(&output.adapter) {
             continue;
         }
         let Ok(binding) = PresentationReadBinding::from_authenticated_read(
@@ -258,7 +245,7 @@ mod tests {
         use desk_agent_protocol::computer_use::*;
         use desk_agent_protocol::data_lineage::ContentRef;
         let adapter = output().adapter;
-        let action = ComputerActionKind::PresentationLiveBatch(PresentationLiveBatchPatchAction {
+        let action = ComputerActionKind::PresentationCopy(PresentationCopyPatchAction {
             output: BatchDocumentOutput {
                 destination_parent: object(ObjectKind::Directory, "directory"),
                 native_file_name: "copy.pptx".into(),
@@ -330,11 +317,11 @@ mod tests {
         };
         let target = slide.clone();
         let text = serde_json::to_string(&desk_agent_protocol::OperationOutput::ReadContext(
-            desk_agent_protocol::ReadContextOutput::PresentationLiveInspect(output),
+            desk_agent_protocol::ReadContextOutput::PresentationCopyInspect(output),
         ))
         .unwrap();
         let hash = format!("{:x}", Sha256::digest(text.as_bytes()));
-        let tool = "inspect_powerpoint_file";
+        let tool = "inspect_presentation_file";
         let mut proposal = ChatMessage::text("proposal", ChatRole::Assistant, "");
         proposal.tool_calls.push(ToolCallRef {
             id: "read".into(),
@@ -352,7 +339,7 @@ mod tests {
                 media_type: "application/json".into(),
             },
             provenance: DataProvenance {
-                source_provider_id: crate::ai_agent::windows_office::PROVIDER_ID.into(),
+                source_provider_id: crate::ai_agent::pptx::PROVIDER_ID.into(),
                 source_tool_name: tool.into(),
                 source_object_id: Some("device:read".into()),
                 source_envelope_ids: vec![],
@@ -439,7 +426,7 @@ mod tests {
         }
     }
     #[test]
-    fn binds_distinct_source_and_slide_on_both_batch_adapters() {
+    fn binds_distinct_source_and_slide_only_on_file_adapter() {
         for adapter in [
             output().adapter,
             ComputerUseAdapterRef {
@@ -450,6 +437,15 @@ mod tests {
             let mut output = output();
             output.adapter = adapter;
             let file = output.batch_source.as_ref().unwrap().file.clone();
+            if output.adapter.kind == ComputerUseAdapterKind::IworkKeynote {
+                assert!(
+                    PresentationReadBinding::from_authenticated_read(
+                        &file, "worker", &output, 1000
+                    )
+                    .is_err()
+                );
+                continue;
+            }
             let binding =
                 PresentationReadBinding::from_authenticated_read(&file, "worker", &output, 1000)
                     .unwrap();
@@ -483,7 +479,7 @@ mod tests {
             match change {
                 0 => bad.batch_source.as_mut().unwrap().file.token = "other-file".into(),
                 1 => bad.snapshot_id = "worker:2".into(),
-                2 => bad.adapter.version = "office-js-bridge-read/v1".into(),
+                2 => bad.adapter.version = "unsupported/v1".into(),
                 3 => bad.batch_source = None,
                 _ => bad.batch_source.as_mut().unwrap().sha256 = "not-a-digest".into(),
             }

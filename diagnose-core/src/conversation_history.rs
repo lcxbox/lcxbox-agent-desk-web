@@ -1600,17 +1600,16 @@ mod tests {
 
     #[test]
     fn byte_packing_around_anchor_first_and_page_boundary_recomputes_approval_reasons() {
-        // Construct owner evidence + assistant proposing + denied ExecutionStatus whose reason is valid ONLY when owner is on the same page.
+        // Generate a closed denial with owner evidence in a separate message.
         let mut owner = labeled("m1", ChatRole::User, &"evidence ".repeat(45));
         owner.data_envelope.as_mut().unwrap().envelope_id = "composed-owner-1".into();
         let owner_env = owner.data_envelope.clone().unwrap();
-        let reason_text = "Exact secret owner instruction reason must stay only with owner.";
-        let ai_denial = format!(
-            "not executed: independent AI review denied this exact action. reason_code=owner_not_requested. The owner's current instruction does not clearly ask for this action or target. Reviewer reason: {reason_text}"
-        );
-        let mut denial_msg = ChatMessage::tool_result("m2", "call-1", ai_denial);
+        let denial = crate::approval_review::action_denial_content(Some(
+            crate::approval_review::ApprovalReasonCode::OwnerNotRequested,
+        ));
+        let mut denial_msg = ChatMessage::tool_result("m2", "call-1", denial.text().to_owned());
         denial_msg.data_envelope = crate::model_message_labels::composed_envelope(
-            &crate::model_content::ModelContent::server_text(&denial_msg.text),
+            &denial,
             Some(&owner_env),
             "call-1",
             ServerResultSource::ExecutionStatus,
@@ -1625,7 +1624,7 @@ mod tests {
             labeled("m4", ChatRole::User, "current"),
         ];
 
-        // 1) Tight byte budget drops m1 (owner), keeping [m2, m3] -> m2's Reviewer reason MUST be stripped!
+        // A page without the owner message still carries the closed reason code.
         let call_tight = ToolCall {
             id: "h-tight".into(),
             name: LOAD_CONVERSATION_HISTORY_TOOL_NAME.into(),
@@ -1641,7 +1640,12 @@ mod tests {
         let page_tight: HistoryPage = serde_json::from_str(&res_tight.content).unwrap();
         assert!(page_tight.messages.iter().all(|m| m.message_id != "m1"));
         assert!(page_tight.messages.iter().any(|m| m.message_id == "m2"));
-        assert!(!res_tight.content.contains(reason_text));
+        assert!(
+            res_tight
+                .content
+                .contains("reason_code=owner_not_requested")
+        );
+        assert!(!res_tight.content.contains("Reviewer reason"));
         assert!(page_tight.has_more);
         assert_eq!(page_tight.next_before_message_id.as_deref(), Some("m2"));
 

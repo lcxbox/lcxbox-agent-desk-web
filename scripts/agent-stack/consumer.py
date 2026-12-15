@@ -15,6 +15,8 @@ HOSTS = {
 # its actual stream or runtime specialization, even when codegen is downstream.
 SCOPED = re.compile(
     r'::worker::agent::file_reference_store::'
+    r'|::worker::agent::computer_use_broker::ComputerUseBroker>::'
+    r'(?:inspect_(?:excel|word|powerpoint)_batch|publish_(?:excel|word|powerpoint)_copy_with_lease)(?=::|$)'
     r'|::schedule_executor::(?:Signal)?ScheduleExecutor>::'
     r'(?:process_goal\w*|load_goal_context|prepare_goal_turn|dispatch_goal|settle_goal|scan_once|scan_goals(?:_once)?|scan_scheduled_runs|'
     r'drive_subagent\w*|process_mailbox|process_wake|run_subagent\w*|run_approval_reviews|scan_(?:default|permission|command)_reviews|run)(?=::|$)'
@@ -47,6 +49,14 @@ def protected(name):
     # These exact shared new/push specializations no longer identify one caller.
     erased = '<futures_util::stream::futures_unordered::FuturesUnordered<core::pin::Pin<alloc::boxed::Box<dyn core::future::future::Future<Output = ()>'
     return (SCOPED.search(name) is not None or name == local_spawn(BOXED_LOOP)
+            or 'desk_office_batch::' in name
+            or 'lcxbox_agent_desk_server::worker::agent::office_files::' in name
+            or 'lcxbox_agent_desk_server::worker::agent::computer_use_broker::xlsx::' in name
+            or 'lcxbox_agent_desk_server::worker::agent::computer_use_broker::docx::' in name
+            or 'lcxbox_agent_desk_server::worker::agent::computer_use_broker::pptx::' in name
+            or 'lcxbox_agent_desk_server::worker::agent::docx_file::' in name
+            or 'lcxbox_agent_desk_server::worker::agent::xlsx_file::' in name
+            or 'lcxbox_agent_desk_server::worker::agent::file_reference_store::office_publish::' in name
             or (name.startswith(erased) and name.endswith(('::new', '::push'))))
 
 

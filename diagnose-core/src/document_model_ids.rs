@@ -27,13 +27,9 @@ fn field(tool: &str) -> Option<(&str, &str)> {
         | "patch_live_spreadsheet_cell"
         | "replace_live_document_body"
         | "patch_live_presentation_slide"
-        | "patch_numbers_copy"
-        | "replace_pages_copy_body"
-        | "patch_keynote_copy"
-        | "patch_excel_copy"
-        | "replace_word_copy_body"
-        | "patch_powerpoint_copy" => Some(("target", "target_id")),
-        "inspect_office_selection" => Some(("document", "document_id")),
+        | "patch_spreadsheet_copy"
+        | "replace_document_copy_body"
+        | "patch_presentation_copy" => Some(("target", "target_id")),
         _ => None,
     }
 }
@@ -45,12 +41,7 @@ pub(crate) fn supports(tool: &str) -> bool {
 pub(crate) fn copy_tool(tool: &str) -> bool {
     matches!(
         tool,
-        "patch_numbers_copy"
-            | "replace_pages_copy_body"
-            | "patch_keynote_copy"
-            | "patch_excel_copy"
-            | "replace_word_copy_body"
-            | "patch_powerpoint_copy"
+        "patch_spreadsheet_copy" | "replace_document_copy_body" | "patch_presentation_copy"
     )
 }
 
@@ -95,9 +86,11 @@ fn references(value: &Value, found: &mut Vec<ObjectRef>) {
 }
 
 const DOCUMENT_READS: &[(&str, &str)] = &[
-    ("OfficeDocumentInspect", "selection"),
+    ("SpreadsheetCopyInspect", "projection"),
     ("SpreadsheetLiveInspect", "projection"),
+    ("DocumentCopyInspect", "projection"),
     ("DocumentLiveInspect", "projection"),
+    ("PresentationCopyInspect", "projection"),
     ("PresentationLiveInspect", "projection"),
 ];
 const DOCUMENT_REFS: &[&str] = &[
@@ -228,9 +221,11 @@ fn observed_adapter(
         crate::ui_model_output::expand_value(&mut value);
         for kind in [
             "DesktopUiInspect",
-            "OfficeDocumentInspect",
+            "SpreadsheetCopyInspect",
             "SpreadsheetLiveInspect",
+            "DocumentCopyInspect",
             "DocumentLiveInspect",
+            "PresentationCopyInspect",
             "PresentationLiveInspect",
         ] {
             let Some(body) = value.pointer(&format!("/ReadContext/{kind}")) else {
@@ -860,7 +855,7 @@ mod tests {
             .ui_references
             .observe_file_directories(&session.file_scope)
             .unwrap();
-        let call=ToolCall{id:"copy".into(),name:"replace_pages_copy_body".into(),arguments_json:json!({"target_id":"doc1","output":{"native_file_name":"report.pages","directory":"d1"},"text":"requested"}).to_string()};
+        let call=ToolCall{id:"copy".into(),name:"replace_document_copy_body".into(),arguments_json:json!({"target_id":"doc1","output":{"native_file_name":"report.docx","directory":"d1"},"text":"requested"}).to_string()};
         let resolved =
             crate::ui_model_ids::resolve_session_call_with_context(&call, &session, 1, None)
                 .unwrap();

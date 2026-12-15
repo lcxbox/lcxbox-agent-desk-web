@@ -106,7 +106,7 @@ pub(crate) fn create_binary_artifact(
     #[cfg(target_os = "macos")]
     {
         let mut published = false;
-        super::macos_publish::publish(directory, name, bytes, &mut published).map_err(|error| {
+        super::unix_publish::publish(directory, name, bytes, &mut published).map_err(|error| {
             if published {
                 Failure::unknown(error.message)
             } else {
@@ -117,7 +117,7 @@ pub(crate) fn create_binary_artifact(
     #[cfg(target_os = "linux")]
     {
         let mut publication_attempted = false;
-        super::linux_publish::publish(directory, name, bytes, &mut publication_attempted).map_err(
+        super::unix_publish::publish(directory, name, bytes, &mut publication_attempted).map_err(
             |error| {
                 if publication_attempted {
                     Failure::unknown(error.message)
@@ -158,7 +158,7 @@ pub(crate) fn create_document_artifact(
     #[cfg(target_os = "macos")]
     {
         let mut published = false;
-        super::macos_publish::publish_with_limit(
+        super::unix_publish::publish_with_limit(
             directory,
             name,
             bytes,
@@ -176,7 +176,7 @@ pub(crate) fn create_document_artifact(
     #[cfg(target_os = "linux")]
     {
         let mut publication_attempted = false;
-        super::linux_publish::publish_with_limit(
+        super::unix_publish::publish_with_limit(
             directory,
             name,
             bytes,
@@ -201,7 +201,7 @@ pub(crate) fn create_document_artifact(
 }
 
 #[cfg(test)]
-fn create_text_artifact(
+pub(super) fn create_text_artifact(
     directory: &ObjectRef,
     name: &str,
     text: &str,

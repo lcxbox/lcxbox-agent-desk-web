@@ -1,6 +1,40 @@
 //! Handle-anchored Office source snapshots. No native host or output writes.
 use super::*;
+#[cfg(windows)]
 use desk_file_recovery::windows::{FileIdentity as NativeIdentity, FileKind, file_identity};
+
+#[cfg(unix)]
+type NativeIdentity = FileIdentity;
+
+#[cfg(windows)]
+fn open_source(path: &Path) -> Result<(OpenedFile, Vec<File>, NativeIdentity), AgentError> {
+    super::windows_path_anchor::open_anchored(path, FileKind::File)
+}
+
+#[cfg(unix)]
+fn open_source(path: &Path) -> Result<(OpenedFile, Vec<File>, NativeIdentity), AgentError> {
+    use std::os::unix::fs::MetadataExt;
+    let file = open_verified_for_read(path)?;
+    if !file.metadata.is_file() || file.metadata.nlink() != 1 {
+        return Err(error(
+            AgentErrorKind::InvalidInput,
+            "expected a single-link regular file",
+            false,
+        ));
+    }
+    let identity = file.identity.clone();
+    Ok((file, Vec::new(), identity))
+}
+
+#[cfg(windows)]
+fn current_identity(file: &File) -> std::io::Result<NativeIdentity> {
+    file_identity(file, FileKind::File)
+}
+
+#[cfg(unix)]
+fn current_identity(file: &File) -> std::io::Result<NativeIdentity> {
+    unix_file_identity(file)
+}
 
 const MAX_BYTES: u64 = 16 * 1024 * 1024;
 
@@ -12,6 +46,13 @@ pub enum Format {
 }
 
 impl Format {
+    fn iwork_extension(self) -> &'static str {
+        match self {
+            Self::Spreadsheet => "numbers",
+            Self::Document => "pages",
+            Self::Presentation => "key",
+        }
+    }
     fn extension(self) -> &'static str {
         match self {
             Self::Spreadsheet => "xlsx",
@@ -25,12 +66,12 @@ impl Format {
 pub struct Snapshot {
     source: ObjectRef,
     format: Format,
+    pub iwork: bool,
     identity: NativeIdentity,
     content: VerifiedFileBytes,
 }
 
-/// Keep the selected source and its ancestors fixed during native calculation
-/// and publication. The source handle allows reads, but not writes or deletion.
+/// Hold the verified source. Windows additionally excludes concurrent writers.
 pub struct PinnedSource {
     _file: File,
     _ancestors: Vec<File>,
@@ -39,8 +80,7 @@ pub struct PinnedSource {
 impl Snapshot {
     pub fn pin(&self) -> Result<PinnedSource, AgentError> {
         let stored = resolve(&self.source)?;
-        let (opened, ancestors, identity) =
-            super::windows_path_anchor::open_anchored(&stored.path, FileKind::File)?;
+        let (opened, ancestors, identity) = open_source(&stored.path)?;
         if identity != self.identity || opened.identity != stored.identity {
             return Err(error(
                 AgentErrorKind::InvalidInput,
@@ -92,20 +132,20 @@ pub fn capture(source: &ObjectRef, format: Format) -> Result<Snapshot, AgentErro
         ));
     }
     let stored = resolve(source)?;
-    if !stored
+    let ext = stored
         .path
         .extension()
-        .and_then(|s| s.to_str())
-        .is_some_and(|s| s.eq_ignore_ascii_case(format.extension()))
-    {
+        .and_then(|e| e.to_str())
+        .unwrap_or_default();
+    let iwork = ext.eq_ignore_ascii_case(format.iwork_extension());
+    if !iwork && !ext.eq_ignore_ascii_case(format.extension()) {
         return Err(error(
             AgentErrorKind::InvalidInput,
-            "Office source extension does not match the batch format",
+            "Selected file extension does not match the requested document type",
             false,
         ));
     }
-    let (mut opened, _anchors, identity) =
-        super::windows_path_anchor::open_anchored(&stored.path, FileKind::File)?;
+    let (mut opened, _anchors, identity) = open_source(&stored.path)?;
     if opened.identity != stored.identity || opened.metadata.len() > MAX_BYTES {
         return Err(error(
             AgentErrorKind::InvalidInput,
@@ -119,7 +159,7 @@ pub fn capture(source: &ObjectRef, format: Format) -> Result<Snapshot, AgentErro
         .read_to_end(&mut bytes)
         .map_err(|e| io_error("read Office source snapshot", e))?;
     if bytes.len() as u64 != opened.metadata.len()
-        || file_identity(&opened.handle, FileKind::File)
+        || current_identity(&opened.handle)
             .map_err(|e| io_error("recheck Office source identity", e))?
             != identity
     {
@@ -132,6 +172,7 @@ pub fn capture(source: &ObjectRef, format: Format) -> Result<Snapshot, AgentErro
     Ok(Snapshot {
         source: source.clone(),
         format,
+        iwork,
         identity,
         content: VerifiedFileBytes {
             display_name: stored
@@ -168,6 +209,7 @@ mod tests {
         assert!(snapshot.revalidate().is_err());
         assert!(capture(&source, Format::Presentation).is_err());
     }
+    #[cfg(windows)]
     #[test]
     fn publication_pin_excludes_writers_and_renames_until_released() {
         let _guard = file_store_test_lock();
@@ -189,6 +231,7 @@ mod tests {
         std::fs::rename(&parent, temp.path().join("moved-parent")).unwrap();
     }
 
+    #[cfg(windows)]
     #[test]
     fn publication_pin_rejects_same_content_replacement_and_existing_writer() {
         let _guard = file_store_test_lock();
@@ -204,6 +247,7 @@ mod tests {
         assert!(snapshot.pin().is_err());
     }
 
+    #[cfg(windows)]
     #[test]
     fn snapshots_reject_wrong_formats_hardlinks_and_active_writers() {
         let _guard = file_store_test_lock();

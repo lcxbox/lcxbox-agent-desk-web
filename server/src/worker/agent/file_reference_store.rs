@@ -8,7 +8,24 @@
 
 use std::collections::HashMap;
 #[cfg(target_os = "macos")]
-use std::ffi::CString;
+fn validate_macos_leaf(name: &str) -> Result<(), AgentError> {
+    if name.is_empty()
+        || name.len() > 200
+        || matches!(name, "." | "..")
+        || name
+            .chars()
+            .any(|character| character.is_control() || character == '/')
+    {
+        Err(error(
+            AgentErrorKind::InvalidInput,
+            "artifact name is not one safe macOS leaf component",
+            false,
+        ))
+    } else {
+        Ok(())
+    }
+}
+
 use std::fs::{File, OpenOptions};
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 use std::io::{Read, Write};
@@ -38,10 +55,6 @@ const MAX_DIRECTORY_SCAN_ENTRIES: usize = 100_000;
 const MAX_DIRECTORY_PAGE_CURSORS: usize = 512;
 const DIRECTORY_PAGE_CURSOR_TTL_SECONDS: i64 = 120;
 use desk_agent_protocol::computer_use::{MAX_TEXT_FILE_BYTES, MAX_TEXT_READ_OUTPUT_BYTES};
-#[cfg(target_os = "linux")]
-mod linux_publish;
-#[cfg(target_os = "macos")]
-mod macos_publish;
 pub(crate) mod publication;
 #[path = "file_reference_store/skill_bundle.rs"]
 pub(crate) mod skill_bundle;
@@ -51,6 +64,8 @@ mod skill_bundle_unix;
 #[cfg(windows)]
 #[path = "file_reference_store/skill_bundle_windows.rs"]
 mod skill_bundle_windows;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod unix_publish;
 
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 #[path = "file_reference_store/command_changes.rs"]
@@ -82,8 +97,10 @@ mod text_read;
 #[path = "file_reference_store/text_recovery_context.rs"]
 mod text_recovery_context;
 
-#[cfg(windows)]
-pub mod windows_batch;
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+pub mod office_publish;
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+pub mod office_source;
 #[cfg(windows)]
 mod windows_directory;
 #[cfg(windows)]
@@ -561,6 +578,15 @@ fn issue_opened_with_lifetime(
 ) -> Result<ObjectRef, AgentError> {
     issue_reference(path, opened, ttl_seconds, durable_artifact, false, None)
 }
+fn is_artifact_stage(name: &str) -> bool {
+    const PREFIX: &str = ".lad-artifact-";
+    name.len() == PREFIX.len() + 36
+        && name
+            .get(..PREFIX.len())
+            .is_some_and(|p| p.eq_ignore_ascii_case(PREFIX))
+        && uuid::Uuid::try_parse(&name[PREFIX.len()..]).is_ok()
+}
+
 fn issue_reference(
     path: &Path,
     opened: OpenedFile,
@@ -569,6 +595,17 @@ fn issue_reference(
     pin: bool,
     creation_leaf: Option<String>,
 ) -> Result<ObjectRef, AgentError> {
+    if path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(is_artifact_stage)
+    {
+        return Err(error(
+            AgentErrorKind::InvalidInput,
+            "private publication staging file",
+            false,
+        ));
+    }
     let object_kind = if opened.metadata.is_dir() {
         ObjectKind::Directory
     } else if opened.metadata.is_file() {
@@ -1304,7 +1341,10 @@ fn enumerate_directory_from(
             return Ok((rows, false, false));
         }
         let name = unsafe { CStr::from_ptr((*entry).d_name.as_ptr()) };
-        if name.to_bytes() == b"." || name.to_bytes() == b".." {
+        if name.to_bytes() == b"."
+            || name.to_bytes() == b".."
+            || name.to_str().is_ok_and(is_artifact_stage)
+        {
             continue;
         }
         if scanned >= MAX_DIRECTORY_SCAN_ENTRIES {
@@ -1748,430 +1788,6 @@ pub struct VerifiedFileBytes {
     pub display_name: String,
     pub bytes: Vec<u8>,
     pub sha256: String,
-}
-
-/// Native path retained only inside the worker for APIs such as ScriptingBridge
-/// that require a file URL. The model and central server receive only the
-/// original opaque ObjectRef and content digest.
-#[cfg(target_os = "macos")]
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct VerifiedNativeFile {
-    pub(super) path: PathBuf,
-    pub(super) display_name: String,
-    pub(super) byte_len: u64,
-    pub(super) sha256: String,
-}
-
-#[cfg(target_os = "macos")]
-pub(super) struct NativeArtifactStage {
-    directory_ref: ObjectRef,
-    parent_path: PathBuf,
-    parent: File,
-    parent_identity: FileIdentity,
-    stage: File,
-    stage_name: CString,
-    native_name: CString,
-    validation_name: CString,
-    pub(super) native_path: PathBuf,
-    pub(super) validation_path: PathBuf,
-}
-
-#[cfg(target_os = "macos")]
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct PublishedNativeArtifact {
-    pub(super) object_ref: ObjectRef,
-    pub(super) file_name: String,
-    pub(super) byte_len: u64,
-    pub(super) sha256: String,
-    pub(super) validation_byte_len: u64,
-    pub(super) validation_sha256: String,
-    pub(super) native_prefix: Vec<u8>,
-    pub(super) validation_prefix: Vec<u8>,
-}
-
-#[cfg(target_os = "macos")]
-pub(super) fn resolve_verified_native_file(
-    file: &ObjectRef,
-    allowed_extensions: &[&str],
-    max_bytes: u64,
-) -> Result<VerifiedNativeFile, AgentError> {
-    if max_bytes == 0 || max_bytes > 128 * 1024 * 1024 || file.object_kind != ObjectKind::File {
-        return Err(error(
-            AgentErrorKind::InvalidInput,
-            "selected native document exceeds its object or size ceiling",
-            false,
-        ));
-    }
-    let stored = resolve(file)?;
-    let extension = stored
-        .path
-        .extension()
-        .and_then(|value| value.to_str())
-        .map(|value| format!(".{value}"))
-        .ok_or_else(|| {
-            error(
-                AgentErrorKind::InvalidInput,
-                "selected native document has no supported extension",
-                false,
-            )
-        })?;
-    if !allowed_extensions
-        .iter()
-        .any(|allowed| extension.eq_ignore_ascii_case(allowed))
-    {
-        return Err(error(
-            AgentErrorKind::InvalidInput,
-            "selected native document extension does not match the live provider",
-            false,
-        ));
-    }
-    let mut opened = open_verified_for_read(&stored.path)?;
-    if opened.identity != stored.identity || !opened.metadata.is_file() {
-        return Err(error(
-            AgentErrorKind::InvalidInput,
-            "selected native document changed after reference issuance",
-            false,
-        ));
-    }
-    let byte_len = opened.metadata.len();
-    if byte_len > max_bytes {
-        return Err(error(
-            AgentErrorKind::OutputLimitExceeded,
-            "selected native document exceeds the batch byte ceiling",
-            false,
-        ));
-    }
-    let sha256 = hash_open_file(&mut opened.handle, max_bytes)?;
-    let display_name = extension_display_name(&stored.path);
-    Ok(VerifiedNativeFile {
-        path: stored.path,
-        display_name,
-        byte_len,
-        sha256,
-    })
-}
-
-#[cfg(target_os = "macos")]
-pub(super) fn revalidate_verified_native_file(
-    file: &ObjectRef,
-    expected: &VerifiedNativeFile,
-    max_bytes: u64,
-) -> Result<(), AgentError> {
-    let stored = resolve(file)?;
-    if stored.path != expected.path {
-        return Err(error(
-            AgentErrorKind::InvalidInput,
-            "selected native document path binding changed",
-            false,
-        ));
-    }
-    let mut opened = open_verified_for_read(&stored.path)?;
-    if opened.identity != stored.identity
-        || !opened.metadata.is_file()
-        || opened.metadata.len() != expected.byte_len
-        || hash_open_file(&mut opened.handle, max_bytes)? != expected.sha256
-    {
-        return Err(error(
-            AgentErrorKind::InvalidInput,
-            "selected native document content changed during batch inspection",
-            false,
-        ));
-    }
-    Ok(())
-}
-
-#[cfg(target_os = "macos")]
-pub(super) fn validate_native_artifact_destination(
-    directory: &ObjectRef,
-    native_file_name: &str,
-    native_extension: &str,
-) -> Result<(), AgentError> {
-    if directory.object_kind != ObjectKind::Directory {
-        return Err(error(
-            AgentErrorKind::InvalidInput,
-            "iWork batch output requires one selected directory reference",
-            false,
-        ));
-    }
-    validate_macos_leaf(native_file_name)?;
-    if !native_file_name
-        .to_ascii_lowercase()
-        .ends_with(&native_extension.to_ascii_lowercase())
-    {
-        return Err(error(
-            AgentErrorKind::InvalidInput,
-            "iWork batch output name does not match the provider native extension",
-            false,
-        ));
-    }
-    let stored = resolve(directory)?;
-    let selected = open_verified(&stored.path)?;
-    if selected.identity != stored.identity || !selected.metadata.is_dir() {
-        return Err(error(
-            AgentErrorKind::InvalidInput,
-            "selected iWork output directory changed after reference issuance",
-            false,
-        ));
-    }
-    Ok(())
-}
-
-#[cfg(target_os = "macos")]
-pub(super) fn prepare_native_artifact_stage(
-    directory: &ObjectRef,
-    native_file_name: &str,
-    native_extension: &str,
-    validation_extension: &str,
-) -> Result<NativeArtifactStage, AgentError> {
-    use std::os::fd::{AsRawFd, FromRawFd};
-
-    validate_native_artifact_destination(directory, native_file_name, native_extension)?;
-    if !matches!(validation_extension, ".pdf" | ".xlsx" | ".docx" | ".pptx") {
-        return Err(error(
-            AgentErrorKind::InvalidInput,
-            "iWork batch validation format is outside the frozen allowlist",
-            false,
-        ));
-    }
-    let stored = resolve(directory)?;
-    let selected = open_verified(&stored.path)?;
-    if selected.identity != stored.identity || !selected.metadata.is_dir() {
-        return Err(error(
-            AgentErrorKind::InvalidInput,
-            "selected iWork output directory changed after reference issuance",
-            false,
-        ));
-    }
-
-    let stage_leaf = format!(".lad-iwork-stage-{}", uuid::Uuid::new_v4());
-    let validation_leaf = format!(
-        ".lad-iwork-validation-{}{}",
-        uuid::Uuid::new_v4(),
-        validation_extension
-    );
-    let stage_name = CString::new(stage_leaf.as_str()).expect("UUID stage leaf has no NUL");
-    let native_name = CString::new(native_file_name).map_err(|_| {
-        error(
-            AgentErrorKind::InvalidInput,
-            "iWork batch output name contains an invalid NUL byte",
-            false,
-        )
-    })?;
-    let validation_name =
-        CString::new(validation_leaf.as_str()).expect("UUID validation leaf has no NUL");
-    let created = unsafe { libc::mkdirat(selected.handle.as_raw_fd(), stage_name.as_ptr(), 0o700) };
-    if created != 0 {
-        return Err(io_error(
-            "create private iWork artifact stage",
-            std::io::Error::last_os_error(),
-        ));
-    }
-    let raw_stage = unsafe {
-        libc::openat(
-            selected.handle.as_raw_fd(),
-            stage_name.as_ptr(),
-            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-        )
-    };
-    if raw_stage < 0 {
-        unsafe {
-            libc::unlinkat(
-                selected.handle.as_raw_fd(),
-                stage_name.as_ptr(),
-                libc::AT_REMOVEDIR,
-            )
-        };
-        return Err(io_error(
-            "open private iWork artifact stage",
-            std::io::Error::last_os_error(),
-        ));
-    }
-    let parent_identity = selected.identity;
-    let parent = selected.handle;
-    let stage = unsafe { File::from_raw_fd(raw_stage) };
-    let stage_path = stored.path.join(stage_leaf);
-    Ok(NativeArtifactStage {
-        directory_ref: directory.clone(),
-        parent_path: stored.path,
-        parent,
-        parent_identity,
-        stage,
-        stage_name,
-        native_name,
-        validation_name,
-        native_path: stage_path.join(native_file_name),
-        validation_path: stage_path.join(validation_leaf),
-    })
-}
-
-#[cfg(target_os = "macos")]
-impl NativeArtifactStage {
-    pub(super) fn publish(
-        self,
-        native_magic: &[u8],
-        validation_magic: &[u8],
-    ) -> Result<PublishedNativeArtifact, AgentError> {
-        use std::os::fd::AsRawFd;
-
-        let stored = resolve(&self.directory_ref)?;
-        if stored.path != self.parent_path
-            || stored.identity != self.parent_identity
-            || unix_file_identity(&self.parent)
-                .map_err(|cause| io_error("revalidate iWork artifact parent identity", cause))?
-                != self.parent_identity
-        {
-            return Err(error(
-                AgentErrorKind::InvalidInput,
-                "selected iWork output directory changed before publish",
-                false,
-            ));
-        }
-        let native = artifact_evidence(&self.stage, &self.native_name, 128 * 1024 * 1024)?;
-        let validation = artifact_evidence(&self.stage, &self.validation_name, 128 * 1024 * 1024)?;
-        if !native.prefix.starts_with(native_magic)
-            || !validation.prefix.starts_with(validation_magic)
-        {
-            return Err(error(
-                AgentErrorKind::InvalidInput,
-                "iWork batch save or validation export has an unexpected file signature",
-                false,
-            ));
-        }
-        let renamed = unsafe {
-            libc::renameatx_np(
-                self.stage.as_raw_fd(),
-                self.native_name.as_ptr(),
-                self.parent.as_raw_fd(),
-                self.native_name.as_ptr(),
-                libc::RENAME_EXCL,
-            )
-        };
-        if renamed != 0 {
-            return Err(io_error(
-                "publish iWork native copy with no-replace semantics",
-                std::io::Error::last_os_error(),
-            ));
-        }
-        let file_name = self.native_name.to_string_lossy().into_owned();
-        let final_path = self.parent_path.join(&file_name);
-        let object_ref = issue(&final_path)?;
-        Ok(PublishedNativeArtifact {
-            object_ref,
-            file_name,
-            byte_len: native.byte_len,
-            sha256: native.sha256,
-            validation_byte_len: validation.byte_len,
-            validation_sha256: validation.sha256,
-            native_prefix: native.prefix,
-            validation_prefix: validation.prefix,
-        })
-    }
-}
-
-#[cfg(target_os = "macos")]
-impl Drop for NativeArtifactStage {
-    fn drop(&mut self) {
-        use std::os::fd::AsRawFd;
-
-        unsafe {
-            let _ = libc::unlinkat(self.stage.as_raw_fd(), self.native_name.as_ptr(), 0);
-            let _ = libc::unlinkat(self.stage.as_raw_fd(), self.validation_name.as_ptr(), 0);
-            let _ = libc::unlinkat(
-                self.parent.as_raw_fd(),
-                self.stage_name.as_ptr(),
-                libc::AT_REMOVEDIR,
-            );
-        }
-    }
-}
-
-#[cfg(target_os = "macos")]
-struct ArtifactEvidence {
-    byte_len: u64,
-    sha256: String,
-    prefix: Vec<u8>,
-}
-
-#[cfg(target_os = "macos")]
-fn artifact_evidence(
-    directory: &File,
-    name: &std::ffi::CStr,
-    max_bytes: u64,
-) -> Result<ArtifactEvidence, AgentError> {
-    let mut file = open_relative_unix(directory, name)
-        .map_err(|cause| io_error("open staged iWork artifact", cause))?;
-    let metadata = file
-        .metadata()
-        .map_err(|cause| io_error("inspect staged iWork artifact", cause))?;
-    if !metadata.is_file() || metadata.len() == 0 || metadata.len() > max_bytes {
-        return Err(error(
-            AgentErrorKind::OutputLimitExceeded,
-            "staged iWork artifact is empty, non-regular, or exceeds its byte ceiling",
-            false,
-        ));
-    }
-    let mut prefix = vec![0_u8; usize::try_from(metadata.len().min(16)).unwrap_or(16)];
-    file.read_exact(&mut prefix)
-        .map_err(|cause| io_error("read staged iWork artifact prefix", cause))?;
-    let sha256 = hash_open_file(&mut file, max_bytes)?;
-    Ok(ArtifactEvidence {
-        byte_len: metadata.len(),
-        sha256,
-        prefix,
-    })
-}
-
-#[cfg(target_os = "macos")]
-fn validate_macos_leaf(name: &str) -> Result<(), AgentError> {
-    if name.is_empty()
-        || name.len() > 200
-        || matches!(name, "." | "..")
-        || name
-            .chars()
-            .any(|character| character.is_control() || character == '/')
-    {
-        Err(error(
-            AgentErrorKind::InvalidInput,
-            "artifact name is not one safe macOS leaf component",
-            false,
-        ))
-    } else {
-        Ok(())
-    }
-}
-
-#[cfg(target_os = "macos")]
-fn hash_open_file(file: &mut File, max_bytes: u64) -> Result<String, AgentError> {
-    file.seek(SeekFrom::Start(0))
-        .map_err(|cause| io_error("seek selected native document", cause))?;
-    let mut digest = Sha256::new();
-    let mut total = 0_u64;
-    let mut buffer = [0_u8; 64 * 1024];
-    loop {
-        let read = file
-            .read(&mut buffer)
-            .map_err(|cause| io_error("hash selected native document", cause))?;
-        if read == 0 {
-            break;
-        }
-        total = total.saturating_add(read as u64);
-        if total > max_bytes {
-            return Err(error(
-                AgentErrorKind::OutputLimitExceeded,
-                "selected native document grew beyond the batch byte ceiling",
-                false,
-            ));
-        }
-        digest.update(&buffer[..read]);
-    }
-    Ok(format!("{:x}", digest.finalize()))
-}
-
-#[cfg(target_os = "macos")]
-fn extension_display_name(path: &Path) -> String {
-    path.file_name()
-        .map(|name| name.to_string_lossy().chars().take(512).collect())
-        .unwrap_or_else(|| "selected-file".into())
 }
 
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
@@ -2636,7 +2252,7 @@ pub fn create_binary_artifact(
     file_name: &str,
     content_bytes: &[u8],
 ) -> Result<CreatedTextArtifact, AgentError> {
-    macos_publish::publish(directory, file_name, content_bytes, &mut false)
+    unix_publish::publish(directory, file_name, content_bytes, &mut false)
 }
 #[cfg(target_os = "macos")]
 pub fn create_text_artifact(
@@ -2670,7 +2286,7 @@ fn create_binary_artifact_with_limit(
     content_bytes: &[u8],
     max_bytes: usize,
 ) -> Result<CreatedTextArtifact, AgentError> {
-    linux_publish::publish_with_limit(directory, file_name, content_bytes, max_bytes, &mut false)
+    unix_publish::publish_with_limit(directory, file_name, content_bytes, max_bytes, &mut false)
 }
 
 #[cfg(target_os = "linux")]
@@ -3320,70 +2936,6 @@ mod tests {
         assert!(
             expires_at - issued_after
                 >= jiff::SignedDuration::from_secs(super::super::PERMISSION_FLOW_TTL_SECONDS - 1)
-        );
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn native_document_path_binding_rejects_extension_and_content_drift() {
-        let _guard = file_store_test_lock();
-        let temp = tempfile::tempdir().unwrap();
-        let path = temp.path().join("selected.pages");
-        std::fs::write(&path, b"first native document bytes").unwrap();
-        reset_worker_incarnation();
-        let object_ref = issue(&path).unwrap();
-        let verified = resolve_verified_native_file(&object_ref, &[".pages"], 1024).unwrap();
-        assert_eq!(verified.display_name, "selected.pages");
-        assert_eq!(verified.byte_len, 27);
-        revalidate_verified_native_file(&object_ref, &verified, 1024).unwrap();
-
-        std::fs::write(&path, b"second native document bytes").unwrap();
-        let error = revalidate_verified_native_file(&object_ref, &verified, 1024).unwrap_err();
-        assert_eq!(error.kind, AgentErrorKind::InvalidInput);
-        assert!(!error.retryable);
-
-        let wrong = resolve_verified_native_file(&object_ref, &[".numbers"], 1024).unwrap_err();
-        assert_eq!(wrong.kind, AgentErrorKind::InvalidInput);
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn native_artifact_stage_publishes_once_and_cleans_private_validation() {
-        let _guard = file_store_test_lock();
-        let temp = tempfile::tempdir().unwrap();
-        reset_worker_incarnation();
-        let directory = issue(temp.path()).unwrap();
-        let stage =
-            prepare_native_artifact_stage(&directory, "result.pages", ".pages", ".pdf").unwrap();
-        std::fs::write(&stage.native_path, b"PK\x03\x04native-copy").unwrap();
-        std::fs::write(&stage.validation_path, b"%PDF-1.7\nvalidation").unwrap();
-        let published = stage.publish(b"PK\x03\x04", b"%PDF").unwrap();
-        assert_eq!(published.file_name, "result.pages");
-        assert_eq!(published.native_prefix, b"PK\x03\x04native-copy");
-        assert_eq!(published.validation_prefix, b"%PDF-1.7\nvalidat");
-        assert!(temp.path().join("result.pages").is_file());
-        assert_eq!(published.object_ref.object_kind, ObjectKind::File);
-        assert_eq!(
-            read_verified_bytes(&published.object_ref, 1024)
-                .unwrap()
-                .bytes,
-            b"PK\x03\x04native-copy"
-        );
-        assert_eq!(
-            std::fs::read_dir(temp.path()).unwrap().count(),
-            1,
-            "private validation and stage directory must be removed"
-        );
-
-        let second =
-            prepare_native_artifact_stage(&directory, "result.pages", ".pages", ".pdf").unwrap();
-        std::fs::write(&second.native_path, b"PK\x03\x04second").unwrap();
-        std::fs::write(&second.validation_path, b"%PDF-second").unwrap();
-        let error = second.publish(b"PK\x03\x04", b"%PDF").unwrap_err();
-        assert_eq!(error.kind, AgentErrorKind::InvalidInput);
-        assert_eq!(
-            std::fs::read(temp.path().join("result.pages")).unwrap(),
-            b"PK\x03\x04native-copy"
         );
     }
 

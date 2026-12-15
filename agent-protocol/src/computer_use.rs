@@ -22,7 +22,7 @@ use crate::{
     data_lineage::ContentRef,
 };
 
-pub const COMPUTER_USE_SCHEMA_VERSION: u16 = 3;
+pub const COMPUTER_USE_SCHEMA_VERSION: u16 = 4;
 pub const MAX_COMPUTER_ACTIONS: usize = 32;
 pub const MAX_COMPUTER_ACTION_PLAN_BYTES: usize = 256 * 1024;
 pub const MAX_COMPUTER_ACTION_TIMEOUT_MS: u32 = 120_000;
@@ -58,7 +58,6 @@ pub enum ObjectKind {
     Application,
     Window,
     UiElement,
-    OfficeDocument,
     Document,
     Worksheet,
     Range,
@@ -442,86 +441,20 @@ pub struct UiInspectOutput {
 #[derive(
     Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
 )]
-pub struct OfficeInspectParams {
-    pub document: Option<ObjectRef>,
-    pub selection_only: bool,
-    pub max_objects: u32,
-    pub max_bytes: u32,
-}
-
-/// Bounded, locale-neutral value projected from one Excel cell. Numbers stay as
-/// strings so the protocol preserves the exact Office.js JSON representation
-/// without admitting NaN/Infinity or introducing floating-point equality into
-/// the version-locked worker wire.
-#[derive(
-    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
-)]
-#[serde(tag = "kind", content = "value", rename_all = "snake_case")]
-pub enum OfficeCellValue {
-    Blank,
-    Text(String),
-    Number(String),
-    Boolean(bool),
-    Error(String),
-}
-
-#[derive(
-    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
-)]
-pub struct ExcelCellProjection {
-    /// Zero-based offset inside the selected range, never a worksheet-global
-    /// coordinate or native locator.
-    pub row_offset: u32,
-    pub column_offset: u32,
-    pub formula: Option<String>,
-    pub value: OfficeCellValue,
-    pub number_format: Option<String>,
-}
-
-#[derive(
-    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
-)]
-#[serde(tag = "kind", content = "data", rename_all = "snake_case")]
-pub enum OfficeSelectionProjection {
-    Excel {
-        document: ObjectRef,
-        worksheet: ObjectRef,
-        range: ObjectRef,
-        address: String,
-        row_count: u32,
-        column_count: u32,
-        has_formulas: bool,
-        cells: Vec<ExcelCellProjection>,
-    },
-    PowerPoint {
-        document: ObjectRef,
-        slides: Vec<ObjectRef>,
-        shapes: Vec<ObjectRef>,
-    },
-}
-
-#[derive(
-    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
-)]
-pub struct OfficeInspectOutput {
-    pub snapshot_id: String,
-    pub adapter: ComputerUseAdapterRef,
-    pub selection: OfficeSelectionProjection,
-    pub truncated: bool,
-}
-
-#[derive(
-    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
-)]
 pub struct LiveDocumentInspectParams {
     /// Optional fresh edge-issued target. `None` requests the current object;
     /// native locators and paths are never accepted from the caller.
     pub target: Option<ObjectRef>,
-    /// Explicit owner-selected native file for BatchDocument inspection. This
-    /// is mutually exclusive with `target`; the worker resolves it through the
-    /// file-reference store and never accepts a native path from the caller.
-    #[serde(default)]
-    pub batch_file: Option<ObjectRef>,
+    pub max_bytes: u32,
+}
+
+#[derive(
+    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
+)]
+#[serde(deny_unknown_fields)]
+pub struct DocumentFileInspectParams {
+    pub file: Option<ObjectRef>,
+    pub slide_number: Option<u32>,
     pub max_bytes: u32,
 }
 
@@ -529,7 +462,7 @@ pub struct LiveDocumentInspectParams {
 #[derive(
     Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
 )]
-pub struct SpreadsheetBatchInspectParams {
+pub struct SpreadsheetCopyInspectParams {
     /// Filled by the central host from the authoritative owner selection.
     pub file: Option<ObjectRef>,
     pub sheet_name: String,
@@ -537,7 +470,7 @@ pub struct SpreadsheetBatchInspectParams {
     pub max_bytes: u32,
 }
 
-impl SpreadsheetBatchInspectParams {
+impl SpreadsheetCopyInspectParams {
     pub fn validate_selection(&self) -> Result<(), &'static str> {
         if self
             .file
@@ -1332,36 +1265,6 @@ impl RawInputAction {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema)]
-#[serde(tag = "kind", content = "params", rename_all = "snake_case")]
-pub enum ExcelPatchAction {
-    SetFormula { formula: String },
-    FillDown,
-    SetValue { value: String },
-    SetNumberFormat { format: String },
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema)]
-#[serde(tag = "kind", content = "params", rename_all = "snake_case")]
-pub enum PowerPointPatchAction {
-    ReplaceText {
-        text: String,
-    },
-    MoveResizeShape {
-        x: f64,
-        y: f64,
-        width: f64,
-        height: f64,
-    },
-    SetTextStyle {
-        font_family: Option<String>,
-        font_size: Option<f64>,
-        bold: Option<bool>,
-        color: Option<String>,
-    },
-    DeleteShape,
-}
-
 /// Provider-neutral bounded mutation surface for a live spreadsheet host.
 /// Native selectors, Apple Event codes and scripts are deliberately absent.
 #[derive(
@@ -1418,7 +1321,7 @@ pub struct BatchDocumentOutput {
 #[derive(
     Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
 )]
-pub struct SpreadsheetLiveBatchPatchAction {
+pub struct SpreadsheetCopyPatchAction {
     pub output: BatchDocumentOutput,
     pub action: SpreadsheetLivePatchAction,
 }
@@ -1426,7 +1329,7 @@ pub struct SpreadsheetLiveBatchPatchAction {
 #[derive(
     Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
 )]
-pub struct DocumentLiveBatchPatchAction {
+pub struct DocumentCopyPatchAction {
     pub output: BatchDocumentOutput,
     pub action: DocumentLivePatchAction,
 }
@@ -1434,7 +1337,7 @@ pub struct DocumentLiveBatchPatchAction {
 #[derive(
     Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
 )]
-pub struct PresentationLiveBatchPatchAction {
+pub struct PresentationCopyPatchAction {
     pub output: BatchDocumentOutput,
     pub action: PresentationLivePatchAction,
 }
@@ -1815,14 +1718,12 @@ pub enum ComputerActionKind {
         input: crate::background_input::BackgroundInputAction,
         geometry: Option<crate::background_input::WindowInputGeometry>,
     },
-    Excel(ExcelPatchAction),
-    PowerPoint(PowerPointPatchAction),
     SpreadsheetLive(SpreadsheetLivePatchAction),
     DocumentLive(DocumentLivePatchAction),
     PresentationLive(PresentationLivePatchAction),
-    SpreadsheetLiveBatch(SpreadsheetLiveBatchPatchAction),
-    DocumentLiveBatch(DocumentLiveBatchPatchAction),
-    PresentationLiveBatch(PresentationLiveBatchPatchAction),
+    SpreadsheetCopy(SpreadsheetCopyPatchAction),
+    DocumentCopy(DocumentCopyPatchAction),
+    PresentationCopy(PresentationCopyPatchAction),
     File(FilePatchAction),
     Browser(BrowserActionRequest),
     Communication(OutlookNewComposeHandoffRequest),
@@ -1853,14 +1754,12 @@ impl ComputerActionKind {
             Self::RawInput(_) => Capability::DesktopInputFallbackConfirmed,
             Self::WaylandOutputInput(_) => Capability::DesktopOutputInputConfirmed,
             Self::BackgroundInput { .. } => Capability::DesktopBackgroundInputConfirmed,
-            Self::Excel(_) => Capability::OfficeExcelPatchConfirmed,
-            Self::PowerPoint(_) => Capability::OfficePowerPointPatchConfirmed,
             Self::SpreadsheetLive(_) => Capability::SpreadsheetLivePatchConfirmed,
             Self::DocumentLive(_) => Capability::DocumentLivePatchConfirmed,
             Self::PresentationLive(_) => Capability::PresentationLivePatchConfirmed,
-            Self::SpreadsheetLiveBatch(_) => Capability::SpreadsheetLivePatchConfirmed,
-            Self::DocumentLiveBatch(_) => Capability::DocumentLivePatchConfirmed,
-            Self::PresentationLiveBatch(_) => Capability::PresentationLivePatchConfirmed,
+            Self::SpreadsheetCopy(_) => Capability::SpreadsheetCopyPatchConfirmed,
+            Self::DocumentCopy(_) => Capability::DocumentCopyPatchConfirmed,
+            Self::PresentationCopy(_) => Capability::PresentationCopyPatchConfirmed,
             Self::File(FilePatchAction::Copy { .. }) => Capability::FileCopyConfirmed,
             Self::File(FilePatchAction::CreateWorkDirectory { .. }) => {
                 Capability::WorkDirectoryCreateConfirmed
@@ -2196,22 +2095,14 @@ fn validate_actions(
                     ComputerUseAdapterKind::LinuxWaylandOutput,
                     ComputerActionKind::WaylandOutputInput(_)
                 ) | (
-                    ComputerUseAdapterKind::OfficeExcel,
-                    ComputerActionKind::Excel(_)
-                ) | (
-                    ComputerUseAdapterKind::OfficePowerPoint,
-                    ComputerActionKind::PowerPoint(_)
-                ) | (
                     ComputerUseAdapterKind::IworkNumbers,
                     ComputerActionKind::SpreadsheetLive(_)
-                        | ComputerActionKind::SpreadsheetLiveBatch(_)
                 ) | (
                     ComputerUseAdapterKind::IworkPages,
-                    ComputerActionKind::DocumentLive(_) | ComputerActionKind::DocumentLiveBatch(_)
+                    ComputerActionKind::DocumentLive(_)
                 ) | (
                     ComputerUseAdapterKind::IworkKeynote,
                     ComputerActionKind::PresentationLive(_)
-                        | ComputerActionKind::PresentationLiveBatch(_)
                 ) | (
                     ComputerUseAdapterKind::FileSystem,
                     ComputerActionKind::File(_)
@@ -2273,23 +2164,12 @@ fn validate_actions(
                     ComputerActionKind::WaylandOutputInput(_),
                     ObjectKind::DesktopOutput
                 )
-                | (ComputerActionKind::Excel(_), ObjectKind::Range)
-                | (ComputerActionKind::PowerPoint(_), ObjectKind::Shape)
                 | (ComputerActionKind::SpreadsheetLive(_), ObjectKind::Range)
                 | (ComputerActionKind::DocumentLive(_), ObjectKind::Document)
                 | (ComputerActionKind::PresentationLive(_), ObjectKind::Slide)
-                | (
-                    ComputerActionKind::SpreadsheetLiveBatch(_),
-                    ObjectKind::Range
-                )
-                | (
-                    ComputerActionKind::DocumentLiveBatch(_),
-                    ObjectKind::Document
-                )
-                | (
-                    ComputerActionKind::PresentationLiveBatch(_),
-                    ObjectKind::Slide
-                )
+                | (ComputerActionKind::SpreadsheetCopy(_), ObjectKind::Range)
+                | (ComputerActionKind::DocumentCopy(_), ObjectKind::Document)
+                | (ComputerActionKind::PresentationCopy(_), ObjectKind::Slide)
                 | (
                     ComputerActionKind::DocumentConversion(_),
                     ObjectKind::Directory
@@ -2404,21 +2284,6 @@ fn validate_actions(
             ] {
                 require_non_empty(field, value)?;
             }
-            let expected_extension = match &step.action {
-                ComputerActionKind::SpreadsheetLiveBatch(_) if office_batch::is_xlsx(adapter) => {
-                    ".xlsx"
-                }
-                ComputerActionKind::SpreadsheetLiveBatch(_) => ".numbers",
-                ComputerActionKind::DocumentLiveBatch(_) if office_batch::is_docx(adapter) => {
-                    ".docx"
-                }
-                ComputerActionKind::DocumentLiveBatch(_) => ".pages",
-                ComputerActionKind::PresentationLiveBatch(_) if office_batch::is_pptx(adapter) => {
-                    ".pptx"
-                }
-                ComputerActionKind::PresentationLiveBatch(_) => ".key",
-                _ => unreachable!(),
-            };
             if output.native_file_name.len() > 255 {
                 return Err(ComputerUseValidationError::OversizedPayload {
                     actual: output.native_file_name.len(),
@@ -2444,25 +2309,6 @@ fn validate_actions(
             {
                 return Err(ComputerUseValidationError::InvalidContextReference(
                     "batch spreadsheet output must be a safe Windows XLSX leaf name",
-                ));
-            }
-            if matches!(output.native_file_name.as_str(), "." | "..")
-                || output.native_file_name.contains(['/', '\\'])
-                || !(if office_batch::is_pptx(adapter)
-                    || office_batch::is_docx(adapter)
-                    || office_batch::is_xlsx(adapter)
-                {
-                    output
-                        .native_file_name
-                        .to_ascii_lowercase()
-                        .ends_with(expected_extension)
-                } else {
-                    output.native_file_name.ends_with(expected_extension)
-                })
-                || output.native_file_name.len() == expected_extension.len()
-            {
-                return Err(ComputerUseValidationError::InvalidContextReference(
-                    "batch document output must be a safe native iWork leaf name",
                 ));
             }
         }
@@ -2539,7 +2385,7 @@ fn validate_live_document_action(
         ComputerActionKind::SpreadsheetLive(SpreadsheetLivePatchAction::SetCellNumber {
             value,
         })
-        | ComputerActionKind::SpreadsheetLiveBatch(SpreadsheetLiveBatchPatchAction {
+        | ComputerActionKind::SpreadsheetCopy(SpreadsheetCopyPatchAction {
             action: SpreadsheetLivePatchAction::SetCellNumber { value },
             ..
         }) => {
@@ -2553,7 +2399,7 @@ fn validate_live_document_action(
         ComputerActionKind::SpreadsheetLive(SpreadsheetLivePatchAction::SetCellValue { value }) => {
             (value.len(), MAX_LIVE_SPREADSHEET_CELL_BYTES)
         }
-        ComputerActionKind::SpreadsheetLiveBatch(SpreadsheetLiveBatchPatchAction {
+        ComputerActionKind::SpreadsheetCopy(SpreadsheetCopyPatchAction {
             action: SpreadsheetLivePatchAction::SetCellValue { value },
             ..
         }) => (value.len(), MAX_LIVE_SPREADSHEET_CELL_BYTES),
@@ -2567,13 +2413,13 @@ fn validate_live_document_action(
             }
             (formula.len(), MAX_LIVE_SPREADSHEET_FORMULA_BYTES)
         }
-        ComputerActionKind::SpreadsheetLiveBatch(SpreadsheetLiveBatchPatchAction {
+        ComputerActionKind::SpreadsheetCopy(SpreadsheetCopyPatchAction {
             action: SpreadsheetLivePatchAction::SetCellFormula { formula },
             ..
         }) => {
             if formula.trim().is_empty() {
                 return Err(ComputerUseValidationError::EmptyField(
-                    "spreadsheet_live_batch.formula",
+                    "spreadsheet_copy.formula",
                 ));
             }
             (formula.len(), MAX_LIVE_SPREADSHEET_FORMULA_BYTES)
@@ -2583,11 +2429,11 @@ fn validate_live_document_action(
             PresentationLivePatchAction::ReplaceSlideTitle { text }
             | PresentationLivePatchAction::SetPresenterNotes { text },
         )
-        | ComputerActionKind::DocumentLiveBatch(DocumentLiveBatchPatchAction {
+        | ComputerActionKind::DocumentCopy(DocumentCopyPatchAction {
             action: DocumentLivePatchAction::ReplaceBodyText { text },
             ..
         })
-        | ComputerActionKind::PresentationLiveBatch(PresentationLiveBatchPatchAction {
+        | ComputerActionKind::PresentationCopy(PresentationCopyPatchAction {
             action:
                 PresentationLivePatchAction::ReplaceSlideTitle { text }
                 | PresentationLivePatchAction::SetPresenterNotes { text },
@@ -2604,9 +2450,9 @@ fn validate_live_document_action(
 
 fn batch_document_output(action: &ComputerActionKind) -> Option<&BatchDocumentOutput> {
     match action {
-        ComputerActionKind::SpreadsheetLiveBatch(action) => Some(&action.output),
-        ComputerActionKind::DocumentLiveBatch(action) => Some(&action.output),
-        ComputerActionKind::PresentationLiveBatch(action) => Some(&action.output),
+        ComputerActionKind::SpreadsheetCopy(action) => Some(&action.output),
+        ComputerActionKind::DocumentCopy(action) => Some(&action.output),
+        ComputerActionKind::PresentationCopy(action) => Some(&action.output),
         _ => None,
     }
 }
@@ -2746,7 +2592,6 @@ pub struct ComputerActionCompleted {
 pub enum ComputerActionOutput {
     Browser(BrowserActionResult),
     CommunicationHandoff(CommunicationDraftHandoff),
-    BatchDocumentArtifact(BatchDocumentArtifact),
     FileArtifact(CreatedFileArtifactOutput),
     WorkDirectory(FileDirectoryResolveOutput),
     TextFileMutation(TextFileMutationOutput),
@@ -3018,21 +2863,6 @@ pub struct TextCreateOutput {
     pub recovery: FileRecoveryDescriptor,
 }
 
-#[derive(
-    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
-)]
-pub struct BatchDocumentArtifact {
-    pub file: ObjectRef,
-    pub file_name: String,
-    pub byte_len: u64,
-    pub sha256: String,
-    /// Digest of the host-generated PDF or Microsoft Office validation export.
-    /// The validation artifact itself remains private and is deleted before the
-    /// native copy is published.
-    pub validation_byte_len: u64,
-    pub validation_sha256: String,
-}
-
 /// Typed identity for one create-new artifact after the controlled edge has
 /// reopened the exact bytes and verified their digest. The opaque file ref is
 /// short-lived and device-owned; it lets another reviewed edge Provider consume
@@ -3188,7 +3018,9 @@ pub enum ComputerUseReadinessReason {
     NoDisplaySelected,
     AdapterUnavailable,
     PermissionMissing,
-    OfficeBridgeNotPaired,
+    SupportedInstallationMissing,
+    ApplicationNotRunning,
+    AdapterMismatch,
     NoActiveDocument,
     HumanWriterActive,
     AiWriterActive,
@@ -3300,13 +3132,6 @@ impl ComputerUseReadiness {
             {
                 return Err(ComputerUseValidationError::InvalidContextReference(
                     "capability is duplicated or not ready",
-                ));
-            }
-            if reference.capability == Capability::OfficeDocumentInspect
-                && reference.object_ref.object_kind != ObjectKind::OfficeDocument
-            {
-                return Err(ComputerUseValidationError::InvalidContextReference(
-                    "Office capability requires an Office document object",
                 ));
             }
             let live_target_matches = match reference.capability {
@@ -3806,8 +3631,8 @@ mod tests {
         let mut draft = ComputerActionDraft {
             schema_version: COMPUTER_USE_SCHEMA_VERSION,
             adapter: ComputerUseAdapterRef {
-                kind: ComputerUseAdapterKind::OfficeExcel,
-                version: "office-js-bridge-read/v1".into(),
+                kind: ComputerUseAdapterKind::IworkNumbers,
+                version: "iwork/v1".into(),
             },
             risk: RiskLevel::Medium,
             reversible: true,
@@ -3818,9 +3643,10 @@ mod tests {
             draft.validate(),
             Err(ComputerUseValidationError::IncompatibleActionAdapter)
         );
-        draft.actions[0].action = ComputerActionKind::Excel(ExcelPatchAction::SetFormula {
-            formula: "=1+1".into(),
-        });
+        draft.actions[0].action =
+            ComputerActionKind::SpreadsheetLive(SpreadsheetLivePatchAction::SetCellValue {
+                value: "text".into(),
+            });
         assert_eq!(
             draft.validate(),
             Err(ComputerUseValidationError::IncompatibleActionTarget)
@@ -3955,7 +3781,7 @@ mod tests {
                     object_kind: ObjectKind::Range,
                     ..object("numbers-cell")
                 },
-                action: ComputerActionKind::SpreadsheetLiveBatch(SpreadsheetLiveBatchPatchAction {
+                action: ComputerActionKind::SpreadsheetCopy(SpreadsheetCopyPatchAction {
                     output: BatchDocumentOutput {
                         destination_parent: destination,
                         native_file_name: "reviewed-copy.numbers".into(),
@@ -3967,9 +3793,20 @@ mod tests {
                 verification: "native reopen plus private XLSX export".into(),
             }],
         };
+        assert_eq!(
+            draft.validate(),
+            Err(ComputerUseValidationError::IncompatibleActionAdapter)
+        );
+        draft.adapter = ComputerUseAdapterRef {
+            kind: ComputerUseAdapterKind::OfficeExcel,
+            version: office_batch::XLSX_ADAPTER_VERSION.into(),
+        };
+        if let ComputerActionKind::SpreadsheetCopy(action) = &mut draft.actions[0].action {
+            action.output.native_file_name = "reviewed-copy.xlsx".into();
+        }
         draft.validate().unwrap();
 
-        if let ComputerActionKind::SpreadsheetLiveBatch(action) = &mut draft.actions[0].action {
+        if let ComputerActionKind::SpreadsheetCopy(action) = &mut draft.actions[0].action {
             action.output.destination_parent.object_kind = ObjectKind::File;
         }
         assert_eq!(
@@ -3978,18 +3815,18 @@ mod tests {
                 "batch document output requires a directory reference"
             ))
         );
-        if let ComputerActionKind::SpreadsheetLiveBatch(action) = &mut draft.actions[0].action {
+        if let ComputerActionKind::SpreadsheetCopy(action) = &mut draft.actions[0].action {
             action.output.destination_parent.object_kind = ObjectKind::Directory;
-            action.output.native_file_name = "../overwrite.numbers".into();
+            action.output.native_file_name = "../overwrite.xlsx".into();
         }
         assert_eq!(
             draft.validate(),
             Err(ComputerUseValidationError::InvalidContextReference(
-                "batch document output must be a safe native iWork leaf name"
+                "batch spreadsheet output must be a safe Windows XLSX leaf name"
             ))
         );
-        if let ComputerActionKind::SpreadsheetLiveBatch(action) = &mut draft.actions[0].action {
-            action.output.native_file_name = format!("{}.numbers", "x".repeat(248));
+        if let ComputerActionKind::SpreadsheetCopy(action) = &mut draft.actions[0].action {
+            action.output.native_file_name = format!("{}.xlsx", "x".repeat(251));
         }
         assert!(matches!(
             draft.validate(),
@@ -4038,16 +3875,16 @@ mod tests {
     }
 
     #[test]
-    fn readiness_binds_a_ready_office_capability_to_an_exact_document_ref() {
+    fn readiness_binds_a_ready_live_capability_to_an_exact_document_ref() {
         let mut document = object("office-document-token");
-        document.object_kind = ObjectKind::OfficeDocument;
+        document.object_kind = ObjectKind::Document;
         let mut readiness = ComputerUseReadiness {
             schema_version: COMPUTER_USE_SCHEMA_VERSION,
             revision: 1,
             observed_at: "2026-08-23T11:00:00Z".into(),
             expires_at: "2026-08-23T11:01:00Z".into(),
             server_api_version: 1,
-            os: "windows".into(),
+            os: "macos".into(),
             interactive_user_home: None,
             interactive_session_incarnation: "session-1".into(),
             local_ceiling_revision: 1,
@@ -4061,17 +3898,17 @@ mod tests {
                 root: false,
             },
             capabilities: vec![ComputerUseCapabilityReadiness {
-                capability: Capability::OfficeDocumentInspect,
+                capability: Capability::DocumentLiveInspect,
                 adapter: ComputerUseAdapterRef {
-                    kind: ComputerUseAdapterKind::OfficeExcel,
-                    version: "office-js-bridge-read/v1".into(),
+                    kind: ComputerUseAdapterKind::IworkPages,
+                    version: "iwork/v1".into(),
                 },
                 supported: true,
                 ready: true,
                 reason: None,
             }],
             context_references: vec![ComputerUseContextReference {
-                capability: Capability::OfficeDocumentInspect,
+                capability: Capability::DocumentLiveInspect,
                 object_ref: document,
             }],
         };

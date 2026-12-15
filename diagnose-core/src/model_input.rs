@@ -165,9 +165,6 @@ pub(crate) fn project_defaults(tool: &mut ToolSpec) {
             required.retain(|key| key != field);
         }
     }
-    if tool.name == "inspect_office_selection" {
-        remove(&mut tool.parameters_schema, "selection_only");
-    }
     if tool.name == "prepare_outlook_draft"
         && let Some(recipient) = tool
             .parameters_schema
@@ -192,11 +189,6 @@ pub(crate) fn project_defaults(tool: &mut ToolSpec) {
 }
 
 pub(crate) fn project_fixed_arguments(tool: &str, value: &mut Value) {
-    if tool == "inspect_office_selection"
-        && let Some(object) = value.as_object_mut()
-    {
-        object.remove("selection_only");
-    }
     if tool == "prepare_outlook_draft"
         && let Some(draft) = value.get_mut("draft").and_then(Value::as_object_mut)
     {

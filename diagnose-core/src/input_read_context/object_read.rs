@@ -23,17 +23,11 @@ pub struct ObjectReadBinding<'a> {
     pub now_unix_ms: u64,
 }
 
-/// File-backed document reads share capabilities with Live reads, but must
-/// bind a verified file source instead of requiring an application selection.
+/// Saved documents require a verified file source.
 pub fn is_batch_document_read(name: &str) -> bool {
     matches!(
         name,
-        "inspect_numbers_file"
-            | "inspect_pages_file"
-            | "inspect_keynote_file"
-            | "inspect_powerpoint_file"
-            | "inspect_word_file"
-            | "inspect_excel_cell"
+        "inspect_presentation_file" | "inspect_document_file" | "inspect_spreadsheet_cell"
     )
 }
 

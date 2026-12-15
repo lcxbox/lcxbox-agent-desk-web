@@ -77,7 +77,7 @@ sudo apt install -y build-essential pkg-config libssl-dev libasound2-dev \
 | `agent-data-store/` | 个人 AI 智能体共用的 SeaORM 实体、快照、检索、存储规则与 Skill 包导入校验；宿主保留事务、配置、权限和计费 |
 | `diagnose-core/` | 与模型无关的 AI Agent 纯逻辑（`desk-diagnose-core`）：能力选择、prompt 组装、响应解析、证据分块、exec 命令分类与 agent loop，供 OSS signal 与 Manager 共用 |
 | `file-recovery/` | 设备私有的文件备份存储（`desk-file-recovery`）：按内容寻址的对象、JSON 台账索引与标记清除回收；全部为阻塞调用 |
-| `office-batch/` | 有界的内存内 PPTX/DOCX/XLSX 变换与检查（`desk-office-batch`）；不打开路径、不启动 Office |
+| `office-batch/` | 有界的内存内 PPTX/DOCX/XLSX 变换、进程内重算与 iWork 读取（`desk-office-batch`）；不打开路径、不启动 Office |
 | `document-conversion/` | 有界、无网络的文档转换原语（`desk-document-conversion`）；无文件系统 API，敌意输入在文档沙箱子进程中处理，Typst 生成与预览需 `typst` feature |
 | `wayland-portal/` | 共享的 xdg-desktop-portal 会话代理（`desk-wayland-portal`）：Linux Wayland 采集/输入授权与恢复令牌存储 |
 | `signal-facade/` | 共享的信令协议模型 (供 `signal` 和 `manager` 使用) |
@@ -91,7 +91,6 @@ sudo apt install -y build-essential pkg-config libssl-dev libasound2-dev \
 | `turn/` | TURN 服务器 (与信令服务器捆绑) |
 | `server-version/` | API 版本常量 |
 | `browser-extension/` | Manifest V3 浏览器扩展：被控端默认的 Browser Provider，只连接设备本地已鉴权的桥接，暴露封闭的类型化动作集（非 Cargo 成员） |
-| `office-addin/` | 独立的 Office 加载项：只读 Excel 语义桥接（`inspect_selection`），本地 broker 仅绑定 `127.0.0.1`（非 Cargo 成员） |
 | `docs/` | VitePress 双语文档站（英文为 root，中文在 `docs/zh/`） |
 
 ## 添加新 API 接口的步骤

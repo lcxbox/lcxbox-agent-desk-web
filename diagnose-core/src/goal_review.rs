@@ -38,23 +38,49 @@ pub fn failure_reason(reason: crate::approval_observation::ReviewReason) -> Stri
     }
 }
 
+pub fn failure_code(reason: crate::approval_observation::ReviewReason) -> &'static str {
+    use crate::approval_observation::ReviewReason;
+    match reason {
+        ReviewReason::Budget => "goal_budget_exhausted",
+        ReviewReason::SourceExpired | ReviewReason::TaskExpired => "goal_task_expired",
+        ReviewReason::SourceChanged => "goal_task_changed",
+        _ => "goal_review_unavailable",
+    }
+}
+
 pub fn append_receipt(
     session: &mut PersistedAgentSession,
     request: &GoalOpenRequest,
     event_id: &str,
-    decision: &GoalReviewDecision,
+    source: &crate::dynamic_run::PermissionDecisionSource,
 ) -> Result<(), ApprovalReviewError> {
     let message_id = crate::native_ids::stable(
         crate::native_ids::Kind::Message,
         &("goal-review-receipt", event_id),
     );
-    let text = json!({"goal_proposal_decision":{"status":request.state.as_str(),"goal_text":request.goal_text,
-        "reviewer":if matches!(decision.source, crate::dynamic_run::PermissionDecisionSource::AutomaticReview{..}) {"approval_ai"}else{"system"},
-        "reason":decision.reason,"device_actions_authorized":false}}).to_string();
+    let mut receipt = json!({"goal_proposal_decision":{
+        "status":request.state.as_str(), "goal_text":request.goal_text,
+        "device_actions_authorized":false
+    }});
+    if let crate::dynamic_run::PermissionDecisionSource::SystemDecision { reason_code, .. } = source
+    {
+        let guidance = match reason_code.as_str() {
+            "goal_budget_exhausted" => {
+                "The goal was not opened because the originating task's budget was exhausted. Send a new message to propose the goal again."
+            }
+            "goal_task_expired" => "The task deadline has passed. The goal was not opened.",
+            "goal_task_changed" => {
+                "The originating task changed or was stopped. Send a new message to propose the goal again."
+            }
+            _ => "The goal could not be opened. No device operation was authorized.",
+        };
+        receipt["goal_proposal_decision"]["guidance"] = guidance.into();
+    }
+    let text = receipt.to_string();
     let user = session
         .authorization_requirement()
         .ok_or(ApprovalReviewError::InvalidContext)?;
-    // The goal text and the reviewer's reason are repeated unverified.
+    // The proposed goal remains unverified user or model text.
     let receipt = crate::chat::ChatMessage::from_content(
         crate::chat::ChatRole::SystemEvent,
         &message_id,

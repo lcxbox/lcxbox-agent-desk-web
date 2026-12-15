@@ -8,7 +8,7 @@ pub fn validate(
     now: u64,
 ) -> Result<(), AgentError> {
     let (name, mime) = match action {
-        ComputerActionKind::SpreadsheetLiveBatch(batch)
+        ComputerActionKind::SpreadsheetCopy(batch)
             if office_batch::is_xlsx(adapter)
                 && office_batch::valid_xlsx_leaf(&batch.output.native_file_name) =>
         {
@@ -17,7 +17,7 @@ pub fn validate(
                 office_batch::XLSX_MEDIA_TYPE,
             )
         }
-        ComputerActionKind::PresentationLiveBatch(batch)
+        ComputerActionKind::PresentationCopy(batch)
             if office_batch::is_pptx(adapter)
                 && office_batch::valid_pptx_leaf(&batch.output.native_file_name) =>
         {
@@ -26,7 +26,7 @@ pub fn validate(
                 office_batch::PPTX_MEDIA_TYPE,
             )
         }
-        ComputerActionKind::DocumentLiveBatch(batch)
+        ComputerActionKind::DocumentCopy(batch)
             if office_batch::is_docx(adapter)
                 && office_batch::valid_docx_leaf(&batch.output.native_file_name) =>
         {
@@ -97,7 +97,7 @@ mod tests {
             kind: ComputerUseAdapterKind::OfficeExcel,
             version: office_batch::XLSX_ADAPTER_VERSION.into(),
         };
-        let action = ComputerActionKind::SpreadsheetLiveBatch(SpreadsheetLiveBatchPatchAction {
+        let action = ComputerActionKind::SpreadsheetCopy(SpreadsheetCopyPatchAction {
             output: BatchDocumentOutput {
                 destination_parent: object(ObjectKind::Directory),
                 native_file_name: name.clone(),
@@ -161,7 +161,7 @@ mod tests {
         validate(&adapter, &action, &unknown, 1).unwrap();
         let wrong_adapter = ComputerUseAdapterRef {
             kind: ComputerUseAdapterKind::OfficeExcel,
-            version: "office-xlsx-batch/v2".into(),
+            version: "file-xlsx/v99".into(),
         };
         assert!(validate(&wrong_adapter, &action, &unknown, 1).is_err());
     }
@@ -178,7 +178,7 @@ mod tests {
             kind: ComputerUseAdapterKind::OfficeWord,
             version: office_batch::DOCX_ADAPTER_VERSION.into(),
         };
-        let action = ComputerActionKind::DocumentLiveBatch(DocumentLiveBatchPatchAction {
+        let action = ComputerActionKind::DocumentCopy(DocumentCopyPatchAction {
             output: BatchDocumentOutput {
                 destination_parent: object(ObjectKind::Directory),
                 native_file_name: name.clone(),

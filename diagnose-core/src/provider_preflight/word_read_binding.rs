@@ -108,7 +108,7 @@ pub fn resolve_word_read_on_device(
     target: &ObjectRef,
     now: u64,
 ) -> Result<WordReadBinding, AgentError> {
-    use crate::{ai_agent::windows_word, chat::ChatRole};
+    use crate::{ai_agent::docx, chat::ChatRole};
     let mut selected = None;
     for message in &session.conversation {
         if !matches!(message.role, ChatRole::Tool | ChatRole::UntrustedOutput) {
@@ -126,7 +126,7 @@ pub fn resolve_word_read_on_device(
         let Some(call) = calls.next() else {
             continue;
         };
-        if calls.next().is_some() || call.name != windows_word::INSPECT_TOOL {
+        if calls.next().is_some() || call.name != docx::INSPECT_TOOL {
             continue;
         }
         let Some(envelope) = &message.trusted_tool_result().data_envelope else {
@@ -138,13 +138,13 @@ pub fn resolve_word_read_on_device(
             || envelope.validate().is_err()
             || crate::model_egress::envelope_expires_by(envelope, now)
             || envelope.provenance.source_tool_name != call.name
-            || envelope.provenance.source_provider_id != windows_word::PROVIDER_ID
+            || envelope.provenance.source_provider_id != docx::PROVIDER_ID
             || envelope.content.size_bytes() != message.trusted_tool_result().text.len() as u64
         {
             continue;
         }
         let Ok(desk_agent_protocol::OperationOutput::ReadContext(
-            desk_agent_protocol::ReadContextOutput::DocumentLiveInspect(output),
+            desk_agent_protocol::ReadContextOutput::DocumentCopyInspect(output),
         )) = serde_json::from_str(&message.trusted_tool_result().text)
         else {
             continue;
@@ -244,7 +244,7 @@ mod tests {
                 1 => bad.batch_source.as_mut().unwrap().file.token = "other".into(),
                 2 => bad.batch_source.as_mut().unwrap().byte_len = 16 * 1024 * 1024 + 1,
                 3 => bad.batch_source.as_mut().unwrap().sha256 = "invalid".into(),
-                4 => bad.adapter.version = "office-docx-batch/v2".into(),
+                4 => bad.adapter.version = "file-docx/v99".into(),
                 5 => bad.snapshot_id = "worker:2".into(),
                 _ => {
                     let LiveDocumentProjection::Document {

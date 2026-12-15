@@ -217,7 +217,7 @@ async fn selectable_live_context_requires_roster_and_keeps_the_physical_source()
     let store = store("sqlite::memory:").await;
     let mut original = params();
     original.update.conversation_target = SelectableDevices;
-    let tool = "inspect_office_selection";
+    let tool = "inspect_live_document";
     let registry = desk_diagnose_core::ai_agent::ai_agent_provider_registry_ref();
     let capability = registry.capability_for_tool(tool).unwrap();
     let provider = registry

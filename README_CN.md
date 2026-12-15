@@ -188,9 +188,9 @@ AI 推理由中心服务统一编排，被控设备只负责证据采集和最�
 - **`signal` / `signal-facade`**：信令、访问授权、中心 AI 编排/模型网关、执行裁决、审计持久化与共享信令契约。
 - **`diagnose-core` / `agent-protocol` / `agent-data-store`**：与具体模型无关的共享智能体逻辑、强类型证据/执行协议，以及个人智能体 SeaORM 存储与检索规则。
 - **`capture-engine` / `input-injection` / `ipc-protocol` / `wayland-portal`**：采集编码、输入注入、守护进程与工作进程 IPC，以及 Linux Wayland Portal 授权持久化。
-- **`file-recovery` / `office-batch` / `document-conversion`**：AI 文件变更的按内容寻址备份恢复、有界内存内 Office 转换，以及文档沙箱转换原语。
+- **`file-recovery` / `office-batch` / `document-conversion`**：AI 文件变更的按内容寻址备份恢复、有界内存内 Office 转换和 iWork 读取，以及文档沙箱转换原语。
 - **`tauri-app`**：桌面 GUI 外壳，以及隐私屏、白板等本地集成。
-- **`vite-project` / `browser-extension` / `office-addin`**：React Web 控制台与浏览器控制端、Chrome Manifest V3 浏览器代理扩展，以及独立 Office 加载项桥接。
+- **`vite-project` / `browser-extension`**：React Web 控制台与浏览器控制端、Chrome Manifest V3 浏览器代理扩展。
 
 > 各模块的职责边界与依赖关系请参考[模块地图](docs/zh/reference/modules.md)，REST 接口请参考 [REST API](docs/zh/reference/api.md)，构建与平台细节请查阅[开发指南](DEVELOPMENT_CN.md)。
 

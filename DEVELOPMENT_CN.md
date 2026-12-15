@@ -332,13 +332,13 @@ cargo run -p lcxbox-agent-desk-server -- dump-openapi --out openapi.json
   - **daemon/** 与 **worker/**: 系统服务守护进程与会话工作进程
 - **signal/** 与 **signal-facade/**: WebRTC 信令、中心 AI 编排与信令协议共享模型
 - **agent-protocol/** / **diagnose-core/** / **agent-data-store/**: 设备能力/执行协议、跨宿主纯逻辑 AI 核心与个人智能体 SeaORM 存储规则
-- **file-recovery/** / **office-batch/** / **document-conversion/**: 文件备份恢复、内存内 Office 转换与文档沙箱转换
+- **file-recovery/** / **office-batch/** / **document-conversion/**: 文件备份恢复、内存内 Office 转换和 iWork 读取与文档沙箱转换
 - **turn/**: TURN/STUN 服务
 - **capture-engine/** / **input-injection/** / **ipc-protocol/** / **wayland-portal/**: 屏幕/音频采集编码、输入注入与剪贴板、守护进程 ↔ 工作进程 IPC 与 Linux Wayland Portal 授权持久化
 - **virtual-display/** / **virtual-display-driver-ops/**: 虚拟显示器（IddCx）用户态封装及驱动安装辅助
 - **vite-project/**: React + Vite 前端应用
 - **tauri-app/**: 带界面的桌面外壳（隐私屏 / 白板）
-- **browser-extension/** / **office-addin/**: Chrome Manifest V3 浏览器扩展与独立 Office 加载项桥接（非 Cargo 成员）
+- **browser-extension/**: Chrome Manifest V3 浏览器扩展（非 Cargo 成员）
 - **docs/**: VitePress 双语文档站
 - **server-user/** / **utils/** / **server-version/**: 服务端用户模型、公共工具类库与 API 版本常量
 

@@ -1694,9 +1694,9 @@ async fn a_review_denied_read_shows_the_traced_reason_under_the_proposing_output
         .unwrap();
     assert!(result.text.contains("reason_code=owner_not_requested"));
     assert!(
-        result
+        !result
             .text
-            .contains("Reviewer reason: The owner did not ask to inspect the session.")
+            .contains("The owner did not ask to inspect the session.")
     );
     let label = result.data_envelope.as_ref().unwrap();
     assert!(
@@ -2194,7 +2194,7 @@ async fn new_input_closes_pending_step_calls_with_accurate_text() {
     stored.begin_focus_epoch(revision, Vec::new()).unwrap();
     assert_eq!(
         tool_result(stored, "a"),
-        "not executed: a new owner message replaced this request before approval; call it again if still needed"
+        "not executed: a new owner message superseded this operation. Follow the updated request."
     );
     for id in ["b", "c"] {
         assert_eq!(
@@ -2592,7 +2592,7 @@ async fn an_expired_issuing_envelope_closes_the_step() {
     for id in ["a", "b", "c"] {
         assert_eq!(
             tool_result(stored, id),
-            "not executed: the approval wait outlasted this step's data lifetime; call it again if still needed"
+            "not executed: the data for this step expired. Obtain fresh observations before continuing."
         );
     }
     assert!(stored.released_permission_call.is_none());

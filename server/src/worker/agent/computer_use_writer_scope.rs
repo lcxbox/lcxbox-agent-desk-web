@@ -57,21 +57,14 @@ pub(crate) fn plan_input_monitor_need(
         .unwrap_or(InputMonitorNeed::None)
 }
 
-#[cfg(windows)]
 fn is_file_batch(action: &ComputerActionKind, adapter: &ComputerUseAdapterRef) -> bool {
     use desk_agent_protocol::computer_use::office_batch;
     match action {
-        ComputerActionKind::SpreadsheetLiveBatch(_) => office_batch::is_xlsx(adapter),
-        ComputerActionKind::DocumentLiveBatch(_) => office_batch::is_docx(adapter),
-        ComputerActionKind::PresentationLiveBatch(_) => office_batch::is_pptx(adapter),
+        ComputerActionKind::SpreadsheetCopy(_) => office_batch::is_xlsx(adapter),
+        ComputerActionKind::DocumentCopy(_) => office_batch::is_docx(adapter),
+        ComputerActionKind::PresentationCopy(_) => office_batch::is_pptx(adapter),
         _ => false,
     }
-}
-
-#[cfg(not(windows))]
-fn is_file_batch(_: &ComputerActionKind, _: &ComputerUseAdapterRef) -> bool {
-    // macOS iWork batch actions still automate an interactive application.
-    false
 }
 
 #[cfg(test)]
@@ -80,7 +73,7 @@ mod tests {
     use desk_agent_protocol::computer_use::*;
 
     #[test]
-    fn only_matching_windows_file_batch_adapters_use_file_worker() {
+    fn only_matching_file_batch_adapters_use_file_worker() {
         let output = BatchDocumentOutput {
             destination_parent: ObjectRef {
                 token: "directory".into(),
@@ -92,7 +85,7 @@ mod tests {
         };
         let cases = [
             (
-                ComputerActionKind::SpreadsheetLiveBatch(SpreadsheetLiveBatchPatchAction {
+                ComputerActionKind::SpreadsheetCopy(SpreadsheetCopyPatchAction {
                     output: output.clone(),
                     action: SpreadsheetLivePatchAction::SetCellNumber { value: "1".into() },
                 }),
@@ -100,7 +93,7 @@ mod tests {
                 office_batch::XLSX_ADAPTER_VERSION,
             ),
             (
-                ComputerActionKind::DocumentLiveBatch(DocumentLiveBatchPatchAction {
+                ComputerActionKind::DocumentCopy(DocumentCopyPatchAction {
                     output: output.clone(),
                     action: DocumentLivePatchAction::ReplaceBodyText {
                         text: "copy".into(),
@@ -110,7 +103,7 @@ mod tests {
                 office_batch::DOCX_ADAPTER_VERSION,
             ),
             (
-                ComputerActionKind::PresentationLiveBatch(PresentationLiveBatchPatchAction {
+                ComputerActionKind::PresentationCopy(PresentationCopyPatchAction {
                     output,
                     action: PresentationLivePatchAction::SetPresenterNotes {
                         text: "copy".into(),
@@ -127,11 +120,7 @@ mod tests {
             };
             assert_eq!(
                 scope_for_action(&action, &adapter),
-                if cfg!(windows) {
-                    WriterLeaseScope::FileWorker
-                } else {
-                    WriterLeaseScope::InteractiveSession
-                }
+                WriterLeaseScope::FileWorker
             );
             for other in [
                 ComputerUseAdapterRef {
@@ -230,11 +219,10 @@ mod tests {
             },
             native_file_name: "copy".into(),
         };
-        let spreadsheet_batch =
-            ComputerActionKind::SpreadsheetLiveBatch(SpreadsheetLiveBatchPatchAction {
-                output,
-                action: SpreadsheetLivePatchAction::SetCellNumber { value: "1".into() },
-            });
+        let spreadsheet_batch = ComputerActionKind::SpreadsheetCopy(SpreadsheetCopyPatchAction {
+            output,
+            action: SpreadsheetLivePatchAction::SetCellNumber { value: "1".into() },
+        });
         let ui_adapter = adapter(ComputerUseAdapterKind::WindowsUia, "uia/v1");
         let cases = [
             (
@@ -291,7 +279,7 @@ mod tests {
                 ),
                 InputMonitorNeed::None,
             ),
-            // A Windows Office file batch works on a copy; a macOS iWork batch
+            // An Office file batch works on a copy; a macOS iWork batch
             // still automates the interactive application.
             (
                 plan(
@@ -301,11 +289,7 @@ mod tests {
                     ),
                     vec![spreadsheet_batch.clone()],
                 ),
-                if cfg!(windows) {
-                    InputMonitorNeed::None
-                } else {
-                    InputMonitorNeed::BestEffort
-                },
+                InputMonitorNeed::None,
             ),
             (
                 plan(

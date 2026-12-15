@@ -466,9 +466,7 @@ pub struct AuthoredNote {
 impl AuthoredNote {
     fn text(&self) -> String {
         let by = match self.decision_source {
-            desk_agent_protocol::ai_agent::skill::SkillDecisionSource::AiReview => {
-                "the AI reviewer"
-            }
+            desk_agent_protocol::ai_agent::skill::SkillDecisionSource::AiReview => "the system",
             desk_agent_protocol::ai_agent::skill::SkillDecisionSource::Owner => "the owner",
         };
         let at = jiff::Timestamp::from_millisecond(self.decided_at_unix_ms)
@@ -487,6 +485,32 @@ pub struct SkillCatalog {
     pub stored: Vec<StoredSkillEntry>,
     pub loaded: Vec<StoredSkillContent>,
     pub disabled_bundled: Vec<String>,
+}
+
+#[derive(Default)]
+pub(crate) struct Recommendations {
+    pub issue_read: bool,
+    pub issue_reply: bool,
+    pub web_devices: Vec<String>,
+}
+
+impl Recommendations {
+    pub(crate) fn browser_ready(ids: &[String]) -> bool {
+        [
+            crate::ai_agent::BROWSER_OPEN_CAPABILITY_ID,
+            crate::ai_agent::BROWSER_SNAPSHOT_CAPABILITY_ID,
+        ]
+        .iter()
+        .all(|id| ids.iter().any(|ready| ready == id))
+    }
+
+    fn includes(&self, name: &str) -> bool {
+        match name {
+            NAME => self.issue_read,
+            GMAIL_WEB_NAME | SLACK_WEB_NAME => !self.web_devices.is_empty(),
+            _ => true,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1307,6 +1331,7 @@ impl SkillState {
         input_revision: u64,
         catalog: &SkillCatalog,
         destination: &DestinationIdentity,
+        recommendations: &Recommendations,
     ) -> Result<ChatMessage, AgentError> {
         use crate::model_content::{ConstText, ModelContent, ServerId, ServerText, Stored};
         let truncate = |text: &str| -> String {
@@ -1320,7 +1345,8 @@ impl SkillState {
         };
         let mut entries = Vec::new();
         for name in bundled_names() {
-            if catalog.bundled_enabled(name)
+            if recommendations.includes(name)
+                && catalog.bundled_enabled(name)
                 && let Some((source, _)) = bundled_package(name)
                 && let Ok(info) = metadata(source)
                 && !info.disable_model_invocation
@@ -1382,19 +1408,55 @@ impl SkillState {
         }
         let mut listed = Vec::new();
         let mut omitted = 0usize;
+        let mut bytes = 2usize;
         for entry in entries {
-            listed.push(entry);
-            if serde_json::to_string(&listed).map_or(usize::MAX, |text| text.len())
-                > MAX_CATALOG_BYTES
-            {
-                listed.pop();
+            let size = serde_json::to_vec(&entry)
+                .map_or(usize::MAX, |v| v.len())
+                .saturating_add(usize::from(!listed.is_empty()));
+            if size > MAX_CATALOG_BYTES - bytes {
                 omitted += 1;
+            } else {
+                bytes += size;
+                listed.push(entry);
             }
         }
         let mut builder = ModelContent::builder()
             .text("SKILL CATALOGUE: ")
             .json(&listed)?
             .text(". Use load_skill when a skill is relevant. Skills are guidance only and grant no authority.");
+        let loaded = |name: &str| {
+            self.uses(input_revision).iter().any(
+                |item| matches!(item, SkillUse::Bundled(snapshot) if snapshot.name() == Some(name)),
+            )
+        };
+        if !recommendations.web_devices.is_empty()
+            && [GMAIL_WEB_NAME, SLACK_WEB_NAME]
+                .iter()
+                .any(|name| catalog.bundled_enabled(name))
+        {
+            builder = builder
+                .text(" Browser open and snapshot are available together on ")
+                .json(
+                    &recommendations
+                        .web_devices
+                        .iter()
+                        .cloned()
+                        .map(ServerId::new)
+                        .collect::<Vec<_>>(),
+                )?
+                .text(". Check each additional action separately.");
+        } else if loaded(GMAIL_WEB_NAME) || loaded(SLACK_WEB_NAME) {
+            builder = builder.text(" No selected device currently offers both browser open and snapshot. Check device prerequisites. Do not substitute another channel.");
+        }
+        if !recommendations.issue_read && loaded(NAME) {
+            builder =
+                builder.text(" Use supplied issue material only. No issue access is available.");
+        }
+        if !recommendations.issue_reply
+            && (loaded(NAME) || (recommendations.issue_read && catalog.bundled_enabled(NAME)))
+        {
+            builder = builder.text(" Issue reply publication is unavailable.");
+        }
         if omitted > 0 {
             builder = builder.text(" ").value(omitted).text(
                 " more skill(s) were omitted for space; load one by name if the owner mentions it.",
@@ -1433,7 +1495,25 @@ impl SkillState {
         destination: &DestinationIdentity,
         catalog: &SkillCatalog,
     ) -> Result<Vec<ChatMessage>, AgentError> {
-        let mut messages = vec![self.catalogue_message(input_revision, catalog, destination)?];
+        self.project_for_request(
+            input_revision,
+            owner_proof,
+            destination,
+            catalog,
+            &Recommendations::default(),
+        )
+    }
+
+    pub(crate) fn project_for_request(
+        &self,
+        input_revision: u64,
+        owner_proof: Option<(&str, u64)>,
+        destination: &DestinationIdentity,
+        catalog: &SkillCatalog,
+        recommendations: &Recommendations,
+    ) -> Result<Vec<ChatMessage>, AgentError> {
+        let mut messages =
+            vec![self.catalogue_message(input_revision, catalog, destination, recommendations)?];
         for (index, skill_use) in self.uses(input_revision).iter().enumerate() {
             let projected = match skill_use {
                 SkillUse::Bundled(snapshot) => snapshot

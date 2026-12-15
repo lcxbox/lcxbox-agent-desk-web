@@ -206,13 +206,13 @@ video_fps = 30               # Reduce FPS during development to save resources
 - `server/`: Main server application (supports `default` / `signaling` / `desk-server` / `service-daemon` / `session-worker` startup modes; `daemon/` and `worker/` hold the system daemon and session worker)
 - `signal/` / `signal-facade/`: WebRTC signaling, central AI orchestrator, and shared signaling protocol models
 - `agent-protocol/` / `diagnose-core/` / `agent-data-store/`: Typed device capability/exec wire protocol, shared model-neutral AI agent core, and SeaORM personal agent storage rules
-- `file-recovery/` / `office-batch/` / `document-conversion/`: Content-addressed file backup/restore, in-memory Office inspection/edits, and sandboxed document conversion
+- `file-recovery/` / `office-batch/` / `document-conversion/`: Content-addressed file backup/restore, in-memory Office processing and iWork reads, and sandboxed document conversion
 - `turn/`: TURN/STUN service
 - `capture-engine/` / `input-injection/` / `ipc-protocol/` / `wayland-portal/`: Screen/audio capture & encoding, input injection & clipboard, daemon ↔ worker IPC, and Linux Wayland portal persistence
 - `virtual-display/` / `virtual-display-driver-ops/`: Virtual display (IddCx) userspace wrapper and driver install/uninstall helpers
 - `vite-project/`: React frontend
 - `tauri-app/`: GUI desktop shell (Privacy Screen / Whiteboard)
-- `browser-extension/` / `office-addin/`: Chrome Manifest V3 browser provider and standalone Office add-in bridge (non-Cargo)
+- `browser-extension/`: Chrome Manifest V3 browser provider (non-Cargo)
 - `docs/`: Bilingual VitePress documentation site
 - `server-user/` / `utils/` / `server-version/`: User model, common utilities, and API version constants
 

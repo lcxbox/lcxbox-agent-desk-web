@@ -262,6 +262,27 @@ pub(crate) fn project_reported(
     canonical_input: &str,
     completed: &ComputerActionCompleted,
 ) -> Result<ReportedProjection, AgentError> {
+    project_at(
+        plan,
+        tool_name,
+        run_id,
+        canonical_input,
+        completed,
+        jiff::Timestamp::now()
+            .as_millisecond()
+            .try_into()
+            .map_err(|_| invalid())?,
+    )
+}
+
+pub(crate) fn project_at(
+    plan: &SealedComputerActionPlan,
+    tool_name: &str,
+    run_id: &str,
+    canonical_input: &str,
+    completed: &ComputerActionCompleted,
+    received_at: u64,
+) -> Result<ReportedProjection, AgentError> {
     let mut batch = None;
     let projection = project_with_observation(
         plan,
@@ -269,6 +290,7 @@ pub(crate) fn project_reported(
         run_id,
         canonical_input,
         completed,
+        received_at,
         &mut batch,
     )?;
     Ok(ReportedProjection { projection, batch })
@@ -281,6 +303,7 @@ fn project_with_observation(
     run_id: &str,
     canonical_input: &str,
     completed: &ComputerActionCompleted,
+    received_at: u64,
     batch: &mut Option<desk_diagnose_core::application_batch::BatchExecutionObservation>,
 ) -> Result<Option<Projection>, AgentError> {
     plan.validate().map_err(|_| invalid())?;
@@ -408,10 +431,7 @@ fn project_with_observation(
             &plan.adapter,
             action,
             completed,
-            jiff::Timestamp::now()
-                .as_millisecond()
-                .try_into()
-                .map_err(|_| invalid())?,
+            received_at,
         )?;
     } else {
         validate_output(action, &plan.device_id, completed)?;
@@ -480,9 +500,9 @@ fn validate_output(
                 ComputerActionKind::Browser(_)
                     | ComputerActionKind::File(_)
                     | ComputerActionKind::DocumentConversion(_)
-                    | ComputerActionKind::SpreadsheetLiveBatch(_)
-                    | ComputerActionKind::DocumentLiveBatch(_)
-                    | ComputerActionKind::PresentationLiveBatch(_)
+                    | ComputerActionKind::SpreadsheetCopy(_)
+                    | ComputerActionKind::DocumentCopy(_)
+                    | ComputerActionKind::PresentationCopy(_)
             ) {
             Err(invalid())
         } else {
@@ -566,39 +586,6 @@ fn validate_output(
                     .expected_source_sha256
                     .as_ref()
                     .is_some_and(|digest| digest != &document.source_digest_sha256)
-                || (verified && !completed.facts[0].changed)
-            {
-                return Err(invalid());
-            }
-        }
-        (
-            ComputerActionKind::SpreadsheetLiveBatch(_)
-            | ComputerActionKind::DocumentLiveBatch(_)
-            | ComputerActionKind::PresentationLiveBatch(_),
-            ComputerActionOutput::BatchDocumentArtifact(artifact),
-        ) => {
-            let expected = match action {
-                ComputerActionKind::SpreadsheetLiveBatch(a) => &a.output.native_file_name,
-                ComputerActionKind::DocumentLiveBatch(a) => &a.output.native_file_name,
-                ComputerActionKind::PresentationLiveBatch(a) => &a.output.native_file_name,
-                _ => unreachable!(),
-            };
-            let sha = |s: &str| {
-                s.len() == 64
-                    && s.bytes()
-                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-            };
-            if artifact.file.object_kind != ObjectKind::File
-                || artifact.file.token.is_empty()
-                || artifact.file.snapshot_id.is_empty()
-                || desk_utils::datetime::parse_rfc3339(&artifact.file.expires_at)
-                    .map(desk_agent_data_store::datetime::to_database)
-                    .is_err()
-                || &artifact.file_name != expected
-                || artifact.byte_len == 0
-                || artifact.validation_byte_len == 0
-                || !sha(&artifact.sha256)
-                || !sha(&artifact.validation_sha256)
                 || (verified && !completed.facts[0].changed)
             {
                 return Err(invalid());

@@ -1176,7 +1176,6 @@ async fn run_case_with_live_inner(change: Option<&str>, mode: ResumeMode, live: 
                 panic!("wrong live read")
             };
             assert_eq!(read.target.as_ref(), Some(&live_reference));
-            assert!(read.batch_file.is_none());
         } else {
             let ReadContextInput {
                 kind: ContextKind::TerminalOutputInspect(read),

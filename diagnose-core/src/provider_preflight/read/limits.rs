@@ -4,7 +4,6 @@ use super::*;
 use crate::seam::ToolRunOutput;
 use desk_agent_protocol::{
     ContextKind, OperationOutput, ReadContextOutput, capability_grant::CapabilityGrantLimits,
-    computer_use::OfficeSelectionProjection,
 };
 use serde::Deserialize;
 
@@ -95,11 +94,6 @@ pub fn bind(
         return Err(unavailable());
     };
     let roots = match &mut input.kind {
-        ContextKind::OfficeDocumentInspect(p) => {
-            p.max_bytes = p.max_bytes.min(bytes);
-            p.max_objects = p.max_objects.min(items);
-            1
-        }
         ContextKind::DesktopUiInspect(p) => {
             p.max_bytes = p.max_bytes.min(bytes);
             p.max_nodes = p.max_nodes.min(items);
@@ -111,7 +105,11 @@ pub fn bind(
             p.max_bytes = p.max_bytes.min(bytes);
             1
         }
-        ContextKind::SpreadsheetBatchInspect(p) => {
+        ContextKind::DocumentCopyInspect(p) | ContextKind::PresentationCopyInspect(p) => {
+            p.max_bytes = p.max_bytes.min(bytes);
+            1
+        }
+        ContextKind::SpreadsheetCopyInspect(p) => {
             p.max_bytes = p.max_bytes.min(bytes);
             1
         }
@@ -225,14 +223,6 @@ pub fn validate_output(
         {
             0
         }
-        (ContextKind::OfficeDocumentInspect(_), ReadContextOutput::OfficeDocumentInspect(p)) => {
-            match p.selection {
-                OfficeSelectionProjection::Excel { cells, .. } => cells.len(),
-                OfficeSelectionProjection::PowerPoint { slides, shapes, .. } => {
-                    slides.len().saturating_add(shapes.len())
-                }
-            }
-        }
         (ContextKind::FileMetadataInspect(_), ReadContextOutput::FileMetadataInspect(p)) => {
             p.entries.len().saturating_add(p.directory_entries.len())
         }
@@ -256,7 +246,12 @@ pub fn validate_output(
         }
         (ContextKind::FileContentRead(_), ReadContextOutput::FileContentRead(_))
         | (ContextKind::SpreadsheetLiveInspect(_), ReadContextOutput::SpreadsheetLiveInspect(_))
-        | (ContextKind::SpreadsheetBatchInspect(_), ReadContextOutput::SpreadsheetLiveInspect(_))
+        | (ContextKind::SpreadsheetCopyInspect(_), ReadContextOutput::SpreadsheetCopyInspect(_))
+        | (ContextKind::DocumentCopyInspect(_), ReadContextOutput::DocumentCopyInspect(_))
+        | (
+            ContextKind::PresentationCopyInspect(_),
+            ReadContextOutput::PresentationCopyInspect(_),
+        )
         | (ContextKind::DocumentLiveInspect(_), ReadContextOutput::DocumentLiveInspect(_))
         | (
             ContextKind::PresentationLiveInspect(_),

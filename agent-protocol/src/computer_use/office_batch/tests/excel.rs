@@ -7,16 +7,15 @@ fn excel_draft(name: &str) -> ComputerActionDraft {
         version: XLSX_ADAPTER_VERSION.into(),
     };
     draft.actions[0].target.object_kind = ObjectKind::Range;
-    let ComputerActionKind::PresentationLiveBatch(batch) = &draft.actions[0].action else {
+    let ComputerActionKind::PresentationCopy(batch) = &draft.actions[0].action else {
         unreachable!()
     };
     let mut output = batch.output.clone();
     output.native_file_name = name.into();
-    draft.actions[0].action =
-        ComputerActionKind::SpreadsheetLiveBatch(SpreadsheetLiveBatchPatchAction {
-            output,
-            action: SpreadsheetLivePatchAction::SetCellValue { value: "42".into() },
-        });
+    draft.actions[0].action = ComputerActionKind::SpreadsheetCopy(SpreadsheetCopyPatchAction {
+        output,
+        action: SpreadsheetLivePatchAction::SetCellValue { value: "42".into() },
+    });
     draft
 }
 
@@ -25,13 +24,10 @@ fn excel_batch_accepts_only_exact_version_and_file_actions() {
     let good = excel_draft("reviewed.XLSX");
     good.validate().unwrap();
     for (kind, version) in [
-        (ComputerUseAdapterKind::OfficeExcel, "office-xlsx-batch/v2"),
+        (ComputerUseAdapterKind::OfficeExcel, "file-xlsx/v99"),
         (ComputerUseAdapterKind::IworkNumbers, XLSX_ADAPTER_VERSION),
         (ComputerUseAdapterKind::OfficeWord, XLSX_ADAPTER_VERSION),
-        (
-            ComputerUseAdapterKind::OfficeExcel,
-            "office-js-bridge-read/v1",
-        ),
+        (ComputerUseAdapterKind::OfficeExcel, "unsupported/v1"),
     ] {
         let mut bad = good.clone();
         bad.adapter = ComputerUseAdapterRef {
@@ -41,7 +37,9 @@ fn excel_batch_accepts_only_exact_version_and_file_actions() {
         assert!(bad.validate().is_err());
     }
     for action in [
-        ComputerActionKind::Excel(ExcelPatchAction::SetValue { value: "42".into() }),
+        ComputerActionKind::DocumentLive(DocumentLivePatchAction::ReplaceBodyText {
+            text: "x".into(),
+        }),
         ComputerActionKind::SpreadsheetLive(SpreadsheetLivePatchAction::SetCellValue {
             value: "42".into(),
         }),
@@ -51,7 +49,7 @@ fn excel_batch_accepts_only_exact_version_and_file_actions() {
         assert!(bad.validate().is_err());
     }
     let mut formula = good.clone();
-    let ComputerActionKind::SpreadsheetLiveBatch(batch) = &mut formula.actions[0].action else {
+    let ComputerActionKind::SpreadsheetCopy(batch) = &mut formula.actions[0].action else {
         unreachable!()
     };
     batch.action = SpreadsheetLivePatchAction::SetCellFormula {

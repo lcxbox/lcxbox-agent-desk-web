@@ -2,10 +2,8 @@
 //!
 //! Each decided proposal is a pair: the pending tool result the proposing
 //! call left, and the server's decision receipt. The projection replaces the
-//! pending body with the decision for one request, and decides whether the AI
-//! reviewer's reason may stay visible: only when every parent of its review
-//! label is an input of this same request. Otherwise both messages show the
-//! decision without the reason, as server text under the proposing output.
+//! pending body with fixed guidance. Verified labels stay attached when
+//! their parent evidence is present in this request. Reviewer text is private.
 //! Stored records stay unchanged.
 
 use crate::{
@@ -52,6 +50,12 @@ pub fn project_decisions(messages: &mut [ChatMessage]) -> Result<(), AgentError>
 }
 
 fn project_orphan_receipt(messages: &mut [ChatMessage], index: usize) -> Result<(), AgentError> {
+    if !matches!(
+        messages[index].role,
+        crate::chat::ChatRole::SystemEvent | crate::chat::ChatRole::Tool
+    ) {
+        return Ok(());
+    }
     let Some(label) = messages[index].data_envelope.clone() else {
         return Ok(());
     };
@@ -64,10 +68,10 @@ fn project_orphan_receipt(messages: &mut [ChatMessage], index: usize) -> Result<
         return Ok(());
     };
     let earlier = &messages[..index];
-    if parents_verifiable(earlier, &messages[index], &label) {
-        return Ok(());
-    }
     without_reason(&mut value);
+    if let Some(parents) = verified_parents(earlier, &messages[index], &label) {
+        return project_verified(&mut messages[index], value.to_string(), &parents, source);
+    }
     let proposing = label
         .provenance
         .source_envelope_ids
@@ -87,39 +91,75 @@ fn project_orphan_receipt(messages: &mut [ChatMessage], index: usize) -> Result<
     Ok(())
 }
 
-fn parents_verifiable(
+fn verified_parents(
     earlier: &[ChatMessage],
     message: &ChatMessage,
     label: &DataEnvelope,
-) -> bool {
+) -> Option<crate::proposal_review::provenance::ReasonParents> {
+    if !label.envelope_id.starts_with(COMPOSED_RESULT_PREFIX) {
+        return None;
+    }
+    // A parent is a label of this request, or a root of stored text the
+    // receipt itself carries.
     let roots = &message.stored_roots;
-    label.envelope_id.starts_with(COMPOSED_RESULT_PREFIX)
-        && !label.provenance.source_envelope_ids.is_empty()
-        && label.provenance.source_envelope_ids.iter().all(|id| {
-            earlier
-                .iter()
-                .find(|m| {
-                    m.data_envelope
-                        .as_ref()
-                        .is_some_and(|parent| parent.envelope_id == *id)
-                })
-                .and_then(|m| {
-                    crate::proposal_review::provenance::delivered_label(
-                        earlier,
-                        m,
-                        m.data_envelope.clone()?,
-                        &label.allowed_destinations,
-                    )
-                })
-                .is_some()
-                || roots.iter().any(|root| root.label.envelope_id == *id)
-        })
+    let mut parents = crate::proposal_review::provenance::ReasonParents {
+        labels: Vec::new(),
+        roots: Vec::new(),
+    };
+    let found = label.provenance.source_envelope_ids.iter().all(|id| {
+        // A provider result is a parent as the receipt's model received it.
+        if let Some(found) = earlier
+            .iter()
+            .find(|message| {
+                message
+                    .data_envelope
+                    .as_ref()
+                    .is_some_and(|parent| parent.envelope_id == *id)
+            })
+            .and_then(|message| {
+                crate::proposal_review::provenance::delivered_label(
+                    earlier,
+                    message,
+                    message.data_envelope.clone()?,
+                    &label.allowed_destinations,
+                )
+            })
+        {
+            parents.labels.push(found);
+            true
+        } else if let Some(root) = roots.iter().find(|root| root.label.envelope_id == *id) {
+            parents.roots.push(root.clone());
+            true
+        } else {
+            false
+        }
+    });
+    (found && !parents.labels.is_empty()).then_some(parents)
 }
 
-/// Projects decisions across a bounded recalled history slice: in addition to
-/// [`project_decisions`], strips unverified AI reviewer reasons from
-/// [`ServerResultSource::ExecutionStatus`] and [`ServerResultSource::GoalProposalDecision`]
-/// when required parent evidence is absent from the same page slice.
+// A projected body must have its own content length and identity. Reuse
+// the exact verified sources, including roots of stored evidence.
+fn project_verified(
+    message: &mut ChatMessage,
+    text: String,
+    parents: &crate::proposal_review::provenance::ReasonParents,
+    source: ServerResultSource,
+) -> Result<(), AgentError> {
+    if text != message.text {
+        *message = message.clone().with_content(
+            &parents.content(&text),
+            crate::model_content::Labelling {
+                issuing: Some(&parents.labels[0]),
+                call_id: &message.message_id,
+                source,
+                request_only: false,
+            },
+        )?;
+    }
+    Ok(())
+}
+
+/// Project a bounded history slice using only evidence available on this page.
 pub fn project_history_decisions(messages: &mut [ChatMessage]) -> Result<(), AgentError> {
     project_decisions(messages)?;
     for index in 0..messages.len() {
@@ -129,85 +169,49 @@ pub fn project_history_decisions(messages: &mut [ChatMessage]) -> Result<(), Age
         let Some(source) = ServerResultSource::parse(&label.provenance.source_tool_name) else {
             continue;
         };
-        match source {
-            ServerResultSource::ExecutionStatus => {
-                if !messages[index].text.contains("Reviewer reason: ") {
-                    continue;
-                }
-                let earlier = &messages[..index];
-                if parents_verifiable(earlier, &messages[index], &label) {
-                    continue;
-                }
-                let code = messages[index]
-                    .text
-                    .split("reason_code=")
-                    .nth(1)
-                    .and_then(|rest| rest.split('.').next())
-                    .and_then(ApprovalReasonCode::parse);
-                let fallback = crate::approval_review::action_denial_content(code);
-                let proposing = label
-                    .provenance
-                    .source_envelope_ids
-                    .first()
-                    .and_then(|id| label_in(earlier, id))
-                    .cloned();
-                let receipt_id = messages[index].message_id.clone();
-                messages[index] = messages[index].clone().with_content(
-                    &fallback,
-                    crate::model_content::Labelling {
-                        issuing: Some(proposing.as_ref().unwrap_or(&label)),
-                        call_id: &receipt_id,
-                        source,
-                        request_only: true,
-                    },
-                )?;
+        if source == ServerResultSource::GoalProposalDecision {
+            let Ok(mut value) = serde_json::from_str::<Value>(&messages[index].text) else {
+                continue;
+            };
+            let has_top_reason = value.get("reason").is_some();
+            let has_nested_reason = value
+                .get("goal_proposal_decision")
+                .and_then(Value::as_object)
+                .is_some_and(|obj| obj.contains_key("reason"));
+            if !has_top_reason && !has_nested_reason {
+                continue;
             }
-            ServerResultSource::GoalProposalDecision => {
-                let Ok(mut value) = serde_json::from_str::<Value>(&messages[index].text) else {
-                    continue;
-                };
-                let has_top_reason = value.get("reason").is_some();
-                let has_nested_reason = value
-                    .get("goal_proposal_decision")
-                    .and_then(Value::as_object)
-                    .is_some_and(|obj| obj.contains_key("reason"));
-                if !has_top_reason && !has_nested_reason {
-                    continue;
-                }
-                let earlier = &messages[..index];
-                if parents_verifiable(earlier, &messages[index], &label) {
-                    continue;
-                }
-                if has_top_reason {
-                    without_reason(&mut value);
-                }
-                if let Some(nested) = value.get_mut("goal_proposal_decision") {
-                    without_reason(nested);
-                }
-                let proposing = label
-                    .provenance
-                    .source_envelope_ids
-                    .first()
-                    .and_then(|id| label_in(earlier, id))
-                    .cloned();
-                let receipt_id = messages[index].message_id.clone();
-                messages[index] = messages[index].clone().with_content(
-                    &crate::model_content::ModelContent::server_text(value.to_string()),
-                    crate::model_content::Labelling {
-                        issuing: Some(proposing.as_ref().unwrap_or(&label)),
-                        call_id: &receipt_id,
-                        source,
-                        request_only: true,
-                    },
-                )?;
+            let earlier = &messages[..index];
+            if has_top_reason {
+                without_reason(&mut value);
             }
-            _ => {}
+            if let Some(nested) = value.get_mut("goal_proposal_decision") {
+                without_reason(nested);
+            }
+            if let Some(parents) = verified_parents(earlier, &messages[index], &label) {
+                project_verified(&mut messages[index], value.to_string(), &parents, source)?;
+                continue;
+            }
+            let proposing = label
+                .provenance
+                .source_envelope_ids
+                .first()
+                .and_then(|id| label_in(earlier, id))
+                .cloned();
+            let receipt_id = messages[index].message_id.clone();
+            messages[index] = messages[index].clone().with_content(
+                &crate::model_content::ModelContent::server_text(value.to_string()),
+                crate::model_content::Labelling {
+                    issuing: Some(proposing.as_ref().unwrap_or(&label)),
+                    call_id: &receipt_id,
+                    source,
+                    request_only: true,
+                },
+            )?;
         }
     }
     Ok(())
 }
-
-const REASON_NOTE: &str = "The reviewer's reason is shown to the owner.";
 
 /// The decision without the reviewer's free text. A denial keeps its closed
 /// reason code and the server's guidance for it.
@@ -216,6 +220,10 @@ fn without_reason(value: &mut Value) {
         return;
     };
     object.remove("reason");
+    object.remove("reviewer");
+    if object.get("decided_by").and_then(Value::as_str) == Some("approval_ai") {
+        object.remove("decided_by");
+    }
     let code = object
         .remove("reason_code")
         .and_then(|code| code.as_str().and_then(ApprovalReasonCode::parse))
@@ -224,7 +232,6 @@ fn without_reason(value: &mut Value) {
         object.insert("reason_code".into(), code.as_str().into());
         object.insert("reason_guidance".into(), code.guidance().into());
     }
-    object.insert("reason_note".into(), REASON_NOTE.into());
 }
 
 fn label_in<'a>(messages: &'a [ChatMessage], id: &str) -> Option<&'a DataEnvelope> {
@@ -238,12 +245,14 @@ fn project_decided(messages: &mut [ChatMessage], pair: &DecidedPair) -> Result<(
     let Ok(mut value) = serde_json::from_str::<Value>(&messages[pair.receipt].text) else {
         return Ok(());
     };
+    without_reason(&mut value);
     let call_id = messages[pair.draft]
         .tool_call_id
         .clone()
         .ok_or_else(invalid_label)?;
     let Some(label) = messages[pair.receipt].data_envelope.clone() else {
         // An unlabelled conversation keeps unlabelled projections.
+        messages[pair.receipt].replace_content(value.to_string(), None);
         (pair.finish)(&mut value);
         messages[pair.draft].replace_content(value.to_string(), None);
         return Ok(());
@@ -260,62 +269,31 @@ fn project_decided(messages: &mut [ChatMessage], pair: &DecidedPair) -> Result<(
         .or_else(|| label.provenance.source_envelope_ids.first())
         .and_then(|id| label_in(&messages[..pair.draft], id))
         .cloned();
-    // A registered receipt keeps its reason when every parent it was
+    // A registered receipt retains source labels when every parent it was
     // decided from is an input of this request.
-    if label.envelope_id.starts_with(COMPOSED_RESULT_PREFIX) {
-        // A parent is a label of this request, or a root of stored text the
-        // receipt itself carries.
-        let roots = &messages[pair.receipt].stored_roots;
-        let mut parents = crate::proposal_review::provenance::ReasonParents {
-            labels: Vec::new(),
-            roots: Vec::new(),
-        };
-        let found = label.provenance.source_envelope_ids.iter().all(|id| {
-            // A provider result is a parent as the receipt's model received it.
-            if let Some(found) = earlier
-                .iter()
-                .find(|message| {
-                    message
-                        .data_envelope
-                        .as_ref()
-                        .is_some_and(|parent| parent.envelope_id == *id)
-                })
-                .and_then(|message| {
-                    crate::proposal_review::provenance::delivered_label(
-                        earlier,
-                        message,
-                        message.data_envelope.clone()?,
-                        &label.allowed_destinations,
-                    )
-                })
-            {
-                parents.labels.push(found);
-                true
-            } else if let Some(root) = roots.iter().find(|root| root.label.envelope_id == *id) {
-                parents.roots.push(root.clone());
-                true
-            } else {
-                false
-            }
-        });
-        if found && !parents.labels.is_empty() {
-            (pair.finish)(&mut value);
-            let reason = parents.content(&value.to_string());
-            let issuing = parents.labels[0].clone();
-            messages[pair.draft] = messages[pair.draft].clone().with_content(
-                &reason,
-                crate::model_content::Labelling {
-                    issuing: Some(&issuing),
-                    call_id: &call_id,
-                    source,
-                    request_only: false,
-                },
-            )?;
-            return Ok(());
-        }
+    if let Some(parents) = verified_parents(earlier, &messages[pair.receipt], &label) {
+        project_verified(
+            &mut messages[pair.receipt],
+            value.to_string(),
+            &parents,
+            source,
+        )?;
+        (pair.finish)(&mut value);
+        let reason = parents.content(&value.to_string());
+        let issuing = parents.labels[0].clone();
+        messages[pair.draft] = messages[pair.draft].clone().with_content(
+            &reason,
+            crate::model_content::Labelling {
+                issuing: Some(&issuing),
+                call_id: &call_id,
+                source,
+                request_only: false,
+            },
+        )?;
+        return Ok(());
     }
-    // An unverifiable reason, or one whose parents this request lacks.
-    without_reason(&mut value);
+
+    // Without the decision parents, bind only the fixed guidance.
     let receipt_text = value.to_string();
     let receipt_id = messages[pair.receipt].message_id.clone();
     let server = |text: String, call_id: &str, message: &ChatMessage| {
@@ -404,12 +382,15 @@ mod tests {
     }
 
     #[test]
-    fn a_verified_reason_stays_with_every_parent_present() {
+    fn a_verified_decision_keeps_parents_and_hides_free_text() {
         let mut messages = decided(true, &["owner", "device"]);
         project_decisions(&mut messages).unwrap();
         let (draft, receipt) = (&messages[2], &messages[4]);
-        assert!(reason_visible(draft) && reason_visible(receipt));
-        for label in [draft, receipt].map(|message| message.data_envelope.as_ref().unwrap()) {
+        assert!(!reason_visible(draft) && !reason_visible(receipt));
+        assert!(draft.text.contains("reason_guidance"));
+        for message in [draft, receipt] {
+            let label = message.data_envelope.as_ref().unwrap();
+            assert_eq!(label.content.size_bytes(), message.text.len() as u64);
             assert!(label.envelope_id.starts_with(COMPOSED_RESULT_PREFIX));
             assert_eq!(label.provenance.source_envelope_ids.len(), 3);
         }
@@ -417,7 +398,7 @@ mod tests {
     }
 
     #[test]
-    fn a_reason_citing_a_device_result_stays_exportable_to_the_proposing_model() {
+    fn a_decision_citing_a_device_result_stays_bound_to_the_proposing_model() {
         // The proposing model called a reader whose result binds no
         // destination at rest; the reviewer cited that result.
         let mut session = paused_session();
@@ -443,7 +424,7 @@ mod tests {
         let proposing = messages[1].data_envelope.clone().unwrap();
         project_decisions(&mut messages).unwrap();
         let draft = &messages[2];
-        assert!(reason_visible(draft), "{}", draft.text);
+        assert!(!reason_visible(draft), "{}", draft.text);
         assert_eq!(
             draft.data_envelope.as_ref().unwrap().allowed_destinations,
             proposing.allowed_destinations
@@ -474,7 +455,7 @@ mod tests {
                     value["reason_guidance"],
                     ApprovalReasonCode::OwnerNotRequested.guidance()
                 );
-                assert_eq!(value["reason_note"], REASON_NOTE);
+                assert!(value.get("reason_note").is_none());
                 let label = message.data_envelope.as_ref().unwrap();
                 assert!(label.envelope_id.starts_with(COMPOSED_RESULT_PREFIX));
                 assert_eq!(
@@ -490,10 +471,7 @@ mod tests {
         let mut value = serde_json::json!({"status":"approved","reason":"ok",
             "reason_code":"within_scope"});
         without_reason(&mut value);
-        assert_eq!(
-            value,
-            serde_json::json!({"status":"approved","reason_note":REASON_NOTE})
-        );
+        assert_eq!(value, serde_json::json!({"status":"approved"}));
     }
 
     #[test]
@@ -538,7 +516,7 @@ mod tests {
         project_decisions(&mut orphan_only).unwrap();
         assert!(!reason_visible(&orphan_only[0]));
         assert!(orphan_only[0].text.contains("owner_not_requested"));
-        assert!(orphan_only[0].text.contains(REASON_NOTE));
+        assert!(orphan_only[0].text.contains("reason_guidance"));
         let label = orphan_only[0].data_envelope.as_ref().unwrap();
         assert_eq!(
             label.provenance.source_tool_name,
@@ -599,7 +577,7 @@ mod tests {
         )
         .unwrap();
 
-        // With required parents present, verified ExecutionStatus keeps reason; unverified GoalProposalDecision loses it.
+        // Even verified parents do not expose the reviewer’s own text.
         let owner_msg = session.conversation[0].clone();
         let proposing_msg = session.conversation[1].clone();
         let mut with_parent = vec![
@@ -609,11 +587,16 @@ mod tests {
             goal_msg.clone(),
         ];
         project_history_decisions(&mut with_parent).unwrap();
-        assert!(reason_visible(&with_parent[2]));
+        assert!(!reason_visible(&with_parent[2]));
+        assert!(
+            with_parent[2]
+                .text
+                .contains("reason_code=owner_not_requested")
+        );
         assert!(!reason_visible(&with_parent[3]));
-        assert!(with_parent[3].text.contains(REASON_NOTE));
+        assert!(with_parent[3].text.contains("cleanup temp"));
 
-        // Without the parent message on the page, ExecutionStatus also strips Reviewer reason.
+        // Closed guidance also remains available on a separate page.
         let mut without_parent = vec![status_msg, goal_msg];
         project_history_decisions(&mut without_parent).unwrap();
         assert!(!reason_visible(&without_parent[0]));

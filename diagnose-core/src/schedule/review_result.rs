@@ -117,7 +117,7 @@ fn finish_decided(value: &mut Value) {
     value["awaiting_decision"] = Value::Bool(false);
     value["review_complete"] = Value::Bool(true);
     value["message"] = Value::String(if approved {
-        "This proposal has been approved and scheduling is enabled. Report success using the returned execution time; do not ask for approval again."
+        "Scheduling is enabled. Report the returned execution time."
     } else {
         "This proposal was rejected. It is not scheduled. Report the rejection; do not ask for confirmation again or recreate it without a new user request."
     }.into());
@@ -174,11 +174,21 @@ mod tests {
             let result: Value = serde_json::from_str(&projected[1].text).unwrap();
             assert_eq!(result["state"], if approved { "active" } else { "deleted" });
             assert_eq!(result["awaiting_decision"], false);
-            assert_eq!(result["decided_by"], "approval_ai");
+            assert!(result.get("decided_by").is_none());
+            assert!(original[2].text.contains("approval_ai"));
             assert_eq!(result["next_run_at_utc_ms"], 12345);
             assert_eq!(projected[0], original[0]);
             assert_eq!(projected[1].tool_call_id, original[1].tool_call_id);
-            assert_eq!(projected[2].text, original[2].text);
+            assert!(!projected[2].text.contains("approval_ai"));
+            assert_eq!(
+                projected[2]
+                    .data_envelope
+                    .as_ref()
+                    .unwrap()
+                    .content
+                    .size_bytes(),
+                projected[2].text.len() as u64
+            );
             assert_eq!(
                 serde_json::from_str::<Value>(&original[1].text).unwrap()["state"],
                 "pending_review"
@@ -216,7 +226,14 @@ mod tests {
             }
             let original = messages.clone();
             crate::proposal_review::projection::project_decisions(&mut messages).unwrap();
-            assert_eq!(messages, original);
+            if case == 3 {
+                // An unrelated receipt still gets its own private fields removed.
+                assert_eq!(messages[..2], original[..2]);
+                assert!(!messages[2].text.contains("approval_ai"));
+                assert!(messages[2].text.contains("other"));
+            } else {
+                assert_eq!(messages, original);
+            }
         }
     }
     #[test]

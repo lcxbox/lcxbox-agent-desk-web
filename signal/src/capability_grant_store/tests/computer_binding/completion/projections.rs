@@ -54,7 +54,7 @@ async fn file_and_office_projections_require_exact_artifact_type_leaf_and_verifi
                     ComputerUseAdapterKind::IworkNumbers
                 },
                 ObjectKind::Range,
-                ComputerActionKind::SpreadsheetLiveBatch(SpreadsheetLiveBatchPatchAction {
+                ComputerActionKind::SpreadsheetCopy(SpreadsheetCopyPatchAction {
                     output: destination,
                     action: SpreadsheetLivePatchAction::SetCellValue {
                         value: "new".into(),
@@ -68,7 +68,7 @@ async fn file_and_office_projections_require_exact_artifact_type_leaf_and_verifi
                     ComputerUseAdapterKind::IworkPages
                 },
                 ObjectKind::Document,
-                ComputerActionKind::DocumentLiveBatch(DocumentLiveBatchPatchAction {
+                ComputerActionKind::DocumentCopy(DocumentCopyPatchAction {
                     output: destination,
                     action: DocumentLivePatchAction::ReplaceBodyText { text: "new".into() },
                 }),
@@ -80,7 +80,7 @@ async fn file_and_office_projections_require_exact_artifact_type_leaf_and_verifi
                     ComputerUseAdapterKind::IworkKeynote
                 },
                 ObjectKind::Slide,
-                ComputerActionKind::PresentationLiveBatch(PresentationLiveBatchPatchAction {
+                ComputerActionKind::PresentationCopy(PresentationCopyPatchAction {
                     output: destination,
                     action: PresentationLivePatchAction::ReplaceSlideTitle { text: "new".into() },
                 }),
@@ -98,9 +98,16 @@ async fn file_and_office_projections_require_exact_artifact_type_leaf_and_verifi
         }
         plan.actions[0].target.object_kind = target;
         plan.actions[0].action = action;
+        if matches!(family, "numbers" | "pages" | "keynote") {
+            assert_eq!(
+                plan.validate(),
+                Err(ComputerUseValidationError::IncompatibleActionAdapter)
+            );
+            continue;
+        }
         plan.validate().unwrap();
         let file = file_ref(&plan, ObjectKind::File);
-        let output = if matches!(family, "text" | "powerpoint" | "word" | "excel") {
+        let output = {
             let media_type = if family == "powerpoint" {
                 desk_diagnose_core::provider_preflight::batch_document::PPTX_MEDIA_TYPE
             } else if family == "word" {
@@ -143,15 +150,6 @@ async fn file_and_office_projections_require_exact_artifact_type_leaf_and_verifi
             } else {
                 ComputerActionOutput::FileArtifact(artifact)
             }
-        } else {
-            ComputerActionOutput::BatchDocumentArtifact(BatchDocumentArtifact {
-                file,
-                file_name: name.into(),
-                byte_len: 5,
-                sha256: "a".repeat(64),
-                validation_byte_len: 9,
-                validation_sha256: "b".repeat(64),
-            })
         };
         let mut native = verified(&plan);
         native.output = Some(output);
@@ -193,13 +191,6 @@ async fn file_and_office_projections_require_exact_artifact_type_leaf_and_verifi
                             a.file_name = "other.txt".into();
                         } else {
                             a.digest_sha256 = "bad".into();
-                        }
-                    }
-                    ComputerActionOutput::BatchDocumentArtifact(a) => {
-                        if fault == "wrong_leaf" {
-                            a.file_name = "other.pages".into();
-                        } else {
-                            a.validation_sha256 = "bad".into();
                         }
                     }
                     _ => unreachable!(),

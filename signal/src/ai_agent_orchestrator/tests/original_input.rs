@@ -3807,7 +3807,6 @@ async fn respond_to_selected_desktop(
         let original = input.target.expect("exact Pages reference");
         assert_eq!(original.token, "selected-live-pages");
         assert_eq!(original.snapshot_id, "selected-live-snapshot");
-        assert!(input.batch_file.is_none());
         (
             ReadContextOutput::DocumentLiveInspect(LiveDocumentInspectOutput {
                 snapshot_id: original.snapshot_id.clone(),

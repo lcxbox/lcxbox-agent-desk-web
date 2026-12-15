@@ -4946,7 +4946,7 @@ async fn projection_metrics_preserve_history_and_keep_capability_catalog_bounded
         long.loaded_capability_detail_utf8_bytes
     );
     assert_eq!(short.loaded_capability_count, long.loaded_capability_count);
-    assert_eq!(long.capability_registry_count, 63);
+    assert_eq!(long.capability_registry_count, 56);
     assert!(long.conversation_message_count > short.conversation_message_count);
     assert!(long.session_snapshot_json_bytes > short.session_snapshot_json_bytes);
     println!(
@@ -8149,19 +8149,16 @@ fn requested_artifact_projection_restores_only_verbatim_named_typed_artifact() {
             assert_eq!(projected.is_some(), expected, "{name}: {expiry}");
         }
     }
-    for name in ["reviewed.key", "reviewed.pages", "reviewed.numbers"] {
+    use desk_agent_protocol::computer_use::office_batch;
+    for (name, mime) in [
+        ("reviewed.pptx", office_batch::PPTX_MEDIA_TYPE),
+        ("reviewed.docx", office_batch::DOCX_MEDIA_TYPE),
+        ("reviewed.xlsx", office_batch::XLSX_MEDIA_TYPE),
+    ] {
         let mut batch = artifact_json.clone();
-        batch["output"] = serde_json::json!({
-            "kind": "batch_document_artifact",
-            "value": {
-                "file": artifact_json["output"]["value"]["file"].clone(),
-                "file_name": name,
-                "byte_len": 7,
-                "sha256": "b".repeat(64),
-                "validation_byte_len": 12,
-                "validation_sha256": "c".repeat(64)
-            }
-        });
+        batch["output"]["value"]["file_name"] = name.into();
+        batch["output"]["value"]["media_type"] = mime.into();
+        batch["output"]["value"]["content"]["media_type"] = mime.into();
         let mut request = user.clone();
         request.text = format!("Use {name} again");
         for case in 0..8 {
@@ -8169,8 +8166,8 @@ fn requested_artifact_projection_restores_only_verbatim_named_typed_artifact() {
             match case {
                 0 => {}
                 1 => completion["result"] = "outcome_unknown".into(),
-                2 => completion["output"]["value"]["validation_sha256"] = "bad".into(),
-                3 => completion["output"]["value"]["validation_byte_len"] = 0.into(),
+                2 => completion["output"]["value"]["digest_sha256"] = "bad".into(),
+                3 => completion["output"]["value"]["size_bytes"] = 0.into(),
                 4 => {
                     completion["output"]["value"]["file"]["expires_at"] =
                         "1970-01-01T00:01:00Z".into()
@@ -8192,21 +8189,11 @@ fn requested_artifact_projection_restores_only_verbatim_named_typed_artifact() {
             if let Some(projected) = projected {
                 let payload: serde_json::Value =
                     serde_json::from_str(projected.text.split_once(": ").unwrap().1).unwrap();
-                assert_eq!(
-                    payload["batch_document_artifacts"]
-                        .as_array()
-                        .unwrap()
-                        .len(),
-                    1
-                );
-                assert_eq!(payload["batch_document_artifacts"][0]["file_name"], name);
-                assert_eq!(payload["batch_document_artifacts"][0]["size_bytes"], 7);
-                assert!(
-                    payload["batch_document_artifacts"][0]
-                        .get("sha256")
-                        .is_none()
-                );
-                assert!(payload["batch_document_artifacts"][0].get("file").is_none());
+                assert_eq!(payload["artifacts"].as_array().unwrap().len(), 1);
+                assert_eq!(payload["artifacts"][0]["file_name"], name);
+                assert_eq!(payload["artifacts"][0]["size_bytes"], 7);
+                assert!(payload["artifacts"][0].get("sha256").is_none());
+                assert!(payload["artifacts"][0].get("file").is_none());
                 assert!(
                     projected
                         .data_envelope

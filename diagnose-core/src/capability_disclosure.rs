@@ -183,17 +183,13 @@ impl CapabilityDisclosureState {
             .filter(|tool| pins.iter().any(|name| name == tool.name()))
             .copied()
             .collect::<Vec<_>>();
-        validate_advertised_tool_bytes(selected.iter().copied(), pin_maximum)?;
-        if validate_advertised_tool_bytes(selected.iter().copied(), proactive_maximum).is_ok() {
+        let mut budget = AdvertisedBytes::measure(selected.iter().copied(), pin_maximum)?;
+        if budget.0 <= proactive_maximum {
             for tool in candidates {
-                if pins.iter().any(|name| name == tool.name()) {
-                    continue;
-                }
-                selected.push(tool);
-                if validate_advertised_tool_bytes(selected.iter().copied(), proactive_maximum)
-                    .is_err()
+                if !pins.iter().any(|name| name == tool.name())
+                    && budget.add(tool, proactive_maximum).is_ok()
                 {
-                    selected.pop();
+                    selected.push(tool);
                 }
             }
         }
@@ -373,7 +369,7 @@ fn names_of(tools: &[RegisteredTool]) -> BTreeSet<&str> {
     tools.iter().map(|tool| tool.name()).collect()
 }
 
-/// Build a stable current-surface index of names and permission input modes. Free-form Provider/edge
+/// Build a stable current-surface index of names and operational prerequisites. Free-form Provider/edge
 /// diagnostic text is never included; unavailable reasons are closed enums.
 pub fn capability_name_index_prompt(
     registry: &ProviderRegistry,
@@ -386,8 +382,7 @@ pub fn capability_name_index_prompt(
     let callable = names_of(callable_tools);
     let requestable = names_of(permission_candidates);
     let mut callable_when_loaded_now = Vec::new();
-    let mut permission_requestable_when_loaded_now = Vec::new();
-    let mut known_but_not_requestable_now = Vec::new();
+    let mut missing_prerequisites = Vec::new();
     let mut unavailable_now = Vec::new();
     let mut advertised_state = BTreeMap::new();
     let mut blocked = BTreeMap::<&str, Vec<&str>>::new();
@@ -402,6 +397,14 @@ pub fn capability_name_index_prompt(
             let prerequisite = match availability.reason {
                 Some(Reason::Disabled | Reason::LocalCeiling) => Some("policy_disabled"),
                 Some(Reason::AdapterUnavailable) => Some("adapter_unavailable"),
+                Some(Reason::SupportedInstallationMissing) => {
+                    Some("supported_installation_missing")
+                }
+                Some(Reason::ApplicationNotRunning) => Some("application_not_running"),
+                Some(Reason::AdapterMismatch) => Some("adapter_mismatch"),
+                Some(Reason::PermissionMissing) => Some("system_permission_missing"),
+                Some(Reason::NoActiveDocument) => Some("no_active_document"),
+                Some(Reason::BrowserDisconnected) => Some("browser_disconnected"),
                 Some(Reason::EdgeDisconnected) => Some("no_current_report"),
                 _ => None,
             };
@@ -410,10 +413,8 @@ pub fn capability_name_index_prompt(
                     name,
                     if !availability.callable() {
                         prerequisite.unwrap_or("capability_not_ready")
-                    } else if callable.contains(name) {
-                        "eligible_subject_to_input_authorization"
-                    } else if requestable.contains(name) {
-                        "requires_matching_permission"
+                    } else if callable.contains(name) || requestable.contains(name) {
+                        "ready"
                     } else {
                         "not_eligible_in_current_state"
                     },
@@ -425,18 +426,15 @@ pub fn capability_name_index_prompt(
                     blocked.entry(reason).or_default().push(name);
                 }
                 unavailable_now.push(name);
-            } else if callable.contains(name) {
+            } else if callable.contains(name) || requestable.contains(name) {
                 callable_when_loaded_now.push(name);
-            } else if requestable.contains(name) {
-                permission_requestable_when_loaded_now.push(name);
             } else {
-                known_but_not_requestable_now.push(name);
+                missing_prerequisites.push(name);
             }
         }
     }
     callable_when_loaded_now.sort_unstable();
-    permission_requestable_when_loaded_now.sort_unstable();
-    known_but_not_requestable_now.sort_unstable();
+    missing_prerequisites.sort_unstable();
     unavailable_now.sort_unstable();
     let mut session_tools_when_loaded_now = deferred_builtin_tools
         .iter()
@@ -447,14 +445,12 @@ pub fn capability_name_index_prompt(
     session_tools_when_loaded_now.dedup();
     let example = callable_when_loaded_now
         .first()
-        .or_else(|| permission_requestable_when_loaded_now.first())
         .or_else(|| session_tools_when_loaded_now.first())
         .copied();
     let mut index = json!({
         "advertised_state": advertised_state,
         "callable_when_loaded_now": callable_when_loaded_now,
-        "permission_requestable_when_loaded_now": permission_requestable_when_loaded_now,
-        "known_but_not_requestable_now": known_but_not_requestable_now,
+        "missing_prerequisites": missing_prerequisites,
         "unavailable_now": unavailable_now,
     });
     if !blocked.is_empty() {
@@ -476,7 +472,7 @@ pub fn capability_name_index_prompt(
         index["describe_tools_example"] = json!({"tool_names": [name]});
     }
     let prompt = format!(
-        "The server lists currently eligible tools in advertised_state and missing prerequisites when known. An advertised definition grants no authority. Core read-only, authorized, and recently used callable tools are provided automatically while the definition byte budget lasts. Use {LOAD_CAPABILITY_DETAILS_TOOL_NAME} with exact names only when you need missing parameter details or a callable tool whose definition was not provided. A call may pause for approval. Wait for a decision and follow the host receipt before considering another call. Loading grants no authority and cannot change readiness.\n<capability_index>{}</capability_index>",
+        "Use tools defined in this request directly. For missing definitions, call {LOAD_CAPABILITY_DETAILS_TOOL_NAME} once with the exact names needed together; use them in the next request. Check the device prerequisites. Loading cannot change availability. Follow the actual result before continuing; never repeat a rejected action or an uncertain write.\n<capability_index>{}</capability_index>",
         serde_json::to_string(&index).expect("name index is serializable")
     );
     if prompt.len() > MAX_CAPABILITY_INDEX_BYTES {
@@ -502,17 +498,16 @@ fn detail_entries(
         .iter()
         .filter_map(|name| {
             let capability = registry.capability_for_tool(name)?;
-            let provider = registry.provider_for_capability(&capability.wire.capability_id)?;
             let availability = inventory.iter().find(|item| item.tool_name == *name)?;
             if advertised_tool_names.contains(name.as_str()) {
                 return None;
             }
-            if availability.callable() && callable.contains(name.as_str()) {
-                return Some(json!({"tool_name": name, "state": "callable_when_loaded"}));
-            }
-            if availability.callable() && requestable.contains(name.as_str()) {
-                let candidate = permission_candidates
+            if availability.callable()
+                && (callable.contains(name.as_str()) || requestable.contains(name.as_str()))
+            {
+                let candidate = callable_tools
                     .iter()
+                    .chain(permission_candidates)
                     .find(|tool| tool.name() == name)?;
                 let mut model_spec = candidate.spec.clone();
                 crate::ui_model_ids::project_advertised_tool(&mut model_spec);
@@ -531,22 +526,18 @@ fn detail_entries(
                     }
                 }
                 return Some(json!({
-                    "provider_id": provider.wire.provider_id,
-                    "capability_id": capability.wire.capability_id,
                     "tool_name": name,
-                    "state": "permission_requestable",
+                    "state": "definition_requested",
                     "effect": capability.wire.effect,
                     "description": model_spec.description,
                     "input_schema": model_spec.parameters_schema,
-                    "execution_policy": capability.wire.execution_policy,
-                    "authorization_hint": capability.wire.authorization_hint,
                     "limits": capability.wire.limits,
                     "supports_progress": capability.wire.supports_progress,
                     "supports_cancel": capability.wire.supports_cancel,
                 }));
             }
             if availability.callable() {
-                Some(json!({"tool_name": name, "state": "not_requestable"}))
+                Some(json!({"tool_name": name, "state": "missing_prerequisites"}))
             } else {
                 Some(json!({
                     "tool_name": name,
@@ -562,25 +553,46 @@ fn detail_budget(max_context_bytes: usize) -> usize {
     MAX_LOADED_CAPABILITY_DETAIL_BYTES.min(max_context_bytes / DETAIL_CONTEXT_RATIO_DENOMINATOR)
 }
 
-fn validate_advertised_tool_bytes<'a>(
-    tools: impl IntoIterator<Item = &'a RegisteredTool>,
-    maximum: usize,
-) -> Result<(), CapabilityDisclosureError> {
-    let specs = tools
-        .into_iter()
-        .map(|tool| {
-            let mut spec = tool.spec.clone();
-            crate::ui_model_ids::project_advertised_tool(&mut spec);
-            spec
-        })
-        .collect::<Vec<_>>();
-    let actual = serde_json::to_vec(&specs)
-        .map(|bytes| bytes.len())
-        .unwrap_or(usize::MAX);
-    if actual > maximum {
-        return Err(CapabilityDisclosureError::AdvertisedToolsTooLarge { actual, maximum });
+/// Exact length of the projected JSON array. Trial admission never clones the
+/// already accepted prefix, and a rejected candidate leaves the count intact.
+struct AdvertisedBytes(usize);
+
+impl AdvertisedBytes {
+    fn measure<'a>(
+        tools: impl IntoIterator<Item = &'a RegisteredTool>,
+        maximum: usize,
+    ) -> Result<Self, CapabilityDisclosureError> {
+        let mut bytes = Self(2);
+        for tool in tools {
+            bytes.add(tool, maximum)?;
+        }
+        if bytes.0 > maximum {
+            return Err(CapabilityDisclosureError::AdvertisedToolsTooLarge {
+                actual: bytes.0,
+                maximum,
+            });
+        }
+        Ok(bytes)
     }
-    Ok(())
+
+    fn add(
+        &mut self,
+        tool: &RegisteredTool,
+        maximum: usize,
+    ) -> Result<(), CapabilityDisclosureError> {
+        let mut spec = tool.spec.clone();
+        crate::ui_model_ids::project_advertised_tool(&mut spec);
+        let length = serde_json::to_vec(&spec).map_or(usize::MAX, |bytes| bytes.len());
+        let actual = self
+            .0
+            .saturating_add(usize::from(self.0 > 2))
+            .saturating_add(length);
+        if actual > maximum {
+            return Err(CapabilityDisclosureError::AdvertisedToolsTooLarge { actual, maximum });
+        }
+        self.0 = actual;
+        Ok(())
+    }
 }
 
 /// Required continuation tools cannot be evicted. Explicit focus precedes
@@ -607,7 +619,7 @@ fn select_advertised_tools_with_extra(
         .iter()
         .filter(|t| required.iter().any(|n| n == t.name()))
         .collect::<Vec<_>>();
-    validate_advertised_tool_bytes(
+    let mut budget = AdvertisedBytes::measure(
         selected.iter().copied().chain(extra_pinned.iter().copied()),
         maximum,
     )?;
@@ -617,25 +629,10 @@ fn select_advertised_tools_with_extra(
         .collect::<Vec<_>>();
     optional.sort_by_key(|t| (!focus.iter().any(|n| n == t.name()), t.name()));
     for tool in optional {
-        selected.push(tool);
-        if validate_advertised_tool_bytes(
-            selected.iter().copied().chain(extra_pinned.iter().copied()),
-            maximum,
-        )
-        .is_err()
-        {
-            selected.pop();
-            if focus.iter().any(|n| n == tool.name()) {
-                // A load call must not acknowledge a definition it cannot expose.
-                let mut required_and_focus = selected.clone();
-                required_and_focus.push(tool);
-                validate_advertised_tool_bytes(
-                    required_and_focus
-                        .into_iter()
-                        .chain(extra_pinned.iter().copied()),
-                    maximum,
-                )?;
-            }
+        match budget.add(tool, maximum) {
+            Ok(()) => selected.push(tool),
+            Err(error) if focus.iter().any(|n| n == tool.name()) => return Err(error),
+            Err(_) => {}
         }
     }
     let mut names = selected
@@ -685,24 +682,52 @@ pub fn project_capability_disclosure(
         &loaded_or_pinned_builtins,
         max_context_bytes,
     )?;
-    let advertised = active_working_set
-        .iter()
-        .map(String::as_str)
-        .collect::<BTreeSet<_>>();
+    let advertised = active_working_set.iter().map(String::as_str).collect();
+    project_advertised(
+        registry,
+        inventory,
+        callable_tools,
+        permission_candidates,
+        deferred_builtin_tools,
+        state,
+        &advertised,
+        max_context_bytes,
+    )
+}
+
+/// Use the actual request set after required pins and builtins were selected.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn project_advertised(
+    registry: &ProviderRegistry,
+    inventory: &[CapabilityAvailability],
+    callable_tools: &[RegisteredTool],
+    permission_candidates: &[RegisteredTool],
+    deferred_builtin_tools: &[RegisteredTool],
+    state: &CapabilityDisclosureState,
+    advertised: &BTreeSet<&str>,
+    max_context_bytes: usize,
+) -> Result<CapabilityDisclosureProjection, CapabilityDisclosureError> {
+    let loaded = canonical_names(
+        state.loaded_tool_names.iter(),
+        registry,
+        inventory,
+        deferred_builtin_tools,
+    )?;
+    let active_working_set = advertised.iter().map(|name| (*name).to_owned()).collect();
     let index_prompt = capability_name_index_prompt(
         registry,
         inventory,
         callable_tools,
         permission_candidates,
         deferred_builtin_tools,
-        &advertised,
+        advertised,
     )?;
     let details = detail_entries(
         registry,
         inventory,
         callable_tools,
         permission_candidates,
-        &advertised,
+        advertised,
         &loaded,
     );
     let detail_prompt = if details.is_empty() {
@@ -982,6 +1007,24 @@ mod tests {
     }
 
     #[test]
+    fn rolling_definition_budget_matches_json_after_a_rejected_candidate() {
+        let tools = crate::ai_agent::ai_agent_provider_registry_ref();
+        let file = tools
+            .capability_for_tool(crate::tool_names::READ_TEXT_FILE)
+            .unwrap()
+            .registered_tool();
+        let mut larger = file.clone();
+        larger.spec.description = "中文😀".repeat(512);
+        let limit = advertised_bytes(&[&file, &file]);
+        let mut budget = AdvertisedBytes::measure([&file], limit).unwrap();
+        assert!(budget.add(&larger, limit).is_err());
+        budget.add(&file, limit).unwrap();
+        assert_eq!(budget.0, limit);
+        assert!(budget.add(&file, limit).is_err());
+        assert_eq!(budget.0, limit);
+    }
+
+    #[test]
     fn text_read_admission_charges_only_the_advertised_schema() {
         let mut tool = crate::ai_agent::ai_agent_provider_registry_ref()
             .capability_for_tool(crate::tool_names::READ_TEXT_FILE)
@@ -995,9 +1038,9 @@ mod tests {
         let size = serde_json::to_vec(&wire.tools).unwrap().len();
         assert!(!crate::request_devices::has_target_selector(&wire.tools[0]));
         assert!(crate::request_devices::has_target_selector(&tool.spec));
-        assert!(validate_advertised_tool_bytes([&tool], size).is_ok());
+        assert!(AdvertisedBytes::measure([&tool], size).is_ok());
         assert!(matches!(
-            validate_advertised_tool_bytes([&tool], size - 1),
+            AdvertisedBytes::measure([&tool], size - 1),
             Err(CapabilityDisclosureError::AdvertisedToolsTooLarge { actual, .. }) if actual == size
         ));
     }
@@ -1126,8 +1169,21 @@ mod tests {
         )
         .unwrap();
         assert!(!index.contains("permission_input_mode"));
-        assert!(index.contains("A call may pause for approval"));
-        assert!(index.contains("follow the host receipt"));
+        assert!(!index.contains("approval"));
+        assert!(!index.contains("permission_"));
+        assert!(index.contains("Follow the actual result"));
+        assert_eq!(
+            index,
+            capability_name_index_prompt(
+                &registry,
+                &inventory,
+                &candidates,
+                &[],
+                &[],
+                &BTreeSet::new()
+            )
+            .unwrap()
+        );
         let details = detail_entries(
             &registry,
             &inventory,
@@ -1136,7 +1192,15 @@ mod tests {
             &BTreeSet::new(),
             &["execute_ui_actions".into()],
         );
-        assert!(details[0].get("permission_input_mode").is_none());
+        for field in [
+            "permission_input_mode",
+            "execution_policy",
+            "authorization_hint",
+            "capability_id",
+            "provider_id",
+        ] {
+            assert!(details[0].get(field).is_none());
+        }
 
         let process = tools
             .iter()
@@ -1227,7 +1291,7 @@ mod tests {
         };
 
         assert!(matches!(
-            validate_advertised_tool_bytes([&oversized], MAX_ADVERTISED_PROVIDER_TOOL_BYTES),
+            AdvertisedBytes::measure([&oversized], MAX_ADVERTISED_PROVIDER_TOOL_BYTES),
             Err(CapabilityDisclosureError::AdvertisedToolsTooLarge { .. })
         ));
     }

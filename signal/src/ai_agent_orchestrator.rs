@@ -2120,9 +2120,6 @@ async fn prepare_composed_turn(
                     } else {
                         provider_registry
                     };
-                    let office_selected = ask.selected_capability_ids.iter().any(|capability_id| {
-                        capability_id == desk_diagnose_core::ai_agent::OFFICE_DOCUMENT_CAPABILITY_ID
-                    });
                     let live_targets = match prepare_live_targets(
                         &provider_registry,
                         &target_device_id,
@@ -2158,7 +2155,6 @@ async fn prepare_composed_turn(
                             })
                             .map(|target| target.object_ref.clone())
                     };
-                    let selected_office_document = live_ref("inspect_office_selection");
                     let selected_live_spreadsheet = live_ref("inspect_live_spreadsheet");
                     let selected_live_document = live_ref("inspect_live_document");
                     let selected_live_presentation = live_ref("inspect_live_presentation");
@@ -2174,22 +2170,6 @@ async fn prepare_composed_turn(
                             })
                             .map(|reference| reference.object_ref.clone())
                     });
-                    if office_selected && selected_office_document.is_none() {
-                        desk_diagnose_core::future::boxed(|| async { stream_event(
-        connections.as_ref(),
-        &browser_connection_id,
-        &activation_error(
- owner_queue.as_deref(),
-            &request_id,
-            1,
-            transport_error(
-                "the selected Excel document is no longer available; refresh context before sending",
-            ),
-        ),
-    )
-    .await }).await;
-                        return Ok(PreparationStep::Ready(None));
-                    }
                     let selected_permission = targetless
                         .then(|| {
                             let permission_id = resume_conversation_id
@@ -2933,7 +2913,6 @@ async fn prepare_composed_turn(
                                         actor_id.clone(),
                                         config.wire_protocol.map(|value| format!("{value:?}")),
                                         Some(model_name.clone()),
-                                        selected_office_document,
                                         selected_live_spreadsheet,
                                         selected_live_document,
                                         selected_live_presentation,

@@ -1,10 +1,9 @@
 //! Frozen, model-independent safety contract for spreadsheet formulas.
 //!
-//! V1 deliberately accepts only A1 references, local arithmetic/comparison,
+//! This policy deliberately accepts only A1 references, local arithmetic/comparison,
 //! and a small closed function allowlist. It never evaluates a formula. The
 //! caller must still bind the returned digest, locale, and target range into an
-//! exact mutation grant and ask Excel (or an inert writer + Excel) to read back
-//! the result.
+//! exact mutation grant and verify the resulting workbook.
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -12,7 +11,7 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-pub const FORMULA_POLICY_VERSION: &str = "spreadsheet-formula-v1";
+pub const FORMULA_POLICY_VERSION: &str = "spreadsheet-formula-v2";
 pub const FORMULA_LOCALE_V1: &str = "en-US-a1";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -362,10 +361,24 @@ struct Parser {
 
 impl Parser {
     fn new(input: &str) -> Result<Self, FormulaValidationError> {
-        Ok(Self {
-            tokens: tokenize(input)?,
-            index: 0,
-        })
+        let tokens = tokenize(input)?;
+        // Bound recursive descent and subsequent AST walks, including long
+        // unary runs and left-associated operators without parentheses.
+        if tokens.len() > 64 {
+            return Err(INVALID);
+        }
+        let mut depth = 0usize;
+        for token in &tokens {
+            match token {
+                Token::LParen => depth += 1,
+                Token::RParen => depth = depth.checked_sub(1).ok_or(INVALID)?,
+                _ => {}
+            }
+            if depth > 12 {
+                return Err(INVALID);
+            }
+        }
+        Ok(Self { tokens, index: 0 })
     }
 
     fn parse_expression_complete(mut self) -> Result<FormulaExpr, FormulaValidationError> {
@@ -457,16 +470,16 @@ impl Parser {
     }
 
     fn parse_power(&mut self) -> Result<FormulaExpr, FormulaValidationError> {
-        let left = self.parse_unary()?;
-        if !matches!(self.peek(), Some(Token::Caret)) {
-            return Ok(left);
+        let mut left = self.parse_unary()?;
+        while matches!(self.peek(), Some(Token::Caret)) {
+            self.index += 1;
+            left = FormulaExpr::Binary {
+                op: BinaryOp::Power,
+                left: Box::new(left),
+                right: Box::new(self.parse_unary()?),
+            };
         }
-        self.index += 1;
-        Ok(FormulaExpr::Binary {
-            op: BinaryOp::Power,
-            left: Box::new(left),
-            right: Box::new(self.parse_power()?),
-        })
+        Ok(left)
     }
 
     fn parse_unary(&mut self) -> Result<FormulaExpr, FormulaValidationError> {
@@ -765,5 +778,20 @@ mod tests {
                 (clean.to_string(), false)
             );
         }
+    }
+}
+
+#[test]
+fn powers_associate_left_and_parser_work_is_bounded() {
+    let parse =
+        |text: &str| validate_formula_patch(text, "A1", FORMULA_LOCALE_V1, &["Sheet1".into()]);
+    assert_eq!(parse("=2^3^2").unwrap(), parse("=(2^3)^2").unwrap());
+    assert_ne!(parse("=2^3^2").unwrap(), parse("=2^(3^2)").unwrap());
+    for deep in [
+        format!("={}1", "-".repeat(1000)),
+        format!("={}1{}", "(".repeat(13), ")".repeat(13)),
+        format!("={}1", "2^".repeat(500)),
+    ] {
+        assert!(parse(&deep).is_err());
     }
 }

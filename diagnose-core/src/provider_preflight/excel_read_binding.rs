@@ -20,7 +20,7 @@ impl ExcelReadBinding {
         selected: &ObjectRef,
         worker: &str,
         output: &LiveDocumentInspectOutput,
-        args: &crate::ai_agent::windows_excel::InspectArgs,
+        args: &crate::ai_agent::xlsx::InspectArgs,
         now: u64,
     ) -> Result<Self, AgentError> {
         let source = output.batch_source.as_ref().ok_or_else(denied)?;
@@ -151,7 +151,7 @@ pub fn resolve_excel_read_on_device(
     target: &ObjectRef,
     now: u64,
 ) -> Result<ExcelReadBinding, AgentError> {
-    use crate::{ai_agent::windows_excel, chat::ChatRole};
+    use crate::{ai_agent::xlsx, chat::ChatRole};
     let mut found = None;
     for message in &session.conversation {
         if !matches!(message.role, ChatRole::Tool | ChatRole::UntrustedOutput) {
@@ -169,7 +169,7 @@ pub fn resolve_excel_read_on_device(
         let Some(call) = calls.next() else {
             continue;
         };
-        if calls.next().is_some() || call.name != windows_excel::INSPECT_TOOL {
+        if calls.next().is_some() || call.name != xlsx::INSPECT_TOOL {
             continue;
         }
         let Ok(normalized) =
@@ -181,9 +181,7 @@ pub fn resolve_excel_read_on_device(
         else {
             continue;
         };
-        let Ok(args) =
-            serde_json::from_str::<windows_excel::InspectArgs>(&normalized.arguments_json)
-        else {
+        let Ok(args) = serde_json::from_str::<xlsx::InspectArgs>(&normalized.arguments_json) else {
             continue;
         };
         let Some(envelope) = &message.trusted_tool_result().data_envelope else {
@@ -195,13 +193,13 @@ pub fn resolve_excel_read_on_device(
             || envelope.validate().is_err()
             || crate::model_egress::envelope_expires_by(envelope, now)
             || envelope.provenance.source_tool_name != call.name
-            || envelope.provenance.source_provider_id != windows_excel::PROVIDER_ID
+            || envelope.provenance.source_provider_id != xlsx::PROVIDER_ID
             || envelope.content.size_bytes() != message.trusted_tool_result().text.len() as u64
         {
             continue;
         }
         let Ok(desk_agent_protocol::OperationOutput::ReadContext(
-            desk_agent_protocol::ReadContextOutput::SpreadsheetLiveInspect(output),
+            desk_agent_protocol::ReadContextOutput::SpreadsheetCopyInspect(output),
         )) = serde_json::from_str(&message.trusted_tool_result().text)
         else {
             continue;

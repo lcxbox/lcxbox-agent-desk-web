@@ -180,7 +180,8 @@ pub(super) fn list_subdirectory_entries(
         let Ok(name) = c_name.to_str() else {
             continue;
         };
-        if name.is_empty()
+        if is_artifact_stage(name)
+            || name.is_empty()
             || name
                 .chars()
                 .any(|c| c.is_control() || matches!(c, '/' | '\\' | ':'))

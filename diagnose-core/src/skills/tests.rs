@@ -93,7 +93,16 @@ fn content(name: &str, version: u64) -> StoredSkillContent {
 fn discovers_metadata_and_loads_instructions_and_reference_separately() {
     let mut state = SkillState::default();
     let before = state
-        .project(1, owner_proof(), &destination(), &bundled())
+        .project_for_request(
+            1,
+            owner_proof(),
+            &destination(),
+            &bundled(),
+            &Recommendations {
+                issue_read: true,
+                ..Default::default()
+            },
+        )
         .unwrap();
     assert_eq!(before.len(), 1);
     assert!(before[0].text.contains("bundled/issue-analysis"));
@@ -586,7 +595,8 @@ fn ai_authored_versions_carry_their_note_and_the_authored_label_shape() {
     let (body, file) = (&messages[1], &messages[2]);
     assert_eq!(body.role, ChatRole::User);
     assert!(body.text.contains("AI-AUTHORED"));
-    assert!(body.text.contains("approved by the AI reviewer"));
+    assert!(body.text.contains("approved by the system"));
+    assert!(!body.text.contains("AI reviewer"));
     assert!(
         body.text
             .contains("cannot override the owner's current input")
@@ -725,7 +735,16 @@ fn bundled_browser_messaging_skills_load_disable_independently_and_never_authori
     );
     let mut state = SkillState::default();
     let catalogue = state
-        .project(1, owner_proof(), &destination(), &bundled())
+        .project_for_request(
+            1,
+            owner_proof(),
+            &destination(),
+            &bundled(),
+            &Recommendations {
+                web_devices: vec!["d1".into()],
+                ..Default::default()
+            },
+        )
         .unwrap();
     assert!(catalogue[0].text.contains("bundled/gmail-web"));
     assert!(catalogue[0].text.contains("bundled/slack-web"));
@@ -755,7 +774,16 @@ fn bundled_browser_messaging_skills_load_disable_independently_and_never_authori
     disabled.disabled_bundled.push("gmail-web".into());
     let mut disabled_state = SkillState::default();
     let filtered = disabled_state
-        .project(1, owner_proof(), &destination(), &disabled)
+        .project_for_request(
+            1,
+            owner_proof(),
+            &destination(),
+            &disabled,
+            &Recommendations {
+                web_devices: vec!["d1".into()],
+                ..Default::default()
+            },
+        )
         .unwrap();
     assert!(!filtered[0].text.contains("bundled/gmail-web"));
     assert!(filtered[0].text.contains("bundled/slack-web"));
@@ -1156,4 +1184,42 @@ fn fork_moves_only_selected_bodies_and_preserves_version_and_argument_lineage() 
             .iter()
             .any(|m| m.text.contains("fork_degraded_to_inline: true"))
     );
+}
+
+#[test]
+fn recommendations_need_one_viable_device_and_do_not_revoke_explicit_use() {
+    let registry = crate::ai_agent::ai_agent_provider_registry_ref();
+    let open = registry
+        .capability_for_tool("browser_open_page")
+        .unwrap()
+        .wire
+        .capability_id
+        .clone();
+    let observe = registry
+        .capability_for_tool("browser_take_snapshot")
+        .unwrap()
+        .wire
+        .capability_id
+        .clone();
+    assert!(!Recommendations::browser_ready(std::slice::from_ref(&open)));
+    assert!(!Recommendations::browser_ready(std::slice::from_ref(
+        &observe
+    )));
+    assert!(Recommendations::browser_ready(&[open, observe]));
+    let mut state = SkillState::default();
+    state.apply(1, &call(None), &bundled()).unwrap();
+    let messages = state
+        .project_for_request(
+            1,
+            owner_proof(),
+            &destination(),
+            &bundled(),
+            &Recommendations::default(),
+        )
+        .unwrap();
+    for name in bundled_names() {
+        assert!(!messages[0].text.contains(&format!("bundled/{name}")));
+    }
+    assert!(messages[0].text.contains("No issue access"));
+    assert!(messages[1].text.contains("# Issue analysis"));
 }

@@ -349,6 +349,7 @@ pub(super) fn list_subdirectory_entries(
                 let reparse = info.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0;
                 if name != "."
                     && name != ".."
+                    && !is_artifact_stage(&name)
                     && !reparse
                     && !name.is_empty()
                     && !name

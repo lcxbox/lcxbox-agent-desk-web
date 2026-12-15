@@ -11,6 +11,12 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 REQUIRED = {
     'lcxbox-agent-desk-server': [],
+    'desk-office-batch': [
+        r'^desk_office_batch::iwork_read::pages$',
+        r'^desk_office_batch::iwork_read::numbers$',
+        r'^desk_office_batch::iwork_read::keynote$',
+        r'^desk_office_batch::xlsx_native_merge::merge$',
+    ],
     'desk-agent-protocol': [
         '^desk_agent_protocol::ai_agent::memory.*MemoryDraft.*validate_with_limits$',
         '^desk_agent_protocol::ai_agent::memory.*MemoryWriteRequest.*validate_with_limits$',
@@ -360,7 +366,17 @@ def required_patterns(package, profile, binary=False):
         body = {'darwin': 'mutate_with_hooks', 'linux': 'mutate_with_submit'}.get(sys.platform, 'mutate')
         if profile == 'release' and body != 'mutate':
             body = '(?:' + body + '|mutate)'
-        return consumer.required_patterns(package, profile) + [
+        file_frames = [
+            r'^lcxbox_agent_desk_server::worker::agent::office_files::preflight$',
+            *[r'^lcxbox_agent_desk_server::worker::agent::computer_use_broker::ComputerUseBroker::' + method + '$'
+              for app in ('excel', 'word', 'powerpoint')
+              for method in (f'inspect_{app}_batch', f'publish_{app}_copy_with_lease')],
+            r'^desk_office_batch::xlsx_calculate::calculate',
+        ] if profile == 'debug' else [
+            r'^lcxbox_agent_desk_server::worker::agent::office_files::(?:preflight|execute_admitted)',
+            r'(?:^desk_office_batch::xlsx_calculate::calculate|::publish_excel_copy_with_lease$)',
+        ]
+        return consumer.required_patterns(package, profile) + file_frames + [
             r'^lcxbox_agent_desk_server::worker::agent::file_reference_store::resolve_directory_target$',
             r'^lcxbox_agent_desk_server::worker::agent::file_reference_store::command_changes::restore$',
             r'^lcxbox_agent_desk_server::worker::agent::file_reference_store::publication::create_recoverable$',

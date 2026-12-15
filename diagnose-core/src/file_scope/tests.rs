@@ -135,11 +135,8 @@ fn all_native_file_writes_require_a_current_directory_but_live_edits_do_not() {
     for tool in [
         "update_text_file",
         "delete_text_file",
-        "patch_numbers_copy",
-        "replace_pages_copy_body",
-        "patch_keynote_copy",
-        "patch_powerpoint_copy",
-        "replace_word_copy_body",
+        "patch_presentation_copy",
+        "replace_document_copy_body",
     ] {
         assert!(
             validate_artifact_scope(&session, tool, &resources, 1).is_ok(),
@@ -162,11 +159,8 @@ fn all_native_file_writes_require_a_current_directory_but_live_edits_do_not() {
     for tool in [
         "update_text_file",
         "delete_text_file",
-        "patch_numbers_copy",
-        "replace_pages_copy_body",
-        "patch_keynote_copy",
-        "patch_powerpoint_copy",
-        "replace_word_copy_body",
+        "patch_presentation_copy",
+        "replace_document_copy_body",
     ] {
         assert!(
             validate_artifact_scope(&session, tool, &resources, 1).is_err(),

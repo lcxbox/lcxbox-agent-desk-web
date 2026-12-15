@@ -10,7 +10,9 @@ pub fn require_device_observation(capability: Capability) -> Result<(), AgentErr
         Capability::DesktopSessionInspect
         | Capability::ApplicationList
         | Capability::DesktopUiInspect
-        | Capability::OfficeDocumentInspect
+        | Capability::SpreadsheetCopyInspect
+        | Capability::DocumentCopyInspect
+        | Capability::PresentationCopyInspect
         | Capability::FileMetadataRead
         | Capability::FileContentRead
         | Capability::SpreadsheetFileInspect
@@ -42,8 +44,9 @@ pub fn require_device_observation(capability: Capability) -> Result<(), AgentErr
         | Capability::DesktopBackgroundInputConfirmed
         | Capability::DesktopInputFallbackConfirmed
         | Capability::DesktopOutputInputConfirmed
-        | Capability::OfficeExcelPatchConfirmed
-        | Capability::OfficePowerPointPatchConfirmed
+        | Capability::SpreadsheetCopyPatchConfirmed
+        | Capability::DocumentCopyPatchConfirmed
+        | Capability::PresentationCopyPatchConfirmed
         | Capability::SpreadsheetLivePatchConfirmed
         | Capability::DocumentLivePatchConfirmed
         | Capability::PresentationLivePatchConfirmed

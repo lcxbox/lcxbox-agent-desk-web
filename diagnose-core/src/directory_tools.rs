@@ -28,7 +28,7 @@ pub fn pending_result(
         directory_request_id: crate::model_content::ServerId::new(request_id),
         state: "pending",
         awaiting_decision: true,
-        message: "Submitted for a decision. This turn ends now; when the AI reviewer or the owner decides, the server continues this requirement and this result shows the decision. No file operation has been authorized.",
+        message: "Directory access is pending. The task will resume with the result. No file operation has been authorized.",
     })
 }
 
@@ -111,7 +111,7 @@ pub(crate) fn scope_prompt_with_shown(
 pub fn registry() -> Vec<RegisteredTool> {
     vec![RegisteredTool {
         spec: ToolSpec { name: REQUEST_DIRECTORY.into(),
-            description: "Request consent for one existing absolute directory on the controlled device in this conversation. Supply the purpose and either an absolute path or a directory handle returned by inspect_files. Resolves directory identity only, without listing or reading contents. After this call the turn ends; the AI reviewer, when the owner enabled it, or the owner approves or rejects the canonical path in Conversation directories, and the server then continues this requirement with the decision as this call's result. Do not ask for another directory confirmation. Approving a directory authorizes tree-scoped read-only browsing (inspect_files), UTF-8 text search (search_text_files), and non-credential UTF-8 text reading (read_text_file); writes, deletes, Office operations, and commands still require separate approval. inspect_files, search_text_files, and read_text_file are offered once a directory is approved; to list, search, or read existing files, request the directory that contains them.".into(),
+            description: "Request consent for one existing absolute directory on the controlled device in this conversation. Supply the purpose and either an absolute path or a directory handle returned by inspect_files. Resolves directory identity only, without listing or reading contents. Use the returned directory state before proceeding. inspect_files, search_text_files, and read_text_file are offered once a directory is approved; to list, search, or read existing files, request the directory that contains them.".into(),
             parameters_schema: json!({"type":"object","properties":{"path":{"type":"string","minLength":1,"maxLength":4096},"directory":{"type":"string","pattern":"^d[1-9][0-9]*$"},"purpose":{"type":"string","minLength":1,"maxLength":2048}},"oneOf":[{"required":["path"]},{"required":["directory"]}],"required":["purpose"],"additionalProperties":false}) },
         required_device_capability: None,
         effect: ToolEffect::DirectoryPlanning,

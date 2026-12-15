@@ -1,4 +1,4 @@
-//! Linux create-new publication with explicit uncertain-outcome tracking.
+//! Unix create-new publication with explicit uncertain-outcome tracking.
 use super::*;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 
@@ -24,6 +24,26 @@ pub(super) fn publish_with_limit(
     max_bytes: usize,
     publication_attempted: &mut bool,
 ) -> Result<CreatedTextArtifact, AgentError> {
+    publish_bounded(
+        directory,
+        file_name,
+        content_bytes,
+        max_bytes,
+        200,
+        publication_attempted,
+        || Ok(()),
+    )
+}
+
+pub(super) fn publish_bounded(
+    directory: &ObjectRef,
+    file_name: &str,
+    content_bytes: &[u8],
+    max_bytes: usize,
+    max_name_bytes: usize,
+    publication_attempted: &mut bool,
+    claim: impl FnOnce() -> Result<(), AgentError>,
+) -> Result<CreatedTextArtifact, AgentError> {
     use std::ffi::CString;
     use std::os::fd::{AsRawFd, FromRawFd};
 
@@ -31,11 +51,17 @@ pub(super) fn publish_with_limit(
         directory: &'a File,
         name: &'a std::ffi::CStr,
         armed: bool,
+        inode: (u64, u64),
     }
 
     impl Drop for PendingStage<'_> {
         fn drop(&mut self) {
-            if self.armed {
+            if self.armed
+                && stat_relative_unix(self.directory, self.name).is_ok_and(|s| {
+                    let identity: (u64, u64) = (s.st_dev as _, s.st_ino as _);
+                    identity == self.inode
+                })
+            {
                 unsafe {
                     libc::unlinkat(self.directory.as_raw_fd(), self.name.as_ptr(), 0);
                 }
@@ -57,8 +83,9 @@ pub(super) fn publish_with_limit(
             false,
         ));
     }
-    if file_name.is_empty()
-        || file_name.len() > 200
+    if is_artifact_stage(file_name)
+        || file_name.is_empty()
+        || file_name.len() > max_name_bytes
         || matches!(file_name, "." | "..")
         || file_name
             .chars()
@@ -66,7 +93,7 @@ pub(super) fn publish_with_limit(
     {
         return Err(error(
             AgentErrorKind::InvalidInput,
-            "artifact name is not one safe Linux leaf component",
+            "artifact name is not one safe Unix leaf component",
             false,
         ));
     }
@@ -115,17 +142,43 @@ pub(super) fn publish_with_limit(
         if raw < 0 {
             return Err(std::io::Error::last_os_error());
         }
+        let mut created = unsafe { File::from_raw_fd(raw) };
+        let metadata = created.metadata()?;
         let mut pending_stage = PendingStage {
+            inode: (metadata.dev(), metadata.ino()),
             directory: &selected.handle,
             name: &stage_name,
             armed: true,
         };
-        let mut created = unsafe { File::from_raw_fd(raw) };
         created.write_all(content_bytes)?;
         created.sync_all()?;
         let staged_identity = unix_file_identity(&created)?;
 
+        let staged = open_leaf(&selected.handle, &stage_name)?;
+        if unix_file_identity(&staged)? != staged_identity
+            || staged.metadata()?.nlink() != 1
+            || open_verified(&stored.path)
+                .map_err(|e| std::io::Error::other(e.message))?
+                .identity
+                != parent_identity
+        {
+            return Err(std::io::Error::other(
+                "stage or selected directory changed before publication",
+            ));
+        }
+        claim().map_err(|e| std::io::Error::other(e.message))?;
         *publication_attempted = true;
+        #[cfg(target_os = "macos")]
+        let renamed = unsafe {
+            libc::renameatx_np(
+                selected.handle.as_raw_fd(),
+                stage_name.as_ptr(),
+                selected.handle.as_raw_fd(),
+                leaf.as_ptr(),
+                libc::RENAME_EXCL,
+            )
+        };
+        #[cfg(target_os = "linux")]
         let renamed = unsafe {
             libc::renameat2(
                 selected.handle.as_raw_fd(),
@@ -148,8 +201,7 @@ pub(super) fn publish_with_limit(
         }
         pending_stage.armed = false;
         selected.handle.sync_all()?;
-        let published =
-            desk_file_recovery::linux::open_beneath(&selected.handle, Path::new(file_name), false)?;
+        let published = open_leaf(&selected.handle, &leaf)?;
         let created_identity = unix_file_identity(&published)?;
         if created_identity.primary != staged_identity.primary
             || created_identity.secondary != staged_identity.secondary
@@ -168,8 +220,7 @@ pub(super) fn publish_with_limit(
                 "target parent identity changed during artifact creation",
             ));
         }
-        let mut verified =
-            desk_file_recovery::linux::open_beneath(&selected.handle, Path::new(file_name), false)?;
+        let mut verified = open_leaf(&selected.handle, &leaf)?;
         if unix_file_identity(&verified)? != created_identity {
             return Err(std::io::Error::other(
                 "artifact identity changed before read-back verification",
@@ -218,11 +269,69 @@ pub(super) fn publish_with_limit(
     result.map_err(|cause| io_error("create verified artifact", cause))
 }
 
+#[cfg(target_os = "macos")]
+fn open_leaf(dir: &File, leaf: &std::ffi::CStr) -> std::io::Result<File> {
+    open_relative_unix(dir, leaf)
+}
+
+#[cfg(target_os = "linux")]
+fn open_leaf(dir: &File, leaf: &std::ffi::CStr) -> std::io::Result<File> {
+    use std::os::unix::ffi::OsStrExt;
+    desk_file_recovery::linux::open_beneath(
+        dir,
+        Path::new(std::ffi::OsStr::from_bytes(leaf.to_bytes())),
+        false,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use desk_agent_protocol::computer_use::ComputerActionResultClass;
     use std::os::unix::ffi::OsStrExt;
+
+    #[test]
+    fn pending_copy_is_private_and_cancellation_preserves_a_replaced_stage() {
+        let _guard = file_store_test_lock();
+        let root = tempfile::tempdir().unwrap();
+        let directory = issue(root.path()).unwrap();
+        let mut attempted = false;
+        let result = publish_bounded(
+            &directory,
+            "report.docx",
+            b"copy",
+            100,
+            255,
+            &mut attempted,
+            || {
+                let entry = std::fs::read_dir(root.path())
+                    .unwrap()
+                    .next()
+                    .unwrap()
+                    .unwrap();
+                assert!(issue(&entry.path()).is_err());
+                let stored = resolve(&directory).unwrap();
+                let opened = open_verified(root.path()).unwrap();
+                assert!(
+                    enumerate_directory(&stored, &opened, 10, &Default::default())
+                        .unwrap()
+                        .0
+                        .is_empty()
+                );
+                std::fs::remove_file(entry.path()).unwrap();
+                std::fs::write(entry.path(), b"another writer").unwrap();
+                Err(error(AgentErrorKind::PermissionDenied, "cancelled", false))
+            },
+        );
+        assert!(result.is_err() && !attempted);
+        assert!(!root.path().join("report.docx").exists());
+        let entry = std::fs::read_dir(root.path())
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap();
+        assert_eq!(std::fs::read(entry.path()).unwrap(), b"another writer");
+    }
 
     #[test]
     fn converted_documents_keep_their_larger_limit_and_uncertain_publication_class() {

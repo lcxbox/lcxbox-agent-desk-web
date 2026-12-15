@@ -47,21 +47,21 @@ describe('useAiAgentCapabilities', () => {
                     surface: 'oss_personal_owner',
                     generated_at_unix_ms: 1,
                     entries: [{
-                        provider_id: 'office.document',
-                        capability: { capability_id: 'office.document.inspect' },
+                        provider_id: 'document.live',
+                        capability: { capability_id: 'document.live.inspect' },
                         context_selectable: true,
                         selectable_device_context: false,
                         compiled: true,
                         enabled: true,
                         connected: true,
                         ready: false,
-                        reason: 'office_bridge_not_paired',
+                        reason: 'application_not_running',
                     }],
                 },
             });
         });
         expect(result.current.snapshot?.entries[0].reason)
-            .toBe('office_bridge_not_paired');
+            .toBe('application_not_running');
         expect(result.current.snapshot?.entries[0].context_selectable).toBe(true);
         expect(result.current.loading).toBe(false);
         act(() => { window.dispatchEvent(new Event('focus')); });

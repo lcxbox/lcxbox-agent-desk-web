@@ -19,7 +19,6 @@ fn all_switches_on() -> ComputerUseSettings {
 
 fn placeholder(broker: &ComputerUseBroker, application: FrontDocumentApplication) -> ObjectRef {
     let object_kind = match application {
-        FrontDocumentApplication::Excel => ObjectKind::OfficeDocument,
         FrontDocumentApplication::Numbers => ObjectKind::Range,
         FrontDocumentApplication::Pages => ObjectKind::Document,
         FrontDocumentApplication::Keynote => ObjectKind::Slide,
@@ -37,29 +36,20 @@ fn numbers_cell(before: &str) -> ResolvedObject {
     }
 }
 
-fn office_params(document: Option<ObjectRef>) -> OfficeInspectParams {
-    OfficeInspectParams {
-        document,
-        selection_only: true,
-        max_objects: 4,
-        max_bytes: 4096,
-    }
-}
-
 #[test]
 fn readiness_with_every_switch_on_observes_no_user_document() {
     let broker = ComputerUseBroker::new();
     let ceiling = all_switches_on();
     let before = user_document_accesses();
-    let placeholders = broker.document_placeholders(&ceiling, true, "test-incarnation", true);
+    let placeholders = broker.document_placeholders(&ceiling, true, "test-incarnation");
     let readiness = broker.readiness(&ceiling, true, true);
     readiness.validate().unwrap();
     assert_eq!(user_document_accesses(), before);
     // Whatever readiness issues for a live document is an unbound placeholder.
     for reference in placeholders
-        .office
+        .numbers
+        .0
         .iter()
-        .chain(placeholders.numbers.0.iter())
         .chain(placeholders.pages.0.iter())
         .chain(placeholders.keynote.0.iter())
     {
@@ -70,19 +60,14 @@ fn readiness_with_every_switch_on_observes_no_user_document() {
     }
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn the_access_counter_sees_a_read_that_binds_a_placeholder() {
     // Reverse check for the test above: the counted entry points are the ones
     // a real document read goes through.
     let broker = ComputerUseBroker::new();
     let ceiling = all_switches_on();
-    let excel = placeholder(&broker, FrontDocumentApplication::Excel);
     let before = user_document_accesses();
-    let error = broker
-        .office_document_filter(&office_params(Some(excel)), &ceiling)
-        .expect_err("no Excel add-in is paired in tests");
-    assert_eq!(error.kind, AgentErrorKind::SessionUnavailable);
-    assert_eq!(user_document_accesses(), before + 1);
     #[cfg(target_os = "macos")]
     {
         let numbers = placeholder(&broker, FrontDocumentApplication::Numbers);
@@ -90,33 +75,11 @@ fn the_access_counter_sees_a_read_that_binds_a_placeholder() {
             super::super::macos_iwork_adapter::IworkApplication::Numbers,
             &LiveDocumentInspectParams {
                 target: Some(numbers),
-                batch_file: None,
                 max_bytes: 4096,
             },
             &ceiling,
         );
-        assert_eq!(user_document_accesses(), before + 2);
-    }
-}
-
-#[test]
-fn excel_placeholders_are_issued_only_where_the_office_bridge_runs() {
-    let broker = ComputerUseBroker::new();
-    let placeholders =
-        broker.document_placeholders(&all_switches_on(), true, "test-incarnation", true);
-    assert_eq!(placeholders.office.is_some(), cfg!(windows));
-    let unconfigured =
-        broker.document_placeholders(&all_switches_on(), true, "test-incarnation", false);
-    assert!(unconfigured.office.is_none());
-    let readiness = broker.readiness(&all_switches_on(), true, true);
-    readiness.validate().unwrap();
-    if !cfg!(windows) {
-        assert!(
-            !readiness
-                .context_references
-                .iter()
-                .any(|reference| reference.capability == Capability::OfficeDocumentInspect)
-        );
+        assert_eq!(user_document_accesses(), before + 1);
     }
 }
 
@@ -170,52 +133,6 @@ fn frozen_iwork_references_are_invalidated_by_human_input() {
         .unwrap();
     broker.note_external_input();
     assert!(broker.resolve_ref(&reference).is_err());
-}
-
-#[test]
-fn a_frozen_excel_document_survives_input_but_rejects_a_changed_workbook() {
-    let broker = ComputerUseBroker::new();
-    let ceiling = all_switches_on();
-    let reference = placeholder(&broker, FrontDocumentApplication::Excel);
-    let bound = broker
-        .resolve_front_document(&reference, |_| {
-            Ok(ResolvedObject::OfficeDocument {
-                document_url_hash: "workbook-a".into(),
-            })
-        })
-        .unwrap();
-    assert_eq!(
-        bound,
-        ResolvedObject::OfficeDocument {
-            document_url_hash: "workbook-a".into(),
-        }
-    );
-    broker.note_external_input();
-    assert_eq!(broker.resolve_ref(&reference).unwrap(), bound);
-    let before = user_document_accesses();
-    assert_eq!(
-        broker
-            .office_document_filter(&office_params(Some(reference.clone())), &ceiling)
-            .unwrap()
-            .as_deref(),
-        Some("workbook-a"),
-        "a bound document asks the bridge nothing"
-    );
-    assert_eq!(user_document_accesses(), before);
-    let error = broker
-        .project_excel_selection(
-            &office_params(Some(reference)),
-            &ceiling,
-            super::super::office_bridge_observer::ExcelSelectionObservation {
-                document_url_hash: "workbook-b".into(),
-                address: "Sheet1!A1".into(),
-                row_count: 1,
-                column_count: 1,
-                cells: Vec::new(),
-            },
-        )
-        .unwrap_err();
-    assert!(error.message.contains("changed during observation"));
 }
 
 #[cfg(target_os = "macos")]
@@ -322,7 +239,6 @@ fn a_cold_start_keeps_the_mail_handler_reference_but_input_does_not() {
     assert!(broker.resolve_ref(&handler).is_err());
 }
 
-#[cfg(windows)]
 #[test]
 fn a_cold_start_keeps_an_in_flight_file_batch() {
     let broker = ComputerUseBroker::new();
@@ -344,5 +260,7 @@ fn a_cold_start_keeps_an_in_flight_file_batch() {
     broker.note_monitor_started();
     assert!(broker.resolve_ref(&batch).is_ok());
     broker.note_external_input();
+    assert!(broker.resolve_ref(&batch).is_ok());
+    broker.reset_worker_incarnation();
     assert!(broker.resolve_ref(&batch).is_err());
 }

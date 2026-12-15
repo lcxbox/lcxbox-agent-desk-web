@@ -40,11 +40,10 @@ use desk_agent_protocol::computer_use::{
     BatchDocumentOutput, COMPUTER_USE_SCHEMA_VERSION, ComputerActionCompleted, ComputerActionKind,
     ComputerActionOutput, ComputerActionResultClass, ComputerActionStarted,
     ComputerActionStateReport, ComputerActionStep, ComputerUseAdapterKind, ComputerUseAdapterRef,
-    DocumentLiveBatchPatchAction, DocumentLivePatchAction, FilePatchAction,
-    LiveDocumentInspectParams, ObjectKind, ObjectRef, OfficeInspectParams,
-    PresentationLiveBatchPatchAction, PresentationLivePatchAction, SealedComputerActionPlan,
-    SpreadsheetLiveBatchPatchAction, SpreadsheetLivePatchAction, TerminalOutputInspectParams,
-    UiSemanticAction,
+    DocumentCopyPatchAction, DocumentLivePatchAction, FilePatchAction, LiveDocumentInspectParams,
+    ObjectKind, ObjectRef, PresentationCopyPatchAction, PresentationLivePatchAction,
+    SealedComputerActionPlan, SpreadsheetCopyPatchAction, SpreadsheetLivePatchAction,
+    TerminalOutputInspectParams, UiSemanticAction,
 };
 use desk_agent_protocol::data_lineage::{
     ContentRef, DATA_ENVELOPE_SCHEMA_VERSION, DataEnvelope, DataProvenance, RetentionBoundary,
@@ -354,7 +353,6 @@ pub struct SignalAiAgentToolState {
     model_provider: Option<String>,
     model_name: Option<String>,
     timeout: Duration,
-    selected_office_document: Option<ObjectRef>,
     selected_live_spreadsheet: Option<ObjectRef>,
     selected_live_document: Option<ObjectRef>,
     selected_live_presentation: Option<ObjectRef>,
@@ -441,10 +439,10 @@ fn semantic_action_target_kind(action: &ComputerActionKind) -> Option<ObjectKind
         ComputerActionKind::LaunchApplication(_) => Some(ObjectKind::ApplicationLaunchTarget),
         ComputerActionKind::SpreadsheetLive(_) => Some(ObjectKind::Range),
         ComputerActionKind::DocumentLive(_) => Some(ObjectKind::Document),
-        ComputerActionKind::PresentationLive(_) | ComputerActionKind::PresentationLiveBatch(_) => {
+        ComputerActionKind::PresentationLive(_) | ComputerActionKind::PresentationCopy(_) => {
             Some(ObjectKind::Slide)
         }
-        ComputerActionKind::SpreadsheetLiveBatch(_) | ComputerActionKind::DocumentLiveBatch(_) => {
+        ComputerActionKind::SpreadsheetCopy(_) | ComputerActionKind::DocumentCopy(_) => {
             Some(ObjectKind::File)
         }
         _ => None,
@@ -479,7 +477,6 @@ impl SignalAiAgentTools {
         actor_id: String,
         model_provider: Option<String>,
         model_name: Option<String>,
-        selected_office_document: Option<ObjectRef>,
         selected_live_spreadsheet: Option<ObjectRef>,
         selected_live_document: Option<ObjectRef>,
         selected_live_presentation: Option<ObjectRef>,
@@ -523,7 +520,6 @@ impl SignalAiAgentTools {
             model_provider,
             model_name,
             timeout: Duration::from_secs(REMOTE_TOOL_TIMEOUT_SECS),
-            selected_office_document,
             selected_live_spreadsheet,
             selected_live_document,
             selected_live_presentation,
@@ -695,19 +691,8 @@ impl SignalAiAgentTools {
             ));
         }
         match capability {
-            desk_agent_protocol::Capability::OfficeDocumentInspect
-                if self.selected_office_document.is_none() =>
-            {
-                Err(error(
-                    AgentErrorKind::PermissionDenied,
-                    "no exact paired Excel document was selected for this turn",
-                    false,
-                    true,
-                ))
-            }
             desk_agent_protocol::Capability::SpreadsheetLiveInspect
-                if call.name != "inspect_numbers_file"
-                    && self.selected_live_spreadsheet.is_none() =>
+                if self.selected_live_spreadsheet.is_none() =>
             {
                 Err(error(
                     AgentErrorKind::PermissionDenied,
@@ -717,7 +702,7 @@ impl SignalAiAgentTools {
                 ))
             }
             desk_agent_protocol::Capability::DocumentLiveInspect
-                if call.name != "inspect_pages_file" && self.selected_live_document.is_none() =>
+                if self.selected_live_document.is_none() =>
             {
                 Err(error(
                     AgentErrorKind::PermissionDenied,
@@ -727,8 +712,7 @@ impl SignalAiAgentTools {
                 ))
             }
             desk_agent_protocol::Capability::PresentationLiveInspect
-                if call.name != "inspect_keynote_file"
-                    && self.selected_live_presentation.is_none() =>
+                if self.selected_live_presentation.is_none() =>
             {
                 Err(error(
                     AgentErrorKind::PermissionDenied,
@@ -1352,12 +1336,9 @@ impl ToolSeam for SignalAiAgentTools {
                 | "patch_live_spreadsheet_cell"
                 | "replace_live_document_body"
                 | "patch_live_presentation_slide"
-                | "patch_numbers_copy"
-                | "replace_pages_copy_body"
-                | "patch_keynote_copy"
-                | "patch_powerpoint_copy"
-                | "replace_word_copy_body"
-                | "patch_excel_copy"
+                | "patch_presentation_copy"
+                | "replace_document_copy_body"
+                | "patch_spreadsheet_copy"
                 | desk_diagnose_core::provider_preflight::text_file::UPDATE_TEXT_TOOL
                 | desk_diagnose_core::provider_preflight::text_file::DELETE_TEXT_TOOL
                 | RESTORE_CHANGES_TOOL

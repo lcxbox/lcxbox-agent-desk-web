@@ -1,5 +1,5 @@
 //! DOCX observations and unpublished copies bound to Windows file-store snapshots.
-use super::file_reference_store::windows_batch::{self, Format, Snapshot};
+use super::file_reference_store::office_source::{self, Format, Snapshot};
 use desk_agent_protocol::{
     AgentError, AgentErrorKind,
     computer_use::{BatchDocumentSourceProjection, DocumentLivePatchAction, ObjectRef},
@@ -22,7 +22,10 @@ pub struct PreparedDocument {
     sha256: String,
 }
 impl PreparedDocument {
-    pub fn pin_source(&self) -> Result<windows_batch::PinnedSource, AgentError> {
+    pub fn revalidate_source(&self) -> Result<(), AgentError> {
+        self.source.revalidate()
+    }
+    pub fn pin_source(&self) -> Result<office_source::PinnedSource, AgentError> {
         self.source.pin()
     }
     pub fn bytes(&self) -> &[u8] {
@@ -37,9 +40,13 @@ pub fn observe_document(
     source: &ObjectRef,
     max_text_bytes: usize,
 ) -> Result<DocumentObservation, AgentError> {
-    let snapshot = windows_batch::capture(source, Format::Document)?;
-    let projection =
-        docx_inspect::inspect(snapshot.bytes(), max_text_bytes).map_err(format_error)?;
+    let snapshot = office_source::capture(source, Format::Document)?;
+    let projection = if snapshot.iwork {
+        desk_office_batch::iwork_read::pages(snapshot.bytes(), max_text_bytes)
+    } else {
+        docx_inspect::inspect(snapshot.bytes(), max_text_bytes)
+    }
+    .map_err(format_error)?;
     snapshot.revalidate()?;
     Ok(DocumentObservation {
         snapshot: Arc::new(snapshot),
@@ -48,6 +55,9 @@ pub fn observe_document(
 }
 
 impl DocumentObservation {
+    pub fn read_only(&self) -> bool {
+        self.snapshot.iwork
+    }
     pub fn source(&self) -> BatchDocumentSourceProjection {
         self.snapshot.projection()
     }
@@ -112,15 +122,19 @@ mod tests {
         }
         zip.finish().unwrap().into_inner()
     }
-    #[tokio::test]
-    async fn admitted_word_executor_returns_typed_receipt_and_releases_lease() {
+    #[test]
+    fn admitted_word_executor_returns_typed_receipt_and_releases_lease() {
         use super::super::{
             computer_use_broker::ComputerUseBroker,
             computer_use_writer::{WriterLeaseRequest, WriterLeaseScope},
-            windows_office_batch,
+            office_files,
         };
         use crate::model::settings::ComputerUseSettings;
         use desk_agent_protocol::computer_use::*;
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
         let _guard = file_reference_store::file_store_test_lock();
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("source.docx");
@@ -143,10 +157,9 @@ mod tests {
                 ..Default::default()
             };
             let readiness = broker.readiness(&ceiling, false, false);
-            let params: LiveDocumentInspectParams = serde_json::from_value(
-                serde_json::json!({"batch_file": source, "max_bytes":16384}),
-            )
-            .unwrap();
+            let params: DocumentFileInspectParams =
+                serde_json::from_value(serde_json::json!({"file": source, "max_bytes":16384}))
+                    .unwrap();
             let observed = broker.inspect_word_batch(&params, &ceiling).unwrap();
             let LiveDocumentProjection::Document { document, .. } = observed.projection else {
                 panic!()
@@ -169,7 +182,7 @@ mod tests {
                 timeout_ms: 30000,
                 actions: vec![ComputerActionStep {
                     target: document,
-                    action: ComputerActionKind::DocumentLiveBatch(DocumentLiveBatchPatchAction {
+                    action: ComputerActionKind::DocumentCopy(DocumentCopyPatchAction {
                         output: BatchDocumentOutput {
                             destination_parent: file_reference_store::issue(temp.path()).unwrap(),
                             native_file_name: file_name.clone(),
@@ -184,7 +197,7 @@ mod tests {
                 }],
             };
             plan.validate().unwrap();
-            windows_office_batch::preflight(&broker, &plan, &ceiling).unwrap();
+            office_files::preflight(&broker, &plan, &ceiling).unwrap();
             let lease = WriterLeaseRequest {
                 scope: WriterLeaseScope::FileWorker,
                 work_id: plan.work_id.clone(),
@@ -217,15 +230,17 @@ mod tests {
             if scenario == "collision" {
                 std::fs::write(temp.path().join(&file_name), b"existing output").unwrap();
             }
-            if matches!(scenario, "changed-source" | "wrong-adapter") {
-                assert!(windows_office_batch::preflight(&broker, &plan, &ceiling).is_err());
+            if scenario == "changed-source" {
+                office_files::preflight(&broker, &plan, &ceiling).unwrap();
             }
-            let receipt = windows_office_batch::execute_admitted(
+            if scenario == "wrong-adapter" {
+                assert!(office_files::preflight(&broker, &plan, &ceiling).is_err());
+            }
+            let receipt = runtime.block_on(office_files::execute_admitted(
                 broker.clone(),
                 plan.clone(),
                 ceiling.clone(),
-            )
-            .await;
+            ));
             assert_eq!(receipt.work_id, plan.work_id);
             assert_eq!(receipt.action_request_id, plan.action_request_id);
             assert_eq!(receipt.execution_generation, plan.execution_generation);
@@ -255,10 +270,7 @@ mod tests {
                 );
                 assert_eq!(std::fs::read(&path).unwrap(), original);
             } else {
-                assert_eq!(
-                    receipt.result,
-                    ComputerActionResultClass::DefinitelyNotStarted
-                );
+                assert_eq!(receipt.result, ComputerActionResultClass::Failed);
                 assert!(receipt.output.is_none());
                 if scenario == "collision" {
                     assert_eq!(
@@ -287,7 +299,7 @@ mod tests {
         };
         use crate::model::settings::ComputerUseSettings;
         use desk_agent_protocol::computer_use::*;
-        use file_reference_store::windows_publish::PublishFailure;
+        use file_reference_store::office_publish::PublishFailure;
         let _guard = file_reference_store::file_store_test_lock();
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("选中 source.docx");
@@ -302,9 +314,8 @@ mod tests {
             office_semantic: true,
             ..Default::default()
         };
-        let params: LiveDocumentInspectParams =
-            serde_json::from_value(serde_json::json!({"batch_file":source,"max_bytes":16384}))
-                .unwrap();
+        let params: DocumentFileInspectParams =
+            serde_json::from_value(serde_json::json!({"file":source,"max_bytes":16384})).unwrap();
         let readiness = broker.readiness(&ceiling, false, false);
         let output = broker.inspect_word_batch(&params, &ceiling).unwrap();
         assert_eq!(output.batch_source.as_ref().unwrap().file, source);
@@ -325,7 +336,7 @@ mod tests {
         desk_diagnose_core::provider_preflight::word_read_binding::WordReadBinding::from_authenticated_read(
             &source, worker_incarnation, &output, now).unwrap()
             .validate_target(document, now).unwrap();
-        let mut batch = DocumentLiveBatchPatchAction {
+        let mut batch = DocumentCopyPatchAction {
             output: BatchDocumentOutput {
                 destination_parent: directory,
                 native_file_name: format!("{}.DOCX", "a".repeat(250)),
@@ -341,7 +352,7 @@ mod tests {
         assert_eq!(std::fs::read_dir(temp.path()).unwrap().count(), 1);
         broker
             .acquire_writer_lease(WriterLeaseRequest {
-                scope: WriterLeaseScope::InteractiveSession,
+                scope: WriterLeaseScope::FileWorker,
                 work_id: "word-work".into(),
                 action_request_id: "word-call".into(),
                 execution_generation: "word-generation".into(),

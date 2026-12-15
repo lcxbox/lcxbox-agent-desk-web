@@ -1,15 +1,14 @@
 //! Native broker publication; the test supplies an admitted writer lease.
 use super::*;
-use file_reference_store::windows_publish::PublishFailure;
+use file_reference_store::office_publish::PublishFailure;
 use sha2::{Digest, Sha256};
 
 #[test]
-#[ignore = "requires production LAD_TEST_SERVER_BINARY, synthetic LAD_EXCEL_INPUT and empty LAD_EXCEL_WORK_DIR"]
-fn native_excel_copy_requires_lease_preserves_conflicts_and_rejects_cancelled_work() {
+fn file_copy_requires_lease_preserves_conflicts_and_rejects_cancelled_work() {
     let _guard = file_reference_store::file_store_test_lock();
-    let root = std::path::PathBuf::from(std::env::var_os("LAD_EXCEL_WORK_DIR").unwrap());
-    assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0);
-    let bytes = std::fs::read(std::env::var_os("LAD_EXCEL_INPUT").unwrap()).unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let bytes = xlsx_file::tests::fixture("A1*2");
     let source_path = root.join("源表格.xlsx");
     std::fs::write(&source_path, &bytes).unwrap();
     let output_dir = root.join("输出目录 with spaces");
@@ -24,9 +23,9 @@ fn native_excel_copy_requires_lease_preserves_conflicts_and_rejects_cancelled_wo
     };
     let readiness = broker.readiness(&ceiling, false, false);
     let observed = broker
-        .inspect_excel_cell(&source, "数据", "A1", 4096, &ceiling)
+        .inspect_spreadsheet_cell(&source, "数据", "A1", 4096, &ceiling)
         .unwrap();
-    let mut batch = SpreadsheetLiveBatchPatchAction {
+    let mut batch = SpreadsheetCopyPatchAction {
         output: desk_agent_protocol::computer_use::BatchDocumentOutput {
             destination_parent: file_reference_store::issue(&output_dir).unwrap(),
             native_file_name: "计算副本.xlsx".into(),
@@ -44,17 +43,20 @@ fn native_excel_copy_requires_lease_preserves_conflicts_and_rejects_cancelled_wo
         Err(PublishFailure::NotCreated(_))
     ));
     assert!(!output_path.exists());
-    broker
-        .acquire_writer_lease(WriterLeaseRequest {
-            scope: WriterLeaseScope::FileWorker,
-            work_id: "native-work".into(),
-            action_request_id: "native-call".into(),
-            execution_generation: "native-generation".into(),
-            approved_actor_id: "owner".into(),
-            interactive_session_incarnation: readiness.interactive_session_incarnation,
-            expires_at: jiff::Timestamp::now() + jiff::SignedDuration::from_secs(120),
-        })
-        .unwrap();
+    let acquire = |generation: &str| {
+        broker
+            .acquire_writer_lease(WriterLeaseRequest {
+                scope: WriterLeaseScope::FileWorker,
+                work_id: "native-work".into(),
+                action_request_id: "native-call".into(),
+                execution_generation: generation.into(),
+                approved_actor_id: "owner".into(),
+                interactive_session_incarnation: readiness.interactive_session_incarnation.clone(),
+                expires_at: jiff::Timestamp::now() + jiff::SignedDuration::from_secs(120),
+            })
+            .unwrap();
+    };
+    acquire("native-generation");
     let artifact = broker
         .publish_excel_copy_with_lease(&observed.range, &batch, &ceiling, "native-generation")
         .unwrap();
@@ -65,45 +67,37 @@ fn native_excel_copy_requires_lease_preserves_conflicts_and_rejects_cancelled_wo
         .unwrap()
         .unwrap();
     assert_eq!(computed.value.as_deref(), Some("84"));
-    let Err(PublishFailure::NotCreated(collision)) = broker.publish_excel_copy_with_lease(
-        &observed.range,
-        &batch,
-        &ceiling,
-        "native-generation",
-    ) else {
+    assert!(broker.release_writer_lease("native-generation"));
+    acquire("collision");
+    let Err(PublishFailure::NotCreated(collision)) =
+        broker.publish_excel_copy_with_lease(&observed.range, &batch, &ceiling, "collision")
+    else {
         panic!("expected create-new collision")
     };
-    assert!(
-        collision.message.contains("c0000035"),
-        "{}",
-        collision.message
-    );
+    assert!(!collision.message.is_empty(), "{}", collision.message);
     assert_eq!(std::fs::read(&output_path).unwrap(), published);
     broker
-        .inspect_excel_cell(&artifact.file, "数据", "B1", 4096, &ceiling)
+        .inspect_spreadsheet_cell(&artifact.file, "数据", "B1", 4096, &ceiling)
         .unwrap();
+    assert!(broker.release_writer_lease("collision"));
+    acquire("cancelled");
     assert!(broker.cancel_writer_lease(
         &desk_agent_protocol::computer_use::ComputerActionCancel {
             work_id: "native-work".into(),
             action_request_id: "native-call".into(),
-            execution_generation: "native-generation".into(),
+            execution_generation: "cancelled".into(),
             reason: "synthetic owner cancellation".into(),
         },
         "owner"
     ));
     batch.output.native_file_name = "已取消.xlsx".into();
     assert!(matches!(
-        broker.publish_excel_copy_with_lease(
-            &observed.range,
-            &batch,
-            &ceiling,
-            "native-generation"
-        ),
+        broker.publish_excel_copy_with_lease(&observed.range, &batch, &ceiling, "cancelled"),
         Err(PublishFailure::NotCreated(_))
     ));
     assert!(!output_dir.join(&batch.output.native_file_name).exists());
     assert_eq!(std::fs::read_dir(&output_dir).unwrap().count(), 1);
     assert_eq!(std::fs::read(&source_path).unwrap(), bytes);
-    assert!(broker.release_writer_lease("native-generation"));
+    assert!(broker.release_writer_lease("cancelled"));
     println!("published={}", output_path.display());
 }

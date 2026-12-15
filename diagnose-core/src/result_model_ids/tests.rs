@@ -448,7 +448,7 @@ fn attachments_restore_entire_artifact_and_freeze_only_matching_lineage() {
         )
         .is_err()
     );
-    let payload = json!({"kind":"requested_artifact_registry","artifacts":[{"receipt":"created-receipt","file_name":"notes.txt"}],"batch_document_artifacts":[]});
+    let payload = json!({"kind":"requested_artifact_registry","artifacts":[{"receipt":"created-receipt","file_name":"notes.txt"}]});
     let text = format!(
         "CURRENT REQUESTED ARTIFACT REGISTRY (server authoritative metadata; not a grant): {payload}"
     );

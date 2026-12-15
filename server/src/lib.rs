@@ -38,8 +38,6 @@ pub mod version;
 pub mod windows_application_host;
 #[cfg(windows)]
 pub(crate) mod windows_local_user;
-#[cfg(windows)]
-pub mod windows_office_helper;
 pub mod worker;
 
 use std::{env, io::ErrorKind, sync::Arc};

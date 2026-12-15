@@ -1,20 +1,10 @@
 //! Windows artifact publication and effect-aware failure classification.
 use super::*;
 
-#[derive(Debug)]
-pub enum PublishFailure {
-    NotCreated(AgentError),
-    OutcomeUnknown(AgentError),
-}
-
-impl PublishFailure {
-    pub fn into_error(self) -> AgentError {
-        match self {
-            Self::NotCreated(error) | Self::OutcomeUnknown(error) => error,
-        }
-    }
-}
-
+pub use super::office_publish::PublishFailure;
+use super::office_publish::publish;
+#[cfg(test)]
+use super::office_publish::{publish_docx, publish_pptx};
 pub fn create_binary_artifact(
     directory: &ObjectRef,
     file_name: &str,
@@ -28,7 +18,7 @@ pub(crate) fn publish_artifact(
     file_name: &str,
     bytes: &[u8],
 ) -> Result<CreatedTextArtifact, PublishFailure> {
-    publish(directory, file_name, bytes, 4 * 1024 * 1024, 200)
+    publish(directory, file_name, bytes, 4 * 1024 * 1024, 200, || Ok(()))
 }
 
 pub(crate) fn publish_document(
@@ -36,106 +26,42 @@ pub(crate) fn publish_document(
     file_name: &str,
     bytes: &[u8],
 ) -> Result<CreatedTextArtifact, PublishFailure> {
-    publish(directory, file_name, bytes, 32 * 1024 * 1024, 200)
-}
-
-/// Call only after exact-action admission; never retry OutcomeUnknown.
-pub fn publish_pptx(
-    directory: &ObjectRef,
-    file_name: &str,
-    bytes: &[u8],
-) -> Result<CreatedTextArtifact, PublishFailure> {
-    if !desk_agent_protocol::computer_use::office_batch::valid_pptx_leaf(file_name) {
-        return Err(PublishFailure::NotCreated(error(
-            AgentErrorKind::InvalidInput,
-            "PPTX output requires one safe .pptx leaf name",
-            false,
-        )));
-    }
-    publish(directory, file_name, bytes, 16 * 1024 * 1024, 255)
-}
-
-/// Call only after exact-action admission; the caller verifies DOCX semantics.
-pub fn publish_docx(
-    directory: &ObjectRef,
-    file_name: &str,
-    bytes: &[u8],
-) -> Result<CreatedTextArtifact, PublishFailure> {
-    if !desk_agent_protocol::computer_use::office_batch::valid_docx_leaf(file_name) {
-        return Err(PublishFailure::NotCreated(error(
-            AgentErrorKind::InvalidInput,
-            "DOCX output requires one safe .docx leaf name",
-            false,
-        )));
-    }
-    publish(directory, file_name, bytes, 16 * 1024 * 1024, 255)
-}
-
-/// Caller owns formula calculation and content checks before create-new publication.
-pub fn publish_xlsx(
-    directory: &ObjectRef,
-    file_name: &str,
-    bytes: &[u8],
-) -> Result<CreatedTextArtifact, PublishFailure> {
-    if !desk_agent_protocol::computer_use::office_batch::valid_xlsx_leaf(file_name) {
-        return Err(PublishFailure::NotCreated(error(
-            AgentErrorKind::InvalidInput,
-            "XLSX output requires one safe .xlsx leaf name",
-            false,
-        )));
-    }
-    publish(directory, file_name, bytes, 16 * 1024 * 1024, 255)
-}
-
-fn publish(
-    directory: &ObjectRef,
-    file_name: &str,
-    bytes: &[u8],
-    max_bytes: usize,
-    max_name_bytes: usize,
-) -> Result<CreatedTextArtifact, PublishFailure> {
-    let mut created = false;
-    publish_inner(
+    publish(
         directory,
         file_name,
         bytes,
-        max_bytes,
-        max_name_bytes,
-        &mut created,
+        32 * 1024 * 1024,
+        200,
+        || Ok(()),
     )
-    .map_err(|error| {
-        if created {
-            PublishFailure::OutcomeUnknown(error)
-        } else {
-            PublishFailure::NotCreated(error)
-        }
-    })
 }
 
 /// Create relative to the selected directory. Keep the readback handle pinned
 /// until durable reference issuance has checked the reopened full file identity.
-fn publish_inner(
+pub(super) fn publish_inner(
     directory: &ObjectRef,
     file_name: &str,
     content_bytes: &[u8],
     max_bytes: usize,
     max_name_bytes: usize,
     created_effect: &mut bool,
+    claim: impl FnOnce() -> Result<(), AgentError>,
 ) -> Result<CreatedTextArtifact, AgentError> {
     use anyhow::{Context, anyhow, bail};
     use std::os::windows::io::{AsRawHandle, FromRawHandle};
     use windows::Wdk::Foundation::OBJECT_ATTRIBUTES;
     use windows::Wdk::Storage::FileSystem::{
         FILE_CREATE, FILE_NON_DIRECTORY_FILE, FILE_OPEN, FILE_OPEN_REPARSE_POINT,
-        FILE_SYNCHRONOUS_IO_NONALERT, FILE_WRITE_THROUGH, NTCREATEFILE_CREATE_DISPOSITION,
-        NtCreateFile,
+        FILE_RENAME_INFORMATION, FILE_SYNCHRONOUS_IO_NONALERT, FILE_WRITE_THROUGH,
+        FileRenameInformation, NTCREATEFILE_CREATE_DISPOSITION, NtCreateFile, NtSetInformationFile,
     };
     use windows::Win32::Foundation::{
         HANDLE, OBJ_CASE_INSENSITIVE, STATUS_SUCCESS, UNICODE_STRING,
     };
     use windows::Win32::Storage::FileSystem::{
-        DELETE, FILE_ATTRIBUTE_NORMAL, FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_ID_INFO,
-        FILE_SHARE_DELETE, FILE_SHARE_READ, FileIdInfo, GetFileInformationByHandleEx, SYNCHRONIZE,
+        DELETE, FILE_ATTRIBUTE_NORMAL, FILE_DISPOSITION_INFO, FILE_GENERIC_READ,
+        FILE_GENERIC_WRITE, FILE_ID_INFO, FILE_SHARE_READ, FileDispositionInfo, FileIdInfo,
+        GetFileInformationByHandleEx, SYNCHRONIZE, SetFileInformationByHandle,
     };
     use windows::Win32::System::IO::IO_STATUS_BLOCK;
     use windows::core::PWSTR;
@@ -164,7 +90,8 @@ fn publish_inner(
     }
 
     fn validate_name(name: &str, max_bytes: usize) -> anyhow::Result<()> {
-        if name.is_empty()
+        if is_artifact_stage(name)
+            || name.is_empty()
             || name.len() > max_bytes
             || matches!(name, "." | "..")
             || name.ends_with(['.', ' '])
@@ -215,11 +142,7 @@ fn publish_inner(
                 &mut io_status,
                 None,
                 FILE_ATTRIBUTE_NORMAL,
-                if disposition == FILE_CREATE {
-                    FILE_SHARE_READ | FILE_SHARE_DELETE
-                } else {
-                    FILE_SHARE_READ
-                },
+                FILE_SHARE_READ,
                 disposition,
                 FILE_NON_DIRECTORY_FILE
                     | FILE_OPEN_REPARSE_POINT
@@ -267,11 +190,57 @@ fn publish_inner(
     let result = (|| -> anyhow::Result<CreatedTextArtifact> {
         validate_name(file_name, max_name_bytes)?;
         let parent_identity = identity(&selected.handle)?;
-        let mut created = relative_file(&selected.handle, file_name, FILE_CREATE)?;
-        *created_effect = true;
-        created.write_all(content_bytes)?;
-        created.sync_all()?;
-        let created_identity = identity(&created)?;
+        let mut created = relative_file(
+            &selected.handle,
+            &format!(".lad-artifact-{}", uuid::Uuid::new_v4()),
+            FILE_CREATE,
+        )?;
+        let stage = (|| -> anyhow::Result<Identity> {
+            created.write_all(content_bytes)?;
+            created.sync_all()?;
+            let staged = identity(&created)?;
+            let encoded: Vec<_> = file_name.encode_utf16().collect();
+            let size = size_of::<FILE_RENAME_INFORMATION>() + encoded.len() * 2;
+            let mut storage = vec![0usize; size.div_ceil(size_of::<usize>())];
+            let info = storage.as_mut_ptr().cast::<FILE_RENAME_INFORMATION>();
+            let mut status = IO_STATUS_BLOCK::default();
+            claim().map_err(|e| anyhow!(e.message))?;
+            let result = unsafe {
+                (*info).Anonymous.ReplaceIfExists = false;
+                (*info).RootDirectory = HANDLE(selected.handle.as_raw_handle());
+                (*info).FileNameLength = (encoded.len() * 2) as u32;
+                std::ptr::copy_nonoverlapping(
+                    encoded.as_ptr(),
+                    std::ptr::addr_of_mut!((*info).FileName).cast(),
+                    encoded.len(),
+                );
+                NtSetInformationFile(
+                    HANDLE(created.as_raw_handle()),
+                    &mut status,
+                    info.cast(),
+                    size as u32,
+                    FileRenameInformation,
+                )
+            };
+            if result.0 < 0 {
+                *created_effect = result.0 as u32 != 0xc0000035;
+                bail!("create-new rename NTSTATUS {:#x}", result.0);
+            }
+            *created_effect = true;
+            Ok(staged)
+        })();
+        if stage.is_err() && !*created_effect {
+            let disposition = FILE_DISPOSITION_INFO { DeleteFile: true };
+            unsafe {
+                SetFileInformationByHandle(
+                    HANDLE(created.as_raw_handle()),
+                    FileDispositionInfo,
+                    (&disposition as *const FILE_DISPOSITION_INFO).cast(),
+                    size_of::<FILE_DISPOSITION_INFO>() as u32,
+                )
+            }?;
+        }
+        let created_identity = stage?;
         drop(created);
         #[cfg(test)]
         run_artifact_after_close_hook();
@@ -284,7 +253,9 @@ fn publish_inner(
         }
         let mut bytes = Vec::new();
         verified.seek(SeekFrom::Start(0))?;
-        verified.read_to_end(&mut bytes)?;
+        Read::by_ref(&mut verified)
+            .take(content_bytes.len() as u64 + 1)
+            .read_to_end(&mut bytes)?;
         if bytes != content_bytes {
             bail!("artifact read-back differs from requested bytes");
         }
@@ -345,7 +316,7 @@ mod tests {
             "copy.docx:stream",
         ] {
             assert!(matches!(
-                publish_docx(&directory, name, b"content"),
+                publish_docx(&directory, name, b"content", || Ok(())),
                 Err(PublishFailure::NotCreated(_))
             ));
         }
@@ -355,7 +326,7 @@ mod tests {
             std::fs::write(&target, b"changed before readback").unwrap();
         }));
         assert!(matches!(
-            publish_docx(&directory, "interrupted.docx", b"content"),
+            publish_docx(&directory, "interrupted.docx", b"content", || Ok(())),
             Err(PublishFailure::OutcomeUnknown(_))
         ));
         assert_eq!(
@@ -363,7 +334,7 @@ mod tests {
             b"changed before readback"
         );
         assert!(matches!(
-            publish_docx(&directory, "interrupted.docx", b"content"),
+            publish_docx(&directory, "interrupted.docx", b"content", || Ok(())),
             Err(PublishFailure::NotCreated(_))
         ));
     }
@@ -386,7 +357,8 @@ mod tests {
             assert!(std::fs::rename(&parent, &moved_parent).is_err());
             assert!(std::fs::rename(&ancestor, &moved_ancestor).is_err());
         }));
-        let artifact = publish_pptx(&directory, "pinned.pptx", b"verified bytes").unwrap();
+        let artifact =
+            publish_pptx(&directory, "pinned.pptx", b"verified bytes", || Ok(())).unwrap();
         let reopened = read_verified_bytes(&artifact.file, artifact.byte_len).unwrap();
         assert_eq!(reopened.bytes, b"verified bytes");
         assert_eq!(reopened.sha256, artifact.sha256);
@@ -401,15 +373,15 @@ mod tests {
             env!("CARGO_MANIFEST_DIR"),
             "/tests/fixtures/office/title-notes.pptx"
         ));
-        let result = publish_pptx(&directory, "copy.pptx", bytes).unwrap();
+        let result = publish_pptx(&directory, "copy.pptx", bytes, || Ok(())).unwrap();
         assert_eq!(result.byte_len, bytes.len() as u64);
         assert_eq!(std::fs::read(temp.path().join("copy.pptx")).unwrap(), bytes);
         assert!(matches!(
-            publish_pptx(&directory, "copy.pptx", bytes),
+            publish_pptx(&directory, "copy.pptx", bytes, || Ok(())),
             Err(PublishFailure::NotCreated(_))
         ));
         assert!(matches!(
-            publish_pptx(&directory, "../escape.pptx", bytes),
+            publish_pptx(&directory, "../escape.pptx", bytes, || Ok(())),
             Err(PublishFailure::NotCreated(_))
         ));
         let target = temp.path().join("interrupted.pptx");
@@ -417,7 +389,7 @@ mod tests {
             std::fs::write(&target, b"changed before readback").unwrap();
         }));
         assert!(matches!(
-            publish_pptx(&directory, "interrupted.pptx", bytes),
+            publish_pptx(&directory, "interrupted.pptx", bytes, || Ok(())),
             Err(PublishFailure::OutcomeUnknown(_))
         ));
         assert_eq!(
@@ -443,7 +415,7 @@ mod tests {
             assert!(desk_agent_protocol::computer_use::office_batch::valid_pptx_leaf(&name));
             assert!(create_binary_artifact(&directory, &name, bytes).is_err());
             assert!(!temp.path().join(&name).exists());
-            let artifact = publish_pptx(&directory, &name, bytes).unwrap();
+            let artifact = publish_pptx(&directory, &name, bytes, || Ok(())).unwrap();
             assert_eq!(artifact.file_name, name);
             assert_eq!(
                 read_verified_bytes(&artifact.file, artifact.byte_len)
@@ -452,7 +424,7 @@ mod tests {
                 bytes
             );
             assert!(matches!(
-                publish_pptx(&directory, &name, bytes),
+                publish_pptx(&directory, &name, bytes, || Ok(())),
                 Err(PublishFailure::NotCreated(_))
             ));
         }
@@ -463,7 +435,7 @@ mod tests {
             assert!(name.len() > 255);
             assert!(!desk_agent_protocol::computer_use::office_batch::valid_pptx_leaf(&name));
             assert!(matches!(
-                publish_pptx(&directory, &name, bytes),
+                publish_pptx(&directory, &name, bytes, || Ok(())),
                 Err(PublishFailure::NotCreated(_))
             ));
         }
@@ -479,13 +451,18 @@ mod tests {
         assert!(create_binary_artifact(&directory, "legacy.bin", &bytes).is_err());
         assert!(!temp.path().join("legacy.bin").exists());
         assert_eq!(
-            publish_pptx(&directory, "large.pptx", &bytes)
+            publish_pptx(&directory, "large.pptx", &bytes, || Ok(()))
                 .unwrap()
                 .byte_len,
             bytes.len() as u64
         );
         assert!(matches!(
-            publish_pptx(&directory, "oversized.pptx", &vec![0; 16 * 1024 * 1024 + 1]),
+            publish_pptx(
+                &directory,
+                "oversized.pptx",
+                &vec![0; 16 * 1024 * 1024 + 1],
+                || Ok(())
+            ),
             Err(PublishFailure::NotCreated(_))
         ));
         assert!(!temp.path().join("oversized.pptx").exists());

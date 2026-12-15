@@ -26,13 +26,6 @@ export function parseFileReceipt(text: string): FileReceipt | null {
         const completion: unknown = JSON.parse(text);
         if (!record(completion) || !record(completion.output) || !record(completion.output.value)) return null;
         const value = completion.output.value;
-        if (completion.output.kind === 'batch_document_artifact' && completion.result === 'verified'
-            && typeof value.file_name === 'string' && value.file_name.length > 0
-            && digest(value.sha256) && digest(value.validation_sha256)
-            && Number.isSafeInteger(value.byte_len) && (value.byte_len as number) > 0
-            && Number.isSafeInteger(value.validation_byte_len) && (value.validation_byte_len as number) > 0) {
-            return { operation: 'create', verified: true, fileName: value.file_name, bytes: value.byte_len as number, digest: value.sha256 };
-        }
         if (completion.output.kind === 'file_artifact' || completion.output.kind === 'text_create') {
             const create = completion.output.kind === 'text_create';
             const artifact = create ? value.artifact : value;
@@ -41,7 +34,7 @@ export function parseFileReceipt(text: string): FileReceipt | null {
             if (create && artifact == null && completion.result === 'outcome_unknown') {
                 return { operation: 'create', verified: false, exportable: false, recovery };
             }
-            if (completion.result !== 'verified' || !record(artifact) || typeof artifact.file_name !== 'string'
+            if (completion.result !== 'verified' || !record(artifact) || typeof artifact.file_name !== 'string' || !artifact.file_name
                 || !digest(artifact.digest_sha256) || !Number.isSafeInteger(artifact.size_bytes) || (artifact.size_bytes as number) < 0) return null;
             return { operation: 'create', verified: true, fileName: artifact.file_name, bytes: artifact.size_bytes as number,
                 digest: artifact.digest_sha256, ...(recovery && { exportable: false, recovery }) };

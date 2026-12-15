@@ -3,7 +3,7 @@
 use super::computer_binding::{ComputerBinding, original_on, validate_binding};
 use super::*;
 use crate::config::connection::DatabaseTransaction;
-use crate::remote_tool_edge::completion::{Projection, project, project_reported};
+use crate::remote_tool_edge::completion::{Projection, project_at};
 use desk_agent_protocol::computer_use::ComputerActionCompleted;
 use desk_diagnose_core::{
     action_result::ActionResultReceipt,
@@ -179,15 +179,17 @@ fn project_on(
     binding: &ComputerBinding,
     work: &agent_action_item::Model,
     payload: &CapabilityDispatchPayload,
-    native: &ComputerActionCompleted,
+    observation: &Observation,
 ) -> Result<Option<Projection>, DbErr> {
-    project(
+    project_at(
         &binding.plan,
         &payload.tool_name,
         &work.conversation_id,
         &payload.canonical_input_json,
-        native,
+        &observation.native,
+        observation.observed_at_unix_ms,
     )
+    .map(|p| p.projection)
     .map_err(|_| invalid())
 }
 
@@ -210,7 +212,7 @@ fn decode(
     }
     if let Some(unknown) = &record.unknown
         && (unknown.observed_at_unix_ms == 0
-            || project_on(binding, work, payload, &unknown.native)?.is_some())
+            || project_on(binding, work, payload, unknown)?.is_some())
     {
         return Err(invalid());
     }
@@ -222,7 +224,7 @@ fn decode(
                     CapabilityDispatchOutcome::Succeeded => CAPABILITY_WORK_SUCCEEDED,
                     CapabilityDispatchOutcome::Failed => CAPABILITY_WORK_FAILED,
                 }
-            || project_on(binding, work, payload, &terminal.observation.native)?.as_ref()
+            || project_on(binding, work, payload, &terminal.observation)?.as_ref()
                 != Some(&terminal.projection)
         {
             return Err(invalid());
@@ -439,15 +441,6 @@ impl SignalCapabilityGrantStore {
         if binding.connection_id != connection || binding.plan.device_id != audience {
             return Err(invalid());
         }
-        let reported = project_reported(
-            &binding.plan,
-            &payload.tool_name,
-            &work.conversation_id,
-            &payload.canonical_input_json,
-            completed,
-        )
-        .map_err(|_| invalid())?;
-        let projection = reported.projection;
         if work.result_json.is_some() && work.result_schema_version != Some(2) {
             return Ok(CompletionObservation::Stale.into());
         }
@@ -468,6 +461,18 @@ impl SignalCapabilityGrantStore {
             })
             .into());
         }
+        let now = desk_agent_data_store::datetime::utc_now();
+        let now_ms = u64::try_from(now.timestamp_millis()).map_err(|_| invalid())?;
+        let reported = project_at(
+            &binding.plan,
+            &payload.tool_name,
+            &work.conversation_id,
+            &payload.canonical_input_json,
+            completed,
+            now_ms,
+        )
+        .map_err(|_| invalid())?;
+        let projection = reported.projection;
         if projection.is_none()
             && let Some(unknown) = &record.unknown
         {
@@ -487,8 +492,6 @@ impl SignalCapabilityGrantStore {
         ) {
             return Ok(CompletionObservation::Stale.into());
         }
-        let now = desk_agent_data_store::datetime::utc_now();
-        let now_ms = u64::try_from(now.timestamp_millis()).map_err(|_| invalid())?;
         let observation = Observation {
             native: completed.clone(),
             observed_at_unix_ms: now_ms,

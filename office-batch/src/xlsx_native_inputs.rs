@@ -9,14 +9,14 @@ use crate::{
 use std::collections::BTreeMap;
 
 #[derive(Debug, PartialEq)]
-enum Value {
+pub(crate) enum Value {
     Scalar(Scalar),
     Formula(String),
     Error(String),
     Date(String),
 }
 
-fn values(
+pub(crate) fn values(
     parts: &rel::Parts,
     inventory: &xlsx_formula_inventory::Inventory,
 ) -> PackageResult<BTreeMap<(String, String), Value>> {
@@ -114,7 +114,7 @@ pub fn validate(prepared: &[u8], saved: &[u8]) -> PackageResult<()> {
     Ok(())
 }
 
-fn calculation_profile(parts: &rel::Parts) -> PackageResult<bool> {
+pub(crate) fn calculation_profile(parts: &rel::Parts) -> PackageResult<bool> {
     use quick_xml::{NsReader, events::Event, name::ResolveResult};
     let main = rel::main_part(parts)?;
     let mut reader = NsReader::from_reader(parts[&main].as_slice());
