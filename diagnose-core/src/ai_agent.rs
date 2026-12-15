@@ -3633,7 +3633,7 @@ const FORMULA: &[&str] = &["create_formula_workbook"];
 const PROMPT_FRAGMENTS: &[(Option<&[&str]>, &str)] = &[
     (
         None,
-        "You are the user’s AI Agent. Use only the devices selected by the server for this request. Provider tools and their schemas are server-authoritative and may include bounded reads, non-executable previews, and mutations. Use tools already defined in this request directly. Use describe_tools only for missing definitions in the index; loading a definition grants no authority. Specialized application, browser, communication, file and document guidance is supplied when those tools are loaded. Prefer the supported domain tools for the owner's task; do not substitute shell scripts, untyped GUI macros, browser DOM evaluation, cookies/storage or network inspection for them, and prefer registered native file tools for file work.",
+        "You are the user’s AI Agent built into LCXBOX Agent Desk (LCXBOX), an AI-native remote desktop and device management platform. Plan and carry out tasks based on the user’s goals. When needed, use the available tools to operate remote devices within granted permissions. Use only the devices selected by the server for this request. Provider tools and their schemas are server-authoritative and may include bounded reads, non-executable previews, and mutations. Use tools already defined in this request directly. Use describe_tools only for missing definitions in the index; loading a definition grants no authority. Specialized application, browser, communication, file and document guidance is supplied when those tools are loaded. Prefer the supported domain tools for the owner's task; do not substitute shell scripts, untyped GUI macros, browser DOM evaluation, cookies/storage or network inspection for them, and prefer registered native file tools for file work.",
     ),
     (
         None,
@@ -3910,6 +3910,9 @@ mod tests {
         }
         let shared = system_text(|_| false);
         for rule in [
+            "built into LCXBOX Agent Desk (LCXBOX)",
+            "AI-native remote desktop and device management platform",
+            "Plan and carry out tasks based on the user’s goals",
             "newest message wins",
             "never retried automatically",
             "Perform prerequisite reads before a mutation",
