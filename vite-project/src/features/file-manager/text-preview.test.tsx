@@ -24,7 +24,7 @@ const lines = () => Array.from(document.querySelectorAll('.cm-line'), line => li
 const sourceReady = () => waitFor(() => expect(document.querySelector('.cm-content')).toBeVisible());
 
 it('renders a Markdown document without HTML, remote images, chat chips or device actions', async () => {
-    const text = '# Guide\n\n- One\n\n> Note\n\n| Key | Value |\n| --- | --- |\n| A | 2 |\n\n' +
+    const text = '# Guide\n\n- One\n- [x] Done\n- [ ] Later\n\n> Note\n\n| Key | Value |\n| --- | --- |\n| A | 2 |\n\n' +
         '![avatar](https://example.invalid/a) [open](device-file:///a.txt) [external](https://example.invalid)\n\n' +
         '`<secret:abcdefghij234567>`\n\n' +
         '<img src="/unexpected">\n\n```js\nalert(1)\n```';
@@ -32,6 +32,11 @@ it('renders a Markdown document without HTML, remote images, chat chips or devic
     expect(await screen.findByRole('heading', { name: 'Guide' })).toBeVisible();
     expect(screen.getByRole('cell', { name: 'A' })).toBeVisible();
     expect(document.querySelector('blockquote')).toHaveTextContent('Note');
+    const [done, later] = screen.getAllByRole('checkbox');
+    expect(done).toBeChecked();
+    expect(later).not.toBeChecked();
+    expect(done).toHaveAttribute('aria-readonly', 'true');
+    expect(document.querySelector('article input')).toBeNull();
     expect(document.querySelector('article pre code')).toHaveTextContent('alert(1)');
     expect(document.querySelector('article img,article a,article button,article script,[data-secret-placeholder]')).toBeNull();
     expect(screen.getByText('<secret:abcdefghij234567>')).toBeVisible();

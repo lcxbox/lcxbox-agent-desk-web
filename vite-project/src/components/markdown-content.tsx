@@ -10,6 +10,7 @@ import {
 import { agentSourceHref, agentSourceIdPattern, remarkAgentSources } from "./markdown-source-links"
 import ReactMarkdown, { type Components } from "react-markdown"
 import remarkGfm from "remark-gfm"
+import { TaskCheckbox } from "@/components/ui/checkbox"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { remarkSecretPlaceholders, SecretChip, withSecretChips } from "./secret-placeholder"
 
@@ -91,7 +92,8 @@ const components: Components = {
     ol: ({ children }) => (
         <ol className="mb-2 list-decimal space-y-1 pl-5 last:mb-0">{children}</ol>
     ),
-    li: ({ children }) => <li className="pl-0.5">{children}</li>,
+    li: ({ children, className }) => <li className={className?.includes("task-list-item") ? "list-none" : "pl-0.5"}>{children}</li>,
+    input: TaskCheckbox,
     blockquote: ({ children }) => (
         <blockquote className="mb-2 border-l-2 border-border pl-2 text-muted-foreground last:mb-0">
             {children}

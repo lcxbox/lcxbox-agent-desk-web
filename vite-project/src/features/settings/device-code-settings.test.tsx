@@ -16,23 +16,23 @@ describe('device code length settings', () => {
         expect(screen.getByText(/Changes apply to first assignments/)).toBeInTheDocument();
         fireEvent.change(input, { target: { value: '12' } });
         api.updateDeviceCodeSettings.mockResolvedValue({ success: true, data: { revision: 1, length: 12 } });
-        fireEvent.click(screen.getByRole('button'));
+        fireEvent.click(screen.getByRole('button', { name: 'Save' }));
         await waitFor(() => expect(api.updateDeviceCodeSettings).toHaveBeenCalledWith({ expected_revision: 0, length: 12 }));
         expect(await screen.findByRole('status')).toHaveTextContent('Device code settings saved');
-        expect(screen.getByRole('button')).toBeDisabled();
+        expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
     });
     it('rejects fractional and out-of-range lengths and reloads a conflicting write', async () => {
         render(<DeviceCodeSettingsCard />);
         const input = await screen.findByDisplayValue('8');
         for (const value of ['5', '65', '8.5', '']) {
             fireEvent.change(input, { target: { value } });
-            expect(screen.getByRole('button')).toBeDisabled();
+            expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
         }
         expect(api.updateDeviceCodeSettings).not.toHaveBeenCalled();
         fireEvent.change(input, { target: { value: '6' } });
         api.updateDeviceCodeSettings.mockResolvedValue({ success: false, code: 13 });
         api.getDeviceCodeSettings.mockResolvedValue({ success: true, data: { revision: 1, length: 64 } });
-        fireEvent.click(screen.getByRole('button'));
+        fireEvent.click(screen.getByRole('button', { name: 'Save' }));
         expect(await screen.findByDisplayValue('64')).toBeInTheDocument();
         expect(screen.getByRole('alert')).toHaveTextContent('Device code settings were not saved. Reload and try again.');
         expect(screen.queryByRole('status')).toBeNull();
@@ -42,7 +42,7 @@ describe('device code length settings', () => {
         const save = vi.fn().mockResolvedValue({ success: true, data: { revision: 8, length: 8 } });
         render(<DeviceCodeSettingsCard loadSettings={load} saveSettings={save} />);
         fireEvent.change(await screen.findByDisplayValue('6'), { target: { value: '8' } });
-        fireEvent.click(screen.getByRole('button'));
+        fireEvent.click(screen.getByRole('button', { name: 'Save' }));
         await waitFor(() => expect(save).toHaveBeenCalledWith({ expected_revision: 7, length: 8 }));
         expect(api.getDeviceCodeSettings).not.toHaveBeenCalled();
     });
