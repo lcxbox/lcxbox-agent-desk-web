@@ -3,9 +3,9 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, expect, it, vi } from 'vitest';
 import { AiAgentConversationChoices } from './ai-agent-conversations';
-import { PersonalAiAgentPage } from './ai-agent-page';
+import { AiAgentWorkspace, PersonalAiAgentPage } from './ai-agent-page';
 import type { SignalingSubscriber } from './use-desk-signaling';
-import { SIGNALING_TYPE_CODE_ASK_AI_AGENT, SIGNALING_TYPE_CODE_AI_AGENT_UPDATED } from './constants';
+import { SIGNALING_TYPE_CODE_AI_AGENT_SESSION_SELECTED, SIGNALING_TYPE_CODE_ASK_AI_AGENT, SIGNALING_TYPE_CODE_AI_AGENT_UPDATED } from './constants';
 import { resetAgentSecretsAvailability } from './agent-secret-input';
 import { fullSnapshotSections } from '@/test-utils/agent-snapshot';
 
@@ -60,6 +60,48 @@ vi.mock('@/services/hooks/systemController/useQueryServerInfo', () => ({
 afterEach(() => {
     listeners.clear(); secretSettings.available = false; resetAgentSecretsAvailability(); sessionStorage.clear();
     vi.unstubAllGlobals(); localStorage.clear(); signaling.sendMessage.mockClear(); connections.data = []; selections.clear();
+});
+
+it.each(['include', 'exclude', 'other-desktop', 'unsupported'])('selects terminal output inside the fixed-device composer (%s)', async mode => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => ({}) }));
+    vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
+    const ref = { object_kind: 'terminal_output' as const, token: 'ref-A', snapshot_id: 'a', expires_at: '2030-01-01' };
+    const toggle = vi.fn();
+    const view = (included: boolean) => <AiAgentWorkspace deskId="desk" stableDeviceId="stable" agentEnabled
+        featureProfile={{ schema_version: 1, turn_stream: true, capability_inventory: true, full_session_snapshot: true,
+            permission_decision: true, approval_delegation: true, grant_revoke: true,
+            background_task_cancel: true, object_context: mode !== 'unsupported', exec_pty: true, device_settings: true }}
+        terminal={{ visible: true, available: true, output: () => ref, targetId: 'desktop', included, toggle }} />;
+    const { rerender } = render(view(true), { wrapper: ({ children }) =>
+        <QueryClientProvider client={new QueryClient()}><MemoryRouter>{children}</MemoryRouter></QueryClientProvider> });
+    act(() => listeners.forEach(listener => listener({
+        request_id: 'personal-request', signaling_type: SIGNALING_TYPE_CODE_AI_AGENT_SESSION_SELECTED,
+        signaling_data: { target: { target_id: mode === 'other-desktop' ? 'elsewhere' : 'desktop' } },
+        response_state: { error_code: 0, message: '' },
+    })));
+    if (mode === 'other-desktop' || mode === 'unsupported') {
+        expect(screen.getByText('No terminal output available')).toBeInTheDocument();
+    } else {
+        const chip = screen.getByRole('button', { name: 'Current terminal output' });
+        expect(chip).toHaveAttribute('aria-pressed', 'true');
+        if (mode === 'exclude') {
+            fireEvent.click(chip);
+            expect(toggle).toHaveBeenCalledOnce();
+            rerender(view(false));
+        }
+    }
+    const asks = () => signaling.sendMessage.mock.calls.filter(([type]) => type === SIGNALING_TYPE_CODE_ASK_AI_AGENT);
+    expect(asks()).toHaveLength(0);
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Explain this output' } });
+    const send = screen.getByRole('button', { name: 'Send' });
+    await waitFor(() => expect(send).toBeEnabled());
+    fireEvent.click(send);
+    expect(asks()).toHaveLength(1);
+    const [, input, desk] = asks()[0];
+    expect(desk).toBe('desk');
+    expect(input.question).toBe('Explain this output');
+    if (mode === 'include') expect(input.terminal_output_ref).toEqual(ref);
+    else expect(input).not.toHaveProperty('terminal_output_ref');
 });
 
 it('opens the agent for the selected online device', () => {

@@ -117,6 +117,12 @@ pub fn dispatched(use_case: ModelUseCase) {
     if use_case != ModelUseCase::Agent {
         return;
     }
+    started();
+}
+
+/// The first durable action may be a permission pause for owner-selected
+/// material, before there is any model exchange.
+pub fn started() {
     let _ = STREAM.try_with(|stream| {
         if stream.next.get() == 0
             && let Some(sender) = stream.sender.get().and_then(WeakUnboundedSender::upgrade)

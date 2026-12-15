@@ -803,7 +803,6 @@ export default {
     "modelMetrics.runtimeValue.usage": "用量",
     "modelMetrics.runtimeValue.release": "释放",
     "modelMetrics.runtimeValue.agent_answer": "智能体答复",
-    "modelMetrics.runtimeValue.terminal_ai_agent": "终端 AI 智能体",
     "modelMetrics.runtimeValue.ai_agent": "AI 智能体",
     "modelMetrics.runtimeValue.terminal_completion": "终端补全",
     "modelMetrics.runtimeValue.automation": "自动化",

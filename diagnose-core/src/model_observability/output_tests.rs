@@ -1,6 +1,5 @@
 use super::*;
 use crate::chat::{ModelTurn, StopReason};
-use crate::terminal_ai_agent::{parse_agent_answer, parse_agent_answer_observed};
 use crate::terminal_complete::{parse_completions, parse_completions_observed};
 
 #[derive(Default)]
@@ -137,41 +136,6 @@ fn completion_output_uses_actual_parse_validity_not_the_number_of_visible_candid
             serde_json::to_value(plain).unwrap()
         );
         assert_eq!(serde_json::to_vec(&turn).unwrap(), original);
-        assert_output(&recorder, expected, text);
-    }
-}
-
-#[test]
-fn agent_degraded_display_does_not_become_structured_output_success() {
-    for (text, expected) in [
-        (
-            r#"{"explanation_md":"private explanation","suggestions":[]}"#,
-            OutputOutcome::Accepted,
-        ),
-        (
-            "private explanation\n```json\n{\"suggestions\":[]}\n```",
-            OutputOutcome::Accepted,
-        ),
-        (
-            "private degraded explanation",
-            OutputOutcome::InvalidStructuredOutput,
-        ),
-        ("", OutputOutcome::EmptyResponse),
-    ] {
-        let recorder = Arc::new(Recorder::default());
-        let context = context(recorder.clone(), "assistant", Purpose::Agent);
-        let turn = ModelTurn {
-            text: text.into(),
-            stop_reason: StopReason::EndTurn,
-            ..Default::default()
-        };
-        let original = parse_agent_answer(text, "bash");
-        let observed = parse_agent_answer_observed(&turn, "bash", Some(&context), 1_001);
-        assert_eq!(observed.1, original.1);
-        assert_eq!(
-            serde_json::to_value(observed.0).unwrap(),
-            serde_json::to_value(original.0).unwrap()
-        );
         assert_output(&recorder, expected, text);
     }
 }

@@ -82,11 +82,6 @@ const ALLOWED: &[(&str, &str, usize)] = &[
     ),
     ("diagnose-core/src/runtime_context.rs", ".text.push_str(", 1),
     ("diagnose-core/src/seam.rs", "Unverified::new(", 1),
-    (
-        "diagnose-core/src/terminal_ai_agent.rs",
-        ".text.push_str(",
-        1,
-    ),
     ("signal/src/agent_model.rs", ".data_envelope = ", 1),
     (
         "signal/src/capability_grant_store/computer_delivery.rs",

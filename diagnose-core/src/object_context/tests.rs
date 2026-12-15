@@ -17,19 +17,9 @@ fn update(kind: ObjectKind) -> AiAgentObjectContextUpdate {
         object_kind: kind,
         expires_at: "2030-01-01T00:00:00Z".into(),
     };
-    let operation = match kind {
-        ObjectKind::TerminalOutput => AiAgentObjectContextOperation::AttachTerminalOutput {
-            object_ref,
-            display_summary: "Selected output".into(),
-        },
-        ObjectKind::Window => AiAgentObjectContextOperation::AttachWindow {
-            object_ref,
-            display_summary: "Selected window".into(),
-        },
-        _ => AiAgentObjectContextOperation::AttachTerminalOutput {
-            object_ref,
-            display_summary: "Selected file".into(),
-        },
+    let operation = AiAgentObjectContextOperation::AttachWindow {
+        object_ref,
+        display_summary: "Selected window".into(),
     };
     AiAgentObjectContextUpdate {
         conversation_target: desk_agent_protocol::ai_agent::AiAgentConversationTarget::FixedDevice,
@@ -51,8 +41,27 @@ fn build(
     id: &str,
     now: u64,
 ) -> Result<ObjectContextMutation, AgentError> {
-    build_object_context_mutation(
-        update,
+    let context = ObjectContextBuild {
+        actor_id: "7",
+        device_id: "11",
+        destination: &destination(),
+        now_unix_ms: now,
+        attachment_id: id,
+        observation_id: id,
+    };
+    build_object_context_mutation(update, context)
+}
+
+fn terminal_attachment(id: &str, now: u64) -> Result<ContextAttachment, AgentError> {
+    build_read_attachment(
+        "client-request",
+        &ObjectRef {
+            token: "opaque-ref".into(),
+            snapshot_id: "generation-1".into(),
+            object_kind: ObjectKind::TerminalOutput,
+            expires_at: "2030-01-01T00:00:00Z".into(),
+        },
+        "Current terminal output",
         ObjectContextBuild {
             actor_id: "7",
             device_id: "11",
@@ -65,6 +74,9 @@ fn build(
 }
 
 fn attachment(kind: ObjectKind) -> ContextAttachment {
+    if kind == ObjectKind::TerminalOutput {
+        return terminal_attachment("attachment-1", 1).unwrap();
+    }
     let ObjectContextMutation::Attach(attachment) =
         build(&update(kind), "attachment-1", 1).unwrap()
     else {
@@ -143,11 +155,11 @@ fn selections_keep_original_refs_bounds_destination_and_metadata_digest() {
 
 #[test]
 fn invalid_selection_never_builds_authority() {
-    assert!(build(&update(ObjectKind::TerminalOutput), "id", 1893456000000).is_err());
-    assert!(build(&update(ObjectKind::TerminalOutput), "id", 0).is_err());
-    assert!(build(&update(ObjectKind::TerminalOutput), "", 1).is_err());
-    let mut request = update(ObjectKind::TerminalOutput);
-    let AiAgentObjectContextOperation::AttachTerminalOutput {
+    assert!(terminal_attachment("id", 1893456000000).is_err());
+    assert!(terminal_attachment("id", 0).is_err());
+    assert!(terminal_attachment("", 1).is_err());
+    let mut request = update(ObjectKind::Window);
+    let AiAgentObjectContextOperation::AttachWindow {
         display_summary, ..
     } = &mut request.operation
     else {
@@ -155,7 +167,7 @@ fn invalid_selection_never_builds_authority() {
     };
     *display_summary = "x".repeat(513);
     assert!(build(&request, "id", 1).is_err());
-    let AiAgentObjectContextOperation::AttachTerminalOutput {
+    let AiAgentObjectContextOperation::AttachWindow {
         object_ref,
         display_summary,
     } = &mut request.operation
@@ -165,7 +177,7 @@ fn invalid_selection_never_builds_authority() {
     *display_summary = "file".into();
     object_ref.object_kind = ObjectKind::File;
     assert!(build(&request, "id", 1).is_err());
-    let request = update(ObjectKind::TerminalOutput);
+    let request = update(ObjectKind::Window);
     assert!(
         build_object_context_mutation(
             &request,
@@ -187,7 +199,7 @@ fn invalid_selection_never_builds_authority() {
 #[test]
 fn replay_preserves_original_identity_and_never_reactivates_detached_selection() {
     let mut session = session();
-    let request = update(ObjectKind::TerminalOutput);
+    let request = update(ObjectKind::Window);
     assert!(apply_fixed_mutation(&mut session, &build(&request, "first", 1).unwrap()).unwrap());
     let original = session.context_attachments.clone();
     assert!(!apply_fixed_mutation(&mut session, &build(&request, "second", 2).unwrap()).unwrap());

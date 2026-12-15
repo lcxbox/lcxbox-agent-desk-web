@@ -163,6 +163,7 @@ fn web_host_grants_reuse_urls_until_expiry_on_both_surfaces() {
         external_issue_sources: Vec::new(),
         tool_names: vec![item.tool_name.clone()],
         expires_at: None,
+        terminal_outputs: Vec::new(),
         object_attachments: vec![],
         live_targets: vec![],
     };
@@ -874,6 +875,7 @@ fn assert_ui_read_binding(input: serde_json::Value) {
         external_issue_sources: Vec::new(),
         tool_names: vec![],
         expires_at: None,
+        terminal_outputs: Vec::new(),
         object_attachments: vec![],
         live_targets: vec![],
     };

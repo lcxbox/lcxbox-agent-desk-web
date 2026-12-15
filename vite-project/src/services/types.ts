@@ -1252,6 +1252,52 @@ export type IssueSelection = {
     repository: string;
 };
 
+export const objectKindEnum = {
+    desktop_session: "desktop_session",
+    application: "application",
+    window: "window",
+    ui_element: "ui_element",
+    document: "document",
+    worksheet: "worksheet",
+    range: "range",
+    presentation: "presentation",
+    slide: "slide",
+    shape: "shape",
+    file: "file",
+    directory: "directory",
+    terminal_output: "terminal_output",
+    browser_surface: "browser_surface",
+    desktop_output: "desktop_output",
+    application_launch_target: "application_launch_target"
+} as const;
+
+export type ObjectKindEnumKey = (typeof objectKindEnum)[keyof typeof objectKindEnum];
+
+export type ObjectKind = ObjectKindEnumKey;
+
+/**
+ * @description Device-issued reference to an observed object. Desktop references follow native lifetimes.\n\n`token` is opaque to the model and must bind the native locator,\ninteractive-session incarnation, adapter version, snapshot generation,\nfingerprint and expiry in the device-side reference store. Native handles,\nprocess ids, paths and coordinates are never authoritative wire inputs.
+*/
+export type ObjectRef = {
+    /**
+     * @description Empty for lifecycle-bound objects; RFC3339 for other object types.\nThis field never grants authority.
+     * @type string
+    */
+    expires_at: string;
+    /**
+     * @type string
+    */
+    object_kind: ObjectKind;
+    /**
+     * @type string
+    */
+    snapshot_id: string;
+    /**
+     * @type string
+    */
+    token: string;
+};
+
 /**
  * @description Browser to central brain: one owner-authenticated AI Agent turn.
 */
@@ -1317,6 +1363,7 @@ export type AiAgentAsk = {
      * @type boolean,null
     */
     temporary_conversation?: boolean | null;
+    terminal_output_ref?: (null | ObjectRef);
     /**
      * @description Server-issued staged upload IDs bound to this owner message in order.
      * @type array | undefined
@@ -3081,52 +3128,6 @@ export const applicationActionKindEnum = {
 export type ApplicationActionKindEnumKey = (typeof applicationActionKindEnum)[keyof typeof applicationActionKindEnum];
 
 export type ApplicationActionKind = ApplicationActionKindEnumKey;
-
-export const objectKindEnum = {
-    desktop_session: "desktop_session",
-    application: "application",
-    window: "window",
-    ui_element: "ui_element",
-    document: "document",
-    worksheet: "worksheet",
-    range: "range",
-    presentation: "presentation",
-    slide: "slide",
-    shape: "shape",
-    file: "file",
-    directory: "directory",
-    terminal_output: "terminal_output",
-    browser_surface: "browser_surface",
-    desktop_output: "desktop_output",
-    application_launch_target: "application_launch_target"
-} as const;
-
-export type ObjectKindEnumKey = (typeof objectKindEnum)[keyof typeof objectKindEnum];
-
-export type ObjectKind = ObjectKindEnumKey;
-
-/**
- * @description Device-issued reference to an observed object. Desktop references follow native lifetimes.\n\n`token` is opaque to the model and must bind the native locator,\ninteractive-session incarnation, adapter version, snapshot generation,\nfingerprint and expiry in the device-side reference store. Native handles,\nprocess ids, paths and coordinates are never authoritative wire inputs.
-*/
-export type ObjectRef = {
-    /**
-     * @description Empty for lifecycle-bound objects; RFC3339 for other object types.\nThis field never grants authority.
-     * @type string
-    */
-    expires_at: string;
-    /**
-     * @type string
-    */
-    object_kind: ObjectKind;
-    /**
-     * @type string
-    */
-    snapshot_id: string;
-    /**
-     * @type string
-    */
-    token: string;
-};
 
 /**
  * @description Owner-reviewed application boundary for reusable native UI operations.
@@ -7591,7 +7592,6 @@ export const deskErrorCodeEnum = {
     DEVICE_CLIENT_ID_REQUIRED: 47,
     API_TOKEN_QUOTA_EXCEEDED: 48,
     PLAN_IN_USE: 49,
-    TERMINAL_AI_AGENT_DISABLED: 50,
     AI_MODEL_NOT_CONFIGURED: 51,
     AI_MODEL_NOT_AUTHORIZED: 54,
     PLAN_NO_PRICE: 52,

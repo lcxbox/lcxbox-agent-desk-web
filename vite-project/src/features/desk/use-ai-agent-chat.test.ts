@@ -69,6 +69,27 @@ describe('useAiAgentChat', () => {
         expect(fetchMock.mock.calls.every(([url]) => url.includes('/ai-agent-session/requests?'))).toBe(true);
     });
 
+    it.each(['desk-1', ''])('freezes terminal output only on fixed-device input and retries it unchanged (%s)', async deskId => {
+        vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => ({ data: null }) }));
+        const sendMessage = vi.fn((_type: number, _payload: unknown, _to?: string, request?: string) => request!)
+            .mockImplementationOnce(() => { throw new Error('offline'); });
+        const first = { token: 'opaque-token-A', object_kind: 'terminal_output' as const, snapshot_id: 'a', expires_at: '2030-01-01' };
+        let latest = first;
+        const terminalOutput = vi.fn(() => latest);
+        const { result } = renderHook(() => useAiAgentChat({ deskId, conversationStorageScope: 'terminal',
+            subscribe: () => () => undefined, sendMessage, terminalOutput }));
+        act(() => { expect(result.current.start('Explain')).toBe(true); });
+        latest = { ...first, token: 'opaque-token-B' };
+        await act(async () => { await result.current.retryDelivery(); });
+        expectRetry(sendMessage.mock.calls[1], sendMessage.mock.calls[0]);
+        expect(terminalOutput).toHaveBeenCalledTimes(deskId ? 1 : 0);
+        const [type, payload] = sendMessage.mock.calls[0];
+        expect(type).toBe(SIGNALING_TYPE_CODE_ASK_AI_AGENT);
+        if (deskId) expect(payload).toMatchObject({ question: 'Explain', terminal_output_ref: first });
+        else expect(payload).not.toHaveProperty('terminal_output_ref');
+        expect(JSON.stringify(localStorage)).not.toContain('opaque-token');
+    });
+
     it('freezes issue selections with the original message when delivery is retried', async () => {
         vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => ({ data: null }) }));
         const sendMessage = vi.fn((_type: number, _payload: unknown, _to?: string, request?: string) => request!)

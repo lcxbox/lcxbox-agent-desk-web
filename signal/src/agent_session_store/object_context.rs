@@ -188,8 +188,7 @@ impl SignalAgentSessionStore {
                 None => {
                     if !matches!(
                         params.update.operation,
-                        AiAgentObjectContextOperation::AttachTerminalOutput { .. }
-                            | AiAgentObjectContextOperation::AttachWindow { .. }
+                        AiAgentObjectContextOperation::AttachWindow { .. }
                     ) {
                         return Err(transport("AI Agent attachment does not exist"));
                     }

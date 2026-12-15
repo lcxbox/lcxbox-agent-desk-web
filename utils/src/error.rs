@@ -245,11 +245,6 @@ desk_error_codes! {
     /// never an HTTP status.
     PLAN_IN_USE = 49,
 
-    /// The Terminal AI Agent is turned off for this deployment (the deployment-wide
-    /// enable flag is unset), so a agent ask is refused. The control end maps
-    /// this code to a localized message; the backend never sends a localized
-    /// string. Rides the agent-error wire, not an HTTP status.
-    TERMINAL_AI_AGENT_DISABLED = 50,
     /// No AI model provider is configured on the manager (provider / model /
     /// base URL / API key unset), so an agentic ask cannot dial a model. The
     /// control end maps this code to a localized "configure a model" message.
@@ -286,12 +281,12 @@ desk_error_codes! {
     /// `RestResponse.code`, never an HTTP status.
     BILLING_ACCOUNT_NOT_FOUND = 56,
 
-    /// The agentic Terminal AI Agent exhausted its per-turn step budget before
+    /// The AI Agent exhausted its per-turn step budget before
     /// producing an answer (the loop's step circuit-breaker tripped). The control
     /// end maps this code to a localized "ran out of steps" message. Rides the
     /// agent-error wire, not an HTTP status.
     AI_AGENT_STEP_LIMIT_EXCEEDED = 57,
-    /// The Terminal AI Agent's response was truncated before it completed. The
+    /// The AI Agent's response was truncated before it completed. The
     /// control end maps this code to a localized message. Rides the agent-error
     /// wire, not an HTTP status.
     AI_AGENT_RESPONSE_TRUNCATED = 58,
@@ -821,7 +816,6 @@ mod tests {
         assert_eq!(DeskErrorCode::DEVICE_CLIENT_ID_REQUIRED.code(), 47);
         assert_eq!(DeskErrorCode::API_TOKEN_QUOTA_EXCEEDED.code(), 48);
         assert_eq!(DeskErrorCode::PLAN_IN_USE.code(), 49);
-        assert_eq!(DeskErrorCode::TERMINAL_AI_AGENT_DISABLED.code(), 50);
         assert_eq!(DeskErrorCode::AI_MODEL_NOT_CONFIGURED.code(), 51);
         assert_eq!(DeskErrorCode::PLAN_NO_PRICE.code(), 52);
         assert_eq!(DeskErrorCode::PLAN_PRICE_REQUIRED.code(), 53);

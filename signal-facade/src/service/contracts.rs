@@ -44,7 +44,6 @@ pub fn signaling_role(t: SignalingType) -> SignalingRole {
         | SignalingType::ResolveExecution
         | SignalingType::ExecuteEdgePlan
         | SignalingType::InvokeRemoteTool
-        | SignalingType::AskTerminalAiAgent
         | SignalingType::GenerateTerminalCompletions
         | SignalingType::ControlExecution
         | SignalingType::DispatchComputerAction
@@ -85,7 +84,6 @@ pub fn signaling_role(t: SignalingType) -> SignalingRole {
         | SignalingType::ExecutionCompleted
         | SignalingType::EdgeExecutionCompleted
         | SignalingType::RemoteToolOutputUpdated
-        | SignalingType::TerminalAiAgentUpdated
         | SignalingType::TerminalCompletionsGenerated
         | SignalingType::ExecutionStateReported
         | SignalingType::ComputerActionStarted
@@ -111,7 +109,6 @@ pub fn signaling_role(t: SignalingType) -> SignalingRole {
         | SignalingType::CloseTerminal
         | SignalingType::ReportAiAuditEvent
         | SignalingType::SyncCommandTemplates
-        | SignalingType::CancelTerminalAiAgent
         | SignalingType::SyncCommandBlocklist
         | SignalingType::CancelAiAgent
         | SignalingType::UpdateAiAgentSettings => Command,
@@ -166,7 +163,6 @@ pub fn response_type_for_request(t: SignalingType) -> Option<SignalingType> {
         SignalingType::ResolveExecution => SignalingType::ExecutionCompleted,
         SignalingType::ExecuteEdgePlan => SignalingType::EdgeExecutionCompleted,
         SignalingType::InvokeRemoteTool => SignalingType::RemoteToolOutputUpdated,
-        SignalingType::AskTerminalAiAgent => SignalingType::TerminalAiAgentUpdated,
         SignalingType::GenerateTerminalCompletions => SignalingType::TerminalCompletionsGenerated,
         SignalingType::ControlExecution => SignalingType::ExecutionStateReported,
         SignalingType::DispatchComputerAction => SignalingType::ComputerActionCompleted,
@@ -216,7 +212,6 @@ pub fn response_types_for_request(t: SignalingType) -> &'static [SignalingType] 
         ResolveExecution => &[ExecutionCompleted],
         ExecuteEdgePlan => &[EdgeExecutionCompleted],
         InvokeRemoteTool => &[RemoteToolOutputUpdated],
-        AskTerminalAiAgent => &[TerminalAiAgentUpdated],
         GenerateTerminalCompletions => &[TerminalCompletionsGenerated],
         ControlExecution => &[ExecutionStateReported],
         DispatchComputerAction => &[ComputerActionStarted, ComputerActionCompleted],
@@ -238,6 +233,23 @@ mod signaling_contract_tests {
     use super::*;
     use std::collections::HashSet;
     use strum::IntoEnumIterator;
+
+    #[test]
+    fn terminal_signaling_keeps_only_command_completion_in_the_ai_range() {
+        for tag in 617_i32..=619 {
+            assert!(SignalingType::from_repr(tag).is_none());
+            let decoded = serde_json::from_str::<SignalingType>(&tag.to_string()).unwrap();
+            assert_eq!(decoded, SignalingType::Unknown);
+            assert_eq!(signaling_role(decoded), SignalingRole::Meta);
+            assert!(response_types_for_request(decoded).is_empty());
+            assert!(wincode::deserialize::<SignalingType>(&tag.to_le_bytes()).is_err());
+        }
+        let request = SignalingType::GenerateTerminalCompletions;
+        let response = SignalingType::TerminalCompletionsGenerated;
+        assert_eq!(request as i32, 620);
+        assert_eq!(response as i32, 621);
+        assert_eq!(response_types_for_request(request), &[response]);
+    }
 
     #[test]
     fn every_discriminant_is_unique_and_has_one_role() {
@@ -378,8 +390,6 @@ pub fn is_control_authorizer_frame(t: SignalingType) -> bool {
     matches!(
         t,
         SignalingType::InvokeAgentCapability
-            | SignalingType::AskTerminalAiAgent
-            | SignalingType::CancelTerminalAiAgent
             | SignalingType::GenerateTerminalCompletions
             | SignalingType::PreviewExecution
             | SignalingType::ControlExecution

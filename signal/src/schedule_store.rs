@@ -661,10 +661,7 @@ pub(crate) mod tests {
                 "actor" => altered.actor_id = "2".into(),
                 "device" => altered.device_id = "other-device".into(),
                 "version" => altered.version += 1,
-                _ => {
-                    altered.surface =
-                        desk_diagnose_core::session::AgentSessionSurface::TerminalAiAgent
-                }
+                _ => altered.surface = desk_diagnose_core::session::AgentSessionSurface::Unknown,
             }
             let txn = store.db.begin().await.unwrap();
             assert!(

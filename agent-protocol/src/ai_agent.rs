@@ -223,6 +223,9 @@ pub struct AiAgentAsk {
     /// ObjectRef directly from model arguments.
     #[serde(default)]
     pub selected_attachment_ids: Vec<String>,
+    /// One immutable worker snapshot selected for this fixed-device owner input.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal_output_ref: Option<ObjectRef>,
     pub intent: AgentInputIntent,
     /// Exact external issues selected for this input. The host resolves their
     /// account and native identities before durable admission.
@@ -318,10 +321,6 @@ impl AiAgentConversationTarget {
 )]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum AiAgentObjectContextOperation {
-    AttachTerminalOutput {
-        object_ref: ObjectRef,
-        display_summary: String,
-    },
     AttachWindow {
         object_ref: ObjectRef,
         display_summary: String,
@@ -377,10 +376,6 @@ impl AiAgentObjectContextUpdate {
                 directory_request_id,
                 "invalid AI Agent directory request id",
             ),
-            AiAgentObjectContextOperation::AttachTerminalOutput {
-                object_ref,
-                display_summary,
-            } => validate_terminal_selection(object_ref, display_summary),
             AiAgentObjectContextOperation::AttachWindow {
                 object_ref,
                 display_summary,
@@ -414,10 +409,7 @@ fn validate_window_selection(
     Ok(())
 }
 
-fn validate_terminal_selection(
-    object_ref: &ObjectRef,
-    display_summary: &str,
-) -> Result<(), &'static str> {
+fn validate_terminal_selection(object_ref: &ObjectRef) -> Result<(), &'static str> {
     if object_ref.object_kind != ObjectKind::TerminalOutput {
         return Err("AI Agent terminal selection requires a terminal output reference");
     }
@@ -433,9 +425,6 @@ fn validate_terminal_selection(
         &object_ref.expires_at,
         "invalid AI Agent terminal reference expiry",
     )?;
-    if display_summary.trim().is_empty() || display_summary.len() > 512 {
-        return Err("invalid AI Agent terminal display summary");
-    }
     Ok(())
 }
 
@@ -460,6 +449,9 @@ impl AiAgentAsk {
         self.validate()
     }
     pub fn validate(&self) -> Result<(), &'static str> {
+        if let Some(reference) = &self.terminal_output_ref {
+            validate_terminal_selection(reference)?;
+        }
         let question = self.question.trim();
         crate::external_tools::validate_selections(&self.selected_issues)?;
         if question.is_empty() {
@@ -633,6 +625,7 @@ mod tests {
             conversation_id: Some("agent-1".into()),
             locale: Some("en-US".into()),
             selected_capability_ids: vec!["desktop.session.inspect".into()],
+            terminal_output_ref: None,
             selected_attachment_ids: Vec::new(),
             intent: AgentInputIntent::Queue {},
             selected_issues: Vec::new(),
@@ -816,37 +809,37 @@ mod tests {
     }
 
     #[test]
-    fn terminal_attachment_update_accepts_only_an_edge_terminal_reference() {
-        let object_ref = ObjectRef {
-            token: "edge-terminal-token".into(),
-            snapshot_id: "worker-1:9".into(),
-            object_kind: ObjectKind::TerminalOutput,
-            expires_at: "2026-08-25T20:00:00Z".into(),
+    fn terminal_snapshot_belongs_only_to_an_ask() {
+        let mut ask = AiAgentAsk {
+            question: "What failed?".into(),
+            client_message_id: "message-1".into(),
+            terminal_output_ref: Some(ObjectRef {
+                token: "edge-terminal-token".into(),
+                snapshot_id: "worker-1:9".into(),
+                object_kind: ObjectKind::TerminalOutput,
+                expires_at: "2030-01-01T00:00:00Z".into(),
+            }),
+            ..Default::default()
         };
-        let update = AiAgentObjectContextUpdate {
-            conversation_target: crate::ai_agent::AiAgentConversationTarget::FixedDevice,
-            conversation_id: "agent-1".into(),
-            client_request_id: "terminal-change-1".into(),
-            operation: AiAgentObjectContextOperation::AttachTerminalOutput {
-                object_ref: object_ref.clone(),
-                display_summary: "recent terminal output".into(),
-            },
-        };
-        update.validate().unwrap();
-        let value = serde_json::to_value(&update).unwrap();
-        assert_eq!(value["operation"]["kind"], "attach_terminal_output");
-        assert!(value["operation"].get("terminal_id").is_none());
-        assert!(value["operation"].get("content").is_none());
-
-        let mut invalid_kind = update;
-        invalid_kind.operation = AiAgentObjectContextOperation::AttachTerminalOutput {
-            object_ref: ObjectRef {
-                object_kind: ObjectKind::File,
-                ..object_ref
-            },
-            display_summary: "not terminal output".into(),
-        };
-        assert!(invalid_kind.validate().is_err());
+        ask.validate().unwrap();
+        let value = serde_json::to_value(&ask).unwrap();
+        assert_eq!(
+            value["terminal_output_ref"]["object_kind"],
+            "terminal_output"
+        );
+        assert_eq!(
+            serde_json::from_value::<AiAgentAsk>(value.clone()).unwrap(),
+            ask
+        );
+        assert!(
+            serde_json::from_value::<AiAgentObjectContextOperation>(serde_json::json!({
+                "kind":"attach_terminal_output","object_ref":value["terminal_output_ref"],
+                "display_summary":"Recent output"
+            }))
+            .is_err()
+        );
+        ask.terminal_output_ref.as_mut().unwrap().object_kind = ObjectKind::File;
+        assert!(ask.validate().is_err());
     }
 
     #[test]

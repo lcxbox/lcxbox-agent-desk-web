@@ -236,13 +236,11 @@ async fn actual_personal_session_port_reads_the_observed_original_window() {
 }
 
 #[tokio::test]
-async fn unknown_and_terminal_host_entries_do_not_expose_history_ports() {
+async fn unknown_host_entries_do_not_expose_history_ports() {
     let frame = Frame::new("host-search-entry-scope", true).await;
     let before = state(&frame).await;
-    for surface in [
-        AgentSessionSurface::Unknown,
-        AgentSessionSurface::TerminalAiAgent,
-    ] {
+    {
+        let surface = AgentSessionSurface::Unknown;
         let sessions = Sessions::new(frame.store.db.clone()).with_client_metadata(None, surface);
         assert!(SessionSeam::conversation_search(&sessions).is_none());
     }
@@ -260,7 +258,7 @@ async fn temporary_non_agent_and_delegated_contexts_cannot_borrow_a_personal_hos
         let mut changed = (*frame.session).clone();
         match variant {
             0 => changed.agent_data.as_mut().unwrap().temporary = true,
-            1 => changed.surface = AgentSessionSurface::TerminalAiAgent,
+            1 => changed.surface = AgentSessionSurface::Unknown,
             _ => changed.trigger_origin = TriggerOrigin::SubAgentMailbox,
         }
         let context = AgentDataCall {
@@ -374,10 +372,8 @@ async fn memory_mutation_host_and_context_gates_reject_without_durable_side_effe
     }))
     .unwrap();
     let before = state(&frame).await;
-    for surface in [
-        AgentSessionSurface::Unknown,
-        AgentSessionSurface::TerminalAiAgent,
-    ] {
+    {
+        let surface = AgentSessionSurface::Unknown;
         let host = Sessions::new(frame.store.db.clone()).with_client_metadata(None, surface);
         assert!(SessionSeam::memory_mutation(&host).is_none());
         assert!(
@@ -393,7 +389,7 @@ async fn memory_mutation_host_and_context_gates_reject_without_durable_side_effe
         let mut changed = (*frame.session).clone();
         match variant {
             0 => changed.agent_data.as_mut().unwrap().temporary = true,
-            1 => changed.surface = AgentSessionSurface::TerminalAiAgent,
+            1 => changed.surface = AgentSessionSurface::Unknown,
             _ => changed.trigger_origin = TriggerOrigin::SubAgentMailbox,
         }
         assert!(

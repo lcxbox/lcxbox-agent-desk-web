@@ -38,7 +38,7 @@ import { AgentRequestDevices, useConversationRequestDevices } from './agent-requ
 import { deriveDefaultDeviceRef } from './agent-device-files';
 import { AgentFilePreviewHost, useAgentFilePreview } from './agent-file-preview';
 import { AgentIssueSources } from './agent-issue-sources';
-import type { IssueSelection } from '@/services/types';
+import type { IssueSelection, ObjectRef } from '@/services/types';
 import { AgentAutomaticApproval } from './agent-automatic-approval';
 import { useAgentApprovalMode } from './agent-approval-mode';
 import { useAiAgentSubagents } from './use-ai-agent-subagents';
@@ -274,6 +274,7 @@ export function AiAgentWorkspace({
     featureProfile,
     agentEnabled,
     backTo,
+    terminal,
 }: {
     initialConversationId?: string | null;
     deskId: string;
@@ -282,6 +283,14 @@ export function AiAgentWorkspace({
     featureProfile: AiAgentFeatureProfile;
     agentEnabled: boolean;
     backTo?: string;
+    terminal?: {
+        visible: boolean;
+        targetId?: string;
+        available: boolean;
+        included: boolean;
+        toggle: () => void;
+        output: () => ObjectRef | undefined;
+    };
 }) {
     const { t } = useTranslation();
     const { i18n } = useTranslation();
@@ -298,11 +307,16 @@ export function AiAgentWorkspace({
     const target = useOptionalDeviceTarget();
     const draftScope = personalScope ?? (target?.accountKey
         ? JSON.stringify([target.accountKey, target.orgId, stableDeviceId]) : stableDeviceId);
+    const canIncludeOutput = (agentTargetId?: string) => featureProfile.object_context
+        && (!terminal?.targetId || !agentTargetId || terminal.targetId === agentTargetId);
     const chat = useAiAgentChat({
         initialConversationId,
         deskId,
         connected: isConnected,
         conversationStorageScope: draftScope,
+        terminalOutput: terminal?.included && terminal.visible
+            ? targetId => canIncludeOutput(targetId) ? terminal.output() : undefined
+            : undefined,
         subscribe,
         sendMessage,
     });
@@ -894,7 +908,7 @@ export function AiAgentWorkspace({
 </>,
                 } : {}),
             }} />
-            {hasDevice && <SessionTargetDialog
+            {hasDevice && (!terminal || terminal.visible) && <SessionTargetDialog
                 targets={chat.sessionTargets}
                 onSelect={(targetId) => chat.selectSessionTarget(targetId)}
             />}
@@ -1276,6 +1290,17 @@ export function AiAgentWorkspace({
                                 className="min-h-16 max-h-40 w-full resize-y rounded-md border-0 bg-background px-3 py-2 shadow-sm outline-none placeholder:text-muted-foreground focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
                             />
                             <div className="agent-composer-tools flex min-w-0 flex-wrap items-center gap-1">
+                                {terminal && (
+                                    terminal.available && canIncludeOutput(chat.sessionTarget?.target_id)
+                                        ? <Button type="button" size="sm" variant={terminal.included ? 'secondary' : 'outline'}
+                                            aria-pressed={terminal.included} onClick={terminal.toggle}>
+                                            {terminal.included && <Check aria-hidden="true" />}
+                                            {t('pages.deskTerminal.agent.output')}
+                                        </Button>
+                                        : <span className="px-2 text-xs text-muted-foreground">
+                                            {t('pages.deskTerminal.agent.outputUnavailable')}
+                                        </span>
+                                )}
                                 <AgentComposerMenu
                                     key={`${permissionHistoryKey}:${subagents.selected?.subagent_id ?? 'main'}`}
                                     sections={menuSections}

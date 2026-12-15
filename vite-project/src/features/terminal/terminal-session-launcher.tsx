@@ -14,6 +14,7 @@ import {
     CardTitle,
 } from "@/components/ui/card"
 import { Label } from "@/components/ui/label"
+import type { AiAgentFeatureProfile } from '@/features/desk/ai-agent-features'
 import { useDeviceTarget } from "@/features/desk/device-target-context"
 import { useListTerminal } from "@/services/hooks/terminalController/useListTerminal"
 
@@ -25,6 +26,7 @@ const TerminalView = lazy(() =>
 
 type TerminalSessionLauncherProps = {
     orgId?: number
+    agentFeatureProfile?: AiAgentFeatureProfile | null
 }
 
 function TerminalLoading() {
@@ -50,6 +52,7 @@ function fallbackTerminalCommands(operationSystem: string | undefined): string[]
 
 export default function TerminalSessionLauncher({
     orgId,
+    agentFeatureProfile,
 }: TerminalSessionLauncherProps = {}) {
     const target = useDeviceTarget()
     const { connectionId } = target
@@ -95,6 +98,7 @@ export default function TerminalSessionLauncher({
                     operationSystem={operationSystem}
                     onClose={handleTerminalClose}
                     orgId={orgId}
+                    agentFeatureProfile={agentFeatureProfile}
                 />
             </Suspense>
         )

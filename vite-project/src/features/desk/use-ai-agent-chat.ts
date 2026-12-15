@@ -16,6 +16,7 @@ import { agentMessageId } from './agent-native-ids';
 
 import type {
     AiAgentAsk,
+    ObjectRef,
     AiAgentMainRequestSteerBody,
     SteerMember,
     SteerTarget,
@@ -178,6 +179,7 @@ export type ComputerActionDraftPreview = {
 type Props = {
     deskId: string;
     targetRefs?: readonly string[];
+    terminalOutput?: (sessionTargetId?: string) => ObjectRef | undefined;
     connected?: boolean;
     queueOnly?: boolean;
     /// Stable device identity for browser-side conversation intent. The OSS
@@ -565,6 +567,7 @@ export function projectPersistedSnapshot(snapshot: Pick<PersistedSnapshot, 'mess
 export function useAiAgentChat({
     deskId,
     targetRefs,
+    terminalOutput,
     connected,
     queueOnly = false,
     conversationStorageScope = deskId,
@@ -2401,8 +2404,10 @@ export function useAiAgentChat({
         setError(null);
         if (nativeTurn || (!activeRequest.current && !snapshotActiveRequest.current)) setStatus('starting');
         if (nativeTurn) lastSeq.current = -1;
+        const terminalRef = deskId ? terminalOutput?.(sessionTarget?.target_id) : undefined;
         const payload = {
                 question: trimmed,
+                ...(terminalRef ? { terminal_output_ref: terminalRef } : {}),
                 temporary_conversation: temporaryConversationRef.current,
                 client_message_id: clientMessageId,
                 client_timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
@@ -2436,7 +2441,7 @@ export function useAiAgentChat({
             setDeliveryState('unconfirmed');
         }
         return true;
-    }, [attachments, deskId, targetRefs, ensureConversation, sendMessage, sessionTargetReady, hydrating, historyRestoreFailed,
+    }, [attachments, deskId, targetRefs, terminalOutput, sessionTarget, ensureConversation, sendMessage, sessionTargetReady, hydrating, historyRestoreFailed,
         approvalInitializing, remoteActive, queueOnly, updateSentInputs, patchSentInput, conversationStorageScope, recoveringInput, steerTarget]);
 
     /** Look for a receipt of the pending input first; resend it unchanged only without one. */

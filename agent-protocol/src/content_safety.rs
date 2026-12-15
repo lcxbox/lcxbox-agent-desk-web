@@ -24,7 +24,6 @@ use wincode::{SchemaRead, SchemaWrite};
 #[serde(rename_all = "snake_case")]
 pub enum ContentSafetySurface {
     AgentAnswer,
-    TerminalAiAgent,
     AiAgent,
     TerminalCompletion,
     Automation,

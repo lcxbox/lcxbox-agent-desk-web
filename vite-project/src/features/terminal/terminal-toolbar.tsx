@@ -1,10 +1,9 @@
-import { Check, Ellipsis, Keyboard, Loader2, MessageSquarePlus, MonitorSmartphone, WandSparkles, SquareTerminal } from 'lucide-react';
+import { Check, Ellipsis, Keyboard, WandSparkles, SquareTerminal } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { AiAgentIcon } from '@/components/ai-agent-icon';
 import { Button } from '@/components/ui/button';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
 import { ModelSelector } from '../desk/model-selector';
-import type { AgentTerminalObjectRef, useAiAgentTerminalContext } from './use-ai-agent-terminal-context';
 
 type Props = {
     shell: string;
@@ -14,8 +13,7 @@ type Props = {
     showKeys: boolean;
     onKeys: () => void;
     more: boolean;
-    context: ReturnType<typeof useAiAgentTerminalContext>;
-    output: AgentTerminalObjectRef | null;
+    agentAvailable: boolean;
     orgId?: number;
     onMore: (value: boolean) => void;
     onCompletion: () => void;
@@ -25,7 +23,7 @@ type Props = {
 };
 
 export function TerminalToolbar({
-    shell, aiAvailable, completionEnabled, showAgent, showKeys, onKeys, more, context, output,
+    shell, aiAvailable, completionEnabled, showAgent, showKeys, onKeys, more, agentAvailable,
     orgId, onMore, onCompletion, onAgent, onModel, onSwitch,
 }: Props) {
     const { t } = useTranslation();
@@ -42,29 +40,6 @@ export function TerminalToolbar({
             <SquareTerminal />{t('pages.deskTerminal.switchShell')}
         </Button>
     );
-
-    function attachButton(personal: boolean) {
-        const target = personal ? 'selectable_devices' : 'fixed_device';
-        const active = context.target === target;
-        const Icon = active && context.pending ? Loader2 : active && context.added ? Check
-            : personal ? MonitorSmartphone : MessageSquarePlus;
-        return (
-            <Button variant="ghost" size="sm" className="h-auto min-h-11 w-full justify-start whitespace-normal px-2 text-left"
-                disabled={!output || context.pending}
-                title={t(personal ? 'pages.deskTerminal.agent.addPersonalHint' : 'pages.deskTerminal.agent.addHint')}
-                onClick={() => output && context.attach(output, target)}>
-                <Icon className={active && context.pending ? 'animate-spin' : ''} />
-                <span aria-live="polite">
-                    {active && context.added
-                        ? t(personal ? 'pages.deskTerminal.agent.addedPersonal' : 'pages.deskTerminal.agent.added')
-                        : t(personal ? 'pages.deskTerminal.agent.addPersonal' : 'pages.deskTerminal.agent.add')}
-                    {active && context.error && (
-                        <span className="block text-destructive">{t('pages.deskTerminal.agent.addFailed')}</span>
-                    )}
-                </span>
-            </Button>
-        );
-    }
 
     return (
         <div className="terminal-tools flex shrink-0 items-center gap-1 border-b bg-card px-2 py-0.5 text-card-foreground">
@@ -83,12 +58,12 @@ export function TerminalToolbar({
                             data-on={completionEnabled} />
                     </span>
                 </Button>
-                <Button variant="ghost" size="sm" aria-expanded={showAgent}
+                {agentAvailable && <Button variant="ghost" size="sm" aria-expanded={showAgent}
                     aria-label={t('pages.deskTerminal.agent.title')} title={t('pages.deskTerminal.agent.title')}
                     className="h-11 min-w-11 px-2 aria-expanded:bg-accent" onClick={onAgent}>
                     <AiAgentIcon className="size-4 text-primary" />
                     <span className="terminal-wide">{t('pages.deskTerminal.agent.title')}</span>
-                </Button>
+                </Button>}
                 <Collapsible open={more} onOpenChange={onMore}>
                     <CollapsibleTrigger asChild>
                         <Button variant="ghost" size="icon" className="size-11 aria-expanded:bg-accent"
@@ -99,8 +74,6 @@ export function TerminalToolbar({
                     <CollapsibleContent forceMount
                         className="absolute right-1 top-12 z-20 max-h-[calc(100cqh-3.25rem)] w-80 max-w-[calc(100%-0.5rem)] overflow-y-auto overscroll-contain rounded-lg border bg-popover p-2 text-popover-foreground shadow-lg data-[state=closed]:hidden">
                         {keysButton}
-                        {attachButton(false)}
-                        {context.personalAvailable && attachButton(true)}
                         {completionEnabled && (
                             <div className="border-t p-2 empty:hidden">
                                 <ModelSelector role="completion" orgId={orgId} onChange={onModel}

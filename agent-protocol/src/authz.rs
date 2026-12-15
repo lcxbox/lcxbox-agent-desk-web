@@ -65,7 +65,7 @@ pub struct AuthorizationBlock {
     pub version: u16,
     /// Granted device capabilities (frozen scope shape).
     pub scope: AgentScope,
-    /// Allowed orchestrator-layer permissions (e.g. `ai.terminal_ai_agent`, `shell.plan`)
+    /// Allowed orchestrator-layer permissions (e.g. `ai.agent`, `shell.plan`)
     /// that cannot be expressed in the closed `Capability` enum.
     pub orchestrator_grants: Vec<String>,
     /// Maximum risk the exec path may reach (ConfirmExec gate).

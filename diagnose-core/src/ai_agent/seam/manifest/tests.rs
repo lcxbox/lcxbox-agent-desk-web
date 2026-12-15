@@ -236,7 +236,7 @@ fn main_agent_budget_reservations_do_not_turn_its_data_request_into_a_child_requ
             "case {case}"
         );
     }
-    session.surface = crate::session::AgentSessionSurface::TerminalAiAgent;
+    session.surface = crate::session::AgentSessionSurface::Unknown;
     assert!(AgentModelDataManifest::for_direct_request(&session, &request, &access, &[]).is_err());
 }
 

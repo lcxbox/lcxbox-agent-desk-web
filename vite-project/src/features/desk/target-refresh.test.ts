@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { deskErrorCodeEnum } from '@/services/types';
-import { SIGNALING_TYPE_CODE_AI_AGENT_PROGRESS_CHANGED, SIGNALING_TYPE_CODE_AI_AGENT_UPDATED, SIGNALING_TYPE_CODE_TERMINAL_AI_AGENT_UPDATED } from './constants';
+import { SIGNALING_TYPE_CODE_AI_AGENT_PROGRESS_CHANGED, SIGNALING_TYPE_CODE_AI_AGENT_UPDATED, SIGNALING_TYPE_CODE_TERMINAL_COMPLETIONS_GENERATED } from './constants';
 import { needsTargetRefresh } from './target-refresh';
 
 const errorEvent = (signalingType: number, code: number) => ({
@@ -23,7 +23,7 @@ describe('needsTargetRefresh', () => {
     });
 
     it('leaves other frames alone', () => {
-        expect(needsTargetRefresh(errorEvent(SIGNALING_TYPE_CODE_TERMINAL_AI_AGENT_UPDATED, deskErrorCodeEnum.REMOTE_DESK_OFFLINE))).toBe(false);
+        expect(needsTargetRefresh(errorEvent(SIGNALING_TYPE_CODE_TERMINAL_COMPLETIONS_GENERATED, deskErrorCodeEnum.REMOTE_DESK_OFFLINE))).toBe(false);
         expect(needsTargetRefresh({ signaling_type: SIGNALING_TYPE_CODE_AI_AGENT_UPDATED, signaling_data: { kind: 'text' } })).toBe(false);
         expect(needsTargetRefresh({ signaling_type: SIGNALING_TYPE_CODE_AI_AGENT_UPDATED, signaling_data: null })).toBe(false);
     });

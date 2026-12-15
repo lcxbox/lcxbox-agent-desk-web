@@ -136,31 +136,6 @@ pub(super) fn emit_agent_error(ctx: &RouterContext, model: &SignalingModel, erro
     }
 }
 
-/// Route a control-end `TerminalAiAgentAsk`. The Terminal AI Agent is orchestrated
-/// by the central signaling brain (signal / manager): the control end sends the
-/// ask — carrying the terminal context inline — to the central server, which dials
-/// the model and streams `TerminalAiAgentEvent` frames back. This host runs no
-/// local agent. If an ask still reaches the edge router (a link without a central
-/// brain), answer with one terminal `TerminalAiAgentEvent::error` so the control
-/// end stops waiting on the stream.
-pub(super) async fn handle_terminal_ai_agent_inbound(
-    ctx: &RouterContext,
-    model: &SignalingModel,
-) -> Result<(), RouterError> {
-    let mut sink = agent_signaling_sink(
-        |frame| ctx.reply(frame),
-        model.from_connection_id.clone(),
-        model.request_id.clone(),
-    );
-    sink.emit_error(agent_error(
-        AgentErrorKind::UnsupportedCapability,
-        "the Terminal AI Agent is handled by the central signaling server",
-        false,
-        true,
-    ));
-    Ok(())
-}
-
 /// Route a control-end `TerminalCompleteAsk`. Inline command completion is
 /// orchestrated centrally too: the central server dials the model over the inline
 /// terminal context the control end supplies; the edge runs none locally. If an

@@ -1245,6 +1245,7 @@ pub(crate) async fn decide_permission_on(
             // The orchestrator reloads the original input selection. Current
             // active context is not authority to expand a permission resume.
             selected_capability_ids: Vec::new(),
+            terminal_output_ref: None,
             selected_attachment_ids: Vec::new(),
             intent: Default::default(),
             secret_inputs: Vec::new(),

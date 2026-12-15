@@ -944,8 +944,58 @@ pub fn project_request(request: &crate::seam::ModelRequest) -> crate::seam::Mode
             }
         }
     }
+    project_terminal_inputs(&mut request.messages);
     project_outbound_tools(&mut request.tools, &custom);
     request
+}
+
+/// The host's durable approval step is not a model tool exchange. Only
+/// deliver its checked result, immediately after the corresponding owner
+/// message even when several adjustments share the same planning turn.
+fn project_terminal_inputs(messages: &mut Vec<ChatMessage>) {
+    let mut inputs = std::collections::HashMap::new();
+    messages.retain(|message| {
+        if let Some(label) = &message.data_envelope
+            && label.provenance.source_tool_name == "terminal_input"
+            && let [call] = message.tool_calls.as_slice()
+            && call.name == "read_terminal_output"
+        {
+            inputs.insert(
+                call.id.clone(),
+                label.provenance.source_envelope_ids.first().cloned(),
+            );
+            return false;
+        }
+        true
+    });
+    if inputs.is_empty() {
+        return;
+    }
+    for index in 0..messages.len() {
+        let message = &mut messages[index];
+        if message.role != ChatRole::Tool {
+            continue;
+        }
+        let Some(parent) = message
+            .tool_call_id
+            .as_ref()
+            .and_then(|id| inputs.remove(id))
+        else {
+            continue;
+        };
+        message.role = ChatRole::UntrustedOutput;
+        message.tool_call_id = None;
+        if let Some(parent) = parent
+            && let Some(owner) = messages[..index].iter().rposition(|m| {
+                m.role == ChatRole::User
+                    && m.data_envelope
+                        .as_ref()
+                        .is_some_and(|label| label.envelope_id == parent)
+            })
+        {
+            messages[owner + 1..=index].rotate_right(1);
+        }
+    }
 }
 
 /// Outbound definitions omit routing hints that remain accepted on older calls.

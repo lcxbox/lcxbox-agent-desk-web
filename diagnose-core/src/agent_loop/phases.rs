@@ -520,7 +520,19 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
     let allow_device_reads = !goal_control_only
         && planning_goal.is_none()
         && crate::request_devices::accepts_device_reads(session);
-    let selected_reads = if allow_device_reads {
+    let terminal_input_selected = deps
+        .tools
+        .original_read_context()
+        .is_some_and(|selection| !selection.terminal_outputs.is_empty());
+    let prepare_terminal = terminal_input_selected
+        && first
+        && matches!(
+            session.trigger_origin,
+            TriggerOrigin::User | TriggerOrigin::PermissionDecision
+        );
+    let mut selected_reads = if allow_device_reads
+        || (prepare_terminal && crate::request_devices::accepts_device_reads(session))
+    {
         crate::request_devices::read_tools(
             &request_devices,
             session,
@@ -532,6 +544,11 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
     } else {
         Vec::new()
     };
+    if !allow_device_reads {
+        // A goal may consume the owner's material without making any other
+        // device tool available to its planning model.
+        selected_reads.retain(|(tool, _)| tool.name() == terminal_input::TOOL);
+    }
     if let Some(inventory) = step_inventory.as_mut() {
         for (tool, _) in &selected_reads {
             let providers = deps
@@ -658,7 +675,7 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                     .contains_key(name)
         });
     }
-    let raw_provider_exposed = exposed
+    let mut raw_provider_exposed = exposed
         .iter()
         .filter(|tool| {
             deps.provider_registry
@@ -916,6 +933,26 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
     // called on the next iteration with every call's result and fresh
     // authority.
     if session.released_permission_call.is_some() {
+        // Host-prepared reads never depend on model tool discovery.
+        if let Some(released) = session.released_permission_call.as_ref()
+            && terminal_input::owns(deps, &released.tool_call_id)
+            && let Some(tool) = selected_reads
+                .iter()
+                .find(|(tool, callable)| tool.name() == terminal_input::TOOL && *callable)
+                .map(|(tool, _)| tool)
+                .or_else(|| {
+                    deps.registry.iter().find(|tool| {
+                        !session.uses_request_device_tools()
+                            && tool.name() == terminal_input::TOOL
+                            && tool.has_device_capability(&session.scope_snapshot.granted)
+                    })
+                })
+            && !exposed
+                .iter()
+                .any(|tool| tool.name() == terminal_input::TOOL)
+        {
+            exposed.push(tool);
+        }
         let mut display_sink =
             crate::device_display::DisplaySink::from_session(sink, session, &request_devices, None);
         let outcome = crate::future::boxed(|| {
@@ -944,6 +981,34 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
         .await?;
         return Ok(PhaseResult::Complete(outcome));
     }
+    if prepare_terminal
+        && let Some(outcome) = crate::future::phase(|| {
+            terminal_input::prepare(
+                deps,
+                session,
+                turn_id,
+                &pinned_context.source_context_key,
+                authority.as_ref(),
+                step_inventory.as_deref(),
+                &request_devices,
+                &selected_reads,
+                &permission_candidates,
+                state,
+                sink,
+            )
+        })
+        .await?
+    {
+        return Ok(PhaseResult::Complete(Some(outcome)));
+    }
+    if terminal_input_selected {
+        exposed.retain(|tool| tool.name() != terminal_input::TOOL);
+        permission_candidates.retain(|tool| tool.name() != terminal_input::TOOL);
+        raw_provider_exposed.retain(|tool| tool.name() != terminal_input::TOOL);
+        if let Some(inventory) = &mut step_inventory {
+            inventory.retain(|item| item.tool_name != terminal_input::TOOL);
+        }
+    }
     let missing = close_untracked_unanswered_calls(session)?;
     if !missing.is_empty() {
         // A defect left these calls open: report it to the host's error log
@@ -962,6 +1027,9 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
     let owned_permission_candidates = permission_candidates;
     let owned_deferred_builtins = eligible_deferred_builtins;
     let mut owned_exposed = exposed.into_iter().cloned().collect::<Vec<_>>();
+    if terminal_input_selected {
+        selected_reads.retain(|(tool, _)| tool.name() != terminal_input::TOOL);
+    }
     let prompt: PromptPhase<'a> = crate::future::phase(|| async move {
         let exposed = owned_exposed.iter().collect::<Vec<_>>();
         let permission_candidates = owned_permission_candidates.as_slice();
@@ -1739,7 +1807,7 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
             // message is in this request is cleared once the model reacts to it (the
             // agent answer / tool-call save below), so it never fires an automation
             // turn for a result the model already handled.
-            let mut request = Box::new(ModelRequest {
+            let request = Box::new(ModelRequest {
                 observation: deps.model.observation_context(
                     crate::model_profile::ModelUseCase::Agent,
                     crate::model_observability::Origin::from(session.trigger_origin),
@@ -1778,11 +1846,6 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                 issued_call_ids: session.issued_call_ids(),
                 authorization_history: None,
             });
-            if session.surface == crate::session::AgentSessionSurface::TerminalAiAgent
-                && let Some(context) = &mut request.observation
-            {
-                context.attribution.surface = crate::model_observability::Surface::Terminal;
-            }
             let mut _observation_preflight =
                 crate::model_observability::PreflightObservation::new(request.observation.clone());
             let mut request = if let Some(event_id) = deps.model.command_completion_event_id() {
@@ -2211,10 +2274,6 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                             crate::model_observability::DEFINITION_VERSION,
                             session.capability_disclosure.definition_revision
                         );
-                        if session.surface == AgentSessionSurface::TerminalAiAgent {
-                            context.attribution.surface =
-                                crate::model_observability::Surface::Terminal;
-                        }
                     }
                     let observation = request.observation.clone();
                     let correction_fence = observation.as_ref().and_then(|context| {
@@ -2576,10 +2635,7 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                         ))));
                     }
 
-                    let terminal_answer = session.surface
-                        == crate::session::AgentSessionSurface::TerminalAiAgent
-                        && disposition == TurnDisposition::Answer;
-                    if !terminal_answer && let Some(context) = &observation {
+                    if let Some(context) = &observation {
                         context.output(
                             crate::model_observability::OutputOutcome::Accepted,
                             crate::model_observability::tool::now_ms(),
@@ -2696,11 +2752,6 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                                         );
                                     sink.on_partial_committed();
                                     return Ok(None);
-                                }
-                                if terminal_answer && let Some(context) = observation.clone() {
-                                    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(
-                                        || sink.on_answer_observation(context),
-                                    ));
                                 }
                                 sink.on_answer_committed(&turn.text);
                                 // Naming uses the current lease after the saved answer is visible.

@@ -22,10 +22,85 @@ fn input(message_id: &str, text: &str) -> FrozenRequestInput {
             external_issue_sources: Vec::new(),
             tool_names: Vec::new(),
             expires_at: None,
+            terminal_outputs: Vec::new(),
             object_attachments: Vec::new(),
             live_targets: Vec::new(),
         },
         destination: destination("model"),
+    }
+}
+
+#[tokio::test]
+async fn terminal_adjustments_recover_each_snapshot_without_changing_the_receipts() {
+    use desk_agent_protocol::computer_use::{ObjectKind, ObjectRef};
+    let TestStore { db } = setup().await;
+    let mut session = steering_session();
+    session.device_id = "device".into();
+    let target = session.steer_target().unwrap();
+    let mut expected = ReadContextSelection::default();
+    for id in ["first", "second", "without"] {
+        let mut member = input(id, id);
+        member.device_id = "device".into();
+        if id != "without" {
+            let reference = ObjectRef {
+                token: format!("ref-{id}"),
+                snapshot_id: "worker".into(),
+                object_kind: ObjectKind::TerminalOutput,
+                expires_at: "2030-01-01T00:00:00Z".into(),
+            };
+            member
+                .reads
+                .select_terminal(&reference, id, "owner", "device", &member.destination, 1000)
+                .unwrap();
+            member.ask.terminal_output_ref = Some(reference);
+            assert!(!member.authorization_expired(1001));
+            assert!(member.authorization_expired(1_893_456_000_000));
+            expected.include_terminal_outputs(member.reads.terminal_outputs.clone());
+        }
+        let txn = db.begin().await.unwrap();
+        let row = queue::enqueue(&txn, "owner", "root", &member, None, 32, 1001)
+            .await
+            .unwrap();
+        session
+            .accept_adjustment(&target, &row.request_id, id)
+            .unwrap();
+        session.input_revision += 1;
+        assert!(
+            queue::steering::activate(&txn, &row, &session, &target, 1002)
+                .await
+                .unwrap()
+        );
+        txn.commit().await.unwrap();
+        let activation = queue::OwnerQueueTurn::Activate {
+            request_id: row.request_id.clone(),
+            conversation_id: "root".into(),
+            execution_conversation_id: "root".into(),
+            destination: member.destination.clone(),
+            issue_source: None,
+            progress: None,
+        };
+        let reads = queue::frozen_read_selection(
+            &db,
+            Some(&activation),
+            "owner",
+            "root",
+            "device",
+            &member.ask,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(reads, expected);
+        assert_eq!(reads.for_message(id), member.reads);
+        let mut changed = member.ask.clone();
+        if let Some(reference) = &mut changed.terminal_output_ref {
+            reference.token.push('x');
+            assert!(
+                queue::replay(&db, "owner", "root", &changed, "device")
+                    .await
+                    .is_err()
+            );
+        }
     }
 }
 
@@ -109,7 +184,7 @@ async fn queued_issue_access_keeps_its_original_native_target_after_activation()
             .is_err()
     );
     let retry = queue::OwnerQueueTurn::Submit {
-        ask: original.ask.clone(),
+        ask: Box::new(original.ask.clone()),
         reply_connection_id: "browser".into(),
     };
     assert_eq!(

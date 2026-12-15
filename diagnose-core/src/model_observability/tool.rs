@@ -508,9 +508,6 @@ impl TurnSink for ObservedTurnSink<'_> {
     fn on_answer_committed(&mut self, text: &str) {
         self.inner.on_answer_committed(text);
     }
-    fn on_answer_observation(&mut self, context: ObservationContext) {
-        self.inner.on_answer_observation(context);
-    }
     fn on_context_trimmed(&mut self, id: &str) {
         self.inner.on_context_trimmed(id);
     }
@@ -866,7 +863,7 @@ mod tests {
         let (recorder, batch) = observed(&call);
         assert!(crate::subagent::tools::parse_observed(&session, &call, &batch.input(0)).is_err());
         assert_eq!(last_tool(&recorder).conclusion, InputConclusion::Rejected);
-        session.surface = crate::session::AgentSessionSurface::TerminalAiAgent;
+        session.surface = crate::session::AgentSessionSurface::Unknown;
         let (recorder, batch) = observed(&call);
         assert!(crate::subagent::tools::parse_observed(&session, &call, &batch.input(0)).is_err());
         assert_eq!(

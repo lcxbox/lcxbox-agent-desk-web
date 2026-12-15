@@ -253,6 +253,7 @@ async fn setup_with_subscription(
                 external_issues: issues,
                 tool_names: vec![],
                 expires_at: None,
+                terminal_outputs: Vec::new(),
                 object_attachments: vec![],
                 live_targets: vec![],
             },

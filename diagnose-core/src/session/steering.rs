@@ -152,6 +152,45 @@ impl PersistedAgentSession {
         Ok(())
     }
 
+    /// After a step begins the open round is cleared. Its user messages
+    /// keep the shared turn ID across approval decisions and restarts.
+    pub fn preceding_adjustments<'a>(&'a self, driver: &str) -> Vec<(u64, &'a str)> {
+        if let Some(round) = &self.steering
+            && round
+                .members
+                .last()
+                .is_some_and(|member| member.client_message_id == driver)
+        {
+            return round
+                .members
+                .iter()
+                .take(round.members.len() - 1)
+                .map(|member| (member.input_revision, member.client_message_id.as_str()))
+                .collect();
+        }
+        let Some(index) = self
+            .conversation
+            .iter()
+            .position(|m| m.message_id == driver)
+        else {
+            return vec![];
+        };
+        let Some(turn) = self.conversation[index].turn_id.as_ref() else {
+            return vec![];
+        };
+        self.conversation[..index]
+            .iter()
+            .rev()
+            .filter(|m| {
+                m.role == ChatRole::User
+                    && m.turn_id.as_ref() == Some(turn)
+                    && !crate::permission_resume::is_resume_control_message(m)
+            })
+            .zip((1..self.input_revision).rev())
+            .map(|(message, revision)| (revision, message.message_id.as_str()))
+            .collect()
+    }
+
     pub fn bind_adjustments(&mut self, turn_id: &str) -> Result<(), &'static str> {
         let Some(round) = &mut self.steering else {
             return Ok(());
@@ -256,7 +295,9 @@ mod tests {
             [("c", 2), ("b", 3), ("d", 4)]
         );
         assert_eq!(s.steer_target(), Some(target.clone()));
+        assert_eq!(s.preceding_adjustments("d"), [(2, "c"), (3, "b")]);
         s.advance_steering_phase();
+        assert_eq!(s.preceding_adjustments("d"), [(3, "b"), (2, "c")]);
         assert!(s.accept_adjustment(&target, "e", "e").is_err());
     }
 

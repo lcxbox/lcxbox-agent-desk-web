@@ -341,32 +341,9 @@ pub enum SignalingType {
     #[wincode(tag = 616)]
     RemoteToolOutputUpdated = 616,
 
-    /// In-Terminal AI Agent request (control end → host / manager). Carries
-    /// `desk_agent_protocol::terminal_ai_agent::TerminalAiAgentAsk` as
-    /// signaling_data. Manager and the open-source signal server authorize and
-    /// run the agent centrally, as they do for `AskAiAgent`. The
-    /// target device rides the outer `to_connection_id`, not the payload.
-    #[wincode(tag = 617)]
-    AskTerminalAiAgent = 617,
-    /// In-Terminal AI Agent streamed event (host / manager → control end).
-    /// Carries `desk_agent_protocol::terminal_ai_agent::TerminalAiAgentEvent`.
-    /// Notification-style (`response_state = None`) so multiple frames reach the
-    /// control end instead of being consumed by the one-shot callback map.
-    #[wincode(tag = 618)]
-    TerminalAiAgentUpdated = 618,
-    /// In-Terminal AI Agent cancellation (control end → host / manager). Sent
-    /// when the operator dismisses an in-flight agent turn; the message
-    /// `request_id` correlates the requested turn. Consumed centrally, like
-    /// `CancelAiAgent`; it is not relayed as a device action.
-    #[wincode(tag = 619)]
-    CancelTerminalAiAgent = 619,
-
     /// In-terminal AI command completion request (control end → host / manager).
     /// Carries `desk_agent_protocol::terminal_complete::TerminalCompleteAsk` as
-    /// signaling_data. Like `TerminalAiAgentAsk`, it is a manager-owned AI control
-    /// frame: in the manager the control authorizer runs it centrally; in the
-    /// signal server (no authorizer) it relays to the host that completes it. The
-    /// target device rides the outer `to_connection_id`, not the payload.
+    /// signaling_data. Both hosts authorize the target and run completion centrally.
     #[wincode(tag = 620)]
     GenerateTerminalCompletions = 620,
     /// In-terminal AI command completion response (host / manager → control end).

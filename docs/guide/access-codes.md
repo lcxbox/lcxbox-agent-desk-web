@@ -25,7 +25,7 @@ File deletion is an independent destructive capability. Listing files and readin
 
 A code with **no** configured ceiling defaults to the restrictive **all-ask** posture (every capability prompts), never to full control.
 
-A code or support session cannot use the AI agent, terminal AI or command completion on the device; these are available only to the device owner.
+A code or support session cannot use the AI agent or command completion on the device; these are available only to the device owner.
 
 ## How the effective permission is decided
 

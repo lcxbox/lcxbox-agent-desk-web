@@ -141,10 +141,7 @@ pub fn from_owner_decision(
                 directory_request_id: directory_request_id.clone(),
             },
         ),
-        SelectDirectory { .. }
-        | AttachTerminalOutput { .. }
-        | AttachWindow { .. }
-        | Detach { .. } => return None,
+        SelectDirectory { .. } | AttachWindow { .. } | Detach { .. } => return None,
     };
     Some(FileScopeUpdate {
         subject,

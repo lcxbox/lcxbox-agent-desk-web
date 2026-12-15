@@ -22,10 +22,7 @@ import {
 // ExecPreview / ResolveExec / ExecResult signaling types as `signaling_data`;
 // These signaling types are not part of the REST OpenAPI surface.
 //
-// This hook is feature-neutral: AI Agent and the Terminal AI Agent
-// drive the same sealed confirm-exec lifecycle through it. It does not depend on
-// any feature's suggestion shape — callers map their own suggestion into the
-// neutral `ExecRequestInput`.
+// Callers map suggestions into the feature-neutral `ExecRequestInput`.
 
 export type RiskLevel = 'low' | 'medium' | 'high' | 'critical' | 'blocked';
 
@@ -186,12 +183,7 @@ export type ExecEntry = {
     error: string | null;
 };
 
-/**
- * A command to ask the host to classify and (on approval) run. Feature-neutral:
- * callers map a `SuggestedCommand` here (with `cwd: null` when a
- * diagnosis carries no working directory), and the Terminal AI Agent maps a
- * `CommandSuggestion` here, preserving the suggestion's own `cwd`.
- */
+/** A command to ask the host to classify and (on approval) run. */
 export type ExecRequestInput = {
     shell: string;
     command: string;

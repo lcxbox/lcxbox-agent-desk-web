@@ -8,8 +8,8 @@ use desk_diagnose_core::{
 };
 
 #[actix_web::test]
-async fn scheduled_approval_reads_original_object_over_websocket_and_settles_once() {
-    Box::pin(run_case(None, ResumeMode::Scheduled)).await;
+async fn scheduled_approval_does_not_reopen_terminal_output() {
+    Box::pin(run_case(Some("scheduled_terminal"), ResumeMode::Scheduled)).await;
 }
 
 #[actix_web::test]
@@ -130,15 +130,20 @@ pub(super) async fn wait_for_permission(
 }
 #[actix_web::test]
 async fn scheduled_approval_revoked_after_claim_never_reads_from_the_device() {
-    Box::pin(run_case(Some("scheduled_revoke"), ResumeMode::Scheduled)).await;
+    Box::pin(run_case_with_live(
+        Some("scheduled_revoke"),
+        ResumeMode::Scheduled,
+        true,
+    ))
+    .await;
 }
 
 #[actix_web::test]
 async fn scheduled_executor_scans_approval_and_reads_original_object_once() {
-    Box::pin(run_case(None, ResumeMode::ScheduledScan)).await;
+    Box::pin(run_case_with_live(None, ResumeMode::ScheduledScan, true)).await;
 }
 
 #[actix_web::test]
 async fn scheduled_executor_periodic_loop_resumes_without_controller_wakeup() {
-    Box::pin(run_case(None, ResumeMode::ScheduledLoop)).await;
+    Box::pin(run_case_with_live(None, ResumeMode::ScheduledLoop, true)).await;
 }

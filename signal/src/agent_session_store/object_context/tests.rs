@@ -20,16 +20,16 @@ fn params() -> UpdateObjectContext {
         conversation_target: desk_agent_protocol::ai_agent::AiAgentConversationTarget::FixedDevice,
         conversation_id: "client-conversation".into(),
         client_request_id: "attach".into(),
-        operation: AiAgentObjectContextOperation::AttachTerminalOutput {
+        operation: AiAgentObjectContextOperation::AttachWindow {
             object_ref: ObjectRef {
-                token: "opaque-file".into(),
+                token: "opaque-window".into(),
                 snapshot_id: "snapshot".into(),
-                object_kind: ObjectKind::TerminalOutput,
+                object_kind: ObjectKind::Window,
                 expires_at: desk_utils::datetime::rfc3339(
                     jiff::Timestamp::now() + jiff::SignedDuration::from_mins(3),
                 ),
             },
-            display_summary: "selected file".into(),
+            display_summary: "selected window".into(),
         },
     };
     UpdateObjectContext {
@@ -94,7 +94,28 @@ async fn events(store: &SignalAgentSessionStore) -> Vec<agent_run_event::Model> 
 }
 
 #[tokio::test]
-async fn first_object_receipts_survive_detach_expiry_and_missing_model_without_renewal() {
+async fn window_update_rejects_terminal_reference_without_creating_session_or_receipt() {
+    let store = memory().await;
+    let mut change = params();
+    let AiAgentObjectContextOperation::AttachWindow { object_ref, .. } =
+        &mut change.update.operation
+    else {
+        unreachable!()
+    };
+    object_ref.object_kind = ObjectKind::TerminalOutput;
+    assert!(store.update_object_context(&change).await.is_err());
+    assert!(
+        agent_session::Entity::find()
+            .one(&store.db)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(events(&store).await.is_empty());
+}
+
+#[tokio::test]
+async fn first_window_receipts_survive_detach_and_missing_model_without_renewal() {
     let store = memory().await;
     let mut original = params();
     assert!(store.update_object_context(&original).await.unwrap());
@@ -180,7 +201,7 @@ async fn fresh_duplicate_object_has_a_durable_false_receipt_and_keeps_capability
     let mut original = params();
     assert!(store.update_object_context(&original).await.unwrap());
     let attachment = state(&store).await.context_attachments[0].clone();
-    original.update.client_request_id = "same-file-new-operation".into();
+    original.update.client_request_id = "same-window-new-operation".into();
     assert!(!store.update_object_context(&original).await.unwrap());
     let first_false = row(&store).await;
     assert_eq!(
@@ -225,7 +246,7 @@ async fn conflicting_object_request_identity_or_subject_cannot_replay_or_mutate(
             1 => changed.device_id = "other-device".into(),
             2 => changed.update.conversation_id = "other-client".into(),
             3 => {
-                if let AiAgentObjectContextOperation::AttachTerminalOutput {
+                if let AiAgentObjectContextOperation::AttachWindow {
                     display_summary, ..
                 } = &mut changed.update.operation
                 {
@@ -233,10 +254,10 @@ async fn conflicting_object_request_identity_or_subject_cannot_replay_or_mutate(
                 }
             }
             4 => {
-                if let AiAgentObjectContextOperation::AttachTerminalOutput { object_ref, .. } =
+                if let AiAgentObjectContextOperation::AttachWindow { object_ref, .. } =
                     &mut changed.update.operation
                 {
-                    object_ref.token = "different-file".into();
+                    object_ref.token = "different-window".into();
                 }
             }
             _ => {

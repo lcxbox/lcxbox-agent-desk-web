@@ -14,7 +14,7 @@ The capability protocol describes **what can be done to a device**, independent 
 
 Commands are controlled by two switches. The open-source Signal has a central **Allow AI to run commands** switch, on by default; each device has its own switch of the same name, off by default and turned on by the setup wizard. A command runs only while both are on: turning off either one stops new commands, including ones already previewed or approved. Turning a switch on never skips approval: apart from [template commands](#template-commands-without-approval), every command still needs the approval its conversation requires.
 
-Both the **AI diagnosis panel** and the **Terminal AI Agent** share one sealed confirmation chain. The agent itself stays suggest-only — it never executes anything on its own. For a `confirm_required` suggestion, the operator may explicitly **promote it to execution**: that click relays the exact command to the host, which **re-classifies it server-side** (a control plane's self-reported decision is never trusted), mints the `exec_request_id`, and returns a preview the operator must **approve** before anything runs. Execution is gated by the same device switch — while it is off, the Run action returns a non-executable preview that guides the owner to turn it on first. Turning it on opens confirmed execution for every AI surface on that device (diagnosis and agent alike), not the agent alone.
+Opening the agent from a terminal uses the same single-device conversation, approval mode and device policy. Including terminal output grants no command execution rights. Command completion fills in a suggestion for you to review and submit.
 
 ## Scoped AI Agent Grants
 
@@ -195,7 +195,7 @@ When an idle conversation expires, the service cleans up associated action recor
 Credentials are removed in two layers:
 
 - **On the device**: command output, logs and terminal snapshots are redacted before they are returned. If this redaction fails, the device returns an error instead of the result, and nothing is sent to the model.
-- **Before every model request**: the central brain replaces recognizable credentials in each request to an AI model with placeholders such as `<redacted:jwt>` before the request leaves the service. This applies to every request, including approval AI reviews, context compression, subagents and the terminal AI, and covers device results, files, owner-uploaded files and other attachments, your messages, conversation summaries and tool descriptions. The model's own earlier replies are replayed unchanged.
+- **Before every model request**: the central brain replaces recognizable credentials in each request to an AI model with placeholders such as `<redacted:jwt>` before the request leaves the service. This applies to every request, including approval AI reviews, context compression, subagents and command completion, and covers device results, files, owner-uploaded files and other attachments, your messages, conversation summaries and tool descriptions. The model's own earlier replies are replayed unchanged.
 
 Credentials are recognized by format and field name: PEM private keys (also base64-encoded or cut off), cloud access keys, platform tokens such as GitHub, GitLab, Slack, OpenAI, Anthropic and Stripe tokens, JWTs, `Bearer` and cookie values, passwords in URLs, sensitive variables in `.env` and `export` lines, and credential fields such as `password`, `api_key`, `client_secret` or `*_token` in JSON, `key=value` and `key: value` text, including JSON nested inside strings.
 
@@ -231,13 +231,13 @@ Provider reasoning required for tool-call continuity is stored only as an opaque
 
 ## AI Interaction Disclosure
 
-The AI diagnose and Terminal AI Agent panels disclose, from the first interaction and for every session, that you are interacting with an AI agent. The notice is a standing element at the top of each panel — never a one-time, dismissible banner — kept clearly distinguishable from the separate accuracy reminder ("AI can make mistakes"). This makes the AI's identity explicit rather than merely implied by naming.
+The device page and remote terminal open the same single-device AI Agent interface. AI can make mistakes. Review replies and action requests carefully.
 
 ## AI-Generated Content Marking
 
 AI-generated output carries machine-readable provenance on its wire frame and a visible "AI-generated" marking in the UI. The marking is driven by the content being AI-generated, not by the provenance metadata being present, so a missing or stripped provenance never downgrades content to "not AI" (fail-closed). Provenance, when known, records which model produced the content and when.
 
-This covers every surface that shows model text: the diagnosis answer, the Terminal AI Agent answer, the inline command completion, and the provider connectivity-test reply snippet. A model-generated command suggestion is a novel output, not an assistive edit of what you typed, so it is marked; the completion's zero-latency local guess from your own recent history is not AI and is not marked.
+This covers every surface that shows model text: agent replies, the inline command completion, and the provider connectivity-test reply snippet. A model-generated command suggestion is a novel output, not an assistive edit of what you typed, so it is marked; the completion's zero-latency local guess from your own recent history is not AI and is not marked.
 
 ## Continuing after approval
 

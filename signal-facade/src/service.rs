@@ -1271,7 +1271,6 @@ impl<U: SignalingUser> SignalingHandler<U> {
             | SignalingType::AiAgentObjectContextUpdated
             | SignalingType::AiAgentSessionSelected
             | SignalingType::DocumentPreviewPageUpdated
-            | SignalingType::TerminalAiAgentUpdated
             | SignalingType::TerminalCompletionsGenerated
             | SignalingType::ExecutionPreviewGenerated
             | SignalingType::ExecutionCompleted
@@ -1397,8 +1396,6 @@ impl<U: SignalingUser> SignalingHandler<U> {
             // ResolveExec is relayed unwrapped by the authorizer (`Forward`); with no
             // authorizer (signal server) it relays plainly, exactly like before.
             SignalingType::InvokeAgentCapability
-            | SignalingType::AskTerminalAiAgent
-            | SignalingType::CancelTerminalAiAgent
             | SignalingType::GenerateTerminalCompletions
             | SignalingType::PreviewExecution
             // `ExecControl` acts on a command that is already running, so it goes

@@ -204,7 +204,7 @@ async fn elapsed_time_rolls_back_the_confirmation_cas() {
 #[tokio::test]
 async fn activation_does_not_bypass_the_source_surface() {
     let (store, task, row, mut session) = fixture().await;
-    session.surface = AgentSessionSurface::TerminalAiAgent;
+    session.surface = AgentSessionSurface::Unknown;
     let mut changed: session_row::ActiveModel = row.into();
     changed.state_json = Set(session.encode_json_for_storage().unwrap());
     changed.update(&store.db).await.unwrap();

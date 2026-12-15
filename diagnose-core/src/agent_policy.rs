@@ -81,6 +81,7 @@ pub fn validate_agent_ask_scope(ask: &AiAgentAsk, device_bound: bool) -> Result<
         return Err("personal input requires a valid continuation id");
     }
     if (ask.intent.starts_goal() && ask.target_refs.len() != 1)
+        || ask.terminal_output_ref.is_some()
         || !ask.selected_capability_ids.is_empty()
         || (!ask.selected_attachment_ids.is_empty() && ask.target_refs.is_empty())
     {
@@ -865,6 +866,18 @@ mod tests {
         ask.target_refs.push("mac".into());
         assert!(validate_agent_ask_scope(&ask, false).is_ok());
         assert!(validate_agent_ask_scope(&ask, true).is_err());
+        ask.terminal_output_ref = Some(desk_agent_protocol::computer_use::ObjectRef {
+            token: "opaque".into(),
+            snapshot_id: "worker:1".into(),
+            object_kind: desk_agent_protocol::computer_use::ObjectKind::TerminalOutput,
+            expires_at: "2030-01-01T00:00:00Z".into(),
+        });
+        assert!(validate_agent_ask_scope(&ask, false).is_err());
+        ask.target_refs.clear();
+        assert!(validate_agent_ask_scope(&ask, true).is_ok());
+        assert!(validate_agent_ask_scope(&ask, false).is_err());
+        ask.terminal_output_ref = None;
+        ask.target_refs.push("mac".into());
         ask.selected_attachment_ids
             .push("old-device-attachment".into());
         assert!(validate_agent_ask_scope(&ask, false).is_ok());
@@ -1031,7 +1044,7 @@ mod tests {
         ));
         assert!(require_approval_policy(&session).is_err());
         session.conversation.clear();
-        session.surface = AgentSessionSurface::TerminalAiAgent;
+        session.surface = AgentSessionSurface::Unknown;
         assert!(require_approval_policy(&session).is_err());
         session.surface = AgentSessionSurface::AiAgent;
         for revision in [-1, PERSONAL_AGENT_POLICY_REVISION + 1, i64::MAX] {
@@ -1078,9 +1091,7 @@ mod tests {
         for invalid in [-1, 0, 2, i64::MAX] {
             claim.policy_revision = invalid;
             assert!(validate_claim(AgentSessionSurface::AiAgent, Some(invalid), &claim).is_err());
-            assert!(
-                validate_claim(AgentSessionSurface::TerminalAiAgent, Some(invalid), &claim).is_ok()
-            );
+            assert!(validate_claim(AgentSessionSurface::Unknown, Some(invalid), &claim).is_ok());
         }
     }
 }

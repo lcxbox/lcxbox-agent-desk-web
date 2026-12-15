@@ -46,11 +46,7 @@ pub fn build_object_context_mutation(
         Detach { attachment_id } => Ok(ObjectContextMutation::Detach {
             attachment_id: attachment_id.clone(),
         }),
-        AttachTerminalOutput {
-            object_ref,
-            display_summary,
-        }
-        | AttachWindow {
+        AttachWindow {
             object_ref,
             display_summary,
         } => Ok(ObjectContextMutation::Attach(build_read_attachment(

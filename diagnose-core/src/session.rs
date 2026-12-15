@@ -456,7 +456,6 @@ pub enum TriggerOrigin {
 pub enum AgentSessionSurface {
     #[default]
     Unknown,
-    TerminalAiAgent,
     AiAgent,
 }
 
@@ -5379,7 +5378,7 @@ mod tests {
         assert!(!conversation.has_direct_approval_origin());
         // Another surface never qualifies.
         conversation.adopt_trigger(TriggerOrigin::User, "direct");
-        conversation.surface = AgentSessionSurface::TerminalAiAgent;
+        conversation.surface = AgentSessionSurface::Unknown;
         assert!(!conversation.has_direct_approval_origin());
         conversation.surface = AgentSessionSurface::AiAgent;
         // A conversation created without the owner never qualifies.
@@ -5545,7 +5544,7 @@ mod tests {
         session.adopt_client_metadata(None, AgentSessionSurface::AiAgent);
         assert!(session.check_surface(AgentSessionSurface::AiAgent).is_ok());
         assert_eq!(
-            session.check_surface(AgentSessionSurface::TerminalAiAgent),
+            session.check_surface(AgentSessionSurface::Unknown),
             Err(SubjectMismatch::Surface)
         );
     }
@@ -6592,7 +6591,7 @@ mod tests {
     #[test]
     fn decoder_rejects_missing_or_mismatched_schema_versions_and_missing_model_context_state() {
         let mut non_ai = session();
-        non_ai.surface = AgentSessionSurface::TerminalAiAgent;
+        non_ai.surface = AgentSessionSurface::Unknown;
         let base = serde_json::to_value(&non_ai).unwrap();
 
         // Missing outer version is rejected even on non-AiAgent surfaces.

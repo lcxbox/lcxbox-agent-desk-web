@@ -110,7 +110,6 @@ async fn native_issue_transport(platform: desk_agent_protocol::external_tools::I
             None,
             None,
             None,
-            vec![],
             None,
             None,
             params.message.text.clone(),
