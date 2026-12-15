@@ -47,5 +47,9 @@ export type FlatContext = {
 };
 export type Resolver = (entry: CatalogEntry, ctx: FlatContext) => FlatSource | undefined;
 
+export function flatSettingsKey(identity: string, source: string, language: string, access: CatalogEntry['access']) {
+    return ['flat-settings', identity, source, language, access];
+}
+
 // Only localized client-side validation errors can be displayed verbatim.
 export class FlatInputError extends Error {}

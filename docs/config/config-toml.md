@@ -8,7 +8,8 @@ Sign in as the device administrator and open **System settings → Advanced sett
 
 Selecting an option submits it immediately. For numbers and single-line text, press Enter or select **Save**. For lists and multi-line text, select **Save**. Press Esc to discard the draft in that row. Filtering preserves drafts. You can cancel navigation to keep editing. Review the prompt before confirming changes to permissions or credentials.
 
-- Select **Default** or use the reset button in the row to clear an override. An explicit choice stays customized even if it matches the current default. Use **Customized only** to review or reset overrides.
+- Turn on **Customized only** to see optional settings you have set and ordinary settings that differ from their defaults. Read-only information and live system status are excluded.
+- For settings that follow a default, an explicit choice counts even if it matches that default. For example, the Manager connection is on by default. Choosing **On** still counts as a customization. Select **Default** or use the reset button to clear the override. Ordinary settings such as the listening port leave the filtered list when you restore their default values.
 - Turn on **Show settings for other roles** to check when settings apply. Grayed-out entries show only their descriptions. Changing modes preserves the original settings.
 - To edit `config.toml` directly, stop the service, save the file and restart. Omit an optional key to follow its default.
 - The root-level `enable_d3d_debug` switch enables D3D debugging for Windows DXGI capture. It defaults to off. Place it before the first section and restart the host or service after changing it.

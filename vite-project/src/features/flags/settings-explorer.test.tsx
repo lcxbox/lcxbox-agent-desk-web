@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter } from 'react-router-dom';
 import { expect, it, vi } from 'vitest';
+import { DEFAULT_DESK_USER_PREFERENCES, userPreferenceStorageKey } from '@/features/desk/desk-preferences';
 import { readQueue } from './flat-source';
 import type { Fields, Resolver, Value } from './flat-types';
 import SettingsExplorer, { type Entry } from './settings-explorer';
@@ -23,6 +24,91 @@ function mount(rows: Entry[], resolve: Resolver, hash = '') {
     </QueryClientProvider></MemoryRouter>);
     return { load, client };
 }
+
+const browserRows: Entry[] = ['adaptiveQualityEnabled', 'adaptiveBitrateEnabled'].map(field =>
+    ({ ...entries[0], group: 'controller', key: 'preferences.' + field, origin: 'required' }));
+
+it('compares saved browser values with their fixed defaults and drops a restored row without losing other drafts', async () => {
+    const key = userPreferenceStorageKey('standalone-owner')!;
+    localStorage.setItem(key, JSON.stringify({ ...DEFAULT_DESK_USER_PREFERENCES, adaptiveQualityEnabled: false }));
+    try {
+        const readonly: Entry = { ...entries[0], key: 'deployment.readonly', access: 'read_only' };
+        mount([...browserRows, readonly, { ...entries[0], origin: 'required' }], entry => ({
+            id: entry.key, load: async () => ({ [entry.key]: { kind: 'text', value: 'old', save: vi.fn() } }),
+        }));
+        const only = screen.getByRole('checkbox', { name: /Customized only/ });
+        fireEvent.change(await screen.findByRole('textbox'), { target: { value: 'pending' } });
+        expect(await screen.findByRole('combobox', { name: 'Adaptive quality' })).toHaveTextContent('Off');
+        expect(screen.getByRole('combobox', { name: 'Adaptive bitrate' })).toHaveTextContent('On');
+        fireEvent.click(only);
+        const field = await screen.findByRole('combobox', { name: 'Adaptive quality' });
+        expect(screen.queryByRole('combobox', { name: 'Adaptive bitrate' })).toBeNull();
+        expect(screen.queryByText('Read only')).toBeNull();
+        expect(screen.queryByRole('textbox')).toBeNull();
+        fireEvent.click(field);
+        fireEvent.click(await screen.findByRole('option', { name: 'On' }));
+        await waitFor(() => expect(screen.queryByRole('combobox')).toBeNull());
+        expect(JSON.parse(localStorage.getItem(key)!)).toEqual(DEFAULT_DESK_USER_PREFERENCES);
+        fireEvent.click(only);
+        expect(await screen.findByRole('textbox')).toHaveValue('pending');
+        expect(screen.getByRole('combobox', { name: 'Adaptive quality' })).toHaveTextContent('On');
+        fireEvent.click(only);
+        await waitFor(() => expect(screen.queryByRole('combobox')).toBeNull());
+    } finally {
+        localStorage.removeItem(key);
+    }
+});
+
+it('isolates personal browser overrides by owner and refreshes the filtered rows on a storage event', async () => {
+    const key = userPreferenceStorageKey('u:17')!;
+    localStorage.setItem(key, JSON.stringify({ ...DEFAULT_DESK_USER_PREFERENCES, adaptiveBitrateEnabled: false }));
+    const client = new QueryClient();
+    const view = (user: number) => <MemoryRouter><QueryClientProvider client={client}>
+        <SettingsExplorer identity={'personal:' + user} scope="personal" user={user}
+            load={async custom => ({ data: { entries: custom ? [] : browserRows } })} resolve={vi.fn()} />
+    </QueryClientProvider></MemoryRouter>;
+    try {
+        const page = render(view(17));
+        fireEvent.click(screen.getByRole('checkbox', { name: /Customized only/ }));
+        expect(await screen.findByRole('combobox')).toHaveAccessibleName('Adaptive bitrate');
+        localStorage.removeItem(key);
+        act(() => { window.dispatchEvent(new StorageEvent('storage', { key })); });
+        await waitFor(() => expect(screen.queryByRole('combobox')).toBeNull());
+        localStorage.setItem(key, JSON.stringify({ ...DEFAULT_DESK_USER_PREFERENCES, adaptiveQualityEnabled: false }));
+        act(() => { window.dispatchEvent(new StorageEvent('storage', { key })); });
+        expect(await screen.findByRole('combobox')).toHaveAccessibleName('Adaptive quality');
+        page.rerender(view(18));
+        expect(await screen.findByRole('combobox', { name: 'Adaptive quality' })).toHaveTextContent('On');
+        fireEvent.click(screen.getByRole('checkbox', { name: /Customized only/ }));
+        await waitFor(() => expect(screen.queryByRole('combobox')).toBeNull());
+    } finally {
+        localStorage.removeItem(key);
+    }
+});
+
+it('refreshes the authorized customized catalog when a fixed value goes back to its default', async () => {
+    const client = new QueryClient();
+    let port = 9000;
+    const key = 'system.port';
+    const load = vi.fn(async (custom: boolean) => {
+        const entry: Entry = { ...entries[0], key, group: 'system', origin: port === 8080 ? 'required' : 'overridden' };
+        return { data: { entries: custom && port === 8080 ? [] : [entry] } };
+    });
+    render(<MemoryRouter><QueryClientProvider client={client}>
+        <SettingsExplorer identity="local" scope="local" load={load} resolve={() => ({ id: 'host-system',
+            load: async () => ({ [key]: { kind: 'number', value: port, save: async value => { port = Number(value); } } }),
+        })} />
+    </QueryClientProvider></MemoryRouter>);
+    const only = screen.getByRole('checkbox', { name: /Customized only/ });
+    fireEvent.click(only);
+    const input = await screen.findByRole('spinbutton');
+    fireEvent.change(input, { target: { value: '8080' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    await waitFor(() => expect(screen.queryByRole('spinbutton')).toBeNull());
+    expect(load.mock.calls.filter(([custom]) => custom)).toHaveLength(2);
+    fireEvent.click(only);
+    expect(await screen.findByRole('spinbutton')).toHaveValue(8080);
+});
 
 it('renders only matching rows, preserves drafts and never resolves inaccessible settings', async () => {
     const save = vi.fn();

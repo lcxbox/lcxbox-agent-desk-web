@@ -1,16 +1,31 @@
 //! Build metadata directly from the OSS file snapshot. Never query providers,
 //! load user data, or expose object names, connection details or secret values.
 use desk_signal::config::GlobalConfig;
-use desk_utils::settings_catalog::{POLICY_FIELDS, SettingOrigin};
+use desk_utils::settings_catalog::{POLICY_FIELDS, SettingOrigin, field_origin};
 
 pub(super) fn append(config: &GlobalConfig, mut add: impl FnMut(&str, &str, SettingOrigin)) {
-    use SettingOrigin::Required;
+    let defaults = &super::DEFAULTS.global_config;
     let from_override = SettingOrigin::from_override;
+    let fixed = SettingOrigin::from_difference;
+    // Only the numeric, nested data limits need a dynamic path lookup. Never
+    // serialize connection profiles, instructions, redaction rules or credentials.
+    static DEFAULT_DATA: std::sync::LazyLock<serde_json::Value> = std::sync::LazyLock::new(|| {
+        serde_json::json!(super::DEFAULTS.global_config.agent_data_policy)
+    });
+    let data = serde_json::json!(config.agent_data_policy);
 
+    // The catalog uses Rust field names even for camelCase wire DTOs.
+    macro_rules! policy {
+        ($key:expr, $($section:ident.$field:ident $(.$leaf:ident)?),+ $(,)?) => {
+            match $key {
+                $(concat!(stringify!($section), ".", stringify!($field) $(, ".", stringify!($leaf))?) =>
+                    fixed(config.$section.$field$(.$leaf)? != defaults.$section.$field$(.$leaf)?),)+
+                _ => unreachable!("unmapped OSS policy field {}", $key),
+            }
+        };
+    }
     for &(group, keys) in POLICY_FIELDS {
         for &key in keys {
-            // Empty collections remove these customizations. A mandatory budget
-            // switch, including a null (disabled) goal limit, has no inheritance.
             let origin = match key {
                 "agent_bundled_skills.disabled" => {
                     from_override(!config.agent_bundled_skills.disabled.is_empty())
@@ -19,76 +34,114 @@ pub(super) fn append(config: &GlobalConfig, mut add: impl FnMut(&str, &str, Sett
                     from_override(!config.issue_connections.connections.is_empty())
                 }
                 "redaction.rules" => from_override(!config.redaction.rules.is_empty()),
-                _ => Required,
+                _ if group == "agent-data" => field_origin(
+                    &data,
+                    &DEFAULT_DATA,
+                    key.trim_start_matches("agent_data_policy."),
+                ),
+                _ => policy!(
+                    key,
+                    model_metrics.enabled,
+                    model_metrics.detail_days,
+                    model_metrics.five_minute_days,
+                    model_metrics.hourly_days,
+                    model_metrics.mutable_days,
+                    model_metrics.detail_row_budget,
+                    model_metrics.event_row_budget,
+                    model_metrics.compact_row_budget,
+                    model_metrics.rollup_row_budget,
+                    model_metrics.series_per_bucket,
+                    model_metrics.storage_budget_bytes,
+                    context_management.strategy,
+                    context_management.summary_max_output_tokens,
+                    context_management.compression_history_target_percent,
+                    schedule_budget_policy.maximum.max_runs_per_utc_day,
+                    schedule_budget_policy.maximum.max_calls_per_run,
+                    schedule_budget_policy.maximum.max_model_tokens_per_run,
+                    schedule_budget_policy.maximum.max_runtime_seconds,
+                    subagent_policy.limits.max_subagents_per_root,
+                    subagent_policy.limits.activation_model_calls,
+                    subagent_policy.limits.activation_tool_calls,
+                    goal_budget_policy.limits.active_time_ms,
+                    goal_budget_policy.limits.deadline_ms,
+                    goal_budget_policy.limits.model_tokens,
+                    goal_budget_policy.limits.model_calls,
+                    goal_budget_policy.limits.tool_calls,
+                    goal_budget_policy.limits.slices,
+                    goal_budget_policy.limits.stalled_slices,
+                    goal_budget_policy.device_unavailable_max_ms,
+                    goal_budget_policy.owner_question_timeout_ms,
+                    web_research_policy.max_fetch_bytes,
+                    web_search.provider,
+                    agent_skill_settings.enable_remote_skill_fetch,
+                    automation_policy.auto_trigger_enabled,
+                    automation_policy.max_auto_turns_per_chain,
+                ),
             };
             add(group, key, origin);
         }
     }
-    for (group, keys) in [
-        (
-            "personalization",
-            &[
-                "agent_data_settings.automatic_memory_enabled",
-                "agent_data_settings.model_history_search_enabled",
-            ][..],
-        ),
-        (
-            "controller",
-            &[
-                "preferences.adaptiveBitrateEnabled",
-                "preferences.adaptiveQualityEnabled",
-            ],
-        ),
-        ("signal-token", &["system.local_signaling_token"]),
-        (
-            "device-codes",
-            &[
-                "device_codes.length",
-                "access_code_protection.policy.request_window_sec",
-                "access_code_protection.policy.network_max_attempts",
-                "access_code_protection.policy.backoff_enabled",
-                "access_code_protection.policy.failure_window_sec",
-                "access_code_protection.policy.max_failures",
-                "access_code_protection.policy.lock_base_sec",
-                "access_code_protection.policy.lock_max_sec",
-            ],
-        ),
-        (
-            "gateway",
-            &[
-                "ai_gateway.supports_image_input",
-                "ai_gateway.response_format",
-                "ai_gateway.exec_enabled",
-                "ai_gateway.max_same_tool_calls_per_turn",
-                "ai_gateway.max_steps_per_turn",
-                "ai_gateway.exec_approval_timeout_secs",
-                "ai_gateway.application_scope_default_uses",
-            ],
-        ),
-        (
-            "approval",
-            &[
-                "approval_gateway.enabled",
-                "approval_trace.enabled",
-                "approval_trace.retention_days",
-                "approval_trace.max_trace_bytes",
-                "approval_trace.storage_budget_bytes",
-                "approval_runtime.format_retry_count",
-            ],
-        ),
-        ("completion", &["terminal_completion.max_output_tokens"]),
-        (
-            "usage",
-            &[
-                "usage_retention.turn_days",
-                "usage_retention.agent_session_days",
-            ],
-        ),
-    ] {
-        for key in keys {
-            add(group, key, Required);
-        }
+    macro_rules! fields {
+        ($group:literal, $section:ident $(.$child:ident)?, $($field:ident),+ $(,)?) => {{
+            let current = &config.$section$(.$child)?;
+            let initial = &defaults.$section$(.$child)?;
+            let prefix = concat!(stringify!($section) $(, ".", stringify!($child))?);
+            $(add($group, &format!("{}.{}", prefix, stringify!($field)),
+                fixed(current.$field != initial.$field));)+
+        }};
     }
+    fields!(
+        "personalization",
+        agent_data_settings,
+        automatic_memory_enabled,
+        model_history_search_enabled
+    );
+    for key in [
+        "preferences.adaptiveBitrateEnabled",
+        "preferences.adaptiveQualityEnabled",
+    ] {
+        add("controller", key, SettingOrigin::Required);
+    }
+    add(
+        "signal-token",
+        "system.local_signaling_token",
+        SettingOrigin::Required,
+    );
+    fields!("device-codes", device_codes, length);
+    fields!(
+        "device-codes",
+        access_code_protection.policy,
+        request_window_sec,
+        network_max_attempts,
+        backoff_enabled,
+        failure_window_sec,
+        max_failures,
+        lock_base_sec,
+        lock_max_sec
+    );
+    fields!(
+        "gateway",
+        ai_gateway,
+        supports_image_input,
+        response_format,
+        exec_enabled,
+        max_same_tool_calls_per_turn,
+        max_steps_per_turn,
+        exec_approval_timeout_secs,
+        application_scope_default_uses
+    );
+    fields!("approval", approval_gateway, enabled);
+    fields!(
+        "approval",
+        approval_trace,
+        enabled,
+        retention_days,
+        max_trace_bytes,
+        storage_budget_bytes
+    );
+    fields!("approval", approval_runtime, format_retry_count);
+    fields!("completion", terminal_completion, max_output_tokens);
+    fields!("usage", usage_retention, turn_days, agent_session_days);
     add(
         "personalization",
         "agent_user_instructions.content",
@@ -100,28 +153,63 @@ pub(super) fn append(config: &GlobalConfig, mut add: impl FnMut(&str, &str, Sett
         from_override(config.web_search.public().has_api_key),
     );
 
-    for (group, prefix, model) in [
-        ("gateway", "ai_gateway", &config.ai_gateway),
+    for (group, prefix, model, initial) in [
+        (
+            "gateway",
+            "ai_gateway",
+            &config.ai_gateway,
+            &defaults.ai_gateway,
+        ),
         (
             "approval",
             "approval_gateway",
             &config.approval_gateway.gateway,
+            &defaults.approval_gateway.gateway,
         ),
     ] {
-        // Connection/profile fields are required once configured. In particular
-        // the approval model always starts with an explicit context budget.
-        for field in [
-            "wire_protocol",
-            "model",
-            "base_url",
-            "reasoning_contract",
-            "anthropic_prefix_binding",
-            "output_limit_field",
-            "runtime_max_output_tokens",
-            "max_context_bytes",
+        for (field, present) in [
+            ("wire_protocol", model.wire_protocol.is_some()),
+            (
+                "model",
+                model.model.as_deref().is_some_and(|v| !v.is_empty()),
+            ),
+            (
+                "base_url",
+                model.base_url.as_deref().is_some_and(|v| !v.is_empty()),
+            ),
         ] {
-            add(group, &format!("{prefix}.{field}"), Required);
+            add(group, &format!("{prefix}.{field}"), from_override(present));
         }
+        for (field, changed) in [
+            (
+                "reasoning_contract",
+                model.reasoning_contract != initial.reasoning_contract,
+            ),
+            (
+                "anthropic_prefix_binding",
+                model.anthropic_prefix_binding != initial.anthropic_prefix_binding,
+            ),
+            (
+                "output_limit_field",
+                model.output_limit_field != initial.output_limit_field,
+            ),
+            (
+                "runtime_max_output_tokens",
+                model.runtime_max_output_tokens != initial.runtime_max_output_tokens,
+            ),
+        ] {
+            add(group, &format!("{prefix}.{field}"), fixed(changed));
+        }
+        // The approval model has a fixed context budget. The main model can
+        // leave the context budget unset.
+        add(
+            group,
+            &format!("{prefix}.max_context_bytes"),
+            match initial.max_context_bytes {
+                Some(_) => fixed(model.max_context_bytes != initial.max_context_bytes),
+                None => from_override(model.max_context_bytes.is_some()),
+            },
+        );
         add(
             group,
             &format!("{prefix}.api_key"),
@@ -198,6 +286,65 @@ mod tests {
         }
         assert!(!keys.contains("access_code_protection.policy.user_max_attempts"));
         assert!(customized(&settings).is_empty());
+    }
+
+    #[test]
+    fn ordinary_oss_settings_compare_individual_fields_and_ignore_revisions() {
+        let mut s = Settings::default();
+        let c = &mut s.global_config;
+        c.agent_data_policy.revision += 1;
+        c.ai_gateway.connection_revision += 1;
+        c.approval_gateway.configuration_revision += 1;
+        c.automation_policy.revision += 1;
+        c.agent_data_settings.explanation_version += 1;
+        assert!(customized(&s).is_empty());
+        let c = &mut s.global_config;
+        c.agent_data_policy.limits.retrieval.episode.query_ttl_ms += 10;
+        c.access_code_protection.policy.network_max_attempts += 1;
+        c.agent_data_settings.automatic_memory_enabled = false;
+        c.ai_gateway.exec_enabled = false;
+        c.ai_gateway.model = Some("private-model-name".into());
+        c.approval_gateway.gateway.max_context_bytes = Some(65536);
+        c.automation_policy.auto_trigger_enabled = false;
+        c.context_management.summary_max_output_tokens += 1;
+        c.goal_budget_policy.limits.model_calls = None;
+        c.goal_budget_policy.limits.active_time_ms = Some(3600000);
+        c.model_metrics.hourly_days += 1;
+        c.schedule_budget_policy.maximum.max_calls_per_run += 1;
+        c.subagent_policy.limits.activation_model_calls += 1;
+        c.terminal_completion.max_output_tokens += 1;
+        c.usage_retention.turn_days += 1;
+        let expected = [
+            "agent_data_policy.limits.retrieval.episode.query_ttl_ms",
+            "access_code_protection.policy.network_max_attempts",
+            "agent_data_settings.automatic_memory_enabled",
+            "ai_gateway.exec_enabled",
+            "ai_gateway.model",
+            "approval_gateway.max_context_bytes",
+            "automation_policy.auto_trigger_enabled",
+            "context_management.summary_max_output_tokens",
+            "goal_budget_policy.limits.model_calls",
+            "goal_budget_policy.limits.active_time_ms",
+            "model_metrics.hourly_days",
+            "schedule_budget_policy.maximum.max_calls_per_run",
+            "subagent_policy.limits.activation_model_calls",
+            "terminal_completion.max_output_tokens",
+            "usage_retention.turn_days",
+        ]
+        .map(String::from)
+        .into_iter()
+        .collect();
+        assert_eq!(customized(&s), expected);
+        assert!(
+            !serde_json::to_string(&build_catalog(&s))
+                .unwrap()
+                .contains("private-model-name")
+        );
+        s.args.startup_mode = StartupMode::DeskServer;
+        assert!(customized(&s).is_empty());
+        s.args.startup_mode = StartupMode::ServiceDaemon;
+        s.global_config = Default::default();
+        assert!(customized(&s).is_empty());
     }
 
     #[test]
