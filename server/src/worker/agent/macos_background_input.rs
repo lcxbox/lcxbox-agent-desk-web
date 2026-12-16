@@ -12,6 +12,45 @@ use foreign_types::ForeignType;
 use objc2::{class, msg_send, rc::autoreleasepool, runtime::AnyObject};
 use objc2_foundation::NSPoint;
 use std::{ffi::c_void, sync::OnceLock, time::Duration};
+use unicode_segmentation::UnicodeSegmentation;
+
+// Soft UTF-16 code-unit threshold per CGEvent string chunk for AppKit / Carbon /
+// Electron compatibility; core-graphics 0.23.2 CGEvent::set_string has no
+// lower-level 20-unit truncation.
+const TYPE_TEXT_CHUNK_MAX_UTF16: usize = 20;
+const TYPE_TEXT_CHUNK_DELAY: Duration = Duration::from_millis(5);
+
+fn chunk_type_text(text: &str, max_utf16_units: usize) -> Vec<&str> {
+    let mut chunks = Vec::new();
+    let mut chunk_start = 0;
+    let mut chunk_utf16 = 0;
+
+    for (idx, grapheme) in text.grapheme_indices(true) {
+        let units = grapheme.encode_utf16().count();
+        if chunk_utf16 > 0 && chunk_utf16 + units > max_utf16_units {
+            chunks.push(&text[chunk_start..idx]);
+            chunk_start = idx;
+            chunk_utf16 = 0;
+        }
+        chunk_utf16 += units;
+    }
+    if chunk_start < text.len() {
+        chunks.push(&text[chunk_start..]);
+    }
+    chunks
+}
+
+fn dispatch_type_text_chunks<E>(
+    text: &str,
+    mut check: impl FnMut() -> Result<(), E>,
+    mut send_pair: impl FnMut(&str) -> Result<(), E>,
+) -> Result<(), E> {
+    for chunk in chunk_type_text(text, TYPE_TEXT_CHUNK_MAX_UTF16) {
+        check()?;
+        send_pair(chunk)?;
+    }
+    Ok(())
+}
 
 pub(super) struct Target {
     pub pid: u32,
@@ -213,14 +252,19 @@ pub(super) fn apply(
     let result = (|| {
         match input {
             BackgroundInputAction::TypeText { text } => {
-                for ch in text.chars() {
+                dispatch_type_text_chunks(text, &check, |chunk| {
                     let down = key(&source, 0, true, CGEventFlags::empty())?;
                     let up = key(&source, 0, false, CGEventFlags::empty())?;
-                    let text = ch.to_string();
-                    down.set_string(&text);
-                    up.set_string(&text);
-                    pair(down, up)?;
-                }
+                    // Keep identical chunk strings on both down and up events for AppKit/Electron consumers.
+                    down.set_string(chunk);
+                    up.set_string(chunk);
+                    post(&down, target.pid);
+                    sent.set(sent.get() + 1);
+                    std::thread::sleep(TYPE_TEXT_CHUNK_DELAY);
+                    post(&up, target.pid);
+                    sent.set(sent.get() + 1);
+                    Ok(())
+                })?;
             }
             BackgroundInputAction::KeyPress {
                 key: name,
@@ -356,5 +400,82 @@ mod tests {
         assert_eq!(pixel_axis(200.0, 640.0, 1280, 1000).unwrap(), 700.0);
         assert!(pixel_axis(0.0, 640.0, 640, 640).is_err());
         assert!(pixel_axis(0.0, 640.0, 0, 0).is_err());
+    }
+    #[test]
+    fn chunk_type_text_respects_utf16_limit_without_splitting_graphemes() {
+        let len_19 = "a".repeat(19);
+        assert_eq!(chunk_type_text(&len_19, 20), vec![len_19.as_str()]);
+        let len_20 = "a".repeat(20);
+        assert_eq!(chunk_type_text(&len_20, 20), vec![len_20.as_str()]);
+        let len_21 = "a".repeat(21);
+        assert_eq!(
+            chunk_type_text(&len_21, 20),
+            vec![&len_21[..20], &len_21[20..]]
+        );
+
+        let mixed = "中文🙂👨‍👩‍👧‍👦🇨🇳👋🏽abc";
+        let chunks = chunk_type_text(mixed, TYPE_TEXT_CHUNK_MAX_UTF16);
+        assert_eq!(chunks.concat(), mixed);
+        assert!(chunks.iter().all(|c| {
+            c.encode_utf16().count() <= TYPE_TEXT_CHUNK_MAX_UTF16 && c.graphemes(true).count() >= 1
+        }));
+        // Each extended grapheme stays atomic and surrogate pairs / ZWJ sequences are never split.
+        assert!(chunks.contains(&"中文🙂👨‍👩‍👧‍👦🇨🇳"));
+        assert!(chunks.contains(&"👋🏽abc"));
+
+        let oversized = format!("e{}", "\u{0301}".repeat(24));
+        assert!(oversized.encode_utf16().count() > TYPE_TEXT_CHUNK_MAX_UTF16);
+        assert_eq!(
+            chunk_type_text(&oversized, TYPE_TEXT_CHUNK_MAX_UTF16),
+            vec![oversized.as_str()]
+        );
+        let surrounded = format!("ab{oversized}cd");
+        assert_eq!(
+            chunk_type_text(&surrounded, TYPE_TEXT_CHUNK_MAX_UTF16),
+            vec!["ab", oversized.as_str(), "cd"]
+        );
+
+        let controls = "first\nsecond\r\nthird\rfourth\tfifth-0123456789";
+        let control_chunks = chunk_type_text(controls, TYPE_TEXT_CHUNK_MAX_UTF16);
+        assert_eq!(control_chunks.concat(), controls);
+        assert!(control_chunks.len() >= 2);
+
+        let max_text = "x".repeat(16 * 1024);
+        let max_chunks = chunk_type_text(&max_text, TYPE_TEXT_CHUNK_MAX_UTF16);
+        assert_eq!(max_chunks.concat(), max_text);
+        assert!(
+            max_chunks
+                .iter()
+                .all(|c| c.encode_utf16().count() <= TYPE_TEXT_CHUNK_MAX_UTF16)
+        );
+    }
+    #[test]
+    fn type_text_cancellation_before_chunk_stops_without_replay_and_keeps_exact_sent_count() {
+        let text = "a".repeat(90); // 5 chunks of [20, 20, 20, 20, 10]
+        let mut checks = 0usize;
+        let mut sent = 0usize;
+        let mut sent_chunks = Vec::new();
+        let res = dispatch_type_text_chunks(
+            &text,
+            || {
+                checks += 1;
+                if checks == 3 {
+                    Err("cancelled before chunk 3")
+                } else {
+                    Ok(())
+                }
+            },
+            |chunk| {
+                // Paired down + up accounting matches apply(): +2 per started chunk.
+                sent += 1;
+                sent += 1;
+                sent_chunks.push(chunk.to_owned());
+                Ok(())
+            },
+        );
+        assert_eq!(res, Err("cancelled before chunk 3"));
+        assert_eq!(sent_chunks.len(), 2);
+        assert_eq!(sent, 4);
+        assert_eq!(sent_chunks.concat(), "a".repeat(40));
     }
 }

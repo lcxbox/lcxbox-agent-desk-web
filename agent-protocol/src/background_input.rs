@@ -136,8 +136,13 @@ impl BackgroundInputAction {
                     return Err("Modifiers must be unique Command/Control/Option/Shift values");
                 }
             }
-            Self::TypeText { text } if text.is_empty() || text.len() > 16 * 1024 => {
-                return Err("type_text requires 1–16384 UTF-8 bytes");
+            Self::TypeText { text } => {
+                if text.is_empty() || text.len() > 16 * 1024 {
+                    return Err("type_text requires 1–16384 UTF-8 bytes");
+                }
+                if text.contains('\0') {
+                    return Err("type_text cannot contain NUL characters");
+                }
             }
             Self::Scroll {
                 horizontal,
@@ -307,5 +312,37 @@ mod tests {
         assert_eq!(key_code("ArrowRight"), Some(124));
         assert_eq!(key_code("A"), key_code("a"));
         assert!(key_code("你好").is_none());
+    }
+    #[test]
+    fn type_text_rejects_nul_before_dispatch_and_keeps_control_chars_at_max_len() {
+        for sample in ["\0", "abc\0def", "abc\0"] {
+            let err = BackgroundInputAction::TypeText {
+                text: sample.into(),
+            }
+            .validate()
+            .unwrap_err();
+            assert_eq!(err, "type_text cannot contain NUL characters");
+        }
+        assert!(
+            BackgroundInputAction::TypeText {
+                text: "line1\nline2\r\nline3\rend\t!".into(),
+            }
+            .validate()
+            .is_ok()
+        );
+        assert!(
+            BackgroundInputAction::TypeText {
+                text: "a".repeat(16 * 1024),
+            }
+            .validate()
+            .is_ok()
+        );
+        assert!(
+            BackgroundInputAction::TypeText {
+                text: "a".repeat(16 * 1024 + 1),
+            }
+            .validate()
+            .is_err()
+        );
     }
 }

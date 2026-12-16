@@ -313,6 +313,14 @@ async fn every_request_device_read_projects_parses_and_keeps_its_exact_target() 
                     .get("wait")
                     .is_none()
             );
+            let mut legacy_spec = legacy[0].0.spec.clone();
+            crate::ui_model_ids::project_tool(&mut legacy_spec);
+            assert!(
+                legacy_spec.parameters_schema["properties"]
+                    .get("wait")
+                    .is_none()
+            );
+            assert!(!legacy_spec.description.contains("wait="));
             devices[0].native_readiness = Some(ComputerUseReadiness {
                 schema_version: COMPUTER_USE_SCHEMA_VERSION,
                 revision: 1,
