@@ -544,3 +544,8 @@ fn responses_bind_all_explicit_response_ids_before_accepting_calls_or_usage() {
         }
     }
 }
+
+mod receipt_trials {
+    use super::*;
+    include!("responses_trial_tests.rs");
+}

@@ -52,6 +52,8 @@ fn with_image(text: &str, url: Option<&str>) -> Value {
 
 struct Input<'a> {
     request: &'a ModelRequest,
+    #[cfg(test)]
+    original: Option<&'a ModelRequest>,
     items: Vec<Value>,
     searches: BTreeSet<String>,
     after_batch: Vec<Value>,
@@ -92,6 +94,8 @@ impl Input<'_> {
             message.text
         );
         self.after_batch.push(json!({"type":"message","role":"user","content":with_image(&text,message.image_data_url.as_deref())}));
+        #[cfg(test)]
+        trial::supplement(self, message);
         if let Some(result) = result
             && !result.guidance.is_empty()
         {
@@ -168,6 +172,8 @@ impl Input<'_> {
 pub(super) fn native_batch_bytes(request: &ModelRequest) -> Option<usize> {
     let request = desk_diagnose_core::ui_model_ids::project_request(request);
     let input = Input {
+        #[cfg(test)]
+        original: None,
         request: &request,
         items: Vec::new(),
         searches: BTreeSet::new(),
@@ -187,6 +193,8 @@ pub(super) fn render(
     profile: &ModelRequestProfile,
     limit: PositiveOutputLimit,
 ) -> Result<Value, ProfileError> {
+    #[cfg(test)]
+    let original = request;
     let mut request = desk_diagnose_core::ui_model_ids::project_request(request);
     for message in &mut request.messages {
         desk_diagnose_core::thinking_context::project_response_replay(
@@ -204,6 +212,8 @@ pub(super) fn render(
         .collect::<Vec<_>>()
         .join("\n");
     let input = Input {
+        #[cfg(test)]
+        original: Some(original),
         request: &request,
         items: Vec::new(),
         searches: BTreeSet::new(),
@@ -238,6 +248,8 @@ pub(super) fn render(
         limit,
         &mut body,
     )?;
+    #[cfg(test)]
+    trial::observe(&mut body);
     Ok(body)
 }
 
@@ -774,6 +786,16 @@ impl PartialItem {
         }
         Some(())
     }
+}
+
+#[cfg(test)]
+pub(crate) mod trial {
+    use super::*;
+
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../signal-facade/tests/fixtures/responses_trial.rs"
+    ));
 }
 
 #[cfg(test)]

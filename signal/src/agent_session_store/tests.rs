@@ -739,7 +739,11 @@ use sea_orm::{ConnectionTrait, Schema};
 use crate::agent_run_event_store::{AppendUserFollowupParams, SignalAgentRunEventStore};
 
 async fn store() -> SignalAgentSessionStore {
-    let db = crate::config::test_support::Database::connect("sqlite::memory:")
+    store_at("sqlite::memory:").await
+}
+
+async fn store_at(url: &str) -> SignalAgentSessionStore {
+    let db = crate::config::test_support::Database::connect(url)
         .await
         .unwrap();
     let schema = Schema::new(db.get_database_backend());
@@ -2555,6 +2559,66 @@ async fn a_live_turn_is_busy() {
     ));
 }
 
+include!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../signal-facade/tests/fixtures/cache_recovery.rs"
+));
+
+#[tokio::test]
+async fn search_takeover_preserves_only_committed_loads() {
+    for committed in [false, true] {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("takeover.db");
+        let url = format!("sqlite://{}?mode=rwc", path.display());
+        let owner = store_at(&url).await.with_client_metadata(
+            Some("client-conversation-1".into()),
+            AgentSessionSurface::AiAgent,
+        );
+        let mut first = owner.claim_turn(claim("search-owner")).await.unwrap();
+        save_search(&owner, &mut first, committed).await;
+        expire_first_lease(&owner).await;
+        let successor = SignalAgentSessionStore::new(
+            crate::config::test_support::Database::connect(&url)
+                .await
+                .unwrap(),
+        )
+        .with_client_metadata(
+            Some("client-conversation-1".into()),
+            AgentSessionSurface::AiAgent,
+        );
+        let recovered = successor
+            .claim_turn(claim("search-successor"))
+            .await
+            .unwrap();
+        assert!(recovered.lease_token > first.lease_token);
+        assert!(owner.save(&mut first).await.is_err());
+        let result = recovered_search(&first, &recovered, committed);
+        if !committed {
+            assert_eq!(
+                result.tool_status,
+                Some(desk_agent_protocol::agent_event::ToolStatus::NotExecuted)
+            );
+        }
+    }
+}
+
+async fn expire_first_lease(store: &SignalAgentSessionStore) {
+    agent_session::Entity::update_many()
+        .col_expr(
+            agent_session::Column::LeaseDeadline,
+            Expr::value(Some(
+                desk_agent_data_store::datetime::utc_now()
+                    - desk_agent_data_store::datetime::database_interval(
+                        jiff::SignedDuration::from_secs(1),
+                    ),
+            )),
+        )
+        .filter(agent_session::Column::ConversationId.eq("conversation-1"))
+        .exec(&store.db)
+        .await
+        .unwrap();
+}
+
 #[tokio::test]
 async fn expired_read_only_call_recovers_as_not_executed() {
     use desk_diagnose_core::chat::{ChatMessage, ToolCallRef};
@@ -2571,20 +2635,7 @@ async fn expired_read_only_call_recovers_as_not_executed() {
         }],
     ));
     store.save(&mut first).await.unwrap();
-    agent_session::Entity::update_many()
-        .col_expr(
-            agent_session::Column::LeaseDeadline,
-            Expr::value(Some(
-                desk_agent_data_store::datetime::utc_now()
-                    - desk_agent_data_store::datetime::database_interval(
-                        jiff::SignedDuration::from_secs(1),
-                    ),
-            )),
-        )
-        .filter(agent_session::Column::ConversationId.eq("conversation-1"))
-        .exec(&store.db)
-        .await
-        .unwrap();
+    expire_first_lease(&store).await;
 
     let recovered = store.claim_turn(claim("turn-2")).await.unwrap();
     assert_eq!(recovered.execution_state, ExecutionState::None);
