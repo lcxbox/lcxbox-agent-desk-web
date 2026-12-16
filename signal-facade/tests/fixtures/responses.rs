@@ -160,6 +160,25 @@ fn responses_mixed_batches_preserve_order_and_do_not_duplicate_anchors() {
                 ChatMessage::text("interjection", ChatRole::User, "new owner input"),
             );
             let second = body(&request, contract);
+            let mut delta = request.clone();
+            delta.messages.drain(..2);
+            delta.native_tools.as_mut().unwrap().initial.clear();
+            let added = native_batch_bytes(&delta).unwrap();
+            use desk_diagnose_core::prompt_cache::wire_context_bytes;
+            assert_eq!(
+                added,
+                wire_context_bytes(&second) - wire_context_bytes(&first)
+            );
+            let Some(ReplayDisposition::Present { envelope }) =
+                &mut delta.messages[0].replay_disposition
+            else {
+                panic!("missing replay");
+            };
+            envelope.payload["items"][0]["encrypted_content"] = json!("x".repeat(4096));
+            assert_eq!(
+                native_batch_bytes(&delta),
+                Some(added + 4096 - "protected".len())
+            );
             assert_eq!(first["tools"], second["tools"]);
             let items = second["input"].as_array().unwrap();
             assert_eq!(items[1]["encrypted_content"], "protected");
@@ -435,6 +454,11 @@ fn responses_failure_labels_preserve_usage_and_reject_conflicting_snapshots() {
             RequestOutcome::Returned,
             OutputOutcome::OutputTruncated,
         ),
+        (
+            json!({"type":"response.completed","response":{"status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"refusal","refusal":"private"}]},call()],"usage":{"input_tokens":11}}}),
+            RequestOutcome::Returned,
+            OutputOutcome::InvalidProtocol,
+        ),
     ] {
         let mut scan = Scan::new(source(), ReasoningContract::Conservative, false, &json!({}));
         scan.apply(&event.to_string(), &mut NullTurnSink);
@@ -443,6 +467,13 @@ fn responses_failure_labels_preserve_usage_and_reject_conflicting_snapshots() {
         assert_eq!(failure.output, output);
         assert_eq!(failure.usage.input_tokens, Some(11));
         assert!(!format!("{failure:?}").contains("private"));
+    }
+    for status in [json!("failed"), Value::Null] {
+        let mut scan = Scan::new(source(), ReasoningContract::Conservative, false, &json!({}));
+        let mut event = completed(json!([call()]));
+        event["response"]["status"] = status;
+        scan.apply(&event.to_string(), &mut NullTurnSink);
+        assert_eq!(scan.finish().unwrap_err().usage, TokenUsage::default());
     }
     let mut scan = Scan::new(source(), ReasoningContract::Conservative, false, &json!({}));
     scan.apply(&json!({"type":"response.output_text.done","item_id":"msg","output_index":0,"content_index":0,"text":"prefix"}).to_string(),&mut NullTurnSink);
@@ -482,4 +513,34 @@ fn responses_first_content_includes_terminal_only_text_not_empty_snapshots() {
     .unwrap_err();
     assert_eq!(missing.request, RequestOutcome::StreamError);
     assert_eq!(missing.output, OutputOutcome::NotEvaluated);
+}
+
+#[test]
+fn responses_bind_all_explicit_response_ids_before_accepting_calls_or_usage() {
+    for conflict in ["created", "progress", "item", "terminal", "none"] {
+        let mut scan = Scan::new(source(), ReasoningContract::Conservative, false, &json!({}));
+        let id = |stage| {
+            if stage == conflict {
+                "other"
+            } else {
+                "trusted"
+            }
+        };
+        let mut terminal = completed(json!([call()]));
+        terminal["response"]["id"] = json!(id("terminal"));
+        for event in [
+            json!({"type":"response.created","response":{"id":id("created")}}),
+            json!({"type":"response.in_progress","response":{"id":id("progress")}}),
+            json!({"type":"response.output_item.done","output_index":0,"response_id":id("item"),"item":call()}),
+            terminal,
+        ] {
+            scan.apply(&event.to_string(), &mut NullTurnSink);
+        }
+        assert!(scan.finished());
+        if conflict == "none" {
+            assert_eq!(scan.finish().unwrap().tool_calls.len(), 1);
+        } else {
+            assert_eq!(scan.finish().unwrap_err().usage, TokenUsage::default());
+        }
+    }
 }

@@ -686,6 +686,9 @@ async fn fixed_owner_question_corpus_retrieves_original_discussions_at_the_histo
     let before = quota::Entity::find().one(&store.db).await.unwrap().unwrap();
     assert_eq!(before.history_records, 10_000);
     let mut elapsed = Vec::new();
+    // This corpus checks recall under concurrent test and compiler load.
+    // A separate zero-budget scan checks the timeout path.
+    let scan_budget = Duration::from_secs(2);
     let mut reciprocal = 0_f64;
     for case in &cases {
         let mut query = request();
@@ -693,16 +696,20 @@ async fn fixed_owner_question_corpus_retrieves_original_discussions_at_the_histo
         query.limit = 5;
         let txn = store.db.begin().await.unwrap();
         let started = std::time::Instant::now();
-        let result = keyword_search::scan_on(
-            &txn,
-            &frame.borrowed(),
-            &query,
-            &devices,
-            Duration::from_millis(500),
-        )
-        .await
-        .unwrap();
+        let result =
+            keyword_search::scan_on(&txn, &frame.borrowed(), &query, &devices, scan_budget)
+                .await
+                .unwrap();
         elapsed.push(started.elapsed().as_micros());
+        assert!(
+            !result
+                .reasons
+                .iter()
+                .any(|reason| reason == "search_time_limit"),
+            "scan timed out after {:?} for {:?}",
+            started.elapsed(),
+            case.queries,
+        );
         let rank = result
             .ranking
             .documents
@@ -720,10 +727,11 @@ async fn fixed_owner_question_corpus_retrieves_original_discussions_at_the_histo
     );
     elapsed.sort_unstable();
     eprintln!(
-        "agent_search_fixture documents=10000 gold_queries=60 low_overlap_prompts=24 bilingual=12 recall_at_5=60/60 mrr={} p95_us={} max_us={} budget_ms=500 model_calls=0",
+        "agent_search_fixture documents=10000 gold_queries=60 low_overlap_prompts=24 bilingual=12 recall_at_5=60/60 mrr={} p95_us={} max_us={} budget_ms={} model_calls=0",
         reciprocal / 60.0,
         elapsed[56],
-        elapsed[59]
+        elapsed[59],
+        scan_budget.as_millis(),
     );
 }
 

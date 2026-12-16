@@ -127,7 +127,7 @@ impl Input<'_> {
         Ok(())
     }
 
-    fn history(mut self) -> Result<Vec<Value>, ProfileError> {
+    fn history(mut self, require_complete: bool) -> Result<Vec<Value>, ProfileError> {
         for group in desk_diagnose_core::native_tools::message_groups(self.request) {
             let message = group[0];
             if message.role == ChatRole::Tool {
@@ -156,11 +156,29 @@ impl Input<'_> {
             };
             self.items.push(json!({"type":"message","role":role,"content":with_image(&text,message.image_data_url.as_deref())}));
         }
-        if !self.searches.is_empty() {
+        if require_complete && !self.searches.is_empty() {
             return Err(invalid_replay());
         }
         Ok(self.items)
     }
+}
+
+/// At preflight later siblings in this batch can still be waiting to run.
+/// The final renderer always requires every search to be paired.
+pub(super) fn native_batch_bytes(request: &ModelRequest) -> Option<usize> {
+    let request = desk_diagnose_core::ui_model_ids::project_request(request);
+    let input = Input {
+        request: &request,
+        items: Vec::new(),
+        searches: BTreeSet::new(),
+        after_batch: Vec::new(),
+    }
+    .history(false)
+    .ok()?;
+    let tools = tool_declarations(&request).ok()?;
+    Some(desk_diagnose_core::native_tools::appended_context_bytes(
+        json!({"input": input,"tools": tools}),
+    ))
 }
 
 pub(super) fn render(
@@ -191,7 +209,7 @@ pub(super) fn render(
         searches: BTreeSet::new(),
         after_batch: Vec::new(),
     }
-    .history()?;
+    .history(true)?;
     let mut body = json!({"model":model,"input":input});
     if !instructions.is_empty() {
         body["instructions"] = json!(instructions);
@@ -265,6 +283,7 @@ pub(super) struct Scan {
     native: bool,
     offered: bool,
     partial: BTreeMap<usize, PartialItem>,
+    response_id: Option<String>,
     terminal: Option<Value>,
     failed: bool,
     provider_error: bool,
@@ -320,6 +339,7 @@ impl Scan {
             native,
             offered,
             partial: BTreeMap::new(),
+            response_id: None,
             terminal: None,
             failed: false,
             provider_error: false,
@@ -337,9 +357,29 @@ impl Scan {
         }
     }
 
+    /// A complete SSE terminal owns the result, independently of HTTP EOF.
+    pub(super) fn finished(&self) -> bool {
+        self.failed || self.terminal.is_some()
+    }
+
     fn event(&mut self, data: &str, sink: &mut dyn TurnSink) -> Option<()> {
         let value: Value = serde_json::from_str(data).ok()?;
         let event = value["type"].as_str()?;
+        // Gateways may omit IDs, but all explicit response identities on
+        // this stream must agree. Item and call IDs are separate namespaces.
+        for field in [&value["response"]["id"], &value["response_id"]] {
+            if !field.is_null() {
+                let id = field.as_str().filter(|id| !id.trim().is_empty())?;
+                if self
+                    .response_id
+                    .get_or_insert_with(|| id.to_owned())
+                    .as_str()
+                    != id
+                {
+                    return None;
+                }
+            }
+        }
         if let Some(terminal) = &self.terminal {
             return (terminal["type"] == event && terminal["response"] == value["response"])
                 .then_some(());
@@ -478,6 +518,13 @@ impl Scan {
         let measured = self
             .terminal
             .as_ref()
+            .filter(|v| {
+                // Never charge a conflicting stream or an inconsistent terminal.
+                !self.failed
+                    && ((v["type"] == "response.failed" && v["response"]["status"].is_null())
+                        || v["type"].as_str().and_then(|t| t.strip_prefix("response."))
+                            == v["response"]["status"].as_str())
+            })
             .map(|v| usage(&v["response"]["usage"]))
             .unwrap_or_default();
         let (request, output) = if self.provider_error {

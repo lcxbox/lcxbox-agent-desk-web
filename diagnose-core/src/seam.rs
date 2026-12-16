@@ -452,6 +452,12 @@ pub trait ModelSeam {
     fn supports_image_input(&self) -> bool {
         false
     }
+    /// Measure only the new, possibly incomplete native tool batch. This is a
+    /// local rendering operation and must never admit or send the request.
+    fn native_batch_bytes(&self, _request: &ModelRequest) -> Option<usize> {
+        None
+    }
+
     /// Uses the same authorization and protocol projection as the actual sender.
     /// It must not acquire admission, write audit records or make network calls.
     fn prepare_request(

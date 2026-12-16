@@ -62,6 +62,22 @@ pub fn verify(render: impl Fn(&ModelRequest) -> Value) {
         ..NativeTools::default()
     }));
     let native = render(&request);
+    use desk_diagnose_core::prompt_cache::wire_context_bytes;
+    let mut delta = request.clone();
+    delta.native_tools.as_mut().unwrap().initial.clear();
+    let added = desk_diagnose_core::native_tools::appended_context_bytes(render(&delta));
+    let mut before = native.clone();
+    before["tools"].as_array_mut().unwrap().truncate(2);
+    before["messages"] = json!([{"role":"user","content":"prior"}]);
+    let mut after = native.clone();
+    after["messages"]
+        .as_array_mut()
+        .unwrap()
+        .insert(0, before["messages"][0].clone());
+    assert_eq!(
+        added,
+        wire_context_bytes(&after) - wire_context_bytes(&before)
+    );
     let tools = native["tools"].as_array().unwrap();
     assert_eq!(
         tools

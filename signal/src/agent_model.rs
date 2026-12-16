@@ -40,6 +40,10 @@ impl ModelSeam for MeteredModel {
     fn supports_image_input(&self) -> bool {
         self.inner.supports_image_input()
     }
+    fn native_batch_bytes(&self, request: &ModelRequest) -> Option<usize> {
+        self.inner.native_batch_bytes(request)
+    }
+
     fn prepare_request(
         &self,
         request: &ModelRequest,
@@ -305,11 +309,11 @@ impl ModelSeam for MeteredModel {
         );
         let delegated = authorized.request.delegation_call.is_some();
         let compression_identity = authorized.request.compression_identity.clone();
-        let mut turn = match desk_diagnose_core::future::boxed(|| async {
+        let (mut turn, rejection) = match desk_diagnose_core::future::boxed(|| async {
             tokio::select! {
                 biased;
                 result=self.inner
-                .call_admitted_until(
+                .call_for_settlement(
                     &authorized.request,
                     sink,
                     permit,
@@ -390,7 +394,7 @@ impl ModelSeam for MeteredModel {
                 })?;
             crate::agent_runtime::record_metered(observation.as_ref());
 
-            return Ok(turn);
+            return rejection.map_or(Ok(turn), Err);
         }
         // A provider call may outlive an ephemeral input that was valid at
         // dispatch. Re-evaluate retention against the completion clock before

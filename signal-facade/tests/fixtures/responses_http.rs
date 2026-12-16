@@ -208,3 +208,68 @@ async fn responses_http_search_keeps_top_level_declarations_through_revocation_a
         }
     }
 }
+
+#[actix_web::test]
+async fn responses_http_terminal_does_not_wait_for_eof_and_invalid_utf8_cannot_dispatch() {
+    use futures_util::StreamExt;
+    for invalid in ["none", "arguments", "frame"] {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let address = listener.local_addr().unwrap();
+        let event = json!({"type":"response.completed","response":{"id":"r","status":"completed","output":[
+            {"type":"function_call","name":"read","arguments":r#"{"key":"marker"}"#,"call_id":"call"}
+        ],"usage":{"input_tokens":4,"output_tokens":3}}});
+        let mut payload = format!("data: {event}\n\ndata: {{").into_bytes();
+        if invalid == "arguments" {
+            let at = payload.windows(6).position(|w| w == b"marker").unwrap();
+            payload[at] = 0xff;
+        } else if invalid == "frame" {
+            let mut created = b"event: \xff\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"other\"}}\n\n".to_vec();
+            created.extend(payload);
+            payload = created;
+        }
+        let server = actix_web::HttpServer::new(move || {
+            let payload = payload.clone();
+            actix_web::App::new().route(
+                "/v1/responses",
+                actix_web::web::post().to(move || {
+                    let bytes = actix_web::web::Bytes::from(payload.clone());
+                    async move {
+                        // Leave the HTTP body open after the last complete SSE frame.
+                        let frames =
+                            futures_util::stream::once(
+                                async move { Ok::<_, std::io::Error>(bytes) },
+                            )
+                            .chain(futures_util::stream::pending());
+                        actix_web::HttpResponse::Ok()
+                            .content_type("text/event-stream")
+                            .streaming(frames)
+                    }
+                }),
+            )
+        })
+        .workers(1)
+        .disable_signals()
+        .listen(listener)
+        .unwrap()
+        .run();
+        let handle = server.handle();
+        actix_web::rt::spawn(server);
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            send(
+                format!("http://{address}/v1"),
+                subagent_projection::request(false),
+            ),
+        )
+        .await;
+        crate::test_server::stop(&handle).await;
+        let result = result.expect("a completed SSE event must not wait for HTTP EOF");
+        if invalid != "none" {
+            assert!(result.is_err());
+        } else {
+            let turn = result.unwrap();
+            assert_eq!(turn.tool_calls[0].arguments_json, r#"{"key":"marker"}"#);
+            assert_eq!(turn.usage.output_tokens, Some(3));
+        }
+    }
+}

@@ -322,11 +322,16 @@ pub fn observe(
         None,
     );
     let responses = body.get("input").is_some();
-    for (message_index, message) in body[if responses { "input" } else { "messages" }]
-        .as_array()?
-        .iter()
-        .enumerate()
-    {
+    let messages = body[if responses { "input" } else { "messages" }].as_array()?;
+    // Only Messages with explicit history hints move text between string and
+    // block representations. Chat strings may carry other fields such as call IDs.
+    let explicit_history = !responses
+        && messages
+            .iter()
+            .filter_map(|message| message["content"].as_array())
+            .flatten()
+            .any(|block| block.get("cache_control").is_some());
+    for (message_index, message) in messages.iter().enumerate() {
         if responses {
             // Identity, item kind and the complete payload all participate in replay.
             append(message.clone(), None);
@@ -351,6 +356,12 @@ pub fn observe(
                     anchor = Some(index);
                 }
             }
+        } else if explicit_history && let Some(text) = message["content"].as_str() {
+            logical_position += 1;
+            append(
+                json!([role, {"type":"text","text":text}]),
+                Some((message_index, 0, logical_position)),
+            );
         } else {
             logical_position += 1;
             append(message.clone(), None);
@@ -378,7 +389,12 @@ pub fn observe(
         )
         && new_position.saturating_sub(old_position) > 20
     {
-        body["messages"][mi]["content"][bi]["cache_control"] = json!({"type":"ephemeral"});
+        let content = &mut body["messages"][mi]["content"];
+        if content.is_string() {
+            mark_last(content);
+        } else {
+            content[bi]["cache_control"] = json!({"type":"ephemeral"});
+        }
     }
     let change_reason = match previous {
         None => ChangeReason::Initial,
@@ -645,6 +661,55 @@ mod projection_tests {
         messages.last_mut().unwrap()["content"][0]["cache_control"] = json!({"type":"ephemeral"});
         json!({"model":"test","system":[{"type":"text","text":"rules","cache_control":{"type":"ephemeral"}}],"messages":messages})
     }
+
+    #[test]
+    fn moving_an_explicit_history_hint_preserves_plain_text_and_restores_distant_anchors() {
+        use crate::chat::{ChatMessage, ChatRole};
+        let render = |count: usize| {
+            let mut history = (0..count)
+                .map(|i| ChatMessage::text(format!("id-{i}"), ChatRole::User, format!("fact {i}")))
+                .collect::<Vec<_>>();
+            history.push(ChatMessage::system_event(
+                crate::runtime_context::MESSAGE_ID,
+                "runtime",
+            ));
+            let messages = history
+                .iter()
+                .map(|m| json!({"role":"user","content":m.text}))
+                .collect::<Vec<_>>();
+            let mut body = json!({"messages":messages});
+            let request = ModelRequest::text_only(history, crate::prompt::ResponseFormatSpec::None);
+            apply_anthropic(
+                &mut body,
+                &request,
+                &json!({"prompt_cache":{"mode":"anthropic_explicit","cache_history":true}}),
+            );
+            body
+        };
+        let mut first = render(2);
+        let previous = observe(&mut first, None, b"key", &source()).unwrap();
+        let old_anchor = previous.anchor.unwrap();
+        for distance in [1, 20, 21] {
+            let mut next = render(2 + distance);
+            assert_eq!(next["messages"][1]["content"], "fact 1");
+            let current = observe(&mut next, Some(&previous), b"key", &source()).unwrap();
+            assert_eq!(current.common_prefix_blocks, old_anchor + 1);
+            assert_eq!(current.change_reason, ChangeReason::RuntimeOrAppend);
+            assert_eq!(current.anchor, Some(old_anchor + distance));
+            if distance > 20 {
+                assert_eq!(next["messages"][1], first["messages"][1]);
+            } else {
+                assert_eq!(next["messages"][1]["content"], "fact 1");
+            }
+            assert_eq!(next["messages"][2 + distance]["content"], "runtime");
+        }
+        let mut changed = render(24);
+        changed["messages"][1]["content"] = json!("changed");
+        let current = observe(&mut changed, Some(&previous), b"key", &source()).unwrap();
+        assert_eq!(current.change_reason, ChangeReason::HistoryProjection);
+        assert_eq!(changed["messages"][1]["content"], "changed");
+    }
+
     #[test]
     fn changed_prefix_and_rotated_key_never_restore_an_old_anchor() {
         let first = observe(&mut body(2), None, b"secret", &source()).unwrap();

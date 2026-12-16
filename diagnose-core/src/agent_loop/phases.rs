@@ -589,6 +589,9 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
     if let Some(tool) = &selected_directory {
         exposed.push(tool);
     }
+    // A load earlier in the batch may already have promoted a pending name.
+    // Recheck current eligibility without ever expanding the issuing request.
+    let mut unadvertised = HashSet::new();
     let released_tool = session
         .released_permission_call
         .as_ref()
@@ -596,6 +599,10 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
             let issuing = session.marker_issuing_index(released)?;
             let mut names = Vec::new();
             for call in &session.conversation[issuing].tool_calls {
+                if session.unadvertised_call_ids.contains(&call.id) {
+                    unadvertised.insert(call.name.clone());
+                    continue;
+                }
                 if (call.id == released.tool_call_id
                     || released.pending_call_ids.contains(&call.id))
                     && !names.contains(&call.name)
@@ -953,6 +960,7 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
         {
             exposed.push(tool);
         }
+        exposed.retain(|tool| !unadvertised.contains(tool.name()));
         let mut display_sink =
             crate::device_display::DisplaySink::from_session(sink, session, &request_devices, None);
         let outcome = crate::future::boxed(|| {
@@ -1840,8 +1848,9 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                         context
                     }),
                 messages,
-                native_tools: native
-                    .then(|| crate::native_tools::NativeTools::seed(search, &specs)),
+                native_tools: native.then(|| {
+                    crate::native_tools::NativeTools::seed(search, &specs, session, &pinned_context)
+                }),
                 tools: specs,
                 tool_requirements,
                 tool_choice: if require_tool_choice && !state.required_tool_choice_rejected {
@@ -1863,7 +1872,11 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                 pinned_source_context_key: Some(pinned_context.source_context_key.clone()),
                 ui_references: Some(session.ui_references.clone()),
                 result_locators: crate::result_model_ids::locators(&session.model_conversation()),
-                previous_cache_projection: session.cache_projection.clone(),
+                previous_cache_projection: if deps.model.command_completion_event_id().is_none() {
+                    session.cache_projection.clone()
+                } else {
+                    None
+                },
                 delegation_call: None,
                 preparation: None,
                 agent_data: None,
@@ -2087,12 +2100,9 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                 } else {
                     Vec::new()
                 };
-                if deps.model.command_completion_event_id().is_none() {
-                    session
-                        .delivered_handles
-                        .merge_from_request(&request, &session.ui_references);
-                }
-                if deps.model.command_completion_event_id().is_none() {
+                let request_projection = if deps.model.command_completion_event_id().is_none() {
+                    let mut handles = session.delivered_handles.clone();
+                    handles.merge_from_request(&request, &session.ui_references);
                     let projected_history = request
                         .messages
                         .iter()
@@ -2138,8 +2148,11 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                     } else {
                         basis = basis.with_request_budget(request_budget);
                     }
-                    session.context_usage_basis = Some(basis);
-                }
+                    // Host snapshots pair this projection with the provider observation.
+                    Some(Box::new((handles, basis)))
+                } else {
+                    None
+                };
                 request.preparation = preparation.map(Box::new);
                 let catalog_metrics = deps.capability_catalog_metrics.unwrap_or_default();
                 deps.model
@@ -2430,18 +2443,7 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                         })));
                     }
                     ensure_lease_healthy(deps).await?;
-                    session.cache_projection = turn.provider_meta.cache_projection.clone();
                     session.record_step(turn.usage);
-                    if !completion_only {
-                        session.latest_model_context =
-                            turn.provider_meta.context_observation.clone();
-                    }
-                    if let Some(prefix) = &turn.provider_meta.thinking_prefix {
-                        session
-                            .thinking_prefix
-                            .invalidated
-                            .extend(prefix.invalidated.iter().cloned());
-                    }
                     if completion_only
                         && (!turn.tool_calls.is_empty()
                             || crate::command_completion::contains_tool_invocation(&turn.text))
@@ -2668,17 +2670,18 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                                 crate::model_observability::tool::now_ms(),
                             );
                         }
-                        append_refusal_placeholder(session, &mut (state.mint), safety_decision);
-
+                        let mut staged = session.clone_boxed();
+                        append_refusal_placeholder(&mut staged, &mut (state.mint), safety_decision);
                         reconcile_seen_events_on_save(
-                            session,
+                            &mut staged,
                             &request_message_ids,
                             &recalled_history_ids,
                             &authorized_shown_pending_ids,
                             true,
                         );
 
-                        deps.session_seam.save(session).await?;
+                        deps.session_seam.save(&mut staged).await?;
+                        std::mem::swap(session, &mut staged);
                         sink.on_turn_retracted(
                             retraction_reason(safety_decision),
                             Some(content_blocked_error()),
@@ -2725,77 +2728,116 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                         );
                         let mut observed_sink = tool_batch.observe_sink(&mut display_sink);
                         let sink: &mut dyn TurnSink = &mut observed_sink;
+                        // A failed response save can be followed by a successful turn
+                        // settlement. Keep all response-derived state off the live session
+                        // until the lease/version check and seen-task writes commit together.
+                        // The physical request and its token charge already happened.
+                        let mut staged = session.clone_boxed();
+                        if let Some(projection) = request_projection {
+                            let (handles, basis) = *projection;
+                            staged.delivered_handles = handles;
+                            staged.context_usage_basis = Some(basis);
+                            staged.cache_projection = turn.provider_meta.cache_projection.clone();
+                            staged.latest_model_context =
+                                turn.provider_meta.context_observation.clone();
+                        }
                         crate::conversation_attachment::model_read::mark_consumed(
-                            &mut session.conversation,
+                            &mut staged.conversation,
                             &request_message_ids,
                         );
+                        let seen = crate::subagent::seen::accepted_tasks(&staged, &turn);
+                        let response_message_id = (state.mint)();
+                        let mut message = match disposition {
+                            TurnDisposition::Answer => ChatMessage::text(
+                                &response_message_id,
+                                crate::chat::ChatRole::Assistant,
+                                turn.text.clone(),
+                            ),
+                            TurnDisposition::InvokeTools => {
+                                staged.advance_steering_phase();
+                                staged.unadvertised_call_ids = turn
+                                    .tool_calls
+                                    .iter()
+                                    .filter(|call| !model_tool_definitions.contains_key(&call.name))
+                                    .map(|call| call.id.clone())
+                                    .collect();
+                                ChatMessage::agent_tool_calls_with_replay(
+                                    &response_message_id,
+                                    turn.text.clone(),
+                                    turn.tool_calls.iter().map(|call| call.to_ref()).collect(),
+                                    turn.provider_meta.replay.clone().expect(
+                                        "classify_model_turn requires tool-call replay disposition",
+                                    ),
+                                )
+                            }
+                            _ => unreachable!("only actionable responses reach acceptance"),
+                        }
+                        .with_turn_id(staged.current_turn_id.clone().unwrap_or_default());
+                        if let Some(prefix) = &turn.provider_meta.thinking_prefix {
+                            staged
+                                .thinking_prefix
+                                .invalidated
+                                .extend(prefix.invalidated.iter().cloned());
+                            staged
+                                .thinking_prefix
+                                .bindings
+                                .insert(response_message_id.clone(), prefix.request_prefix.clone());
+                        }
+                        message.set_label(turn.provider_meta.data_envelope.clone());
+                        if disposition == TurnDisposition::Answer {
+                            message.replay_disposition = turn.provider_meta.replay.clone();
+                        } else {
+                            message.normalized_inputs =
+                                turn.provider_meta.normalized_inputs.clone();
+                        }
+                        message.reasoning = turn
+                            .provider_meta
+                            .display_reasoning
+                            .as_deref()
+                            .and_then(crate::reasoning_display::bounded);
+                        if turn
+                            .tool_calls
+                            .iter()
+                            .any(|call| crate::model_controls::is_control(&call.name))
+                        {
+                            message.model_controls = Some(Box::new(model_controls));
+                        }
+                        crate::native_tools::commit(&mut staged, tool_view, &response_message_id);
+                        staged.conversation.push(message);
+                        reconcile_seen_events_on_save(
+                            &mut staged,
+                            &request_message_ids,
+                            &recalled_history_ids,
+                            &authorized_shown_pending_ids,
+                            disposition == TurnDisposition::Answer,
+                        );
+                        if adjustment && disposition == TurnDisposition::Answer {
+                            // The decision pause and answer settle atomically at turn end.
+                            let timeout =
+                                if staged.trigger_origin == TriggerOrigin::GoalContinuation {
+                                    Some(deps.session_seam.owner_question_timeout_ms().await?)
+                                } else {
+                                    None
+                                };
+                            let pause = crate::owner_question::publish_follow_up(
+                                &mut staged,
+                                turn_id,
+                                (state.mint)(),
+                                current_unix_ms(deps.clock)?,
+                                timeout,
+                            )?;
+                            std::mem::swap(session, &mut staged);
+                            sink.on_answer_committed(&turn.text);
+                            return Ok(Some(LoopOutcome::DecisionRequested { pause }));
+                        }
+                        deps.session_seam.save_response(&mut staged, &seen).await?;
+                        std::mem::swap(session, &mut staged);
+                        drop(staged);
                         let mut attachment_read_budget = pinned_context
                             .max_context_bytes
                             .saturating_sub(assembled_request_cost.saturating_add(4096));
-                        let seen = crate::subagent::seen::accepted_tasks(session, &turn);
                         match disposition {
                             TurnDisposition::Answer => {
-                                let mut message = ChatMessage::text(
-                                    (state.mint)(),
-                                    crate::chat::ChatRole::Assistant,
-                                    turn.text.clone(),
-                                )
-                                .with_turn_id(session.current_turn_id.clone().unwrap_or_default());
-                                if let Some(prefix) = &turn.provider_meta.thinking_prefix {
-                                    session.thinking_prefix.bindings.insert(
-                                        message.message_id.clone(),
-                                        prefix.request_prefix.clone(),
-                                    );
-                                }
-                                message.set_label(turn.provider_meta.data_envelope.clone());
-                                message.replay_disposition = turn.provider_meta.replay.clone();
-                                message.reasoning = turn
-                                    .provider_meta
-                                    .display_reasoning
-                                    .as_deref()
-                                    .and_then(crate::reasoning_display::bounded);
-                                if turn
-                                    .tool_calls
-                                    .iter()
-                                    .any(|call| crate::model_controls::is_control(&call.name))
-                                {
-                                    message.model_controls = Some(Box::new(model_controls.clone()));
-                                }
-                                crate::native_tools::commit(
-                                    session,
-                                    tool_view,
-                                    &message.message_id,
-                                );
-                                session.conversation.push(message);
-                                // The model reacted to this request; drop seen events and pending
-                                // auto-triggers (including compacted items listed in work_state
-                                // since the turn is now finishing).
-                                reconcile_seen_events_on_save(
-                                    session,
-                                    &request_message_ids,
-                                    &recalled_history_ids,
-                                    &authorized_shown_pending_ids,
-                                    true,
-                                );
-                                if adjustment {
-                                    let timeout = if session.trigger_origin
-                                        == TriggerOrigin::GoalContinuation
-                                    {
-                                        Some(deps.session_seam.owner_question_timeout_ms().await?)
-                                    } else {
-                                        None
-                                    };
-                                    let pause = crate::owner_question::publish_follow_up(
-                                        session,
-                                        turn_id,
-                                        (state.mint)(),
-                                        current_unix_ms(deps.clock)?,
-                                        timeout,
-                                    )?;
-                                    sink.on_answer_committed(&turn.text);
-                                    return Ok(Some(LoopOutcome::DecisionRequested { pause }));
-                                }
-                                deps.session_seam.save_response(session, &seen).await?;
                                 if session.trigger_origin == TriggerOrigin::GoalContinuation
                                     && !state.goal_correction_attempted
                                     && !session.turn_step_budget_exhausted(deps.max_steps_per_turn)
@@ -2823,64 +2865,6 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                                 unreachable!("context-window stop returned before safety review")
                             }
                             TurnDisposition::InvokeTools => {
-                                // Record the agent's tool-call message so the conversation
-                                // stays well-formed when replayed to the model.
-                                let refs = turn.tool_calls.iter().map(|c| c.to_ref()).collect();
-                                let replay = turn.provider_meta.replay.clone().expect(
-                                    "classify_model_turn requires tool-call replay disposition",
-                                );
-                                let mut message = ChatMessage::agent_tool_calls_with_replay(
-                                    (state.mint)(),
-                                    turn.text.clone(),
-                                    refs,
-                                    replay,
-                                )
-                                .with_turn_id(session.current_turn_id.clone().unwrap_or_default());
-                                if let Some(prefix) = &turn.provider_meta.thinking_prefix {
-                                    session.thinking_prefix.bindings.insert(
-                                        message.message_id.clone(),
-                                        prefix.request_prefix.clone(),
-                                    );
-                                }
-                                message.set_label(turn.provider_meta.data_envelope.clone());
-                                message.normalized_inputs =
-                                    turn.provider_meta.normalized_inputs.clone();
-                                message.reasoning = turn
-                                    .provider_meta
-                                    .display_reasoning
-                                    .as_deref()
-                                    .and_then(crate::reasoning_display::bounded);
-                                if turn
-                                    .tool_calls
-                                    .iter()
-                                    .any(|call| crate::model_controls::is_control(&call.name))
-                                {
-                                    message.model_controls = Some(Box::new(model_controls.clone()));
-                                }
-                                let response_message_id = message.message_id.clone();
-                                crate::native_tools::commit(
-                                    session,
-                                    tool_view,
-                                    &message.message_id,
-                                );
-                                session.conversation.push(message);
-
-                                // The model reacted to this request (with tool calls); drop seen
-                                // events, while keeping auto-triggers whose bodies were only cited
-                                // via work_state until the recalled body is delivered or the turn
-                                // finishes.
-                                reconcile_seen_events_on_save(
-                                    session,
-                                    &request_message_ids,
-                                    &recalled_history_ids,
-                                    &authorized_shown_pending_ids,
-                                    false,
-                                );
-
-                                // Persist every agent tool-call and its replay disposition
-                                // before any tool lifecycle event or external action.
-                                session.advance_steering_phase();
-                                deps.session_seam.save_response(session, &seen).await?;
                                 tool_batch.bind_message(&response_message_id);
                                 if deps.content_safety.is_enforced() {
                                     sink.on_partial_committed();

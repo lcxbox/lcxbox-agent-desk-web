@@ -337,8 +337,8 @@ async fn call_claimed_permission_review_inner(
         tracking.attribution = context.attribution.clone();
     }
     let observation = request.observation.clone();
-    let turn = match desk_diagnose_core::future::boxed(|| async {
-        seam.call_admitted(request, sink, permit).await
+    let (turn, rejection) = match desk_diagnose_core::future::boxed(|| {
+        seam.call_for_settlement(&request, sink, permit, None)
     })
     .await
     {
@@ -368,6 +368,12 @@ async fn call_claimed_permission_review_inner(
     .map_err(|_| reviewer_unavailable())?;
     if let Some(observation) = &observation {
         observation.metered(jiff::Timestamp::now().as_millisecond());
+    }
+    if let Some(error) = rejection {
+        desk_diagnose_core::future::boxed(|| store.mark_failed(&receipt_id))
+            .await
+            .map_err(|_| reviewer_unavailable())?;
+        return Err(error);
     }
     let decision = reviewer_model_decision_observed(
         candidate,
@@ -405,7 +411,10 @@ async fn call_claimed_permission_review_inner(
         &turn,
         std::slice::from_ref(&claim.authorized.prompt_envelope),
     ) {
-        Ok(output) => {
+        Ok(output)
+            if !(seam.is_responses()
+                && turn.stop_reason == desk_diagnose_core::chat::StopReason::MaxTokens) =>
+        {
             desk_diagnose_core::future::boxed(|| async {
                 store.mark_succeeded(&receipt_id, &output).await
             })
@@ -413,7 +422,7 @@ async fn call_claimed_permission_review_inner(
             .map_err(|_| reviewer_unavailable())?;
             decision
         }
-        Err(_) => {
+        _ => {
             log::warn!(
                 "[approval] reviewer output audit rejected: candidate={}, stop_reason={:?}, text_bytes={}, tool_calls={}",
                 candidate.candidate_id,

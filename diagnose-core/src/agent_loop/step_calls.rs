@@ -1791,6 +1791,11 @@ pub(super) async fn run<M: FnMut() -> String>(
                         safe_for_model: false,
                         error_code: None,
                     })?;
+                    // Publish the load and its receipt together. A later failed-turn
+                    // save must not promote a definition with no committed receipt.
+                    let mut staged = session.clone_boxed();
+                    let live = &mut *session;
+                    let session = &mut *staged;
                     let result = crate::capability_disclosure::apply_offered_load(
                         call,
                         &mut session.capability_disclosure,
@@ -1804,9 +1809,14 @@ pub(super) async fn run<M: FnMut() -> String>(
                             deferred_builtin_tools,
                         },
                         crate::native_tools::load_budget(
-                            &session.tool_views,
+                            live,
                             response_message_id,
                             pinned_context,
+                            &|request| {
+                                request.ui_references = Some(live.ui_references.clone());
+                                request.known_secrets = deps.known_secrets.clone();
+                                deps.model.native_batch_bytes(request)
+                            },
                         ),
                     );
                     tool_observation.preflight_result(&result);
@@ -1832,7 +1842,8 @@ pub(super) async fn run<M: FnMut() -> String>(
                     }
                     record_tool_completion(session, &call.id, ok);
                     deps.session_seam.save(session).await?;
-                    notify_tool_completion(session, &call.id, ok, sink);
+                    std::mem::swap(live, session);
+                    notify_tool_completion(live, &call.id, ok, sink);
 
                     Ok(None)
                 })
