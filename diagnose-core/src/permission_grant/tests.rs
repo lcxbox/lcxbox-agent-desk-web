@@ -323,11 +323,7 @@ fn web_host_grants_reuse_urls_until_expiry_on_both_surfaces() {
                 arguments_json: serde_json::json!({"url":url}).to_string(),
             };
             let preflight = crate::provider_preflight::read::ReadCallPreflight::build_central_web(
-                &registry,
-                surface,
-                &call,
-                &binding,
-                "Read official documentation",
+                &registry, surface, &call, &binding,
             )
             .unwrap();
             let subject = crate::provider_preflight::ProviderCallSubject {

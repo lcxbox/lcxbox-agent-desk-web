@@ -92,7 +92,7 @@ use crate::capability_grant_store::{
 use crate::entity::agent_session;
 use crate::web_research::{
     WEB_FETCH_TOOL_NAME, WEB_SEARCH_TOOL_NAME, fetch_public_web_page, search_public_web,
-    validate_fetch_arguments, validate_search_call,
+    validate_fetch_arguments, validate_search_arguments,
 };
 
 pub(crate) mod completion;
@@ -358,7 +358,6 @@ pub struct SignalAiAgentToolState {
     selected_live_presentation: Option<ObjectRef>,
     selected_browser_surface: Option<ObjectRef>,
     selected_outlook_surface: Option<ObjectRef>,
-    current_user_message: String,
     run_id: String,
     turn_id: String,
     policy_revision: i64,
@@ -481,7 +480,6 @@ impl SignalAiAgentTools {
         selected_live_presentation: Option<ObjectRef>,
         selected_browser_surface: Option<ObjectRef>,
         selected_outlook_surface: Option<ObjectRef>,
-        current_user_message: String,
         run_id: String,
         turn_id: String,
         policy_revision: i64,
@@ -523,7 +521,6 @@ impl SignalAiAgentTools {
             selected_live_presentation,
             selected_browser_surface,
             selected_outlook_surface,
-            current_user_message,
             run_id,
             turn_id,
             policy_revision,
@@ -660,7 +657,7 @@ impl SignalAiAgentTools {
             return Ok(());
         }
         if capability == desk_agent_protocol::Capability::WebResearchSearch {
-            validate_search_call(call, &self.current_user_message)?;
+            validate_search_arguments(call)?;
             return Ok(());
         }
         build_read_operation(call)?;

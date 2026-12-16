@@ -2092,7 +2092,7 @@ fn search_public_web_tool() -> RegisteredTool {
                         "type": "string",
                         "minLength": 1,
                         "maxLength": 256,
-                        "description": "Exact search query copied verbatim from the owner's current message."
+                        "description": "Concise public keywords for the task, based on relevant conversation context (up to 256 UTF-8 bytes and 50 words)."
                     },
                     "max_results": {
                         "type": "integer",
@@ -4694,7 +4694,7 @@ mod tests {
                 "fetch_public_web_page",
                 "need not appear in the owner's current message",
             ),
-            ("search_public_web", "verbatim"),
+            ("search_public_web", "rephrase or translate"),
             ("read_terminal_output", "selected with this owner message"),
             ("inspect_spreadsheet_cell", "without opening an application"),
         ] {
@@ -5311,10 +5311,10 @@ mod tests {
         assert!(fetch.contains("exact public host selected for this task"));
         assert!(!fetch.contains("until expiry"));
         assert!(!fetch.contains("copied verbatim from the owner's current message"));
-        assert!(
-            tool_text("search_public_web", false)
-                .contains("exact query must appear verbatim in the owner's current message")
-        );
+        let search = tool_text("search_public_web", false);
+        assert!(search.contains("relevant conversation context"));
+        assert!(search.contains("ExportData grant for the exact arguments"));
+        assert!(!search.contains("verbatim"));
     }
 
     #[test]

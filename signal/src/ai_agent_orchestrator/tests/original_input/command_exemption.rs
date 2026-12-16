@@ -274,7 +274,6 @@ impl Host {
             None,
             None,
             None,
-            "List the containers".into(),
             RUN.into(),
             TURN.into(),
             desk_diagnose_core::agent_policy::PERSONAL_AGENT_POLICY_REVISION,
