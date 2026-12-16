@@ -1,4 +1,4 @@
-import { outputLimitFields, supportsNativeToolLoading } from '@/lib/model-protocol-options';
+import { supportsNativeToolLoading } from '@/lib/model-protocol-options';
 import { getApprovalModelProvider, getModelProvider, updateApprovalModelProvider, updateModelProvider } from '@/services/clients';
 import type { ApprovalModelUpdate, ModelProviderUpdate, ResponseFormatMode } from '@/services/types';
 import type { Fields, Resolver } from './flat-types';
@@ -24,40 +24,35 @@ export const modelSource: Resolver = ({ key }, { t }) => {
     if (prefix !== 'ai_gateway' && prefix !== 'approval_gateway') return;
     return { id: prefix, load: async signal => {
         const response = prefix === 'ai_gateway' ? await getModelProvider({ signal }) : await getApprovalModelProvider({ signal });
-        const current = response.data;
-        if (!current) throw new Error(t('flags.loadFailed'));
+        const snapshot = response.data;
+        const current = snapshot?.active;
+        const profiles = snapshot?.profiles;
+        if (!current || !profiles) throw new Error(t('flags.loadFailed'));
         const save = async (patch: Partial<ModelProviderUpdate & ApprovalModelUpdate>) => {
             const payload = {
-                request_options: current.request_options ?? {},
                 ...patch,
                 expected_connection_revision: current.connection_revision,
                 expected_profile_revision: current.profile_revision,
+                expected_configuration_revision: current.configuration_revision,
+                expected_profiles_revision: profiles.revision,
             };
-            const result = 'configuration_revision' in current
-                ? await updateApprovalModelProvider({ ...payload, expected_configuration_revision: current.configuration_revision })
+            const result = prefix === 'approval_gateway'
+                ? await updateApprovalModelProvider(payload)
                 : await updateModelProvider(payload);
             if (!result.success) throw new Error(result.message || t('flags.saveFailed'));
         };
+        const pageLabel = prefix === 'ai_gateway' ? t('pages.aiModel.settings.title') : t('pages.approvalModel.title');
+        const redirectHint = t('flags.hint.gatewayManagedInSettings', { page: pageLabel });
         const fields: Fields = {
             ...profileFields(t, current.wire_protocol, current, save),
-            wire_protocol: { kind: 'select', value: current.wire_protocol ?? null, choices: protocols(t),
-                confirm: value => [
-                    t('pages.aiModel.thinking.contract') + ' → ' + t('pages.aiModel.thinking.contract.conservative'),
-                    t('pages.aiModel.thinking.prefix') + ' → ' + t('settings.choice.off'),
-                    t('pages.aiModel.settings.outputLimitField') + ' → ' + outputLimitFields(String(value))[0],
-                    t('pages.aiModel.settings.requestOptions') + ' → {}',
-                ].join(' · '),
-                save: async v => save({ wire_protocol: String(v), reasoning_contract: 'conservative', anthropic_prefix_binding: false,
-                    request_options: {}, output_limit_field: outputLimitFields(String(v))[0] }) },
+            wire_protocol: { kind: 'select', value: current.wire_protocol ?? null, choices: protocols(t), disabled: true, hint: redirectHint },
             model: { kind: 'text', required: true, value: current.model ?? '', save: async v => save({ model: String(v) }) },
-            base_url: { kind: 'text', required: true, value: current.base_url ?? '', confirm: t('flags.confirm'),
-                save: async v => save({ base_url: String(v) }) },
-            api_key: { kind: 'password', value: null, configured: current.api_key_set, defaultLabel: t('pages.aiModel.settings.clearApiKey'),
-                confirm: v => t(v == null ? 'flags.clearSecret' : 'flags.confirm'), save: async v => save({ api_key: String(v ?? '') }) },
+            base_url: { kind: 'text', required: true, value: current.base_url ?? '', disabled: true, hint: redirectHint },
+            api_key: { kind: 'password', value: null, configured: current.api_key_set, disabled: true, hint: redirectHint },
         };
-        if ('enabled' in current) {
+        if (prefix === 'approval_gateway' && 'enabled' in current) {
             fields.enabled = { kind: 'select', value: current.enabled, confirm: t('flags.confirm'), save: async v => save({ enabled: v === true }) };
-        } else {
+        } else if (prefix === 'ai_gateway' && 'native_tool_loading' in current) {
             fields.native_tool_loading = { kind: 'select', value: current.native_tool_loading,
                 disabled: !current.model || !current.base_url || !current.api_key_set ||
                     !supportsNativeToolLoading(current.wire_protocol, current.anthropic_prefix_binding),
@@ -80,21 +75,17 @@ export const modelSource: Resolver = ({ key }, { t }) => {
                 fields[name] = { kind: 'number', value: current[name], min, max, required: true, save: async v => save({ [name]: Number(v) }) };
             }
         }
-        // A first profile write requires a protocol and a context budget together.
-        if (!current.wire_protocol || current.max_context_bytes == null) {
-            const hint = t('pages.aiModel.settings.provider') + ' · ' + t('pages.aiModel.settings.maxContextBytes.description');
-            for (const field of Object.values(fields)) Object.assign(field, { disabled: true, hint });
-            fields.wire_protocol = fields.max_context_bytes = {
-                kind: 'list', fixed: true, value: [{ protocol: current.wire_protocol ?? null, bytes: current.max_context_bytes ?? null }],
-                columns: [
-                    { name: 'protocol', kind: 'select', choices: protocols(t), label: t('pages.aiModel.settings.provider'), required: true },
-                    { name: 'bytes', kind: 'number', min: 4096, max: 16777216, required: true, label: t('pages.aiModel.settings.maxContextBytes') },
-                ],
-                save: async v => Array.isArray(v) && save({ wire_protocol: String(v[0].protocol), output_limit_field: outputLimitFields(String(v[0].protocol))[0], max_context_bytes: Number(v[0].bytes) }),
-            };
+        // State 1 initialization and endpoint mutations stay on the dedicated gateway settings page.
+        if (!current.wire_protocol || !current.model || !current.base_url || current.max_context_bytes == null) {
+            for (const field of Object.values(fields)) Object.assign(field, { disabled: true, hint: redirectHint });
         }
-        const draftScope = [current.connection_revision, current.profile_revision,
-            'configuration_revision' in current ? current.configuration_revision : current.native_tool_loading].join(':');
+        const draftScope = [
+            current.connection_revision,
+            current.profile_revision,
+            current.configuration_revision,
+            profiles.revision,
+            profiles.active_profile_id ?? '',
+        ].join(':');
         return Object.fromEntries(Object.entries(fields).map(([name, field]) => [prefix + '.' + name, { ...field, draftScope }]));
     } };
 };

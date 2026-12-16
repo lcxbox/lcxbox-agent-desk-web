@@ -42,12 +42,28 @@ async fn database(enabled: bool) -> DatabaseConnection {
     db
 }
 
-fn expected(config: &ApprovalModelConfig) -> ApprovalModelReuseParams {
+fn expected(
+    config: &ApprovalModelConfig,
+    profiles_revision: u64,
+    source: &ModelProviderConfig,
+) -> ApprovalModelReuseParams {
     ApprovalModelReuseParams {
-        expected_configuration_revision: config.configuration_revision,
-        expected_connection_revision: config.gateway.connection_revision,
-        expected_profile_revision: config.gateway.profile_revision,
+        expected_configuration_revision: config.configuration_revision.to_string(),
+        expected_connection_revision: config.gateway.connection_revision.to_string(),
+        expected_profile_revision: config.gateway.profile_revision.to_string(),
+        expected_profiles_revision: profiles_revision.to_string(),
+        expected_source_connection_revision: source.connection_revision.to_string(),
+        expected_source_profile_revision: source.profile_revision.to_string(),
     }
+}
+
+async fn expected_from_db(db: &DatabaseConnection) -> ApprovalModelReuseParams {
+    let snapshot = db.config_read().await;
+    expected(
+        &snapshot.approval_gateway,
+        snapshot.approval_gateway_profiles.revision,
+        &snapshot.ai_gateway,
+    )
 }
 
 fn observation(config: &ApprovalModelConfig) -> ModelProbeObservation {
@@ -73,8 +89,8 @@ async fn copies_credentials_and_profile_but_preserves_independent_approval_setti
     for enabled in [false, true] {
         let db = database(enabled).await;
         let original = serde_json::to_value(&db.config_read().await.ai_gateway).unwrap();
-        let current = load(&db).await.unwrap();
-        let copied = reuse_ai_gateway(&db, &expected(&current)).await.unwrap();
+        let params = expected_from_db(&db).await;
+        let (copied, _) = reuse_ai_gateway(&db, &params).await.unwrap();
         assert_eq!(copied.enabled, enabled);
         let gateway = &copied.gateway;
         assert_eq!(gateway.model.as_deref(), Some("main-model"));
@@ -119,12 +135,16 @@ async fn copies_credentials_and_profile_but_preserves_independent_approval_setti
 async fn rejects_incomplete_sources_and_conflicting_target_revisions_without_publishing() {
     let db = database(false).await;
     let current = load(&db).await.unwrap();
-    for field in 0..3 {
-        let mut params = expected(&current);
+    let base_params = expected_from_db(&db).await;
+    for field in 0..6 {
+        let mut params = base_params.clone();
         match field {
-            0 => params.expected_configuration_revision += 1,
-            1 => params.expected_connection_revision += 1,
-            2 => params.expected_profile_revision += 1,
+            0 => params.expected_configuration_revision = "999".into(),
+            1 => params.expected_connection_revision = "999".into(),
+            2 => params.expected_profile_revision = "999".into(),
+            3 => params.expected_profiles_revision = "999".into(),
+            4 => params.expected_source_connection_revision = "999".into(),
+            5 => params.expected_source_profile_revision = "999".into(),
             _ => unreachable!(),
         }
         assert!(reuse_ai_gateway(&db, &params).await.is_err());
@@ -136,7 +156,7 @@ async fn rejects_incomplete_sources_and_conflicting_target_revisions_without_pub
         })
         .await
         .unwrap();
-    assert!(reuse_ai_gateway(&db, &expected(&current)).await.is_err());
+    assert!(reuse_ai_gateway(&db, &base_params).await.is_err());
     assert_eq!(
         serde_json::to_value(&db.config_read().await.approval_gateway).unwrap(),
         serde_json::to_value(&current).unwrap()
@@ -147,14 +167,31 @@ async fn rejects_incomplete_sources_and_conflicting_target_revisions_without_pub
 async fn rejects_invalid_provider_url_without_changing_approval() {
     let db = database(false).await;
     let current = load(&db).await.unwrap();
+    for bad_url in [
+        "not-a-provider-url",
+        "https://user:pass@example.test/v1",
+        "https://example.test/v1?q=1",
+        "https://example.test/v1#frag",
+    ] {
+        assert!(
+            db.config_context()
+                .update::<_, DbErr, _>(|config| {
+                    config.ai_gateway.base_url = Some(bad_url.into());
+                    Ok(Some(()))
+                })
+                .await
+                .is_err()
+        );
+    }
     db.config_context()
         .update::<_, DbErr, _>(|config| {
-            config.ai_gateway.base_url = Some("not-a-provider-url".into());
+            config.ai_gateway.base_url = Some("http://169.254.169.254/v1".into());
             Ok(Some(()))
         })
         .await
         .unwrap();
-    assert!(reuse_ai_gateway(&db, &expected(&current)).await.is_err());
+    let params = expected_from_db(&db).await;
+    assert!(reuse_ai_gateway(&db, &params).await.is_err());
     assert_eq!(
         load(&db).await.unwrap().configuration_revision,
         current.configuration_revision
@@ -182,8 +219,8 @@ async fn resets_prompt_cache_for_the_independent_approval_connection() {
         })
         .await
         .unwrap();
-    let current = load(&db).await.unwrap();
-    let copied = reuse_ai_gateway(&db, &expected(&current)).await.unwrap();
+    let params = expected_from_db(&db).await;
+    let (copied, _) = reuse_ai_gateway(&db, &params).await.unwrap();
     assert!(copied.gateway.request_options.get("prompt_cache").is_none());
     assert_eq!(
         copied.gateway.request_options["thinking"]["type"],
@@ -202,8 +239,9 @@ async fn resets_prompt_cache_for_the_independent_approval_connection() {
 #[tokio::test]
 async fn unchanged_copies_keep_approval_validation_but_changes_reject_late_probes() {
     let db = database(true).await;
-    let current = load(&db).await.unwrap();
-    let copied = reuse_ai_gateway(&db, &expected(&current)).await.unwrap();
+    let (copied, _) = reuse_ai_gateway(&db, &expected_from_db(&db).await)
+        .await
+        .unwrap();
     assert!(
         save_probe_if_current(&db, &copied, observation(&copied))
             .await
@@ -211,7 +249,9 @@ async fn unchanged_copies_keep_approval_validation_but_changes_reject_late_probe
     );
     let ready = load(&db).await.unwrap();
     assert!(ready.public_view().available);
-    let unchanged = reuse_ai_gateway(&db, &expected(&ready)).await.unwrap();
+    let (unchanged, _) = reuse_ai_gateway(&db, &expected_from_db(&db).await)
+        .await
+        .unwrap();
     assert_eq!(
         unchanged.configuration_revision,
         ready.configuration_revision
@@ -227,7 +267,9 @@ async fn unchanged_copies_keep_approval_validation_but_changes_reject_late_probe
         })
         .await
         .unwrap();
-    let changed = reuse_ai_gateway(&db, &expected(&unchanged)).await.unwrap();
+    let (changed, _) = reuse_ai_gateway(&db, &expected_from_db(&db).await)
+        .await
+        .unwrap();
     assert!(changed.public_view().available);
     assert!(!changed.probe_observation.as_ref().unwrap().current);
     assert!(
@@ -240,7 +282,7 @@ async fn unchanged_copies_keep_approval_validation_but_changes_reject_late_probe
 #[tokio::test]
 async fn reads_the_source_after_preceding_writers_and_rejects_a_concurrent_target_copy() {
     let db = database(false).await;
-    let current = load(&db).await.unwrap();
+    let initial_params = expected_from_db(&db).await;
     let context = db.config_context().clone();
     let guard = context.read().await;
     let writer = tokio::spawn({
@@ -249,8 +291,7 @@ async fn reads_the_source_after_preceding_writers_and_rejects_a_concurrent_targe
             context
                 .update::<_, DbErr, _>(|config| {
                     config.ai_gateway.apply_update(ModelProviderUpdate {
-                        model: Some("latest-model".into()),
-                        api_key: Some("synthetic-latest-key".into()),
+                        exec_enabled: Some(true),
                         ..Default::default()
                     });
                     Ok(Some(()))
@@ -262,19 +303,28 @@ async fn reads_the_source_after_preceding_writers_and_rejects_a_concurrent_targe
     tokio::task::yield_now().await;
     let copy = tokio::spawn({
         let db = db.clone();
-        let params = expected(&current);
+        let params = initial_params.clone();
         async move { reuse_ai_gateway(&db, &params).await.unwrap() }
     });
     tokio::task::yield_now().await;
     drop(guard);
     writer.await.unwrap();
-    let copied = copy.await.unwrap();
-    assert_eq!(copied.gateway.model.as_deref(), Some("latest-model"));
-    assert_eq!(
-        copied.gateway.api_key.as_deref(),
-        Some("synthetic-latest-key")
-    );
-    assert!(reuse_ai_gateway(&db, &expected(&current)).await.is_err());
+    let (copied, _) = copy.await.unwrap();
+    assert_eq!(copied.gateway.model.as_deref(), Some("main-model"));
+    assert!(reuse_ai_gateway(&db, &initial_params).await.is_err());
+
+    let latest_params = expected_from_db(&db).await;
+    db.config_context()
+        .update::<_, DbErr, _>(|config| {
+            config.ai_gateway.apply_update(ModelProviderUpdate {
+                model: Some("latest-model".into()),
+                ..Default::default()
+            });
+            Ok(Some(()))
+        })
+        .await
+        .unwrap();
+    assert!(reuse_ai_gateway(&db, &latest_params).await.is_err());
 }
 
 #[tokio::test]
@@ -293,8 +343,9 @@ async fn copies_responses_contract_without_execution_tool_loading() {
         })
         .await
         .unwrap();
-    let params = expected(&load(&db).await.unwrap());
-    let approval = reuse_ai_gateway(&db, &params).await.unwrap().gateway;
+    let params = expected_from_db(&db).await;
+    let (approval_cfg, _) = reuse_ai_gateway(&db, &params).await.unwrap();
+    let approval = approval_cfg.gateway;
     assert_eq!(
         approval.reasoning_contract,
         ReasoningContract::DeepseekResponses

@@ -9,11 +9,15 @@ export function changedFields<T extends object>(initial: Partial<T>, values: T):
     return patch
 }
 
-// A returned-to-original value is still an edit if the pending save changed it.
-export function markSaved<T extends FieldValues>(form: UseFormReturn<T>, submitted: T) {
-    const current = form.getValues()
-    form.reset(submitted)
-    if (Object.keys(changedFields(submitted, current)).length) {
-        form.reset(current, { keepDefaultValues: true })
+// Preserve edits made after submit while resetting defaultValues to the server-normalized baseline.
+export function markSaved<T extends FieldValues>(
+    form: UseFormReturn<T>,
+    baseline: T,
+    submitted: T = baseline,
+) {
+    const concurrent = changedFields(submitted, form.getValues())
+    form.reset(baseline)
+    if (Object.keys(concurrent).length) {
+        form.reset({ ...baseline, ...concurrent }, { keepDefaultValues: true })
     }
 }

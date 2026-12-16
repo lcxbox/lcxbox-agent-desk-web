@@ -1,0 +1,1 @@
+{"type":"string","description":"Shared probe write-back status across main and approval model probes.","enum":["saved_current","candidate_only","stale"],"x-readme-ref-name":"ProbeObservationStatus"}

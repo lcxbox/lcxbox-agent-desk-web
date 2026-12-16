@@ -181,11 +181,15 @@ fn native_loading_survives_reload_but_not_a_connection_or_profile_edit() {
     use desk_diagnose_core::model_profile::{OutputLimitField, ReasoningContract, WireProtocol};
     let mut config = GlobalConfig::default();
     config.ai_gateway.wire_protocol = Some(WireProtocol::OpenAiResponses);
+    config.ai_gateway.model = Some("responses-model".into());
+    config.ai_gateway.base_url = Some("https://api.example/v1".into());
+    config.ai_gateway.api_key = Some("synthetic-key".into());
+    config.ai_gateway.max_context_bytes = Some(131_072);
     config.ai_gateway.output_limit_field = OutputLimitField::MaxOutputTokens;
     config.ai_gateway.reasoning_contract = ReasoningContract::OpenaiResponses;
     config.ai_gateway.request_options = serde_json::json!({"reasoning":{"effort":"medium"}});
-    config.initialize_metadata().unwrap();
     config.ai_gateway.native_tool_loading = true;
+    config.initialize_metadata().unwrap();
     let encoded = toml::to_string(&config).unwrap();
     let mut restored: GlobalConfig = toml::from_str(&encoded).unwrap();
     assert!(!restored.initialize_metadata().unwrap());
@@ -206,7 +210,9 @@ fn native_loading_survives_reload_but_not_a_connection_or_profile_edit() {
     ] {
         let mut edited: GlobalConfig = toml::from_str(&encoded).unwrap();
         match field {
-            "connection" => edited.ai_gateway.base_url = Some("https://example.test/v1".into()),
+            "connection" => {
+                edited.ai_gateway.base_url = Some("https://different.example/v1".into())
+            }
             "profile" => edited.ai_gateway.model = Some("different".into()),
             "connection_revision" => edited.ai_gateway.connection_revision += 1,
             "profile_revision" => edited.ai_gateway.profile_revision += 1,
@@ -262,9 +268,16 @@ fn document_preserves_null_options_disabled_limits_and_decimal_revisions() {
     let mut config = GlobalConfig::default();
     config.ai_gateway.wire_protocol =
         Some(desk_diagnose_core::model_profile::WireProtocol::AnthropicMessages);
+    config.ai_gateway.model = Some("claude-test".into());
+    config.ai_gateway.base_url = Some("https://api.anthropic.example".into());
+    config.ai_gateway.max_context_bytes = Some(131_072);
     config.ai_gateway.request_options =
         serde_json::json!({"thinking": {"type": "adaptive", "display": null}});
     config.ai_gateway.api_key = Some("synthetic-model-key".into());
+    config.approval_gateway.gateway.wire_protocol =
+        Some(desk_diagnose_core::model_profile::WireProtocol::OpenAiChatCompletions);
+    config.approval_gateway.gateway.model = Some("review-model".into());
+    config.approval_gateway.gateway.base_url = Some("https://api.review.example/v1".into());
     config.approval_gateway.gateway.api_key = Some("synthetic-review-key".into());
     config.goal_budget_policy.limits.model_tokens = None;
     config.goal_budget_policy.limits.active_time_ms = None;
@@ -322,6 +335,11 @@ fn missing_fields_use_business_defaults_and_invalid_fields_are_rejected() {
 #[test]
 fn file_edits_change_only_relevant_revisions_and_format_changes_do_not() {
     let mut original = GlobalConfig::default();
+    original.ai_gateway.wire_protocol =
+        Some(desk_diagnose_core::model_profile::WireProtocol::OpenAiChatCompletions);
+    original.ai_gateway.model = Some("format-test-model".into());
+    original.ai_gateway.base_url = Some("https://api.example/v1".into());
+    original.ai_gateway.max_context_bytes = Some(131_072);
     original.initialize_metadata().unwrap();
     let encoded = toml::to_string(&original).unwrap();
     let mut decoded: GlobalConfig = toml::from_str(&(encoded + "\n# formatting only\n")).unwrap();
@@ -615,6 +633,9 @@ fn stopped_file_edits_preserve_the_existing_prompt_cache_reset_rules() {
     let mut config = GlobalConfig::default();
     config.ai_gateway.wire_protocol =
         Some(desk_diagnose_core::model_profile::WireProtocol::AnthropicMessages);
+    config.ai_gateway.model = Some("initial-model".into());
+    config.ai_gateway.base_url = Some("https://api.anthropic.example".into());
+    config.ai_gateway.max_context_bytes = Some(131_072);
     config.ai_gateway.request_options =
         serde_json::json!({"prompt_cache": {"mode": "anthropic_explicit", "cache_history": true}});
     config.initialize_metadata().unwrap();
@@ -1037,4 +1058,194 @@ async fn detached_commit_publishes_replaced_file_even_when_directory_sync_fails(
         assert_eq!(context.read().await.usage_retention.turn_days, days);
         assert_eq!(file.written.load(std::sync::atomic::Ordering::SeqCst), days);
     }
+}
+
+#[test]
+fn gateway_profiles_toml_roundtrip_strict_decoding_and_stopped_edit_unbinding() {
+    use desk_diagnose_core::model_profile::{OutputLimitField, WireProtocol};
+    let profile_id = uuid::Uuid::new_v4().to_string();
+    let approval_id = uuid::Uuid::new_v4().to_string();
+    let mut config = GlobalConfig::default();
+    config.ai_gateway.wire_protocol = Some(WireProtocol::OpenAiChatCompletions);
+    config.ai_gateway.model = Some("m1".into());
+    config.ai_gateway.base_url = Some("https://main.example/v1".into());
+    config.ai_gateway.api_key = Some("sk-main".into());
+    config.ai_gateway.max_context_bytes = Some(131_072);
+    config.ai_gateway_profiles.active_profile_id = Some(profile_id.clone());
+    config
+        .ai_gateway_profiles
+        .profiles
+        .push(crate::gateway_profiles::SavedMainGatewayProfile {
+            id: profile_id.clone(),
+            name: "Main A".into(),
+            wire_protocol: WireProtocol::OpenAiChatCompletions,
+            model: "m1".into(),
+            supports_image_input: true,
+            base_url: "https://main.example/v1".into(),
+            api_key: Some("sk-main".into()),
+            reasoning_contract: Default::default(),
+            anthropic_prefix_binding: false,
+            profile_schema_version: desk_diagnose_core::model_profile::MODEL_PROFILE_SCHEMA_VERSION,
+            request_options: serde_json::json!({"reasoning_effort": "medium"}),
+            output_limit_field: OutputLimitField::MaxTokens,
+            runtime_max_output_tokens: 4096,
+            max_context_bytes: 131_072,
+            response_format: crate::model_provider::ResponseFormatMode::JsonObject,
+        });
+    config.approval_gateway_profiles.active_profile_id = Some(approval_id.clone());
+    config.approval_gateway_profiles.profiles.push(
+        crate::gateway_profiles::SavedApprovalGatewayProfile {
+            id: approval_id.clone(),
+            name: "Approval A".into(),
+            wire_protocol: WireProtocol::OpenAiResponses,
+            model: "a1".into(),
+            base_url: "https://approval.example/v1".into(),
+            api_key: Some("sk-app".into()),
+            reasoning_contract: Default::default(),
+            anthropic_prefix_binding: false,
+            profile_schema_version: desk_diagnose_core::model_profile::MODEL_PROFILE_SCHEMA_VERSION,
+            request_options: serde_json::json!({}),
+            output_limit_field: OutputLimitField::MaxOutputTokens,
+            runtime_max_output_tokens: 2048,
+            max_context_bytes: 131_072,
+        },
+    );
+    config.initialize_metadata().unwrap();
+    let encoded = toml::to_string(&config).unwrap();
+    let mut decoded: GlobalConfig = toml::from_str(&encoded).unwrap();
+    assert!(!decoded.initialize_metadata().unwrap());
+    assert_eq!(decoded.ai_gateway_profiles.profiles.len(), 1);
+    assert_eq!(decoded.approval_gateway_profiles.profiles.len(), 1);
+
+    // Stopped edit to ai_gateway.model changes the endpoint-model binding and clears active_profile_id.
+    let mut table: toml::Table = toml::from_str(&encoded).unwrap();
+    table["ai_gateway"]
+        .as_table_mut()
+        .unwrap()
+        .insert("model".into(), toml::Value::String("m2".into()));
+    let mut edited: GlobalConfig = toml::from_str(&toml::to_string(&table).unwrap()).unwrap();
+    assert!(edited.initialize_metadata().unwrap());
+    assert_eq!(edited.ai_gateway_profiles.active_profile_id, None);
+    assert_eq!(edited.ai_gateway_profiles.revision, 2);
+    let reencoded = toml::to_string(&edited).unwrap();
+    let mut second_boot: GlobalConfig = toml::from_str(&reencoded).unwrap();
+    assert!(!second_boot.initialize_metadata().unwrap());
+
+    // Strict decoding rejections: raw request_options in profile section, dual-write, unknown field, invalid UUID, leading zero.
+    let mut bad_raw_table: toml::Table = toml::from_str(&encoded).unwrap();
+    let p0 = bad_raw_table["ai_gateway_profiles"]["profiles"]
+        .as_array_mut()
+        .unwrap()[0]
+        .as_table_mut()
+        .unwrap();
+    p0.remove("request_options_json");
+    p0.insert(
+        "request_options".into(),
+        toml::Value::Table(toml::Table::new()),
+    );
+    assert!(toml::from_str::<GlobalConfig>(&toml::to_string(&bad_raw_table).unwrap()).is_err());
+
+    let mut bad_dual_table: toml::Table = toml::from_str(&encoded).unwrap();
+    bad_dual_table["ai_gateway_profiles"]["profiles"]
+        .as_array_mut()
+        .unwrap()[0]
+        .as_table_mut()
+        .unwrap()
+        .insert(
+            "request_options".into(),
+            toml::Value::Table(toml::Table::new()),
+        );
+    assert!(toml::from_str::<GlobalConfig>(&toml::to_string(&bad_dual_table).unwrap()).is_err());
+
+    let mut bad_unknown_table: toml::Table = toml::from_str(&encoded).unwrap();
+    bad_unknown_table["ai_gateway_profiles"]["profiles"]
+        .as_array_mut()
+        .unwrap()[0]
+        .as_table_mut()
+        .unwrap()
+        .insert("extra_key".into(), toml::Value::Boolean(true));
+    assert!(toml::from_str::<GlobalConfig>(&toml::to_string(&bad_unknown_table).unwrap()).is_err());
+
+    let mut bad_rev_table: toml::Table = toml::from_str(&encoded).unwrap();
+    bad_rev_table["ai_gateway_profiles"]
+        .as_table_mut()
+        .unwrap()
+        .insert("revision".into(), toml::Value::String("01".into()));
+    assert!(toml::from_str::<GlobalConfig>(&toml::to_string(&bad_rev_table).unwrap()).is_err());
+
+    let bad_uuid = encoded.replace(&profile_id, "not-a-uuid");
+    assert!(toml::from_str::<GlobalConfig>(&bad_uuid).is_err());
+}
+
+#[test]
+fn u64_max_in_non_gateway_section_is_preserved_while_profile_revision_overflow_fails_closed() {
+    let mut config = GlobalConfig::default();
+    config.agent_skill_settings.revision = u64::MAX;
+    config.initialize_metadata().unwrap();
+    let encoded = toml::to_string(&config).unwrap();
+    let mut reopened: GlobalConfig = toml::from_str(&encoded).unwrap();
+    assert!(!reopened.initialize_metadata().unwrap());
+    assert_eq!(reopened.agent_skill_settings.revision, u64::MAX);
+
+    let mut overflow = GlobalConfig::default();
+    overflow.ai_gateway.connection_revision = i64::MAX;
+    let err = overflow
+        .ai_gateway
+        .try_apply_update(crate::model_provider::ModelProviderUpdate {
+            model: Some("next".into()),
+            base_url: Some("https://api.example/v1".into()),
+            wire_protocol: Some(
+                desk_diagnose_core::model_profile::WireProtocol::OpenAiChatCompletions,
+            ),
+            api_key: Some("sk-next".into()),
+            ..Default::default()
+        })
+        .unwrap_err();
+    assert!(err.contains("overflow"));
+}
+
+#[test]
+fn configuration_layer_is_isolated_from_connection_and_profile_revisions_while_response_format_bumps_profile()
+ {
+    let mut base = GlobalConfig::default();
+    base.ai_gateway.wire_protocol =
+        Some(desk_diagnose_core::model_profile::WireProtocol::OpenAiChatCompletions);
+    base.ai_gateway.model = Some("m".into());
+    base.ai_gateway.base_url = Some("https://api.example/v1".into());
+    base.ai_gateway.api_key = Some("sk-1".into());
+    base.ai_gateway.max_context_bytes = Some(131_072);
+    base.initialize_metadata().unwrap();
+
+    let mut next_cfg = base.ai_gateway.clone();
+    next_cfg
+        .try_apply_update(crate::model_provider::ModelProviderUpdate {
+            exec_enabled: Some(!base.ai_gateway.exec_enabled),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(
+        next_cfg.connection_revision,
+        base.ai_gateway.connection_revision
+    );
+    assert_eq!(next_cfg.profile_revision, base.ai_gateway.profile_revision);
+    assert_eq!(
+        next_cfg.configuration_revision,
+        base.ai_gateway.configuration_revision + 1
+    );
+
+    let mut next_fmt = base.ai_gateway.clone();
+    next_fmt
+        .try_apply_update(crate::model_provider::ModelProviderUpdate {
+            response_format: Some(crate::model_provider::ResponseFormatMode::JsonSchema),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(
+        next_fmt.connection_revision,
+        base.ai_gateway.connection_revision
+    );
+    assert_eq!(
+        next_fmt.profile_revision,
+        base.ai_gateway.profile_revision + 1
+    );
 }

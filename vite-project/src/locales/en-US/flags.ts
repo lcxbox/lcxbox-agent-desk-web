@@ -12,6 +12,8 @@ export default {
   'flags.module.collection_policy': "Data collection",
   'flags.module.computer_use': "Computer Use",
   'flags.module.approval_gateway': "Approval model",
+  'flags.module.ai_gateway_profiles': "Saved AI gateway profiles",
+  'flags.module.approval_gateway_profiles': "Saved approval model profiles",
   'flags.module.approval_trace': "Approval traces",
   'flags.module.approval_runtime': "Approval runtime",
   'flags.module.agent_user_instructions': "Personal instructions",
@@ -273,4 +275,7 @@ export default {
   'flags.key.billing.rating.enabled': 'Rate usage',
   'flags.key.billing.settlement.enabled': 'Settle charges',
   'flags.key.billing.spillover_default': 'Allow spillover by default',
+  'flags.key.ai_gateway_profiles.profiles': 'Saved main AI gateway profiles',
+  'flags.key.approval_gateway_profiles.profiles': 'Saved approval gateway profiles',
+  'flags.hint.gatewayManagedInSettings': 'Endpoint, API key, and initial setup are managed in {{page}}.',
 };

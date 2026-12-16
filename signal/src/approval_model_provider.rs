@@ -45,10 +45,11 @@ impl Default for ApprovalModelConfig {
     }
 }
 
-#[derive(Clone, Serialize, ToSchema)]
+#[derive(Clone, Serialize, Deserialize, ToSchema)]
 pub struct ApprovalModelPublic {
     pub enabled: bool,
-    pub configuration_revision: i64,
+    #[schema(value_type = String)]
+    pub configuration_revision: String,
     #[schema(value_type = Option<String>)]
     pub wire_protocol: Option<WireProtocol>,
     pub model: Option<String>,
@@ -63,18 +64,31 @@ pub struct ApprovalModelPublic {
     pub output_limit_field: OutputLimitField,
     pub runtime_max_output_tokens: i64,
     pub max_context_bytes: Option<i64>,
-    pub connection_revision: i64,
-    pub profile_revision: i64,
+    #[schema(value_type = String)]
+    pub connection_revision: String,
+    #[schema(value_type = String)]
+    pub profile_revision: String,
     pub probe_observation: Option<ModelProbeObservation>,
     pub available: bool,
     pub unavailable_reason: Option<String>,
 }
 
+#[derive(Clone, Serialize, Deserialize, ToSchema)]
+pub struct ApprovalGatewaySnapshotPublic {
+    pub active: ApprovalModelPublic,
+    pub profiles: crate::gateway_profiles::ApprovalModelProfilesPublic,
+}
+
 #[derive(Clone, Deserialize, ToSchema, Default)]
 pub struct ApprovalModelUpdate {
-    pub expected_configuration_revision: i64,
-    pub expected_connection_revision: i64,
-    pub expected_profile_revision: i64,
+    #[schema(value_type = String)]
+    pub expected_configuration_revision: String,
+    #[schema(value_type = String)]
+    pub expected_connection_revision: String,
+    #[schema(value_type = String)]
+    pub expected_profile_revision: String,
+    #[schema(value_type = String)]
+    pub expected_profiles_revision: String,
     pub enabled: Option<bool>,
     #[schema(value_type = Option<String>)]
     pub wire_protocol: Option<WireProtocol>,
@@ -82,7 +96,7 @@ pub struct ApprovalModelUpdate {
     pub base_url: Option<String>,
     /// Write-only: absent means keep, empty means clear.
     pub api_key: Option<String>,
-    #[schema(value_type = Object)]
+    #[schema(value_type = Option<Object>)]
     pub request_options: Option<serde_json::Value>,
     #[schema(value_type = Option<String>)]
     pub reasoning_contract: Option<desk_diagnose_core::model_profile::ReasoningContract>,
@@ -98,7 +112,7 @@ impl ApprovalModelConfig {
         let unavailable_reason = self.unavailable_reason();
         ApprovalModelPublic {
             enabled: self.enabled,
-            configuration_revision: self.configuration_revision,
+            configuration_revision: self.configuration_revision.to_string(),
             wire_protocol: self.gateway.wire_protocol,
             model: self.gateway.model.clone(),
             base_url: self.gateway.base_url.clone(),
@@ -109,8 +123,8 @@ impl ApprovalModelConfig {
             output_limit_field: self.gateway.output_limit_field,
             runtime_max_output_tokens: self.gateway.runtime_max_output_tokens,
             max_context_bytes: self.gateway.max_context_bytes,
-            connection_revision: self.gateway.connection_revision,
-            profile_revision: self.gateway.profile_revision,
+            connection_revision: self.gateway.connection_revision.to_string(),
+            profile_revision: self.gateway.profile_revision.to_string(),
             probe_observation: self.probe_observation.clone(),
             available: unavailable_reason.is_none(),
             unavailable_reason: unavailable_reason.map(str::to_owned),
@@ -153,14 +167,18 @@ impl ApprovalModelConfig {
         Ok(identity)
     }
 
-    pub fn apply_update(&mut self, update: ApprovalModelUpdate) {
-        let prior_connection = self.gateway.connection_revision;
-        let prior_profile = self.gateway.profile_revision;
-        let enabled_changed = update.enabled.is_some_and(|value| value != self.enabled);
+    pub fn try_apply_update(
+        &mut self,
+        update: ApprovalModelUpdate,
+    ) -> Result<crate::gateway_profiles::GatewayTransitionResult, String> {
+        let mut candidate = self.clone();
+        let enabled_changed = update
+            .enabled
+            .is_some_and(|value| value != candidate.enabled);
         if let Some(enabled) = update.enabled {
-            self.enabled = enabled;
+            candidate.enabled = enabled;
         }
-        self.gateway.apply_update(ModelProviderUpdate {
+        let transition = candidate.gateway.try_apply_update(ModelProviderUpdate {
             wire_protocol: update.wire_protocol,
             model: update.model,
             supports_image_input: Some(false),
@@ -172,25 +190,88 @@ impl ApprovalModelConfig {
             output_limit_field: update.output_limit_field,
             runtime_max_output_tokens: update.runtime_max_output_tokens,
             max_context_bytes: update.max_context_bytes,
+            response_format: Some(crate::model_provider::ResponseFormatMode::JsonObject),
+            native_tool_loading: Some(false),
             ..Default::default()
-        });
-        let model_changed = self.gateway.connection_revision != prior_connection
-            || self.gateway.profile_revision != prior_profile;
+        })?;
+        let model_changed = transition.connection_changed || transition.profile_changed;
         if enabled_changed || model_changed {
-            self.configuration_revision = self.configuration_revision.saturating_add(1).max(1);
+            candidate.configuration_revision = candidate
+                .configuration_revision
+                .checked_add(1)
+                .ok_or_else(|| "approval configuration_revision overflow".to_string())?;
         }
         if model_changed {
-            self.probe_observation = None;
+            candidate.probe_observation = None;
         }
+        *self = candidate;
+        Ok(transition)
+    }
+
+    pub fn apply_update(&mut self, update: ApprovalModelUpdate) {
+        self.try_apply_update(update)
+            .expect("valid ApprovalModelUpdate in apply_update");
+    }
+
+    pub(crate) fn apply_reuse_from(
+        &mut self,
+        source: &ModelProviderConfig,
+        options: serde_json::Value,
+    ) -> Result<crate::gateway_profiles::GatewayTransitionResult, String> {
+        let mut candidate = self.clone();
+        candidate.gateway.wire_protocol = source.wire_protocol;
+        candidate.gateway.model = source
+            .model
+            .as_deref()
+            .map(crate::gateway_profiles::validate_model_name)
+            .transpose()?;
+        candidate.gateway.supports_image_input = false;
+        candidate.gateway.base_url = source
+            .base_url
+            .as_deref()
+            .map(crate::gateway_profiles::NormalizedBaseUrl::parse)
+            .transpose()?
+            .map(|url| url.as_str().to_string());
+        candidate.gateway.api_key = source
+            .api_key
+            .as_deref()
+            .map(crate::gateway_profiles::validate_api_key_value)
+            .transpose()?;
+        candidate.gateway.reasoning_contract = source.reasoning_contract;
+        candidate.gateway.anthropic_prefix_binding = source.anthropic_prefix_binding;
+        candidate.gateway.native_tool_loading = false;
+        candidate.gateway.profile_schema_version = source.profile_schema_version;
+        crate::gateway_profiles::validate_request_options_size(&options)?;
+        candidate.gateway.request_options = options;
+        candidate.gateway.output_limit_field = source.output_limit_field;
+        candidate.gateway.runtime_max_output_tokens = source.runtime_max_output_tokens;
+        candidate.gateway.max_context_bytes = source.max_context_bytes;
+        candidate.gateway.response_format = crate::model_provider::ResponseFormatMode::JsonObject;
+        let transition =
+            crate::gateway_profiles::transition_gateway(&self.gateway, &mut candidate.gateway)?;
+        if transition.connection_changed || transition.profile_changed {
+            candidate.configuration_revision = candidate
+                .configuration_revision
+                .checked_add(1)
+                .ok_or_else(|| "approval configuration_revision overflow".to_string())?;
+            candidate.probe_observation = None;
+        }
+        *self = candidate;
+        Ok(transition)
     }
 }
 
-pub async fn load<C: crate::config::ConfigConnection>(
-    db: &C,
-) -> Result<ApprovalModelConfig, DbErr> {
-    let snapshot = db.config_read().await;
+pub fn project_from_snapshot(snapshot: &crate::config::GlobalConfig) -> ApprovalModelConfig {
     let mut config = snapshot.approval_gateway.clone();
     config.gateway.config_instance = snapshot.metadata.instance.clone();
+    config.probe_observation = None;
+    config
+}
+
+pub async fn attach_probe_observation<C: sea_orm::ConnectionTrait>(
+    db: &C,
+    config: &mut ApprovalModelConfig,
+) -> Result<(), DbErr> {
     if let Some(observation) = probe_row::Entity::find_by_id(SINGLETON_ID).one(db).await? {
         let capabilities = serde_json::from_str(&observation.validated_capabilities)
             .map_err(|_| DbErr::Custom("invalid approval probe capabilities".into()))?;
@@ -204,12 +285,43 @@ pub async fn load<C: crate::config::ConfigConnection>(
             validated_capabilities: capabilities,
             // Completed tests validate the model connection and request profile.
             // Enablement still advances the configuration revision for live review checks.
-            current: observation.config_instance == snapshot.metadata.instance
+            current: observation.config_instance == config.gateway.config_instance
                 && observation.connection_revision == config.gateway.connection_revision
                 && observation.profile_revision == config.gateway.profile_revision,
         });
     }
+    Ok(())
+}
+
+pub async fn load<C: crate::config::ConfigConnection>(
+    db: &C,
+) -> Result<ApprovalModelConfig, DbErr> {
+    let mut config = {
+        let snapshot = db.config_read().await;
+        project_from_snapshot(&snapshot)
+    };
+    attach_probe_observation(db, &mut config).await?;
     Ok(config)
+}
+
+pub async fn load_snapshot<C: crate::config::ConfigConnection>(
+    db: &C,
+) -> Result<
+    (
+        ApprovalModelConfig,
+        crate::gateway_profiles::ApprovalGatewayProfilesConfig,
+    ),
+    DbErr,
+> {
+    let (mut config, profiles) = {
+        let snapshot = db.config_read().await;
+        (
+            project_from_snapshot(&snapshot),
+            snapshot.approval_gateway_profiles.clone(),
+        )
+    };
+    attach_probe_observation(db, &mut config).await?;
+    Ok((config, profiles))
 }
 
 pub async fn save_if_revisions_match(

@@ -65,6 +65,44 @@ export type AccessCodeProtectionSettings = {
     revision: number;
 };
 
+export type ActivateApprovalGatewayProfileRequest = {
+    /**
+     * @type string
+    */
+    expected_configuration_revision: string;
+    /**
+     * @type string
+    */
+    expected_connection_revision: string;
+    /**
+     * @type string
+    */
+    expected_profile_revision: string;
+    /**
+     * @type string
+    */
+    expected_profiles_revision: string;
+};
+
+export type ActivateMainGatewayProfileRequest = {
+    /**
+     * @type string
+    */
+    expected_configuration_revision: string;
+    /**
+     * @type string
+    */
+    expected_connection_revision: string;
+    /**
+     * @type string
+    */
+    expected_profile_revision: string;
+    /**
+     * @type string
+    */
+    expected_profiles_revision: string;
+};
+
 /**
  * @description Browser-facing knobs that drive the adaptive-resolution hook. Server\nsources these from `Settings.virtual_display.adaptive_*` and ships\nthem through `RemoteAccessInitializedData` so each browser session uses the\nhost operator\'s preference without round-tripping a separate REST\nquery.\n\n`adaptive_throttle_ms` is intentionally NOT included — it is the\ndaemon\'s defensive rate limit and the browser does not need to know\nit.
 */
@@ -5380,26 +5418,62 @@ export type AiExecutionPolicyUpdate = {
     windows_sandbox_label_idle_minutes?: number | null;
 };
 
+export const apiKeyInputModeEnum = {
+    set: "set"
+} as const;
+
+export type ApiKeyInputModeEnumKey = (typeof apiKeyInputModeEnum)[keyof typeof apiKeyInputModeEnum];
+
+export const apiKeyInputModeEnum2 = {
+    empty: "empty"
+} as const;
+
+export type ApiKeyInputModeEnum2Key = (typeof apiKeyInputModeEnum2)[keyof typeof apiKeyInputModeEnum2];
+
+export const apiKeyInputModeEnum3 = {
+    copy_from_active: "copy_from_active"
+} as const;
+
+export type ApiKeyInputModeEnum3Key = (typeof apiKeyInputModeEnum3)[keyof typeof apiKeyInputModeEnum3];
+
+export const apiKeyInputModeEnum4 = {
+    copy_from_profile: "copy_from_profile"
+} as const;
+
+export type ApiKeyInputModeEnum4Key = (typeof apiKeyInputModeEnum4)[keyof typeof apiKeyInputModeEnum4];
+
 /**
- * @description Machine-readable marking for a unit of AI-generated content.
+ * @description Mutually exclusive API key source when creating a saved profile.\nUnit variants are declared as empty struct variants so Serde 1.0.228 with\n`deny_unknown_fields` rejects unexpected extra keys.
 */
-export type AiProvenance = {
+export type ApiKeyInput = ({
     /**
-     * @description RFC3339 timestamp of when the content was generated; emitter-stamped (this\ncrate stays free of a clock dependency).
-     * @type string,null
+     * @type string
     */
-    generated_at?: string | null;
+    mode: ApiKeyInputModeEnumKey;
     /**
-     * @description Which marking scheme was applied, for forward compatibility as marking\nmatures (e.g. towards watermarking). Emitters set [`AI_MARKING_SCHEME_V1`].
-     * @type string,null
+     * @type string
     */
-    marking_scheme?: string | null;
+    value: string;
+} | {
     /**
-     * @description The model that produced the content, if known (emitter-stamped). Free-form\nmodel name (e.g. `gpt-4o`), not a database row id.
-     * @type string,null
+     * @type string
     */
-    model_id?: string | null;
-};
+    mode: ApiKeyInputModeEnum2Key;
+} | {
+    /**
+     * @type string
+    */
+    mode: ApiKeyInputModeEnum3Key;
+} | {
+    /**
+     * @type string
+    */
+    mode: ApiKeyInputModeEnum4Key;
+    /**
+     * @type string
+    */
+    profile_id: string;
+});
 
 export type ApprovalAckParams = {
     /**
@@ -5454,6 +5528,194 @@ export type ApprovalDelegationOpenBody = {
      * @type string,null
     */
     session?: string | null;
+};
+
+export type ModelProbeObservation = {
+    /**
+     * @type string
+    */
+    connection_revision: string;
+    /**
+     * @description Whether the observation still describes the currently saved connection\nand profile revisions. Stale observations remain visible as history but\nmust never be presented as current validation.
+     * @type boolean
+    */
+    current: boolean;
+    /**
+     * @type string
+    */
+    profile_revision: string;
+    /**
+     * @type boolean
+    */
+    reasoning_observed: boolean;
+    /**
+     * @type integer,null, int64
+    */
+    reasoning_tokens?: number | null;
+    /**
+     * @type string,null
+    */
+    stop_reason?: string | null;
+    /**
+     * @type string, date-time
+    */
+    tested_at: string;
+    /**
+     * @type object
+    */
+    validated_capabilities: object;
+};
+
+export type ApprovalModelPublic = {
+    /**
+     * @type boolean
+    */
+    anthropic_prefix_binding: boolean;
+    /**
+     * @type boolean
+    */
+    api_key_set: boolean;
+    /**
+     * @type boolean
+    */
+    available: boolean;
+    /**
+     * @type string,null
+    */
+    base_url?: string | null;
+    /**
+     * @type string
+    */
+    configuration_revision: string;
+    /**
+     * @type string
+    */
+    connection_revision: string;
+    /**
+     * @type boolean
+    */
+    enabled: boolean;
+    /**
+     * @type integer,null, int64
+    */
+    max_context_bytes?: number | null;
+    /**
+     * @type string,null
+    */
+    model?: string | null;
+    /**
+     * @type string
+    */
+    output_limit_field: string;
+    probe_observation?: (null | ModelProbeObservation);
+    /**
+     * @type string
+    */
+    profile_revision: string;
+    /**
+     * @type string
+    */
+    reasoning_contract: string;
+    /**
+     * @type object
+    */
+    request_options: object;
+    /**
+     * @type integer, int64
+    */
+    runtime_max_output_tokens: number;
+    /**
+     * @type string,null
+    */
+    unavailable_reason?: string | null;
+    /**
+     * @type string,null
+    */
+    wire_protocol?: string | null;
+};
+
+export type SavedApprovalGatewayProfilePublic = {
+    /**
+     * @type boolean
+    */
+    anthropic_prefix_binding: boolean;
+    /**
+     * @type boolean
+    */
+    api_key_set: boolean;
+    /**
+     * @type string
+    */
+    base_url: string;
+    /**
+     * @type string
+    */
+    id: string;
+    /**
+     * @minLength 4096
+     * @maxLength 16777216
+     * @type integer, int64
+    */
+    max_context_bytes: number;
+    /**
+     * @type string
+    */
+    model: string;
+    /**
+     * @type string
+    */
+    name: string;
+    /**
+     * @type string
+    */
+    output_limit_field: string;
+    /**
+     * @minLength 0
+     * @type integer, int32
+    */
+    profile_schema_version: number;
+    /**
+     * @type string
+    */
+    reasoning_contract: string;
+    /**
+     * @type object
+    */
+    request_options: object;
+    /**
+     * @type integer, int64
+    */
+    runtime_max_output_tokens: number;
+    /**
+     * @type string
+    */
+    wire_protocol: string;
+};
+
+export type ApprovalModelProfilesPublic = {
+    /**
+     * @type string,null
+    */
+    active_profile_id?: string | null;
+    /**
+     * @type array
+    */
+    profiles: SavedApprovalGatewayProfilePublic[];
+    /**
+     * @type string
+    */
+    revision: string;
+};
+
+export type ApprovalGatewaySnapshotPublic = {
+    /**
+     * @type object
+    */
+    active: ApprovalModelPublic;
+    /**
+     * @type object
+    */
+    profiles: ApprovalModelProfilesPublic;
 };
 
 export type ApprovalMetricCount = {
@@ -5709,6 +5971,19 @@ export type ApprovalMetricsOverviewDto = {
     waiting: LatencySummary;
 };
 
+export const probeObservationStatusEnum = {
+    saved_current: "saved_current",
+    candidate_only: "candidate_only",
+    stale: "stale"
+} as const;
+
+export type ProbeObservationStatusEnumKey = (typeof probeObservationStatusEnum)[keyof typeof probeObservationStatusEnum];
+
+/**
+ * @description Shared probe write-back status across main and approval model probes.
+*/
+export type ProbeObservationStatus = ProbeObservationStatusEnumKey;
+
 export type ApprovalModelProbeDto = {
     /**
      * @minLength 0
@@ -5726,6 +6001,11 @@ export type ApprovalModelProbeDto = {
     */
     latency_ms: number;
     /**
+     * @description Shared probe write-back status across main and approval model probes.
+     * @type string
+    */
+    observation_status: ProbeObservationStatus;
+    /**
      * @type boolean
     */
     reasoning_observed: boolean;
@@ -5734,16 +6014,67 @@ export type ApprovalModelProbeDto = {
     */
     reasoning_tokens?: number | null;
     /**
-     * @type boolean
-    */
-    saved_as_current: boolean;
-    /**
      * @type array
     */
     validated_capabilities: string[];
 };
 
-export type ApprovalModelProbeParams = {
+export const approvalModelProbeParamsTargetEnum = {
+    saved_profile: "saved_profile"
+} as const;
+
+export type ApprovalModelProbeParamsTargetEnumKey = (typeof approvalModelProbeParamsTargetEnum)[keyof typeof approvalModelProbeParamsTargetEnum];
+
+export const approvalModelProbeParamsTargetEnum2 = {
+    draft: "draft"
+} as const;
+
+export type ApprovalModelProbeParamsTargetEnum2Key = (typeof approvalModelProbeParamsTargetEnum2)[keyof typeof approvalModelProbeParamsTargetEnum2];
+
+export type ApprovalModelProbeParams = ({
+    /**
+     * @type boolean
+    */
+    anthropic_prefix_binding: boolean;
+    /**
+     * @type string
+    */
+    expected_profiles_revision: string;
+    /**
+     * @minLength 4096
+     * @maxLength 16777216
+     * @type integer, int64
+    */
+    max_context_bytes: number;
+    /**
+     * @type string
+    */
+    model: string;
+    /**
+     * @type string
+    */
+    output_limit_field: string;
+    /**
+     * @type string
+    */
+    profile_id: string;
+    /**
+     * @type string
+    */
+    reasoning_contract: string;
+    /**
+     * @type object
+    */
+    request_options: object;
+    /**
+     * @type integer, int64
+    */
+    runtime_max_output_tokens: number;
+    /**
+     * @type string
+    */
+    target: ApprovalModelProbeParamsTargetEnumKey;
+} | {
     /**
      * @type boolean
     */
@@ -5757,6 +6088,8 @@ export type ApprovalModelProbeParams = {
     */
     base_url: string;
     /**
+     * @minLength 4096
+     * @maxLength 16777216
      * @type integer, int64
     */
     max_context_bytes: number;
@@ -5783,126 +6116,38 @@ export type ApprovalModelProbeParams = {
     /**
      * @type string
     */
+    target: ApprovalModelProbeParamsTargetEnum2Key;
+    /**
+     * @type string
+    */
     wire_protocol: string;
-};
-
-export type ModelProbeObservation = {
-    /**
-     * @type integer, int64
-    */
-    connection_revision: number;
-    /**
-     * @description Whether the observation still describes the currently saved connection\nand profile revisions. Stale observations remain visible as history but\nmust never be presented as current validation.
-     * @type boolean
-    */
-    current: boolean;
-    /**
-     * @type integer, int64
-    */
-    profile_revision: number;
-    /**
-     * @type boolean
-    */
-    reasoning_observed: boolean;
-    /**
-     * @type integer,null, int64
-    */
-    reasoning_tokens?: number | null;
-    /**
-     * @type string,null
-    */
-    stop_reason?: string | null;
-    /**
-     * @type string, date-time
-    */
-    tested_at: string;
-    /**
-     * @type object
-    */
-    validated_capabilities: object;
-};
-
-export type ApprovalModelPublic = {
-    /**
-     * @type boolean
-    */
-    anthropic_prefix_binding: boolean;
-    /**
-     * @type boolean
-    */
-    api_key_set: boolean;
-    /**
-     * @type boolean
-    */
-    available: boolean;
-    /**
-     * @type string,null
-    */
-    base_url?: string | null;
-    /**
-     * @type integer, int64
-    */
-    configuration_revision: number;
-    /**
-     * @type integer, int64
-    */
-    connection_revision: number;
-    /**
-     * @type boolean
-    */
-    enabled: boolean;
-    /**
-     * @type integer,null, int64
-    */
-    max_context_bytes?: number | null;
-    /**
-     * @type string,null
-    */
-    model?: string | null;
-    /**
-     * @type string
-    */
-    output_limit_field: string;
-    probe_observation?: (null | ModelProbeObservation);
-    /**
-     * @type integer, int64
-    */
-    profile_revision: number;
-    /**
-     * @type string
-    */
-    reasoning_contract: string;
-    /**
-     * @type object
-    */
-    request_options: object;
-    /**
-     * @type integer, int64
-    */
-    runtime_max_output_tokens: number;
-    /**
-     * @type string,null
-    */
-    unavailable_reason?: string | null;
-    /**
-     * @type string,null
-    */
-    wire_protocol?: string | null;
-};
+});
 
 export type ApprovalModelReuseParams = {
     /**
-     * @type integer, int64
+     * @type string
     */
-    expected_configuration_revision: number;
+    expected_configuration_revision: string;
     /**
-     * @type integer, int64
+     * @type string
     */
-    expected_connection_revision: number;
+    expected_connection_revision: string;
     /**
-     * @type integer, int64
+     * @type string
     */
-    expected_profile_revision: number;
+    expected_profile_revision: string;
+    /**
+     * @type string
+    */
+    expected_profiles_revision: string;
+    /**
+     * @type string
+    */
+    expected_source_connection_revision: string;
+    /**
+     * @type string
+    */
+    expected_source_profile_revision: string;
 };
 
 export type ApprovalModelUpdate = {
@@ -5924,17 +6169,21 @@ export type ApprovalModelUpdate = {
     */
     enabled?: boolean | null;
     /**
-     * @type integer, int64
+     * @type string
     */
-    expected_configuration_revision: number;
+    expected_configuration_revision: string;
     /**
-     * @type integer, int64
+     * @type string
     */
-    expected_connection_revision: number;
+    expected_connection_revision: string;
     /**
-     * @type integer, int64
+     * @type string
     */
-    expected_profile_revision: number;
+    expected_profile_revision: string;
+    /**
+     * @type string
+    */
+    expected_profiles_revision: string;
     /**
      * @type integer,null, int64
     */
@@ -5952,9 +6201,9 @@ export type ApprovalModelUpdate = {
     */
     reasoning_contract?: string | null;
     /**
-     * @type object
+     * @type object,null
     */
-    request_options: object;
+    request_options?: object | null;
     /**
      * @type integer,null, int64
     */
@@ -7520,6 +7769,166 @@ export type CreateApiTokenResult = {
      * @type string
     */
     token: string;
+};
+
+export type CreateApprovalGatewayProfileRequest = {
+    /**
+     * @type boolean | undefined
+    */
+    activate?: boolean;
+    /**
+     * @type boolean,null
+    */
+    anthropic_prefix_binding?: boolean | null;
+    /**
+     * @description Mutually exclusive API key source when creating a saved profile.\nUnit variants are declared as empty struct variants so Serde 1.0.228 with\n`deny_unknown_fields` rejects unexpected extra keys.
+    */
+    api_key: ApiKeyInput;
+    /**
+     * @type string
+    */
+    base_url: string;
+    /**
+     * @type string,null
+    */
+    expected_configuration_revision?: string | null;
+    /**
+     * @type string,null
+    */
+    expected_connection_revision?: string | null;
+    /**
+     * @type string,null
+    */
+    expected_profile_revision?: string | null;
+    /**
+     * @type string
+    */
+    expected_profiles_revision: string;
+    /**
+     * @minLength 4096
+     * @maxLength 16777216
+     * @type integer, int64
+    */
+    max_context_bytes: number;
+    /**
+     * @type string
+    */
+    model: string;
+    /**
+     * @type string
+    */
+    name: string;
+    /**
+     * @type string
+    */
+    output_limit_field: string;
+    /**
+     * @type string,null
+    */
+    reasoning_contract?: string | null;
+    /**
+     * @type object,null
+    */
+    request_options?: object | null;
+    /**
+     * @type integer | undefined, int64
+    */
+    runtime_max_output_tokens?: number;
+    /**
+     * @type string
+    */
+    wire_protocol: string;
+};
+
+export const responseFormatModeEnum = {
+    none: "none",
+    json_object: "json_object",
+    json_schema: "json_schema"
+} as const;
+
+export type ResponseFormatModeEnumKey = (typeof responseFormatModeEnum)[keyof typeof responseFormatModeEnum];
+
+/**
+ * @description How the model gateway is asked to constrain its output format.\n\nThe diagnosis parser degrades gracefully regardless of this setting, so it is\npurely an enforcement hint to the gateway. This is a signal-local copy of the\nedge\'s enum (the two crates keep separate implementations of the same shape).
+*/
+export type ResponseFormatMode = ResponseFormatModeEnumKey;
+
+export type CreateMainGatewayProfileRequest = {
+    /**
+     * @type boolean | undefined
+    */
+    activate?: boolean;
+    /**
+     * @type boolean,null
+    */
+    anthropic_prefix_binding?: boolean | null;
+    /**
+     * @description Mutually exclusive API key source when creating a saved profile.\nUnit variants are declared as empty struct variants so Serde 1.0.228 with\n`deny_unknown_fields` rejects unexpected extra keys.
+    */
+    api_key: ApiKeyInput;
+    /**
+     * @type string
+    */
+    base_url: string;
+    /**
+     * @type string,null
+    */
+    expected_configuration_revision?: string | null;
+    /**
+     * @type string,null
+    */
+    expected_connection_revision?: string | null;
+    /**
+     * @type string,null
+    */
+    expected_profile_revision?: string | null;
+    /**
+     * @type string
+    */
+    expected_profiles_revision: string;
+    /**
+     * @minLength 4096
+     * @maxLength 16777216
+     * @type integer, int64
+    */
+    max_context_bytes: number;
+    /**
+     * @type string
+    */
+    model: string;
+    /**
+     * @type string
+    */
+    name: string;
+    /**
+     * @type string
+    */
+    output_limit_field: string;
+    /**
+     * @type string,null
+    */
+    reasoning_contract?: string | null;
+    /**
+     * @type object,null
+    */
+    request_options?: object | null;
+    /**
+     * @description How the model gateway is asked to constrain its output format.\n\nThe diagnosis parser degrades gracefully regardless of this setting, so it is\npurely an enforcement hint to the gateway. This is a signal-local copy of the\nedge\'s enum (the two crates keep separate implementations of the same shape).
+     * @type string | undefined
+    */
+    response_format?: ResponseFormatMode;
+    /**
+     * @type integer | undefined, int64
+    */
+    runtime_max_output_tokens?: number;
+    /**
+     * @type boolean | undefined
+    */
+    supports_image_input?: boolean;
+    /**
+     * @type string
+    */
+    wire_protocol: string;
 };
 
 /**
@@ -12216,19 +12625,6 @@ export type MetricsUnassociated = {
     records: UnassociatedRecord[];
 };
 
-export const responseFormatModeEnum = {
-    none: "none",
-    json_object: "json_object",
-    json_schema: "json_schema"
-} as const;
-
-export type ResponseFormatModeEnumKey = (typeof responseFormatModeEnum)[keyof typeof responseFormatModeEnum];
-
-/**
- * @description How the model gateway is asked to constrain its output format.\n\nThe diagnosis parser degrades gracefully regardless of this setting, so it is\npurely an enforcement hint to the gateway. This is a signal-local copy of the\nedge\'s enum (the two crates keep separate implementations of the same shape).
-*/
-export type ResponseFormatMode = ResponseFormatModeEnumKey;
-
 /**
  * @description Masked public view returned by the provider-config query endpoint. Carries no\nsecret: only whether a key is configured (`api_key_set`).
 */
@@ -12253,9 +12649,13 @@ export type ModelProviderPublic = {
     */
     base_url?: string | null;
     /**
-     * @type integer, int64
+     * @type string
     */
-    connection_revision: number;
+    configuration_revision: string;
+    /**
+     * @type string
+    */
+    connection_revision: string;
     /**
      * @minLength 30
      * @maxLength 1800
@@ -12298,9 +12698,9 @@ export type ModelProviderPublic = {
     output_limit_field: string;
     probe_observation?: (null | ModelProbeObservation);
     /**
-     * @type integer, int64
+     * @type string
     */
-    profile_revision: number;
+    profile_revision: string;
     /**
      * @minLength 0
      * @type integer, int32
@@ -12333,8 +12733,105 @@ export type ModelProviderPublic = {
     wire_protocol?: string | null;
 };
 
+export type SavedMainGatewayProfilePublic = {
+    /**
+     * @type boolean
+    */
+    anthropic_prefix_binding: boolean;
+    /**
+     * @type boolean
+    */
+    api_key_set: boolean;
+    /**
+     * @type string
+    */
+    base_url: string;
+    /**
+     * @type string
+    */
+    id: string;
+    /**
+     * @minLength 4096
+     * @maxLength 16777216
+     * @type integer, int64
+    */
+    max_context_bytes: number;
+    /**
+     * @type string
+    */
+    model: string;
+    /**
+     * @type string
+    */
+    name: string;
+    /**
+     * @type string
+    */
+    output_limit_field: string;
+    /**
+     * @minLength 0
+     * @type integer, int32
+    */
+    profile_schema_version: number;
+    /**
+     * @type string
+    */
+    reasoning_contract: string;
+    /**
+     * @type object
+    */
+    request_options: object;
+    /**
+     * @description How the model gateway is asked to constrain its output format.\n\nThe diagnosis parser degrades gracefully regardless of this setting, so it is\npurely an enforcement hint to the gateway. This is a signal-local copy of the\nedge\'s enum (the two crates keep separate implementations of the same shape).
+     * @type string
+    */
+    response_format: ResponseFormatMode;
+    /**
+     * @type integer, int64
+    */
+    runtime_max_output_tokens: number;
+    /**
+     * @type boolean
+    */
+    supports_image_input: boolean;
+    /**
+     * @type string
+    */
+    wire_protocol: string;
+};
+
+export type ModelProviderProfilesPublic = {
+    /**
+     * @type string,null
+    */
+    active_profile_id?: string | null;
+    /**
+     * @type array
+    */
+    profiles: SavedMainGatewayProfilePublic[];
+    /**
+     * @type string
+    */
+    revision: string;
+};
+
 /**
- * @description Update body for the provider-config update endpoint.\n\nConfiguration fields are optional: `None` leaves the stored value unchanged.\nThe update API separately requires both expected revisions. `api_key` is\nwrite-only with three-way semantics (see [`ModelProviderConfig::apply_update`]).
+ * @description Aggregated public snapshot returned by all main AI gateway read and write endpoints.
+*/
+export type ModelGatewaySnapshotPublic = {
+    /**
+     * @description Masked public view returned by the provider-config query endpoint. Carries no\nsecret: only whether a key is configured (`api_key_set`).
+     * @type object
+    */
+    active: ModelProviderPublic;
+    /**
+     * @type object
+    */
+    profiles: ModelProviderProfilesPublic;
+};
+
+/**
+ * @description Update body for the provider-config update endpoint.\n\nConfiguration fields are optional: `None` leaves the stored value unchanged.\nThe update API separately requires all expected revisions. `api_key` is\nwrite-only with three-way semantics (see [`ModelProviderConfig::try_apply_update`]).
 */
 export type ModelProviderUpdate = {
     /**
@@ -12370,19 +12867,27 @@ export type ModelProviderUpdate = {
     */
     exec_enabled?: boolean | null;
     /**
-     * @description Optimistic-lock revision from the last GET. Required by the update API;\nit is not itself persisted as a client-selected value.
-     * @type integer,null, int64
+     * @type string,null
     */
-    expected_connection_revision?: number | null;
+    expected_configuration_revision?: string | null;
+    /**
+     * @description Optimistic-lock revision from the last GET. Required by the update API;\nit is not itself persisted as a client-selected value.
+     * @type string,null
+    */
+    expected_connection_revision?: string | null;
     /**
      * @type boolean,null
     */
     expected_native_tool_loading?: boolean | null;
     /**
      * @description Optimistic-lock revision from the last GET. Required by the update API;\nit is not itself persisted as a client-selected value.
-     * @type integer,null, int64
+     * @type string,null
     */
-    expected_profile_revision?: number | null;
+    expected_profile_revision?: string | null;
+    /**
+     * @type string,null
+    */
+    expected_profiles_revision?: string | null;
     /**
      * @minLength 4096
      * @maxLength 16777216
@@ -12421,9 +12926,9 @@ export type ModelProviderUpdate = {
     */
     reasoning_contract?: string | null;
     /**
-     * @type object
+     * @type object,null
     */
-    request_options: object;
+    request_options?: object | null;
     response_format?: (null | ResponseFormatMode);
     /**
      * @type integer,null, int64
@@ -12987,7 +13492,7 @@ export type PolicyWriteData = (PolicyView | PolicyAssessment | {
 });
 
 /**
- * @description Result of a successful provider connectivity test. The `api_key` stays\nserver-side; only latency and a bounded reply snippet are returned.
+ * @description Result of a successful provider connectivity test. The `api_key` and raw\nmodel reply text stay server-side; only latency, validated capabilities, and\nobservation write-back status are returned.
 */
 export type ProviderTestDto = {
     /**
@@ -12996,7 +13501,11 @@ export type ProviderTestDto = {
      * @type integer, int64
     */
     latency_ms: number;
-    provenance?: (null | AiProvenance);
+    /**
+     * @description Shared probe write-back status across main and approval model probes.
+     * @type string
+    */
+    observation_status: ProbeObservationStatus;
     /**
      * @type boolean
     */
@@ -13005,11 +13514,6 @@ export type ProviderTestDto = {
      * @type integer,null, int64
     */
     reasoning_tokens?: number | null;
-    /**
-     * @description A short snippet of the model\'s reply (bounded), when it returned text.
-     * @type string,null
-    */
-    sample?: string | null;
     /**
      * @type string
     */
@@ -13021,16 +13525,76 @@ export type ProviderTestDto = {
     validated_capabilities: string[];
 };
 
-/**
- * @description Unsaved connection fields used for one provider probe. An omitted API key\nreuses the stored secret; a supplied key is kept in memory for this request.
-*/
-export type ProviderTestParams = {
+export const providerTestParamsTargetEnum = {
+    saved_profile: "saved_profile"
+} as const;
+
+export type ProviderTestParamsTargetEnumKey = (typeof providerTestParamsTargetEnum)[keyof typeof providerTestParamsTargetEnum];
+
+export const providerTestParamsTargetEnum2 = {
+    draft: "draft"
+} as const;
+
+export type ProviderTestParamsTargetEnum2Key = (typeof providerTestParamsTargetEnum2)[keyof typeof providerTestParamsTargetEnum2];
+
+export type ProviderTestParams = ({
     /**
      * @type boolean
     */
     anthropic_prefix_binding: boolean;
     /**
-     * @description Write-only. `None` reuses the stored key; an empty string clears it for\nthis probe; any other value is used only for this probe.
+     * @type string
+    */
+    expected_profiles_revision: string;
+    /**
+     * @minLength 4096
+     * @maxLength 16777216
+     * @type integer, int64
+    */
+    max_context_bytes: number;
+    /**
+     * @type string
+    */
+    model: string;
+    /**
+     * @type string
+    */
+    output_limit_field: string;
+    /**
+     * @type string
+    */
+    profile_id: string;
+    /**
+     * @type string
+    */
+    reasoning_contract: string;
+    /**
+     * @type object
+    */
+    request_options: object;
+    /**
+     * @description How the model gateway is asked to constrain its output format.\n\nThe diagnosis parser degrades gracefully regardless of this setting, so it is\npurely an enforcement hint to the gateway. This is a signal-local copy of the\nedge\'s enum (the two crates keep separate implementations of the same shape).
+     * @type string
+    */
+    response_format: ResponseFormatMode;
+    /**
+     * @type integer, int64
+    */
+    runtime_max_output_tokens: number;
+    /**
+     * @type boolean
+    */
+    supports_image_input: boolean;
+    /**
+     * @type string
+    */
+    target: ProviderTestParamsTargetEnumKey;
+} | {
+    /**
+     * @type boolean
+    */
+    anthropic_prefix_binding: boolean;
+    /**
      * @type string,null
     */
     api_key?: string | null;
@@ -13061,6 +13625,11 @@ export type ProviderTestParams = {
     */
     request_options: object;
     /**
+     * @description How the model gateway is asked to constrain its output format.\n\nThe diagnosis parser degrades gracefully regardless of this setting, so it is\npurely an enforcement hint to the gateway. This is a signal-local copy of the\nedge\'s enum (the two crates keep separate implementations of the same shape).
+     * @type string
+    */
+    response_format: ResponseFormatMode;
+    /**
      * @type integer, int64
     */
     runtime_max_output_tokens: number;
@@ -13071,8 +13640,12 @@ export type ProviderTestParams = {
     /**
      * @type string
     */
+    target: ProviderTestParamsTargetEnum2Key;
+    /**
+     * @type string
+    */
     wire_protocol: string;
-};
+});
 
 export type ReadAttachment = {
     /**
@@ -15079,6 +15652,34 @@ export type RestResponseApprovalDelegationDto = {
     success: boolean;
 };
 
+export type RestResponseApprovalGatewaySnapshotPublic = {
+    /**
+     * @type integer, int32
+    */
+    code: number;
+    /**
+     * @type object | undefined
+    */
+    data?: {
+        /**
+         * @type object
+        */
+        active: ApprovalModelPublic;
+        /**
+         * @type object
+        */
+        profiles: ApprovalModelProfilesPublic;
+    };
+    /**
+     * @type string,null
+    */
+    message?: string | null;
+    /**
+     * @type boolean
+    */
+    success: boolean;
+};
+
 export type RestResponseApprovalMetricsOverviewDto = {
     /**
      * @type integer, int32
@@ -15164,6 +15765,11 @@ export type RestResponseApprovalModelProbeDto = {
         */
         latency_ms: number;
         /**
+         * @description Shared probe write-back status across main and approval model probes.
+         * @type string
+        */
+        observation_status: ProbeObservationStatus;
+        /**
          * @type boolean
         */
         reasoning_observed: boolean;
@@ -15172,98 +15778,9 @@ export type RestResponseApprovalModelProbeDto = {
         */
         reasoning_tokens?: number | null;
         /**
-         * @type boolean
-        */
-        saved_as_current: boolean;
-        /**
          * @type array
         */
         validated_capabilities: string[];
-    };
-    /**
-     * @type string,null
-    */
-    message?: string | null;
-    /**
-     * @type boolean
-    */
-    success: boolean;
-};
-
-export type RestResponseApprovalModelPublic = {
-    /**
-     * @type integer, int32
-    */
-    code: number;
-    /**
-     * @type object | undefined
-    */
-    data?: {
-        /**
-         * @type boolean
-        */
-        anthropic_prefix_binding: boolean;
-        /**
-         * @type boolean
-        */
-        api_key_set: boolean;
-        /**
-         * @type boolean
-        */
-        available: boolean;
-        /**
-         * @type string,null
-        */
-        base_url?: string | null;
-        /**
-         * @type integer, int64
-        */
-        configuration_revision: number;
-        /**
-         * @type integer, int64
-        */
-        connection_revision: number;
-        /**
-         * @type boolean
-        */
-        enabled: boolean;
-        /**
-         * @type integer,null, int64
-        */
-        max_context_bytes?: number | null;
-        /**
-         * @type string,null
-        */
-        model?: string | null;
-        /**
-         * @type string
-        */
-        output_limit_field: string;
-        probe_observation?: (null | ModelProbeObservation);
-        /**
-         * @type integer, int64
-        */
-        profile_revision: number;
-        /**
-         * @type string
-        */
-        reasoning_contract: string;
-        /**
-         * @type object
-        */
-        request_options: object;
-        /**
-         * @type integer, int64
-        */
-        runtime_max_output_tokens: number;
-        /**
-         * @type string,null
-        */
-        unavailable_reason?: string | null;
-        /**
-         * @type string,null
-        */
-        wire_protocol?: string | null;
     };
     /**
      * @type string,null
@@ -17770,114 +18287,25 @@ export type RestResponseMetricsUnassociated = {
     success: boolean;
 };
 
-export type RestResponseModelProviderPublic = {
+export type RestResponseModelGatewaySnapshotPublic = {
     /**
      * @type integer, int32
     */
     code: number;
     /**
-     * @description Masked public view returned by the provider-config query endpoint. Carries no\nsecret: only whether a key is configured (`api_key_set`).
+     * @description Aggregated public snapshot returned by all main AI gateway read and write endpoints.
      * @type object | undefined
     */
     data?: {
         /**
-         * @type boolean
+         * @description Masked public view returned by the provider-config query endpoint. Carries no\nsecret: only whether a key is configured (`api_key_set`).
+         * @type object
         */
-        anthropic_prefix_binding: boolean;
-        /**
-         * @description Whether a non-empty API key is configured. The key itself is never\nreturned.
-         * @type boolean
-        */
-        api_key_set: boolean;
-        /**
-         * @minLength 1
-         * @maxLength 16
-         * @type integer, int32
-        */
-        application_scope_default_uses: number;
-        /**
-         * @type string,null
-        */
-        base_url?: string | null;
-        /**
-         * @type integer, int64
-        */
-        connection_revision: number;
-        /**
-         * @minLength 30
-         * @maxLength 1800
-         * @type integer, int32
-        */
-        exec_approval_timeout_secs: number;
-        /**
-         * @type boolean
-        */
-        exec_enabled: boolean;
-        /**
-         * @minLength 4096
-         * @maxLength 16777216
-         * @type integer,null, int64
-        */
-        max_context_bytes?: number | null;
-        /**
-         * @minLength 1
-         * @maxLength 500
-         * @type integer, int32
-        */
-        max_same_tool_calls_per_turn: number;
-        /**
-         * @minLength 1
-         * @maxLength 1000
-         * @type integer, int32
-        */
-        max_steps_per_turn: number;
-        /**
-         * @type string,null
-        */
-        model?: string | null;
-        /**
-         * @type boolean
-        */
-        native_tool_loading: boolean;
-        /**
-         * @type string
-        */
-        output_limit_field: string;
-        probe_observation?: (null | ModelProbeObservation);
-        /**
-         * @type integer, int64
-        */
-        profile_revision: number;
-        /**
-         * @minLength 0
-         * @type integer, int32
-        */
-        profile_schema_version: number;
-        /**
-         * @type string
-        */
-        reasoning_contract: string;
+        active: ModelProviderPublic;
         /**
          * @type object
         */
-        request_options: object;
-        /**
-         * @description How the model gateway is asked to constrain its output format.\n\nThe diagnosis parser degrades gracefully regardless of this setting, so it is\npurely an enforcement hint to the gateway. This is a signal-local copy of the\nedge\'s enum (the two crates keep separate implementations of the same shape).
-         * @type string
-        */
-        response_format: ResponseFormatMode;
-        /**
-         * @type integer, int64
-        */
-        runtime_max_output_tokens: number;
-        /**
-         * @type boolean
-        */
-        supports_image_input: boolean;
-        /**
-         * @type string,null
-        */
-        wire_protocol?: string | null;
+        profiles: ModelProviderProfilesPublic;
     };
     /**
      * @type string,null
@@ -18061,7 +18489,7 @@ export type RestResponseProviderTestDto = {
     */
     code: number;
     /**
-     * @description Result of a successful provider connectivity test. The `api_key` stays\nserver-side; only latency and a bounded reply snippet are returned.
+     * @description Result of a successful provider connectivity test. The `api_key` and raw\nmodel reply text stay server-side; only latency, validated capabilities, and\nobservation write-back status are returned.
      * @type object | undefined
     */
     data?: {
@@ -18071,7 +18499,11 @@ export type RestResponseProviderTestDto = {
          * @type integer, int64
         */
         latency_ms: number;
-        provenance?: (null | AiProvenance);
+        /**
+         * @description Shared probe write-back status across main and approval model probes.
+         * @type string
+        */
+        observation_status: ProbeObservationStatus;
         /**
          * @type boolean
         */
@@ -18080,11 +18512,6 @@ export type RestResponseProviderTestDto = {
          * @type integer,null, int64
         */
         reasoning_tokens?: number | null;
-        /**
-         * @description A short snippet of the model\'s reply (bounded), when it returned text.
-         * @type string,null
-        */
-        sample?: string | null;
         /**
          * @type string
         */
@@ -23092,6 +23519,71 @@ export type UpdateAgentSkillSettingsRequest = {
     enableRemoteSkillFetch: boolean;
 };
 
+export type UpdateApprovalGatewayProfileRequest = {
+    /**
+     * @type boolean
+    */
+    anthropic_prefix_binding: boolean;
+    /**
+     * @type string,null
+    */
+    api_key?: string | null;
+    /**
+     * @type string
+    */
+    base_url: string;
+    /**
+     * @type string,null
+    */
+    expected_configuration_revision?: string | null;
+    /**
+     * @type string,null
+    */
+    expected_connection_revision?: string | null;
+    /**
+     * @type string,null
+    */
+    expected_profile_revision?: string | null;
+    /**
+     * @type string
+    */
+    expected_profiles_revision: string;
+    /**
+     * @minLength 4096
+     * @maxLength 16777216
+     * @type integer, int64
+    */
+    max_context_bytes: number;
+    /**
+     * @type string
+    */
+    model: string;
+    /**
+     * @type string
+    */
+    name: string;
+    /**
+     * @type string
+    */
+    output_limit_field: string;
+    /**
+     * @type string
+    */
+    reasoning_contract: string;
+    /**
+     * @type object
+    */
+    request_options: object;
+    /**
+     * @type integer, int64
+    */
+    runtime_max_output_tokens: number;
+    /**
+     * @type string
+    */
+    wire_protocol: string;
+};
+
 export type UpdateAutomationPolicy = {
     /**
      * @description Omitted keeps the stored switch.
@@ -23191,6 +23683,80 @@ export type UpdateGoalBudgetPolicy = {
      * @type integer, int64
     */
     ownerQuestionTimeoutMs: number;
+};
+
+export type UpdateMainGatewayProfileRequest = {
+    /**
+     * @type boolean
+    */
+    anthropic_prefix_binding: boolean;
+    /**
+     * @type string,null
+    */
+    api_key?: string | null;
+    /**
+     * @type string
+    */
+    base_url: string;
+    /**
+     * @type string,null
+    */
+    expected_configuration_revision?: string | null;
+    /**
+     * @type string,null
+    */
+    expected_connection_revision?: string | null;
+    /**
+     * @type string,null
+    */
+    expected_profile_revision?: string | null;
+    /**
+     * @type string
+    */
+    expected_profiles_revision: string;
+    /**
+     * @minLength 4096
+     * @maxLength 16777216
+     * @type integer, int64
+    */
+    max_context_bytes: number;
+    /**
+     * @type string
+    */
+    model: string;
+    /**
+     * @type string
+    */
+    name: string;
+    /**
+     * @type string
+    */
+    output_limit_field: string;
+    /**
+     * @type string
+    */
+    reasoning_contract: string;
+    /**
+     * @type object
+    */
+    request_options: object;
+    /**
+     * @description How the model gateway is asked to constrain its output format.\n\nThe diagnosis parser degrades gracefully regardless of this setting, so it is\npurely an enforcement hint to the gateway. This is a signal-local copy of the\nedge\'s enum (the two crates keep separate implementations of the same shape).
+     * @type string
+    */
+    response_format: ResponseFormatMode;
+    /**
+     * @type integer, int64
+    */
+    runtime_max_output_tokens: number;
+    /**
+     * @type boolean
+    */
+    supports_image_input: boolean;
+    /**
+     * @type string
+    */
+    wire_protocol: string;
 };
 
 export type UpdateRedactionRulesRequest = {
@@ -25225,7 +25791,7 @@ export type InitRequirementsQuery = {
     Errors: any;
 };
 
-export type GetApprovalModelProvider200 = RestResponseApprovalModelPublic;
+export type GetApprovalModelProvider200 = RestResponseApprovalGatewaySnapshotPublic;
 
 export type GetApprovalModelProviderQueryResponse = GetApprovalModelProvider200;
 
@@ -25234,7 +25800,7 @@ export type GetApprovalModelProviderQuery = {
     Errors: any;
 };
 
-export type UpdateApprovalModelProvider200 = RestResponseApprovalModelPublic;
+export type UpdateApprovalModelProvider200 = RestResponseApprovalGatewaySnapshotPublic;
 
 export type UpdateApprovalModelProviderMutationRequest = ApprovalModelUpdate;
 
@@ -25246,7 +25812,96 @@ export type UpdateApprovalModelProviderMutation = {
     Errors: any;
 };
 
-export type ReuseAiGatewayForApproval200 = RestResponseApprovalModelPublic;
+export type ListApprovalModelProviderProfiles200 = RestResponseApprovalGatewaySnapshotPublic;
+
+export type ListApprovalModelProviderProfilesQueryResponse = ListApprovalModelProviderProfiles200;
+
+export type ListApprovalModelProviderProfilesQuery = {
+    Response: ListApprovalModelProviderProfiles200;
+    Errors: any;
+};
+
+export type CreateApprovalModelProviderProfile200 = RestResponseApprovalGatewaySnapshotPublic;
+
+export type CreateApprovalModelProviderProfileMutationRequest = CreateApprovalGatewayProfileRequest;
+
+export type CreateApprovalModelProviderProfileMutationResponse = CreateApprovalModelProviderProfile200;
+
+export type CreateApprovalModelProviderProfileMutation = {
+    Response: CreateApprovalModelProviderProfile200;
+    Request: CreateApprovalModelProviderProfileMutationRequest;
+    Errors: any;
+};
+
+export type UpdateApprovalModelProviderProfilePathParams = {
+    /**
+     * @description Profile ID
+     * @type string
+    */
+    id: string;
+};
+
+export type UpdateApprovalModelProviderProfile200 = RestResponseApprovalGatewaySnapshotPublic;
+
+export type UpdateApprovalModelProviderProfileMutationRequest = UpdateApprovalGatewayProfileRequest;
+
+export type UpdateApprovalModelProviderProfileMutationResponse = UpdateApprovalModelProviderProfile200;
+
+export type UpdateApprovalModelProviderProfileMutation = {
+    Response: UpdateApprovalModelProviderProfile200;
+    Request: UpdateApprovalModelProviderProfileMutationRequest;
+    PathParams: UpdateApprovalModelProviderProfilePathParams;
+    Errors: any;
+};
+
+export type DeleteApprovalModelProviderProfilePathParams = {
+    /**
+     * @description Profile ID
+     * @type string
+    */
+    id: string;
+};
+
+export type DeleteApprovalModelProviderProfileQueryParams = {
+    /**
+     * @type string
+    */
+    expected_profiles_revision: string;
+};
+
+export type DeleteApprovalModelProviderProfile200 = RestResponseApprovalGatewaySnapshotPublic;
+
+export type DeleteApprovalModelProviderProfileMutationResponse = DeleteApprovalModelProviderProfile200;
+
+export type DeleteApprovalModelProviderProfileMutation = {
+    Response: DeleteApprovalModelProviderProfile200;
+    PathParams: DeleteApprovalModelProviderProfilePathParams;
+    QueryParams: DeleteApprovalModelProviderProfileQueryParams;
+    Errors: any;
+};
+
+export type ActivateApprovalModelProviderProfilePathParams = {
+    /**
+     * @description Profile ID
+     * @type string
+    */
+    id: string;
+};
+
+export type ActivateApprovalModelProviderProfile200 = RestResponseApprovalGatewaySnapshotPublic;
+
+export type ActivateApprovalModelProviderProfileMutationRequest = ActivateApprovalGatewayProfileRequest;
+
+export type ActivateApprovalModelProviderProfileMutationResponse = ActivateApprovalModelProviderProfile200;
+
+export type ActivateApprovalModelProviderProfileMutation = {
+    Response: ActivateApprovalModelProviderProfile200;
+    Request: ActivateApprovalModelProviderProfileMutationRequest;
+    PathParams: ActivateApprovalModelProviderProfilePathParams;
+    Errors: any;
+};
+
+export type ReuseAiGatewayForApproval200 = RestResponseApprovalGatewaySnapshotPublic;
 
 export type ReuseAiGatewayForApprovalMutationRequest = ApprovalModelReuseParams;
 
@@ -26123,9 +26778,9 @@ export type GetModelMetricsUnassociatedQuery = {
 };
 
 /**
- * @description Masked provider config (never carries the api_key)
+ * @description Masked provider config and saved profiles
 */
-export type GetModelProvider200 = RestResponseModelProviderPublic;
+export type GetModelProvider200 = RestResponseModelGatewaySnapshotPublic;
 
 export type GetModelProviderQueryResponse = GetModelProvider200;
 
@@ -26135,9 +26790,9 @@ export type GetModelProviderQuery = {
 };
 
 /**
- * @description Updated masked provider config
+ * @description Updated masked provider config and saved profiles
 */
-export type UpdateModelProvider200 = RestResponseModelProviderPublic;
+export type UpdateModelProvider200 = RestResponseModelGatewaySnapshotPublic;
 
 export type UpdateModelProviderMutationRequest = ModelProviderUpdate;
 
@@ -26146,6 +26801,110 @@ export type UpdateModelProviderMutationResponse = UpdateModelProvider200;
 export type UpdateModelProviderMutation = {
     Response: UpdateModelProvider200;
     Request: UpdateModelProviderMutationRequest;
+    Errors: any;
+};
+
+/**
+ * @description Masked provider config and saved profiles
+*/
+export type ListModelProviderProfiles200 = RestResponseModelGatewaySnapshotPublic;
+
+export type ListModelProviderProfilesQueryResponse = ListModelProviderProfiles200;
+
+export type ListModelProviderProfilesQuery = {
+    Response: ListModelProviderProfiles200;
+    Errors: any;
+};
+
+/**
+ * @description Created profile and updated gateway snapshot
+*/
+export type CreateModelProviderProfile200 = RestResponseModelGatewaySnapshotPublic;
+
+export type CreateModelProviderProfileMutationRequest = CreateMainGatewayProfileRequest;
+
+export type CreateModelProviderProfileMutationResponse = CreateModelProviderProfile200;
+
+export type CreateModelProviderProfileMutation = {
+    Response: CreateModelProviderProfile200;
+    Request: CreateModelProviderProfileMutationRequest;
+    Errors: any;
+};
+
+export type UpdateModelProviderProfilePathParams = {
+    /**
+     * @description Profile ID
+     * @type string
+    */
+    id: string;
+};
+
+/**
+ * @description Updated profile and gateway snapshot
+*/
+export type UpdateModelProviderProfile200 = RestResponseModelGatewaySnapshotPublic;
+
+export type UpdateModelProviderProfileMutationRequest = UpdateMainGatewayProfileRequest;
+
+export type UpdateModelProviderProfileMutationResponse = UpdateModelProviderProfile200;
+
+export type UpdateModelProviderProfileMutation = {
+    Response: UpdateModelProviderProfile200;
+    Request: UpdateModelProviderProfileMutationRequest;
+    PathParams: UpdateModelProviderProfilePathParams;
+    Errors: any;
+};
+
+export type DeleteModelProviderProfilePathParams = {
+    /**
+     * @description Profile ID
+     * @type string
+    */
+    id: string;
+};
+
+export type DeleteModelProviderProfileQueryParams = {
+    /**
+     * @type string
+    */
+    expected_profiles_revision: string;
+};
+
+/**
+ * @description Deleted profile and updated gateway snapshot
+*/
+export type DeleteModelProviderProfile200 = RestResponseModelGatewaySnapshotPublic;
+
+export type DeleteModelProviderProfileMutationResponse = DeleteModelProviderProfile200;
+
+export type DeleteModelProviderProfileMutation = {
+    Response: DeleteModelProviderProfile200;
+    PathParams: DeleteModelProviderProfilePathParams;
+    QueryParams: DeleteModelProviderProfileQueryParams;
+    Errors: any;
+};
+
+export type ActivateModelProviderProfilePathParams = {
+    /**
+     * @description Profile ID
+     * @type string
+    */
+    id: string;
+};
+
+/**
+ * @description Activated profile and updated gateway snapshot
+*/
+export type ActivateModelProviderProfile200 = RestResponseModelGatewaySnapshotPublic;
+
+export type ActivateModelProviderProfileMutationRequest = ActivateMainGatewayProfileRequest;
+
+export type ActivateModelProviderProfileMutationResponse = ActivateModelProviderProfile200;
+
+export type ActivateModelProviderProfileMutation = {
+    Response: ActivateModelProviderProfile200;
+    Request: ActivateModelProviderProfileMutationRequest;
+    PathParams: ActivateModelProviderProfilePathParams;
     Errors: any;
 };
 

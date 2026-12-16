@@ -18,7 +18,15 @@ fn raw(config: &GlobalConfig) -> Result<Map<String, Value>, DbErr> {
             value(&config.access_code_protection)?,
         ),
         ("ai_gateway".into(), value(&config.ai_gateway)?),
+        (
+            "ai_gateway_profiles".into(),
+            value(&config.ai_gateway_profiles)?,
+        ),
         ("approval_gateway".into(), value(&config.approval_gateway)?),
+        (
+            "approval_gateway_profiles".into(),
+            value(&config.approval_gateway_profiles)?,
+        ),
         ("approval_trace".into(), value(&config.approval_trace)?),
         ("approval_runtime".into(), value(&config.approval_runtime)?),
         ("web_search".into(), value(&config.web_search)?),
@@ -121,6 +129,13 @@ fn decode_fields(value: &mut Value, path: &str) -> Result<(), DbErr> {
     let Value::Object(map) = value else {
         return Ok(());
     };
+    if map.contains_key("request_options")
+        && (map.contains_key("request_options_json")
+            || path.starts_with("ai_gateway_profiles")
+            || path.starts_with("approval_gateway_profiles"))
+    {
+        return Err(invalid(&format!("{path}.request_options")));
+    }
     if let Some(options) = map.remove("request_options_json") {
         let options: Value = serde_json::from_str(options.as_str().ok_or_else(|| invalid(path))?)
             .map_err(|_| invalid(&format!("{path}.request_options_json")))?;
@@ -140,6 +155,9 @@ fn decode_fields(value: &mut Value, path: &str) -> Result<(), DbErr> {
             let text = child.as_str().ok_or_else(|| invalid(&field))?;
             let number = text.parse::<u64>().map_err(|_| invalid(&field))?;
             if text != number.to_string() {
+                return Err(invalid(&field));
+            }
+            if matches!(path, "ai_gateway_profiles" | "approval_gateway_profiles") && number < 1 {
                 return Err(invalid(&field));
             }
             *child = Value::Number(number.into());
@@ -220,8 +238,15 @@ impl<'de> Deserialize<'de> for GlobalConfig {
                 .map_err(serde::de::Error::custom)?,
             ai_gateway: decode(take("ai_gateway"), "ai_gateway")
                 .map_err(serde::de::Error::custom)?,
+            ai_gateway_profiles: decode(take("ai_gateway_profiles"), "ai_gateway_profiles")
+                .map_err(serde::de::Error::custom)?,
             approval_gateway: decode(take("approval_gateway"), "approval_gateway")
                 .map_err(serde::de::Error::custom)?,
+            approval_gateway_profiles: decode(
+                take("approval_gateway_profiles"),
+                "approval_gateway_profiles",
+            )
+            .map_err(serde::de::Error::custom)?,
             approval_trace: decode(take("approval_trace"), "approval_trace")
                 .map_err(serde::de::Error::custom)?,
             approval_runtime: decode(take("approval_runtime"), "approval_runtime")
@@ -285,42 +310,15 @@ impl<'de> Deserialize<'de> for GlobalConfig {
 
 pub(super) fn validate_gateway(
     config: &crate::model_provider::ModelProviderConfig,
+    completion_max_output_tokens: Option<u32>,
+    is_approval: bool,
 ) -> Result<(), DbErr> {
-    use crate::model_provider::*;
-    if config.connection_revision < 1
-        || config.profile_revision < 1
-        || !config.request_options.is_object()
-        || !(MAX_STEPS_MIN..=MAX_STEPS_MAX).contains(&config.max_steps_per_turn)
-        || !(MAX_SAME_TOOL_CALLS_MIN..=MAX_SAME_TOOL_CALLS_MAX)
-            .contains(&config.max_same_tool_calls_per_turn)
-        || !step_budget_covers_same_tool_limit(
-            config.max_steps_per_turn,
-            config.max_same_tool_calls_per_turn,
-        )
-        || !(EXEC_APPROVAL_TIMEOUT_MIN_SECS..=EXEC_APPROVAL_TIMEOUT_MAX_SECS)
-            .contains(&config.exec_approval_timeout_secs)
-        || !desk_diagnose_core::permission_tools::APPLICATION_SCOPE_USES_RANGE
-            .contains(&config.application_scope_default_uses)
-    {
-        return Err(invalid("model_gateway"));
-    }
-    let profile = desk_diagnose_core::model_profile::ModelRequestProfile {
-        reasoning_contract: config.reasoning_contract,
-        anthropic_prefix_binding: config.anthropic_prefix_binding,
-        profile_schema_version: config.profile_schema_version,
-        request_options: config.request_options.clone(),
-        output_limit_field: config.output_limit_field,
-        runtime_max_output_tokens: config.runtime_max_output_tokens,
-        max_context_bytes: config.max_context_bytes.unwrap_or(131_072),
-        profile_revision: config.profile_revision,
-    };
-    profile
-        .validate(
-            config
-                .wire_protocol
-                .unwrap_or(desk_diagnose_core::model_profile::WireProtocol::OpenAiChatCompletions),
-        )
-        .map_err(|_| invalid("model_gateway.profile"))
+    crate::gateway_profiles::validate_active_gateway(
+        config,
+        completion_max_output_tokens,
+        is_approval,
+    )?;
+    Ok(())
 }
 
 pub(super) fn business_values(config: &GlobalConfig) -> Result<BTreeMap<String, Value>, DbErr> {
@@ -354,10 +352,31 @@ pub(super) fn business_values(config: &GlobalConfig) -> Result<BTreeMap<String, 
                 "output_limit_field",
                 "runtime_max_output_tokens",
                 "max_context_bytes",
+                "response_format",
             ]),
         );
     }
-    values.insert("approval_gateway.configuration".into(), serde_json::json!({"enabled": config.approval_gateway.enabled, "connection": values["approval_gateway.connection"], "profile": values["approval_gateway.profile"]}));
+    values.insert(
+        "ai_gateway.configuration".into(),
+        serde_json::json!({
+            "connection": values["ai_gateway.connection"],
+            "profile": values["ai_gateway.profile"],
+            "native_tool_loading": config.ai_gateway.native_tool_loading,
+            "exec_enabled": config.ai_gateway.exec_enabled,
+            "max_same_tool_calls_per_turn": config.ai_gateway.max_same_tool_calls_per_turn,
+            "max_steps_per_turn": config.ai_gateway.max_steps_per_turn,
+            "exec_approval_timeout_secs": config.ai_gateway.exec_approval_timeout_secs,
+            "application_scope_default_uses": config.ai_gateway.application_scope_default_uses,
+        }),
+    );
+    values.insert(
+        "approval_gateway.configuration".into(),
+        serde_json::json!({
+            "enabled": config.approval_gateway.enabled,
+            "connection": values["approval_gateway.connection"],
+            "profile": values["approval_gateway.profile"],
+        }),
+    );
     for (name, mut section) in raw(config)? {
         if matches!(
             name.as_str(),
@@ -382,6 +401,8 @@ pub(super) fn revision(config: &GlobalConfig, key: &str) -> String {
     match key {
         "ai_gateway.connection" => config.ai_gateway.connection_revision.to_string(),
         "ai_gateway.profile" => config.ai_gateway.profile_revision.to_string(),
+        "ai_gateway.configuration" => config.ai_gateway.configuration_revision.to_string(),
+        "ai_gateway_profiles" => config.ai_gateway_profiles.revision.to_string(),
         "approval_gateway.connection" => config
             .approval_gateway
             .gateway
@@ -391,6 +412,7 @@ pub(super) fn revision(config: &GlobalConfig, key: &str) -> String {
         "approval_gateway.configuration" => {
             config.approval_gateway.configuration_revision.to_string()
         }
+        "approval_gateway_profiles" => config.approval_gateway_profiles.revision.to_string(),
         "web_search" => config.web_search.revision.to_string(),
         "issue_connections" => config.issue_connections.revision.to_string(),
         "context_management" => config.context_management.revision.to_string(),
@@ -421,14 +443,13 @@ pub(super) fn advance_revision(
     previous: &str,
 ) -> Result<(), DbErr> {
     if key.starts_with("ai_gateway.") || key.starts_with("approval_gateway.") {
-        let next = previous
-            .parse::<i64>()
-            .map_err(|_| invalid(key))?
-            .saturating_add(1)
-            .max(1);
+        let prev =
+            crate::gateway_profiles::parse_canonical_i64(previous).map_err(|_| invalid(key))?;
+        let next = prev.checked_add(1).ok_or_else(|| invalid(key))?;
         match key {
             "ai_gateway.connection" => config.ai_gateway.connection_revision = next,
             "ai_gateway.profile" => config.ai_gateway.profile_revision = next,
+            "ai_gateway.configuration" => config.ai_gateway.configuration_revision = next,
             "approval_gateway.connection" => {
                 config.approval_gateway.gateway.connection_revision = next
             }
@@ -437,6 +458,15 @@ pub(super) fn advance_revision(
                 config.approval_gateway.configuration_revision = next
             }
             _ => unreachable!("known gateway revision"),
+        }
+    } else if matches!(key, "ai_gateway_profiles" | "approval_gateway_profiles") {
+        let prev =
+            crate::gateway_profiles::parse_canonical_u64(previous).map_err(|_| invalid(key))?;
+        let next = prev.checked_add(1).ok_or_else(|| invalid(key))?;
+        match key {
+            "ai_gateway_profiles" => config.ai_gateway_profiles.revision = next,
+            "approval_gateway_profiles" => config.approval_gateway_profiles.revision = next,
+            _ => unreachable!("known gateway profiles revision"),
         }
     } else if key == "approval_runtime" {
         config.approval_runtime.revision = previous

@@ -1,25 +1,44 @@
-use super::{ApprovalModelConfig, ApprovalModelUpdate};
+use super::{ApprovalModelConfig, attach_probe_observation, project_from_snapshot};
 use crate::{
     config::{ConfigConnection, connection::DatabaseConnection},
     error::DeskSignalError,
+    gateway_profiles::{
+        ApprovalGatewayProfilesConfig, NormalizedBaseUrl, check_normalized_provider_url,
+        parse_canonical_i64, parse_canonical_u64,
+    },
 };
 use desk_utils::error::DeskErrorCode;
 use serde::Deserialize;
 use utoipa::ToSchema;
 
-#[derive(Clone, Copy, Deserialize, ToSchema)]
+#[derive(Clone, Deserialize, ToSchema)]
 pub struct ApprovalModelReuseParams {
-    pub expected_configuration_revision: i64,
-    pub expected_connection_revision: i64,
-    pub expected_profile_revision: i64,
+    #[schema(value_type = String)]
+    pub expected_configuration_revision: String,
+    #[schema(value_type = String)]
+    pub expected_connection_revision: String,
+    #[schema(value_type = String)]
+    pub expected_profile_revision: String,
+    #[schema(value_type = String)]
+    pub expected_profiles_revision: String,
+    #[schema(value_type = String)]
+    pub expected_source_connection_revision: String,
+    #[schema(value_type = String)]
+    pub expected_source_profile_revision: String,
 }
 
 pub(crate) fn validate_provider_url(config: &ApprovalModelConfig) -> Result<(), DeskSignalError> {
     if let Some(base_url) = config.gateway.base_url.as_deref()
         && !base_url.trim().is_empty()
     {
-        desk_utils::ssrf::check_provider_url(
-            base_url,
+        let normalized = NormalizedBaseUrl::parse(base_url).map_err(|_| {
+            DeskSignalError::new_custom_error(
+                DeskErrorCode::INVALID_PARAMS,
+                "approval model base_url is invalid",
+            )
+        })?;
+        check_normalized_provider_url(
+            &normalized,
             crate::model_dial::configured_ssrf_mode(),
             crate::model_dial::configured_enforce_public_tls(),
         )
@@ -33,22 +52,42 @@ pub(crate) fn validate_provider_url(config: &ApprovalModelConfig) -> Result<(), 
     Ok(())
 }
 
-/// Copy the latest saved gateway under the same guard that protects the target.
+/// Copy the latest saved gateway under the same guard that protects the target
+/// and source revisions, returning the exact committed snapshot projection.
 pub async fn reuse_ai_gateway(
     db: &DatabaseConnection,
     params: &ApprovalModelReuseParams,
-) -> Result<ApprovalModelConfig, DeskSignalError> {
-    db.config_context()
+) -> Result<(ApprovalModelConfig, ApprovalGatewayProfilesConfig), DeskSignalError> {
+    let expected_configuration_revision =
+        parse_canonical_i64(&params.expected_configuration_revision)
+            .map_err(|e| DeskSignalError::new_custom_error(DeskErrorCode::INVALID_PARAMS, &e))?;
+    let expected_connection_revision = parse_canonical_i64(&params.expected_connection_revision)
+        .map_err(|e| DeskSignalError::new_custom_error(DeskErrorCode::INVALID_PARAMS, &e))?;
+    let expected_profile_revision = parse_canonical_i64(&params.expected_profile_revision)
+        .map_err(|e| DeskSignalError::new_custom_error(DeskErrorCode::INVALID_PARAMS, &e))?;
+    let expected_profiles_revision = parse_canonical_u64(&params.expected_profiles_revision)
+        .map_err(|e| DeskSignalError::new_custom_error(DeskErrorCode::INVALID_PARAMS, &e))?;
+    let expected_source_connection_revision =
+        parse_canonical_i64(&params.expected_source_connection_revision)
+            .map_err(|e| DeskSignalError::new_custom_error(DeskErrorCode::INVALID_PARAMS, &e))?;
+    let expected_source_profile_revision =
+        parse_canonical_i64(&params.expected_source_profile_revision)
+            .map_err(|e| DeskSignalError::new_custom_error(DeskErrorCode::INVALID_PARAMS, &e))?;
+
+    let (mut committed_active, committed_profiles) = db
+        .config_context()
         .update::<_, DeskSignalError, _>(|candidate| {
             let current = &candidate.approval_gateway;
             if (
                 current.configuration_revision,
                 current.gateway.connection_revision,
                 current.gateway.profile_revision,
+                candidate.approval_gateway_profiles.revision,
             ) != (
-                params.expected_configuration_revision,
-                params.expected_connection_revision,
-                params.expected_profile_revision,
+                expected_configuration_revision,
+                expected_connection_revision,
+                expected_profile_revision,
+                expected_profiles_revision,
             ) {
                 return Err(DeskSignalError::new_custom_error(
                     DeskErrorCode::PRECONDITION_FAILED,
@@ -56,6 +95,17 @@ pub async fn reuse_ai_gateway(
                 ));
             }
             let source = &candidate.ai_gateway;
+            if (source.connection_revision, source.profile_revision)
+                != (
+                    expected_source_connection_revision,
+                    expected_source_profile_revision,
+                )
+            {
+                return Err(DeskSignalError::new_custom_error(
+                    DeskErrorCode::PRECONDITION_FAILED,
+                    "AI gateway revision changed before reuse",
+                ));
+            }
             if !source.is_configured() {
                 return Err(DeskSignalError::new_custom_error(
                     DeskErrorCode::PRECONDITION_FAILED,
@@ -66,31 +116,46 @@ pub async fn reuse_ai_gateway(
             let mut options = source.request_options.clone();
             // This independent connection has no approval-specific cache validation.
             desk_diagnose_core::prompt_cache::reset_connection(&mut options);
-            copied.gateway.profile_schema_version = source.profile_schema_version;
-            copied.gateway.native_tool_loading = false;
-            copied.apply_update(ApprovalModelUpdate {
-                wire_protocol: source.wire_protocol,
-                reasoning_contract: Some(source.reasoning_contract),
-                anthropic_prefix_binding: Some(source.anthropic_prefix_binding),
-                model: source.model.clone(),
-                base_url: source.base_url.clone(),
-                api_key: source.api_key.clone(),
-                request_options: Some(options),
-                output_limit_field: Some(source.output_limit_field),
-                runtime_max_output_tokens: Some(source.runtime_max_output_tokens),
-                max_context_bytes: source.max_context_bytes,
-                ..Default::default()
-            });
+            copied.apply_reuse_from(source, options).map_err(|error| {
+                DeskSignalError::new_custom_error(DeskErrorCode::INVALID_PARAMS, &error)
+            })?;
             copied.gateway.request_profile().map_err(|error| {
                 DeskSignalError::new_custom_error(DeskErrorCode::INVALID_PARAMS, &error.to_string())
             })?;
             validate_provider_url(&copied)?;
             candidate.approval_gateway = copied;
-            Ok(Some(()))
+            if candidate
+                .approval_gateway_profiles
+                .active_profile_id
+                .take()
+                .is_some()
+            {
+                candidate.approval_gateway_profiles.revision = candidate
+                    .approval_gateway_profiles
+                    .revision
+                    .checked_add(1)
+                    .ok_or_else(|| {
+                        DeskSignalError::new_custom_error(
+                            DeskErrorCode::INVALID_PARAMS,
+                            "approval_gateway_profiles revision overflow",
+                        )
+                    })?;
+            }
+            Ok(Some((
+                project_from_snapshot(candidate),
+                candidate.approval_gateway_profiles.clone(),
+            )))
         })
-        .await?;
-    // Reuse the stored approval observation, including the unchanged-config case.
-    super::load(db).await.map_err(Into::into)
+        .await?
+        .ok_or_else(|| {
+            DeskSignalError::new_custom_error(
+                DeskErrorCode::PRECONDITION_FAILED,
+                "approval model configuration revision conflict",
+            )
+        })?;
+    // Attach the observation strictly against the committed snapshot without re-reading config.
+    attach_probe_observation(db, &mut committed_active).await?;
+    Ok((committed_active, committed_profiles))
 }
 
 #[cfg(test)]

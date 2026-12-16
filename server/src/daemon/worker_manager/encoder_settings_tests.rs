@@ -202,3 +202,124 @@ fn opus_application_keeps_the_negotiated_frame_layout() {
         assert!(create_audio_encoder(&settings, wave).is_ok());
     }
 }
+
+#[test]
+fn worker_init_strips_all_four_gateway_sections_and_keys() {
+    use desk_diagnose_core::model_profile::{OutputLimitField, WireProtocol};
+    use desk_signal::gateway_profiles::{SavedApprovalGatewayProfile, SavedMainGatewayProfile};
+
+    let mut host = Settings::default();
+    host.global_config.ai_gateway.wire_protocol = Some(WireProtocol::OpenAiChatCompletions);
+    host.global_config.ai_gateway.model = Some("main-active-model".into());
+    host.global_config.ai_gateway.base_url = Some("https://main.example/v1".into());
+    host.global_config.ai_gateway.api_key = Some("synthetic-main-active-secret".into());
+    host.global_config.ai_gateway.max_context_bytes = Some(131_072);
+
+    host.global_config.approval_gateway.gateway.wire_protocol =
+        Some(WireProtocol::AnthropicMessages);
+    host.global_config.approval_gateway.gateway.model = Some("approval-active-model".into());
+    host.global_config.approval_gateway.gateway.base_url = Some("https://approval.example".into());
+    host.global_config.approval_gateway.gateway.api_key =
+        Some("synthetic-approval-active-secret".into());
+    host.global_config
+        .approval_gateway
+        .gateway
+        .max_context_bytes = Some(131_072);
+
+    host.global_config
+        .ai_gateway_profiles
+        .profiles
+        .push(SavedMainGatewayProfile {
+            id: uuid::Uuid::new_v4().to_string(),
+            name: "Main Saved".into(),
+            wire_protocol: WireProtocol::OpenAiResponses,
+            model: "main-saved-model".into(),
+            base_url: "https://main-saved.example/v1".into(),
+            output_limit_field: OutputLimitField::MaxOutputTokens,
+            max_context_bytes: 131_072,
+            api_key: Some("synthetic-main-profile-secret".into()),
+            supports_image_input: false,
+            reasoning_contract: Default::default(),
+            anthropic_prefix_binding: false,
+            profile_schema_version: 2,
+            request_options: serde_json::json!({}),
+            runtime_max_output_tokens: 4096,
+            response_format: Default::default(),
+        });
+    host.global_config
+        .approval_gateway_profiles
+        .profiles
+        .push(SavedApprovalGatewayProfile {
+            id: uuid::Uuid::new_v4().to_string(),
+            name: "Approval Saved".into(),
+            wire_protocol: WireProtocol::OpenAiChatCompletions,
+            model: "approval-saved-model".into(),
+            base_url: "https://approval-saved.example/v1".into(),
+            output_limit_field: OutputLimitField::MaxTokens,
+            max_context_bytes: 131_072,
+            api_key: Some("synthetic-approval-profile-secret".into()),
+            reasoning_contract: Default::default(),
+            anthropic_prefix_binding: false,
+            profile_schema_version: 2,
+            request_options: serde_json::json!({}),
+            runtime_max_output_tokens: 4096,
+        });
+
+    for json in [
+        worker_account_redacted_json(&host).unwrap(),
+        worker_settings_json(&host, WorkerProfile::SessionUser).unwrap(),
+        worker_settings_json(&host, WorkerProfile::RestrictedDesktop).unwrap(),
+    ] {
+        for secret in [
+            "synthetic-main-active-secret",
+            "synthetic-approval-active-secret",
+            "synthetic-main-profile-secret",
+            "synthetic-approval-profile-secret",
+        ] {
+            assert!(!json.contains(secret), "leaked {secret}");
+        }
+        let decoded: Settings = serde_json::from_str(&json).unwrap();
+        assert!(decoded.global_config.ai_gateway.api_key.is_none());
+        assert!(
+            decoded
+                .global_config
+                .approval_gateway
+                .gateway
+                .api_key
+                .is_none()
+        );
+        assert!(
+            decoded
+                .global_config
+                .ai_gateway_profiles
+                .profiles
+                .is_empty()
+        );
+        assert!(
+            decoded
+                .global_config
+                .approval_gateway_profiles
+                .profiles
+                .is_empty()
+        );
+    }
+
+    // Host settings remain completely untouched.
+    assert_eq!(
+        host.global_config.ai_gateway.api_key.as_deref(),
+        Some("synthetic-main-active-secret")
+    );
+    assert_eq!(
+        host.global_config
+            .approval_gateway
+            .gateway
+            .api_key
+            .as_deref(),
+        Some("synthetic-approval-active-secret")
+    );
+    assert_eq!(host.global_config.ai_gateway_profiles.profiles.len(), 1);
+    assert_eq!(
+        host.global_config.approval_gateway_profiles.profiles.len(),
+        1
+    );
+}

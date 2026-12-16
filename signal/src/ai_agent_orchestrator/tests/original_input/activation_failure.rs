@@ -48,21 +48,20 @@ async fn host(model: &str) -> Host {
 }
 
 async fn save_model(db: &DatabaseConnection, listener: &TcpListener, model: Option<&str>) {
-    crate::model_provider::save(
-        db,
-        crate::model_provider::ModelProviderConfig {
+    let config = match model {
+        Some(model) => crate::model_provider::ModelProviderConfig {
             wire_protocol: Some(
                 desk_diagnose_core::model_profile::WireProtocol::OpenAiChatCompletions,
             ),
-            model: model.map(str::to_owned),
+            model: Some(model.to_owned()),
             base_url: Some(format!("http://{}", listener.local_addr().unwrap())),
             api_key: Some("test-only-key".into()),
             max_context_bytes: Some(131_072),
             ..Default::default()
         },
-    )
-    .await
-    .unwrap();
+        None => crate::model_provider::ModelProviderConfig::default(),
+    };
+    crate::model_provider::save(db, config).await.unwrap();
 }
 
 impl Host {

@@ -37,7 +37,11 @@ use crate::entity::model_probe_observation;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct ModelProbeObservation {
+    #[serde(with = "crate::gateway_profiles::canonical_decimal_i64")]
+    #[schema(value_type = String)]
     pub connection_revision: i64,
+    #[serde(with = "crate::gateway_profiles::canonical_decimal_i64")]
+    #[schema(value_type = String)]
     pub profile_revision: i64,
     #[schema(value_type = String, format = DateTime)]
     pub tested_at: sea_orm::prelude::DateTimeUtc,
@@ -112,6 +116,7 @@ pub struct ModelProviderConfig {
     pub max_context_bytes: Option<i64>,
     pub connection_revision: i64,
     pub profile_revision: i64,
+    pub configuration_revision: i64,
     #[serde(skip)]
     pub config_instance: String,
     #[serde(skip)]
@@ -152,6 +157,7 @@ impl Default for ModelProviderConfig {
             max_context_bytes: None,
             connection_revision: 1,
             profile_revision: 1,
+            configuration_revision: 1,
             config_instance: String::new(),
             probe_observation: None,
             response_format: ResponseFormatMode::default(),
@@ -263,8 +269,9 @@ impl ModelProviderConfig {
             request_options: self.request_options.clone(),
             output_limit_field: self.output_limit_field,
             runtime_max_output_tokens: self.runtime_max_output_tokens,
-            connection_revision: self.connection_revision,
-            profile_revision: self.profile_revision,
+            connection_revision: self.connection_revision.to_string(),
+            profile_revision: self.profile_revision.to_string(),
+            configuration_revision: self.configuration_revision.to_string(),
             native_tool_loading: self.native_tool_loading,
             probe_observation: self.probe_observation.clone(),
             response_format: self.response_format,
@@ -277,132 +284,110 @@ impl ModelProviderConfig {
         }
     }
 
-    /// Apply an update in place. Non-secret fields use `None` = leave unchanged;
+    /// Apply an update in place, validating URL normalization and checked
+    /// revision increments. Non-secret fields use `None` = leave unchanged;
     /// `api_key` additionally treats `Some("")` as clear and `Some(non-empty)`
     /// as set.
-    pub fn apply_update(&mut self, update: ModelProviderUpdate) {
-        let old_model = self.model.clone();
-        let old_options = desk_diagnose_core::prompt_cache::without_cache(&self.request_options);
-        let connection_changed = update
-            .wire_protocol
-            .is_some_and(|value| Some(value) != self.wire_protocol)
-            || update
-                .base_url
-                .as_ref()
-                .is_some_and(|value| Some(value) != self.base_url.as_ref())
-            || update.api_key.as_ref().is_some_and(|value| {
-                let next = (!value.is_empty()).then_some(value);
-                next != self.api_key.as_ref()
-            });
-        let mut profile_changed = update
-            .reasoning_contract
-            .is_some_and(|value| value != self.reasoning_contract)
-            || update
-                .anthropic_prefix_binding
-                .is_some_and(|value| value != self.anthropic_prefix_binding)
-            || update
-                .model
-                .as_ref()
-                .is_some_and(|value| Some(value) != self.model.as_ref())
-            || update
-                .supports_image_input
-                .is_some_and(|value| value != self.supports_image_input)
-            || update
-                .request_options
-                .as_ref()
-                .is_some_and(|value| value != &self.request_options)
-            || update
-                .output_limit_field
-                .is_some_and(|value| value != self.output_limit_field)
-            || update
-                .runtime_max_output_tokens
-                .is_some_and(|value| value != self.runtime_max_output_tokens)
-            || update
-                .max_context_bytes
-                .is_some_and(|value| Some(value) != self.max_context_bytes);
+    pub fn try_apply_update(
+        &mut self,
+        update: ModelProviderUpdate,
+    ) -> Result<crate::gateway_profiles::GatewayTransitionResult, String> {
+        let mut candidate = self.clone();
         if let Some(wire_protocol) = update.wire_protocol {
-            self.wire_protocol = Some(wire_protocol);
+            candidate.wire_protocol = Some(wire_protocol);
         }
         if let Some(model) = update.model {
-            self.model = Some(model);
+            candidate.model = Some(crate::gateway_profiles::validate_model_name(&model)?);
         }
         if let Some(supports_image_input) = update.supports_image_input {
-            self.supports_image_input = supports_image_input;
+            candidate.supports_image_input = supports_image_input;
         }
         if let Some(base_url) = update.base_url {
-            self.base_url = Some(base_url);
+            let normalized = crate::gateway_profiles::NormalizedBaseUrl::parse(&base_url)?;
+            candidate.base_url = Some(normalized.as_str().to_string());
         }
         if let Some(max_context_bytes) = update.max_context_bytes {
-            self.max_context_bytes = Some(max_context_bytes);
+            candidate.max_context_bytes = Some(max_context_bytes);
         }
         if let Some(value) = update.reasoning_contract {
-            self.reasoning_contract = value;
+            candidate.reasoning_contract = value;
         }
         if let Some(value) = update.anthropic_prefix_binding {
-            self.anthropic_prefix_binding = value;
+            candidate.anthropic_prefix_binding = value;
         }
         if let Some(request_options) = update.request_options {
-            self.request_options = request_options;
+            crate::gateway_profiles::validate_request_options_size(&request_options)?;
+            candidate.request_options = request_options;
         }
         if let Some(output_limit_field) = update.output_limit_field {
-            self.output_limit_field = output_limit_field;
+            candidate.output_limit_field = output_limit_field;
         }
         if let Some(limit) = update.runtime_max_output_tokens {
-            self.runtime_max_output_tokens = limit;
+            candidate.runtime_max_output_tokens = limit;
         }
         if let Some(response_format) = update.response_format {
-            self.response_format = response_format;
+            candidate.response_format = response_format;
         }
         if let Some(exec_enabled) = update.exec_enabled {
-            self.exec_enabled = exec_enabled;
+            candidate.exec_enabled = exec_enabled;
         }
         if let Some(limit) = update.max_same_tool_calls_per_turn {
-            self.max_same_tool_calls_per_turn =
-                limit.clamp(MAX_SAME_TOOL_CALLS_MIN, MAX_SAME_TOOL_CALLS_MAX);
+            candidate.max_same_tool_calls_per_turn = limit;
         }
         if let Some(limit) = update.max_steps_per_turn {
-            self.max_steps_per_turn = limit.clamp(MAX_STEPS_MIN, MAX_STEPS_MAX);
+            candidate.max_steps_per_turn = limit;
         }
         if let Some(timeout) = update.exec_approval_timeout_secs {
-            self.exec_approval_timeout_secs = timeout.clamp(
+            candidate.exec_approval_timeout_secs = timeout;
+        }
+        if let Some(uses) = update.application_scope_default_uses {
+            candidate.application_scope_default_uses = uses;
+        }
+        if let Some(native_tool_loading) = update.native_tool_loading {
+            candidate.native_tool_loading = native_tool_loading;
+        }
+        match update.api_key {
+            None => {}
+            Some(key) if key.is_empty() => candidate.api_key = None,
+            Some(key) => {
+                candidate.api_key = Some(crate::gateway_profiles::validate_api_key_value(&key)?);
+            }
+        }
+        let transition = crate::gateway_profiles::transition_gateway(self, &mut candidate)?;
+        *self = candidate;
+        Ok(transition)
+    }
+
+    /// Apply an update in place (clamping execution limits defensively for
+    /// non-HTTP callers/tests).
+    pub fn apply_update(&mut self, mut update: ModelProviderUpdate) {
+        if let Some(limit) = update.max_same_tool_calls_per_turn {
+            update.max_same_tool_calls_per_turn =
+                Some(limit.clamp(MAX_SAME_TOOL_CALLS_MIN, MAX_SAME_TOOL_CALLS_MAX));
+        }
+        if let Some(limit) = update.max_steps_per_turn {
+            update.max_steps_per_turn = Some(limit.clamp(MAX_STEPS_MIN, MAX_STEPS_MAX));
+        }
+        if let Some(timeout) = update.exec_approval_timeout_secs {
+            update.exec_approval_timeout_secs = Some(timeout.clamp(
                 EXEC_APPROVAL_TIMEOUT_MIN_SECS,
                 EXEC_APPROVAL_TIMEOUT_MAX_SECS,
-            );
+            ));
         }
         if let Some(uses) = update.application_scope_default_uses {
             let range = desk_diagnose_core::permission_tools::APPLICATION_SCOPE_USES_RANGE;
-            self.application_scope_default_uses = uses.clamp(*range.start(), *range.end());
+            update.application_scope_default_uses = Some(uses.clamp(*range.start(), *range.end()));
         }
-        // Keep the cross-field invariant even for non-HTTP callers or legacy
-        // stored values. The API rejects this shape; the domain layer repairs it.
-        self.max_steps_per_turn = self
+        let next_same_tool = update
+            .max_same_tool_calls_per_turn
+            .unwrap_or(self.max_same_tool_calls_per_turn);
+        let next_steps = update
             .max_steps_per_turn
-            .max(self.max_same_tool_calls_per_turn);
-        match update.api_key {
-            None => {}                                          // leave unchanged
-            Some(key) if key.is_empty() => self.api_key = None, // clear
-            Some(key) => self.api_key = Some(key),              // set
-        }
-        if connection_changed {
-            profile_changed |=
-                desk_diagnose_core::prompt_cache::reset_connection(&mut self.request_options);
-        } else if old_model != self.model
-            || old_options != desk_diagnose_core::prompt_cache::without_cache(&self.request_options)
-        {
-            profile_changed |=
-                desk_diagnose_core::prompt_cache::reset_history(&mut self.request_options);
-        }
-        if connection_changed || profile_changed {
-            self.native_tool_loading = false;
-        }
-        if connection_changed {
-            self.connection_revision = self.connection_revision.saturating_add(1).max(1);
-            self.probe_observation = None;
-        }
-        if profile_changed {
-            self.profile_revision = self.profile_revision.saturating_add(1).max(1);
-            self.probe_observation = None;
-        }
+            .unwrap_or(self.max_steps_per_turn)
+            .max(next_same_tool);
+        update.max_steps_per_turn = Some(next_steps);
+        self.try_apply_update(update)
+            .expect("valid ModelProviderUpdate in apply_update");
     }
 }
 
@@ -439,6 +424,7 @@ impl fmt::Debug for ModelProviderConfig {
             .field("runtime_max_output_tokens", &self.runtime_max_output_tokens)
             .field("connection_revision", &self.connection_revision)
             .field("profile_revision", &self.profile_revision)
+            .field("configuration_revision", &self.configuration_revision)
             .field("response_format", &self.response_format)
             .field("exec_enabled", &self.exec_enabled)
             .field(
@@ -479,8 +465,12 @@ pub struct ModelProviderPublic {
     #[schema(value_type = String)]
     pub output_limit_field: OutputLimitField,
     pub runtime_max_output_tokens: i64,
-    pub connection_revision: i64,
-    pub profile_revision: i64,
+    #[schema(value_type = String)]
+    pub connection_revision: String,
+    #[schema(value_type = String)]
+    pub profile_revision: String,
+    #[schema(value_type = String)]
+    pub configuration_revision: String,
     pub probe_observation: Option<ModelProbeObservation>,
     pub response_format: ResponseFormatMode,
     pub exec_enabled: bool,
@@ -503,22 +493,35 @@ impl Default for ModelProviderPublic {
     }
 }
 
+/// Aggregated public snapshot returned by all main AI gateway read and write endpoints.
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct ModelGatewaySnapshotPublic {
+    pub active: ModelProviderPublic,
+    pub profiles: crate::gateway_profiles::ModelProviderProfilesPublic,
+}
+
 /// Update body for the provider-config update endpoint.
 ///
 /// Configuration fields are optional: `None` leaves the stored value unchanged.
-/// The update API separately requires both expected revisions. `api_key` is
-/// write-only with three-way semantics (see [`ModelProviderConfig::apply_update`]).
+/// The update API separately requires all expected revisions. `api_key` is
+/// write-only with three-way semantics (see [`ModelProviderConfig::try_apply_update`]).
 #[derive(Clone, Serialize, Deserialize, ToSchema, Default)]
 pub struct ModelProviderUpdate {
     /// Optimistic-lock revision from the last GET. Required by the update API;
     /// it is not itself persisted as a client-selected value.
-    pub expected_connection_revision: Option<i64>,
+    #[schema(value_type = Option<String>)]
+    pub expected_connection_revision: Option<String>,
     /// Explicit opt-in for a verified, unchanged execution model.
     pub native_tool_loading: Option<bool>,
     pub expected_native_tool_loading: Option<bool>,
     /// Optimistic-lock revision from the last GET. Required by the update API;
     /// it is not itself persisted as a client-selected value.
-    pub expected_profile_revision: Option<i64>,
+    #[schema(value_type = Option<String>)]
+    pub expected_profile_revision: Option<String>,
+    #[schema(value_type = Option<String>)]
+    pub expected_configuration_revision: Option<String>,
+    #[schema(value_type = Option<String>)]
+    pub expected_profiles_revision: Option<String>,
     #[schema(value_type = Option<String>)]
     pub wire_protocol: Option<WireProtocol>,
     pub model: Option<String>,
@@ -527,7 +530,7 @@ pub struct ModelProviderUpdate {
     pub base_url: Option<String>,
     #[schema(minimum = 4096, maximum = 16777216)]
     pub max_context_bytes: Option<i64>,
-    #[schema(value_type = Object)]
+    #[schema(value_type = Option<Object>)]
     pub request_options: Option<serde_json::Value>,
     #[schema(value_type = Option<String>)]
     pub reasoning_contract: Option<ReasoningContract>,
@@ -588,13 +591,21 @@ impl fmt::Debug for ModelProviderUpdate {
     }
 }
 
-/// Load file settings and attach the independently stored probe observation.
-pub async fn load<C: crate::config::ConfigConnection>(
-    db: &C,
-) -> Result<ModelProviderConfig, DbErr> {
-    let snapshot = db.config_read().await;
+/// Project the active main AI gateway configuration from a `GlobalConfig`
+/// snapshot, always carrying `config_instance` and keeping `probe_observation = None`.
+pub fn project_from_snapshot(snapshot: &crate::config::GlobalConfig) -> ModelProviderConfig {
     let mut config = snapshot.ai_gateway.clone();
     config.config_instance = snapshot.metadata.instance.clone();
+    config.probe_observation = None;
+    config
+}
+
+/// Attach the SQLite probe observation to a snapshot-projected config using its
+/// own `(config_instance, connection_revision, profile_revision)` for `current`.
+pub async fn attach_probe_observation<C: sea_orm::ConnectionTrait>(
+    db: &C,
+    config: &mut ModelProviderConfig,
+) -> Result<(), DbErr> {
     let observation = model_probe_observation::Entity::find_by_id(SINGLETON_ID)
         .one(db)
         .await?;
@@ -608,31 +619,56 @@ pub async fn load<C: crate::config::ConfigConnection>(
             reasoning_tokens: row.reasoning_tokens,
             stop_reason: row.stop_reason,
             validated_capabilities,
-            current: row.config_instance == snapshot.metadata.instance
+            current: row.config_instance == config.config_instance
                 && row.connection_revision == config.connection_revision
                 && row.profile_revision == config.profile_revision,
         })
     });
+    Ok(())
+}
+
+/// Load file settings and attach the independently stored probe observation.
+pub async fn load<C: crate::config::ConfigConnection>(
+    db: &C,
+) -> Result<ModelProviderConfig, DbErr> {
+    let mut config = {
+        let snapshot = db.config_read().await;
+        project_from_snapshot(&snapshot)
+    };
+    attach_probe_observation(db, &mut config).await?;
     Ok(config)
 }
 
+/// Load the aggregated main gateway + profiles snapshot from a single config read.
+pub async fn load_snapshot<C: crate::config::ConfigConnection>(
+    db: &C,
+) -> Result<
+    (
+        ModelProviderConfig,
+        crate::gateway_profiles::MainGatewayProfilesConfig,
+    ),
+    DbErr,
+> {
+    let (mut config, profiles) = {
+        let snapshot = db.config_read().await;
+        (
+            project_from_snapshot(&snapshot),
+            snapshot.ai_gateway_profiles.clone(),
+        )
+    };
+    attach_probe_observation(db, &mut config).await?;
+    Ok((config, profiles))
+}
+
 pub async fn save(db: &DatabaseConnection, config: ModelProviderConfig) -> Result<(), DbErr> {
-    config
-        .request_profile()
-        .map_err(|error| DbErr::Custom(error.to_string()))?;
+    crate::gateway_profiles::validate_active_gateway(&config, None, false)?;
     db.config_context()
         .update::<_, DbErr, _>(|candidate| {
-            config
-                .request_profile()
-                .map_err(|error| DbErr::Custom(error.to_string()))?
-                .validate_for_use_case(
-                    config
-                        .wire_protocol
-                        .ok_or_else(|| DbErr::Custom("wire protocol is required".into()))?,
-                    desk_diagnose_core::model_profile::ModelUseCase::Completion,
-                    Some(i64::from(candidate.terminal_completion.max_output_tokens)),
-                )
-                .map_err(|error| DbErr::Custom(error.to_string()))?;
+            crate::gateway_profiles::validate_active_gateway(
+                &config,
+                Some(candidate.terminal_completion.max_output_tokens),
+                false,
+            )?;
             candidate.ai_gateway = config;
             Ok(Some(()))
         })
@@ -783,6 +819,7 @@ mod tests {
             runtime_max_output_tokens: 4096,
             connection_revision: 1,
             profile_revision: 1,
+            configuration_revision: 1,
             probe_observation: None,
             response_format: ResponseFormatMode::JsonObject,
             exec_enabled: false,
@@ -916,6 +953,7 @@ mod tests {
     async fn save_then_load_round_trips_including_enums() {
         let db = memory_db().await;
         let mut cfg = configured();
+        assert_eq!(cfg.configuration_revision, 1);
         cfg.response_format = ResponseFormatMode::JsonSchema;
         cfg.exec_enabled = false;
         cfg.max_same_tool_calls_per_turn = 17;
@@ -1064,7 +1102,7 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(enabled.native_tool_loading);
-        assert_eq!(enabled.profile_revision, 1);
+        assert_eq!(enabled.profile_revision, "1");
         assert_eq!(enabled.request_options, initial.request_options);
         assert!(
             save_if_revisions_match(&db, initial.clone(), 1, 1, Some((false, true)))
@@ -1088,7 +1126,7 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(changed.connection_revision, 2);
+        assert_eq!(changed.connection_revision, "2");
         assert!(!changed.native_tool_loading);
         assert!(!load(&db).await.unwrap().native_tool_loading);
     }
@@ -1246,19 +1284,37 @@ mod tests {
                 .is_some()
         );
         let current = load(&db).await.unwrap();
+        assert!(matches!(
+            crate::terminal_completion_config::update(
+                &db,
+                &desk_signal_facade::terminal_completion::UpdateTerminalCompletionRequest {
+                    expected_revision: 1,
+                    max_output_tokens: 512,
+                },
+            )
+            .await,
+            Err(crate::terminal_completion_config::WriteError::Invalid)
+        ));
         crate::terminal_completion_config::update(
             &db,
             &desk_signal_facade::terminal_completion::UpdateTerminalCompletionRequest {
                 expected_revision: 1,
-                max_output_tokens: 512,
+                max_output_tokens: 2048,
             },
         )
         .await
         .unwrap();
+        let mut incompatible = config;
+        incompatible.apply_update(ModelProviderUpdate {
+            request_options: Some(
+                serde_json::json!({"thinking":{"type":"enabled","budget_tokens":4096}}),
+            ),
+            ..Default::default()
+        });
         assert!(matches!(
             save_if_revisions_match(
                 &db,
-                config,
+                incompatible,
                 current.connection_revision,
                 current.profile_revision,
                 None

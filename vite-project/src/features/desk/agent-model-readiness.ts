@@ -2,7 +2,7 @@
 export type ModelProviderQueryState = {
     isPending: boolean;
     isSuccess: boolean;
-    data?: { data?: { api_key_set?: boolean; model?: string | null } | null };
+    data?: { data?: { active?: { api_key_set?: boolean; model?: string | null } | null } | null };
 };
 
 /**
@@ -14,6 +14,6 @@ export type ModelProviderQueryState = {
 export function agentModelMissing(query: ModelProviderQueryState): boolean {
     if (query.isPending) return true;
     if (!query.isSuccess) return false;
-    const config = query.data?.data;
+    const config = query.data?.data?.active;
     return !config?.api_key_set || !config?.model;
 }

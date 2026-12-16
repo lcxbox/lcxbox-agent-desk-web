@@ -100,8 +100,11 @@ use desk_signal::{
         },
         ai_usage::get_model_usage,
         approval_model_provider::{
-            get_approval_model_provider, reuse_ai_gateway_for_approval,
+            activate_approval_model_provider_profile, create_approval_model_provider_profile,
+            delete_approval_model_provider_profile, get_approval_model_provider,
+            list_approval_model_provider_profiles, reuse_ai_gateway_for_approval,
             test_approval_model_provider, update_approval_model_provider,
+            update_approval_model_provider_profile,
         },
         connection::{get_device_connection, list_connections},
         device_code::{
@@ -109,7 +112,11 @@ use desk_signal::{
             update_device_code,
         },
         exec_pty::open_exec_pty_carrier,
-        model_provider::{get_model_provider, test_model_provider, update_model_provider},
+        model_provider::{
+            activate_model_provider_profile, create_model_provider_profile,
+            delete_model_provider_profile, get_model_provider, list_model_provider_profiles,
+            test_model_provider, update_model_provider, update_model_provider_profile,
+        },
         signaling::open_signaling_handle,
         terminal::{list_terminal, open_terminal_session},
         turn_usage::get_turn_usage,
@@ -557,11 +564,21 @@ pub fn configure_api_surface(
                         utoipa_actix_web::scope("/model")
                             .service(get_model_usage)
                             .service(get_model_provider)
+                            .service(list_model_provider_profiles)
                             .service(update_model_provider)
+                            .service(create_model_provider_profile)
+                            .service(update_model_provider_profile)
+                            .service(delete_model_provider_profile)
+                            .service(activate_model_provider_profile)
                             .service(test_model_provider)
                             .service(get_approval_model_provider)
+                            .service(list_approval_model_provider_profiles)
                             .service(update_approval_model_provider)
                             .service(reuse_ai_gateway_for_approval)
+                            .service(create_approval_model_provider_profile)
+                            .service(update_approval_model_provider_profile)
+                            .service(delete_approval_model_provider_profile)
+                            .service(activate_approval_model_provider_profile)
                             .service(test_approval_model_provider),
                     )
                     .service(desk_signal::controller::web_search::get_web_search)
@@ -1915,5 +1932,152 @@ mod tests {
             .to_request();
         let resp = test::call_service(&app, req).await;
         assert_eq!(resp.status(), actix_web::http::StatusCode::UNAUTHORIZED);
+    }
+
+    #[actix_web::test]
+    async fn gateway_profile_routes_enforce_surface_availability_and_owner_scope() {
+        use crate::model::settings::{Settings, SharedSettings};
+        use actix_session::Session;
+        use actix_web::{HttpResponse, http::StatusCode, test};
+        use desk_server_user::{model::CurrentUser, service::UserSessionAccessor};
+        use desk_signal::model::SharedConnectionMap;
+        use desk_signal_facade::model::code_session::{CODE_SESSION_KEY, CodeSessionCookie};
+        use utoipa_actix_web::AppExt as _;
+
+        let expected_paths = [
+            "/api/model/provider",
+            "/api/model/provider/profiles",
+            "/api/model/provider/profiles/{id}",
+            "/api/model/provider/profiles/{id}/activate",
+            "/api/model/approval-provider",
+            "/api/model/approval-provider/profiles",
+            "/api/model/approval-provider/profiles/{id}",
+            "/api/model/approval-provider/profiles/{id}/activate",
+        ];
+
+        for (label, has_signal_db) in [
+            ("Default", true),
+            ("Signaling", true),
+            ("ServiceDaemon", true),
+            ("DeskServer", false),
+        ] {
+            let opts = ApiSurfaceOpts {
+                include_signaling: has_signal_db,
+                include_device_code: has_signal_db,
+                has_signal_db,
+                include_model_usage: has_signal_db,
+            };
+            let paths = registered_paths(opts);
+            for path in expected_paths {
+                assert_eq!(
+                    paths.iter().any(|p| p == path),
+                    has_signal_db,
+                    "{label}: route {path} availability mismatch"
+                );
+            }
+
+            let settings: web::Data<SharedSettings> =
+                web::Data::from(Arc::new(SharedSettings::from(Settings::default())));
+            let app = test::init_service(
+                App::new()
+                    .into_utoipa_app()
+                    .app_data(settings)
+                    .app_data(web::Data::new(None::<TauriLoginToken>))
+                    .app_data(web::Data::new(SharedConnectionMap::new_oss()))
+                    .app_data(web::Data::new(None::<Arc<host_control::HostControlHub>>))
+                    .configure(|cfg| configure_api_surface(cfg, opts))
+                    .into_app()
+                    .route(
+                        "/seed-owner",
+                        web::post().to(|session: Session| async move {
+                            session
+                                .set_current_user(&CurrentUser::new_admin("owner"))
+                                .unwrap();
+                            HttpResponse::Ok().finish()
+                        }),
+                    )
+                    .route(
+                        "/seed-code",
+                        web::post().to(|session: Session| async move {
+                            session
+                                .insert(
+                                    CODE_SESSION_KEY,
+                                    CodeSessionCookie {
+                                        code_session_id: "c1".into(),
+                                        grant_session_id: "g1".into(),
+                                        target_connection_id: "d1".into(),
+                                    },
+                                )
+                                .unwrap();
+                            HttpResponse::Ok().finish()
+                        }),
+                    )
+                    .wrap(session_middleware(Key::generate(), false)),
+            )
+            .await;
+
+            let owner_cookie = test::call_service(
+                &app,
+                test::TestRequest::post().uri("/seed-owner").to_request(),
+            )
+            .await
+            .response()
+            .cookies()
+            .next()
+            .unwrap()
+            .into_owned();
+            let code_cookie = test::call_service(
+                &app,
+                test::TestRequest::post().uri("/seed-code").to_request(),
+            )
+            .await
+            .response()
+            .cookies()
+            .next()
+            .unwrap()
+            .into_owned();
+
+            for uri in [
+                "/api/model/provider/profiles",
+                "/api/model/approval-provider/profiles",
+            ] {
+                let anon =
+                    test::try_call_service(&app, test::TestRequest::get().uri(uri).to_request())
+                        .await
+                        .expect_err("anonymous REST request must be rejected");
+                assert_eq!(
+                    anon.error_response().status(),
+                    StatusCode::UNAUTHORIZED,
+                    "{label} anon {uri}"
+                );
+
+                let code = test::try_call_service(
+                    &app,
+                    test::TestRequest::get()
+                        .uri(uri)
+                        .cookie(code_cookie.clone())
+                        .to_request(),
+                )
+                .await
+                .expect_err("code-session REST request must be rejected");
+                assert_eq!(
+                    code.error_response().status(),
+                    StatusCode::FORBIDDEN,
+                    "{label} code {uri}"
+                );
+
+                if !has_signal_db {
+                    let owner = test::call_service(
+                        &app,
+                        test::TestRequest::get()
+                            .uri(uri)
+                            .cookie(owner_cookie.clone())
+                            .to_request(),
+                    )
+                    .await;
+                    assert_eq!(owner.status(), StatusCode::NOT_FOUND, "{label} owner {uri}");
+                }
+            }
+        }
     }
 }

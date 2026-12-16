@@ -153,6 +153,7 @@ impl actix_tls::connect::Resolve for SsrfResolver {
 
 /// Whether a provider `base_url` uses a TLS scheme (`https`). Anything else is
 /// treated as plaintext so the guard fails closed toward requiring TLS.
+#[cfg(test)]
 fn base_url_scheme_is_tls(base_url: &str) -> bool {
     base_url.trim().to_ascii_lowercase().starts_with("https://")
 }
@@ -216,7 +217,7 @@ pub struct SignalModelSeam {
     connection_revision: u64,
     dialect: Dialect,
     native_tool_loading: bool,
-    base_url: String,
+    base_url: crate::gateway_profiles::NormalizedBaseUrl,
     api_key: String,
     model: String,
     capabilities: ModelCapabilities,
@@ -255,8 +256,10 @@ impl SignalModelSeam {
         config: &ModelProviderConfig,
         configuration_source: ModelConfigurationSource,
     ) -> Result<Self, AgentError> {
-        let base_url = non_empty(config.base_url.as_deref())
+        let raw_base_url = non_empty(config.base_url.as_deref())
             .ok_or_else(|| config_error("model provider base_url is not configured"))?;
+        let base_url = crate::gateway_profiles::NormalizedBaseUrl::parse(&raw_base_url)
+            .map_err(|e| config_error(format!("invalid model provider base_url: {e}")))?;
         let api_key = non_empty(config.api_key.as_deref())
             .ok_or_else(|| config_error("model provider api_key is not configured"))?;
         let model = non_empty(config.model.as_deref())
@@ -282,7 +285,7 @@ impl SignalModelSeam {
         let source_context_key = SourceContextKey::derive_for_endpoint(
             protocol,
             &connection_id,
-            &base_url,
+            base_url.as_str(),
             model_id,
             &model,
         );
@@ -513,9 +516,9 @@ impl SignalModelSeam {
         // `SsrfResolver` runs, so judge a literal target here, before the dial (a
         // domain is deferred to the resolver, authoritative against DNS rebinding).
         desk_utils::ssrf::check_transport_for_url(
-            &self.base_url,
+            self.base_url.as_str(),
             configured_ssrf_mode() == desk_utils::ssrf::ProviderSsrfMode::Relaxed,
-            base_url_scheme_is_tls(&self.base_url),
+            self.base_url.scheme_is_tls(),
             configured_enforce_public_tls(),
         )
         .map_err(|e| {
@@ -536,7 +539,7 @@ impl SignalModelSeam {
         let tcp = actix_tls::connect::Connector::new(actix_tls::connect::Resolver::custom(
             SsrfResolver {
                 mode: configured_ssrf_mode(),
-                scheme_is_tls: base_url_scheme_is_tls(&self.base_url),
+                scheme_is_tls: self.base_url.scheme_is_tls(),
                 enforce_public_tls: configured_enforce_public_tls(),
             },
         ))
@@ -546,7 +549,7 @@ impl SignalModelSeam {
             .timeout(std::time::Duration::from_secs(CONNECT_TIMEOUT_SECS));
         // Native trust-store access can block for seconds on macOS. Plain HTTP
         // gateways need no certificates; keep the guarded resolver for both.
-        if base_url_scheme_is_tls(&self.base_url) {
+        if self.base_url.scheme_is_tls() {
             let mut root_store = rustls::RootCertStore::empty();
             for cert in rustls_native_certs::load_native_certs().certs {
                 let _ = root_store.add(cert);
@@ -560,7 +563,10 @@ impl SignalModelSeam {
             .with_no_client_auth();
             connector = connector.rustls_0_23(std::sync::Arc::new(tls));
         }
-        let client = awc::Client::builder().connector(connector).finish();
+        let client = awc::Client::builder()
+            .disable_redirects()
+            .connector(connector)
+            .finish();
 
         log::info!(
             "[model-dial] starting {:?} model turn with {} advertised tool(s)",
@@ -901,11 +907,10 @@ impl SignalModelSeam {
     }
 
     fn endpoint(&self) -> String {
-        let base = self.base_url.trim_end_matches('/');
         match self.dialect {
-            Dialect::OpenAiCompatible => format!("{base}/chat/completions"),
-            Dialect::OpenAiResponses => format!("{base}/responses"),
-            Dialect::Anthropic => format!("{base}/v1/messages"),
+            Dialect::OpenAiCompatible => self.base_url.endpoint("chat/completions"),
+            Dialect::OpenAiResponses => self.base_url.endpoint("responses"),
+            Dialect::Anthropic => self.base_url.endpoint("v1/messages"),
         }
     }
 
@@ -5148,5 +5153,98 @@ mod tests {
             anthropic_roles,
             vec!["user", "user", "assistant", "assistant"]
         );
+    }
+
+    #[test]
+    fn seam_from_config_rejects_userinfo_query_and_fragment_urls() {
+        for bad in [
+            "https://user:pass@api.example/v1",
+            "https://api.example/v1?foo=bar",
+            "https://api.example/v1#frag",
+        ] {
+            let config = ModelProviderConfig {
+                wire_protocol: Some(WireProtocol::OpenAiChatCompletions),
+                model: Some("m".into()),
+                base_url: Some(bad.into()),
+                api_key: Some("k".into()),
+                max_context_bytes: Some(131_072),
+                ..Default::default()
+            };
+            assert!(
+                SignalModelSeam::from_config(&config).is_err(),
+                "expected URL rejection for {bad}"
+            );
+        }
+    }
+
+    #[actix_web::test]
+    async fn all_three_protocols_reject_3xx_redirects_without_following_location() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::AsyncWriteExt;
+
+        for protocol in [
+            WireProtocol::OpenAiChatCompletions,
+            WireProtocol::OpenAiResponses,
+            WireProtocol::AnthropicMessages,
+        ] {
+            let target_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let target_addr = target_listener.local_addr().unwrap();
+            let target_hits = std::sync::Arc::new(AtomicUsize::new(0));
+            let hits_ref = target_hits.clone();
+            let target_task = actix_web::rt::spawn(async move {
+                while target_listener.accept().await.is_ok() {
+                    hits_ref.fetch_add(1, Ordering::SeqCst);
+                }
+            });
+
+            let redirect_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let redirect_addr = redirect_listener.local_addr().unwrap();
+            let redirect_task = actix_web::rt::spawn(async move {
+                if let Ok((mut sock, _)) = redirect_listener.accept().await {
+                    let mut buf = [0_u8; 4096];
+                    let _ = tokio::io::AsyncReadExt::read(&mut sock, &mut buf).await;
+                    let resp = format!(
+                        "HTTP/1.1 302 Found\r\nLocation: http://{target_addr}/redirected\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                }
+            });
+
+            let config = ModelProviderConfig {
+                wire_protocol: Some(protocol),
+                model: Some("test-model".into()),
+                base_url: Some(format!("http://{redirect_addr}/v1")),
+                api_key: Some("secret-key".into()),
+                max_context_bytes: Some(131_072),
+                output_limit_field: match protocol {
+                    WireProtocol::OpenAiResponses => {
+                        desk_diagnose_core::model_profile::OutputLimitField::MaxOutputTokens
+                    }
+                    _ => desk_diagnose_core::model_profile::OutputLimitField::MaxTokens,
+                },
+                ..Default::default()
+            };
+            let seam = SignalModelSeam::from_config(&config).unwrap();
+            let request = ModelRequest::text_only(
+                vec![ChatMessage::text("u1", ChatRole::User, "hello")],
+                ResponseFormatSpec::None,
+            );
+            let mut sink = desk_diagnose_core::seam::NullTurnSink;
+            let err = seam.call(request, &mut sink).await.unwrap_err();
+            assert!(
+                err.message.contains("302")
+                    || err.message.contains("redirect")
+                    || !err.message.is_empty(),
+                "expected non-2xx rejection for {protocol:?}: {}",
+                err.message
+            );
+            let _ = redirect_task.await;
+            target_task.abort();
+            assert_eq!(
+                target_hits.load(Ordering::SeqCst),
+                0,
+                "redirect target must never be contacted for {protocol:?}"
+            );
+        }
     }
 }

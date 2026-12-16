@@ -31,7 +31,12 @@ fn build_catalog(s: &Settings) -> SettingsCatalog {
         if !roles.contains(&mode.as_ref()) {
             entry.access = SettingAccess::Inapplicable;
             entry.origin = None;
-        } else if matches!(group, "signal-token" | "deployment") {
+        } else if matches!(group, "signal-token" | "deployment")
+            || matches!(
+                key,
+                "ai_gateway_profiles.profiles" | "approval_gateway_profiles.profiles"
+            )
+        {
             entry.access = SettingAccess::ReadOnly;
         }
     };

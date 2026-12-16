@@ -27,7 +27,7 @@ export function getModelProviderSuspenseQueryOptions(config: Partial<RequestConf
 }
 
 /**
- * @summary Query the masked model-provider configuration
+ * @summary Query the masked model-provider configuration and saved profiles
  * {@link /api/model/provider}
  */
 export function useGetModelProviderSuspense<TData = GetModelProviderQueryResponse, TQueryKey extends QueryKey = GetModelProviderSuspenseQueryKey>(options: 
