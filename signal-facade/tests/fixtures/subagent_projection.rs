@@ -103,55 +103,85 @@ pub fn request(child: bool) -> ModelRequest {
 }
 
 pub async fn capture(anthropic: bool) -> (String, tokio::task::JoinHandle<Value>) {
+    let frames = if anthropic {
+        vec![
+            json!({"type":"message_start","message":{"usage":{"input_tokens":5}}}),
+            json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}),
+            json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"ok"}}),
+            json!({"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":1}}),
+            json!({"type":"message_stop"}),
+        ]
+    } else {
+        vec![
+            json!({"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":1}}),
+        ]
+    };
+    let mut body = String::new();
+    for frame in frames {
+        body.push_str(&format!("data: {frame}\n\n"));
+    }
+    if !anthropic {
+        body.push_str("data: [DONE]\n\n");
+    }
+    let response = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+
+    capture_http(response, false).await
+}
+
+pub async fn capture_http(
+    response: String,
+    responses: bool,
+) -> (String, tokio::task::JoinHandle<Value>) {
+    let (url, handle) = capture_rounds(vec![response], responses).await;
+    (
+        url,
+        tokio::spawn(async move { handle.await.unwrap().pop().unwrap() }),
+    )
+}
+
+pub async fn capture_rounds(
+    replies: Vec<String>,
+    responses: bool,
+) -> (String, tokio::task::JoinHandle<Vec<Value>>) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let handle = tokio::spawn(async move {
-        let (mut socket, _) = listener.accept().await.unwrap();
-        let mut received = Vec::new();
-        let request = loop {
-            let size = socket.read_buf(&mut received).await.unwrap();
-            assert!(size > 0 && received.len() < 65536);
-            if let Some(end) = received.windows(4).position(|w| w == b"\r\n\r\n") {
-                let length: usize = String::from_utf8_lossy(&received[..end])
-                    .to_ascii_lowercase()
-                    .lines()
-                    .find_map(|header| header.strip_prefix("content-length:"))
-                    .unwrap()
-                    .trim()
-                    .parse()
-                    .unwrap();
-                if received.len() >= end + 4 + length {
-                    break serde_json::from_slice(&received[end + 4..end + 4 + length]).unwrap();
+        let mut requests = Vec::new();
+        for response in replies {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut received = Vec::new();
+            let request = loop {
+                let size = socket.read_buf(&mut received).await.unwrap();
+                assert!(size > 0 && received.len() < 65536);
+                if let Some(end) = received.windows(4).position(|w| w == b"\r\n\r\n") {
+                    if responses {
+                        let headers =
+                            String::from_utf8_lossy(&received[..end]).to_ascii_lowercase();
+                        assert!(headers.starts_with("post /v1/responses http/1.1"));
+                        assert!(headers.contains("authorization: bearer "));
+                    }
+                    let length: usize = String::from_utf8_lossy(&received[..end])
+                        .to_ascii_lowercase()
+                        .lines()
+                        .find_map(|header| header.strip_prefix("content-length:"))
+                        .unwrap()
+                        .trim()
+                        .parse()
+                        .unwrap();
+                    if received.len() >= end + 4 + length {
+                        break serde_json::from_slice(&received[end + 4..end + 4 + length])
+                            .unwrap();
+                    }
                 }
-            }
-        };
-        let frames = if anthropic {
-            vec![
-                json!({"type":"message_start","message":{"usage":{"input_tokens":5}}}),
-                json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}),
-                json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"ok"}}),
-                json!({"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":1}}),
-                json!({"type":"message_stop"}),
-            ]
-        } else {
-            vec![
-                json!({"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":1}}),
-            ]
-        };
-        let mut body = String::new();
-        for frame in frames {
-            body.push_str(&format!("data: {frame}\n\n"));
+            };
+            socket.write_all(response.as_bytes()).await.unwrap();
+            requests.push(request);
         }
-        if !anthropic {
-            body.push_str("data: [DONE]\n\n");
-        }
-        let response = format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-            body.len()
-        );
-        socket.write_all(response.as_bytes()).await.unwrap();
-        request
+        requests
     });
     (format!("http://{address}/v1"), handle)
 }

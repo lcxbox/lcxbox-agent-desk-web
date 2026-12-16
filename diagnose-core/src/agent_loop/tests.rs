@@ -27,6 +27,7 @@ mod delegation_budget;
 mod egress;
 mod external_tools;
 mod issue_reply;
+mod native_loading;
 mod original_results;
 mod p1_small_stack;
 mod retrieval_accounting;

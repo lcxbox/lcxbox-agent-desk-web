@@ -276,3 +276,30 @@ async fn reads_the_source_after_preceding_writers_and_rejects_a_concurrent_targe
     );
     assert!(reuse_ai_gateway(&db, &expected(&current)).await.is_err());
 }
+
+#[tokio::test]
+async fn copies_responses_contract_without_execution_tool_loading() {
+    use desk_diagnose_core::model_profile::ReasoningContract;
+    let db = database(false).await;
+    db.config_context()
+        .update::<_, DbErr, _>(|config| {
+            let source = &mut config.ai_gateway;
+            source.wire_protocol = Some(WireProtocol::OpenAiResponses);
+            source.reasoning_contract = ReasoningContract::DeepseekResponses;
+            source.output_limit_field = OutputLimitField::MaxOutputTokens;
+            source.request_options = serde_json::json!({"reasoning":{"effort":"high"}});
+            source.native_tool_loading = true;
+            Ok(Some(()))
+        })
+        .await
+        .unwrap();
+    let params = expected(&load(&db).await.unwrap());
+    let approval = reuse_ai_gateway(&db, &params).await.unwrap().gateway;
+    assert_eq!(
+        approval.reasoning_contract,
+        ReasoningContract::DeepseekResponses
+    );
+    assert_eq!(approval.request_options["reasoning"]["effort"], "high");
+    assert!(!approval.native_tool_loading);
+    assert!(db.config_read().await.ai_gateway.native_tool_loading);
+}

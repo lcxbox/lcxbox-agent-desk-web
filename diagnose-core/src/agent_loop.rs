@@ -1067,18 +1067,7 @@ fn rejects_required_tool_choice(error: &AgentError) -> bool {
     if error.kind != AgentErrorKind::ModelRejected {
         return false;
     }
-    let message = error.message.to_ascii_lowercase();
-    (message.contains("tool_choice") || message.contains("tool choice"))
-        && [
-            "unsupported",
-            "not supported",
-            "invalid",
-            "unknown",
-            "required",
-            "any",
-        ]
-        .iter()
-        .any(|term| message.contains(term))
+    crate::model_http_error::rejects_required_tool_choice_message(&error.message)
 }
 
 fn settled_goal_result_fingerprints(
@@ -1749,6 +1738,12 @@ fn assemble_context_request(
     }
     request.authorization_history =
         adopted_checkpoint.then(|| std::sync::Arc::from(session.conversation.as_slice()));
+    crate::native_tools::assemble(
+        &mut request,
+        session,
+        &view.policy_key,
+        checkpoint_for_state,
+    );
     Ok(AssembledContextRequest {
         request,
         work_state_message_id,

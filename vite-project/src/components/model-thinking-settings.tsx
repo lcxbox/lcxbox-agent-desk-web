@@ -4,14 +4,20 @@ import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
 
-export type ReasoningContract = 'conservative' | 'openai_chat' | 'deepseek_chat' | 'anthropic_messages';
+import { reasoningContracts, responseEfforts, updateThinkingOption, type ReasoningContract } from '@/lib/model-protocol-options';
+export type { ReasoningContract } from '@/lib/model-protocol-options';
 
-export function updateThinkingOption(text: string, key: string, value: unknown): string {
-    const options = JSON.parse(text);
-    if (!options || typeof options !== 'object' || Array.isArray(options)) throw new Error('Invalid request options');
-    if (value === undefined) delete options[key];
-    else options[key] = value;
-    return JSON.stringify(options, null, 2);
+export function NativeToolLoadingSetting({ checked, onChange, disabled }: {
+    checked: boolean; onChange: (value: boolean) => void; disabled: boolean;
+}) {
+    const { t } = useTranslation();
+    return <div className="space-y-1">
+        <label className="flex items-center gap-2 text-sm">
+            <Switch data-setting-field="native_tool_loading" checked={checked && !disabled} disabled={disabled} onCheckedChange={onChange} />
+            {t('pages.aiModel.settings.nativeToolLoading')}
+        </label>
+        <p className="text-xs text-muted-foreground">{t('pages.aiModel.settings.nativeToolLoadingHint')}</p>
+    </div>;
 }
 
 export function ModelThinkingSettings({ protocol, contract, prefixBinding, value, onContractChange, onPrefixBindingChange, onChange }: {
@@ -24,27 +30,32 @@ export function ModelThinkingSettings({ protocol, contract, prefixBinding, value
     let options: Record<string, unknown> | null = null;
     try { const parsed = JSON.parse(value); if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) options = parsed; } catch { /* JSON editor reports invalid input. */ }
     const anthropic = protocol === 'anthropic_messages';
-    const contracts: ReasoningContract[] = anthropic ? ['conservative', 'anthropic_messages'] : ['conservative', 'openai_chat', 'deepseek_chat'];
+    const responses = protocol === 'open_ai_responses';
+    const contracts = reasoningContracts(protocol);
     const thinking = options?.thinking as { type?: string; budget_tokens?: number; display?: string } | undefined;
-    const output = options?.output_config as { effort?: string } | undefined;
+    const output = options?.[responses ? 'reasoning' : 'output_config'] as { effort?: string } | undefined;
     const context = options?.context_management as { edits?: { keep?: 'all' | { type: string; value: number } }[] } | undefined;
     const keep = context?.edits?.[0]?.keep;
-    const efforts = anthropic ? ['low', 'medium', 'high', 'max']
+    const efforts = responses ? responseEfforts(contract) : anthropic ? ['low', 'medium', 'high', 'max']
         : contract === 'deepseek_chat' ? ['low', 'high', 'max'] : ['none', 'minimal', 'low', 'medium', 'high', 'xhigh'];
     const update = (key: string, option: unknown) => onChange(updateThinkingOption(value, key, option));
     const clearing = (keep: 'all' | number) => update('context_management', { edits: [{ type: 'clear_thinking_20251015', keep: keep === 'all' ? 'all' : { type: 'thinking_turns', value: keep } }] });
-    const effortKey = anthropic ? 'output_config' : 'reasoning_effort';
+    const effortKey = responses ? 'reasoning' : anthropic ? 'output_config' : 'reasoning_effort';
     return <section className="space-y-3 rounded-md border p-3">
         <label className="space-y-1 block text-sm font-medium">
             <span>{t('pages.aiModel.thinking.contract')}</span>
-            <Select value={contract} onValueChange={(next: ReasoningContract) => { onContractChange(next); if (next !== 'anthropic_messages') onPrefixBindingChange(false); }}>
+            <Select key={protocol} value={contract} onValueChange={(next: ReasoningContract) => {
+                onContractChange(next);
+                if (next !== 'anthropic_messages') onPrefixBindingChange(false);
+                if (responses && output?.effort && !responseEfforts(next).includes(output.effort)) update('reasoning', undefined);
+            }}>
                 <SelectTrigger data-setting-field="reasoning_contract" aria-label={t('pages.aiModel.thinking.contract')}><SelectValue /></SelectTrigger>
                 <SelectContent>{contracts.map(contract => <SelectItem key={contract} value={contract}>{t(`pages.aiModel.thinking.contract.${contract}`)}</SelectItem>)}</SelectContent>
             </Select>
         </label>
         <p className="text-xs text-muted-foreground">{t('pages.aiModel.thinking.contractHint')}</p>
         {!options ? <p className="text-sm text-destructive">{t('pages.aiModel.thinking.invalidJson')}</p> : <>
-            {!anthropic && <>
+            {!anthropic && !responses && <>
                 <DefaultSwitch settingField="enable_thinking" value={typeof options.enable_thinking === 'boolean' ? options.enable_thinking : null}
                     label={t('flags.enableThinking')} defaultLabel={t('flags.providerDefault')} onChange={v => update('enable_thinking', v ?? undefined)} />
                 <label className="block space-y-1 text-sm">
@@ -54,7 +65,7 @@ export function ModelThinkingSettings({ protocol, contract, prefixBinding, value
                         onChange={e => update('thinking_budget', e.target.value === '' ? undefined : Number(e.target.value))} />
                 </label>
             </>}
-            {(anthropic || contract !== 'openai_chat') && <label className="space-y-1 block text-sm">
+            {!responses && (anthropic || contract !== 'openai_chat') && <label className="space-y-1 block text-sm">
                 <span>{t('pages.aiModel.thinking.mode')}</span>
                 <Select value={thinking?.type ?? 'default'} onValueChange={mode => {
                     let next = updateThinkingOption(value, 'thinking', mode === 'default' ? undefined
@@ -75,8 +86,8 @@ export function ModelThinkingSettings({ protocol, contract, prefixBinding, value
             </label>}
             {(!anthropic || thinking?.type === 'adaptive') && <label className="space-y-1 block text-sm">
                 <span>{t('pages.aiModel.thinking.effort')}</span>
-                <Select value={(anthropic ? output?.effort : options.reasoning_effort as string) ?? 'default'} onValueChange={effort => update(effortKey,
-                    effort === 'default' ? undefined : anthropic ? { ...output, effort } : effort)}>
+                <Select key={contract} value={(anthropic || responses ? output?.effort : options.reasoning_effort as string) ?? 'default'} onValueChange={effort => update(effortKey,
+                    effort === 'default' ? undefined : anthropic || responses ? { ...output, effort } : effort)}>
                     <SelectTrigger data-setting-field={effortKey} aria-label={t('pages.aiModel.thinking.effort')}><SelectValue /></SelectTrigger>
                     <SelectContent><SelectItem value="default">{t('pages.aiModel.thinking.mode.default')}</SelectItem>
                         {efforts.map(effort => <SelectItem key={effort} value={effort}>{effort}</SelectItem>)}</SelectContent>

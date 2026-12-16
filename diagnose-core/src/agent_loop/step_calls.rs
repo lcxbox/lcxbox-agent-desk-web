@@ -257,6 +257,21 @@ pub(super) async fn run<M: FnMut() -> String>(
                 },
                 None,
             );
+            let loader = crate::capability_disclosure::LOAD_CAPABILITY_DETAILS_TOOL_NAME;
+            let offered = exposed.iter().any(|tool| tool.name() == loader);
+            let entry = if pinned_context.wire_protocol
+                == Some(crate::model_profile::WireProtocol::OpenAiResponses)
+                && crate::native_tools::enabled(session, pinned_context, offered)
+            {
+                "tool_search"
+            } else {
+                loader
+            };
+            let hint = if offered {
+                format!(" Load missing indexed definitions with {entry}.")
+            } else {
+                String::new()
+            };
             append_internal_tool_result(
                 session,
                 parent_envelope,
@@ -266,11 +281,15 @@ pub(super) async fn run<M: FnMut() -> String>(
                     call,
                     parent_envelope,
                     format!(
-                        "tool_not_advertised: tool `{}` is not advertised in this request. This does not by itself mean permission was denied. Load it with describe_tools if it appears in the capability index and describe_tools is advertised. Loading a definition cannot change a blocked prerequisite. Currently advertised tools: {}",
+                        "tool_not_advertised: tool `{}` is not advertised in this request. This does not by itself mean permission was denied.{hint} Loading a definition cannot change a blocked prerequisite. Currently advertised tools: {}",
                         call.name,
                         exposed
                             .iter()
-                            .map(|tool| tool.name())
+                            .map(|tool| if tool.name() == loader {
+                                entry
+                            } else {
+                                tool.name()
+                            })
                             .collect::<Vec<_>>()
                             .join(", ")
                     ),
@@ -1772,7 +1791,7 @@ pub(super) async fn run<M: FnMut() -> String>(
                         safe_for_model: false,
                         error_code: None,
                     })?;
-                    let result = crate::capability_disclosure::apply_load_call(
+                    let result = crate::capability_disclosure::apply_offered_load(
                         call,
                         &mut session.capability_disclosure,
                         session.input_revision,
@@ -1784,6 +1803,11 @@ pub(super) async fn run<M: FnMut() -> String>(
                             permission_candidates,
                             deferred_builtin_tools,
                         },
+                        crate::native_tools::load_budget(
+                            &session.tool_views,
+                            response_message_id,
+                            pinned_context,
+                        ),
                     );
                     tool_observation.preflight_result(&result);
                     let ok = result.is_ok();

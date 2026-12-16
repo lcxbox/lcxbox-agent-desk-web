@@ -19,7 +19,9 @@
 
 API Key 输入框留空时复用已保存的密钥；新输入的密钥只用于本次测试，直到点击保存才会持久化。API Key 全程留在服务端。
 
-接口协议采用精确值并 fail-closed：只能选择 `open_ai_chat_completions` 或 `anthropic_messages`；空值、未知值和预留值会显示为“不支持”，不能保存或测试。Standard、DeepSeek、Anthropic adaptive/manual 与 Custom preset 只会填充明确请求选项，运行时绝不根据模型名或服务商名称猜测行为。
+按服务商提供的接口选择 `open_ai_chat_completions`、`open_ai_responses` 或 `anthropic_messages`。地址或模型名称不会自动改变协议。切换前请核对已有模型与新协议的兼容性。
+
+**Responses 连接**使用 API 根地址，例如 `https://api.openai.com/v1` 或 `https://api.deepseek.com`。应用只追加 `/responses`。网关须支持流式事件（SSE）和 `max_output_tokens`。使用 OpenAI Responses 预设时，应用请求加密的推理项用于后续工具调用。DeepSeek Responses 使用明文推理回传，预设将 `reasoning.effort` 设为 `none` 关闭思考。仅在确认服务商支持相应回传格式时启用思考。无需思考的兼容端点可选保守契约。Responses 不接受 Chat 的 `reasoning_effort`、Anthropic 缓存断点或签名绑定选项。
 
 OSS 新配置及预设的运行时输出上限默认 65536 tokens。Standard 使用 `{}`；DeepSeek 显式关闭 thinking；Anthropic adaptive 使用 `display: omitted`。连接测试共用运行时输出上限，不再配置独立探针预算。manual 预设可编辑；其思考预算必须小于模型运行时额度与终端补全设置额度的较小值，服务端在保存和使用时校验。
 
@@ -44,6 +46,16 @@ OSS 新配置及预设的运行时输出上限默认 65536 tokens。Standard 使
 Linux 与 macOS 被控端的同一本地 AI 策略页面还可控制供需要标准输入的已批准命令使用的**一次性 PTY 执行**。该设置是整机级别并默认开启；关闭后会阻止新的 PTY 派发，但不会终止已经运行的命令。**交互式提权**是独立、默认关闭的从属开关，只在 Linux 上可用，在 ServiceDaemon 的 root containment 路径可用前会保持禁用。
 
 macOS 不支持交互式提权，`sudo`、`doas` 等交互式提权命令会被拒绝。PTY 输入按普通字节流中继：是否回显由远端程序的终端模式决定，LCXBOX 不识别、不留存这些输入，也不另设密码字段。
+
+## 原生按需加载
+
+此开关默认关闭，仅供使用 Anthropic Messages 或 Responses 的执行模型使用。前者要求服务商支持延迟工具引用，后者要求支持客户端工具搜索。绑定签名思考前缀的模型使用通用加载方式。审批和补全不使用这个开关。
+
+1. 保存连接和模型配置。连接测试只检查基本响应和已声明的图片能力。
+2. 先在隔离环境中验证该端点和模型。使用无敏感信息的测试设备，安排一次需要先查看系统信息、再查询进程的任务，中途追问后继续。检查加载后能否调用所需工具、是否保留前一步结果及审批记录。若服务商忽略延迟加载或不支持所需的引用格式，保持关闭。
+3. 验证通过后，重新编辑已保存的执行模型，开启**原生按需加载**并保存。修改连接或模型档案后需要重新验证和开启。遇到保存冲突，刷新页面并核对最新配置。
+
+新会话或切换模型来源时选定加载方式。已有任务不会因单独切换开关而改变加载方式。上下文压缩、工具定义变化或权限收回时，系统会按需重建可用工具列表，可能使部分提示词缓存失效。实际命中以服务商返回的用量为准。若服务商拒绝请求，请先检查任务回执和端点兼容性，再关闭开关并新建会话。
 
 ## 输出 token 配置
 

@@ -1017,7 +1017,7 @@ fn describe_error_with_schema_for_input(
         ));
     }
     if !is_built_in_tool(name) {
-        text.push_str(" Load the target Provider tool with describe_tools for field constraints before requesting permission.");
+        text.push_str(" Load missing Provider field constraints via the indexed discovery entry if offered before requesting permission.");
     }
     text.push(' ');
     text.push_str(CORRECTION_ADVICE);
@@ -1098,7 +1098,7 @@ mod tests {
         assert!(!message.contains("Required fields: none"));
         assert!(!message.contains(": {}."));
         // delete_text_file is a Provider tool, so loading its details applies.
-        assert!(message.contains("describe_tools"));
+        assert!(message.contains("indexed discovery entry"));
         // Described feedback is not described twice.
         assert_eq!(describe_error("read_text_file", &message), message);
     }
@@ -1123,7 +1123,7 @@ mod tests {
             error.message
         );
         assert!(
-            !error.message.contains("describe_tools"),
+            !error.message.contains("indexed discovery entry"),
             "{}",
             error.message
         );

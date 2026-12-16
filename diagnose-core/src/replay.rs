@@ -69,7 +69,7 @@ impl SourceContextKey {
 pub enum ReplayCodec {
     OpenAiReasoningContent,
     AnthropicContentBlocks,
-    /// Reserved until the Responses adapter implements symmetric replay.
+    /// Ordered output anchors plus protected provider reasoning.
     OpenAiResponsesItems,
 }
 
@@ -109,10 +109,16 @@ impl ProviderReplayEnvelope {
         if self.schema_version != PROVIDER_REPLAY_SCHEMA_VERSION {
             return Err(ReplayError::UnsupportedSchemaVersion(self.schema_version));
         }
-        if self.codec == ReplayCodec::OpenAiResponsesItems {
-            return Err(ReplayError::UnsupportedCodec(self.codec));
-        }
         match self.codec {
+            ReplayCodec::OpenAiResponsesItems
+                if !self.payload["items"].is_array()
+                    || !self.payload["contract"].is_string()
+                    || !self.payload["native"].is_boolean() =>
+            {
+                Err(ReplayError::InvalidPayload(
+                    "Responses replay requires ordered anchors and a projection contract",
+                ))
+            }
             ReplayCodec::OpenAiReasoningContent if !self.payload.is_string() => Err(
                 ReplayError::InvalidPayload("OpenAI reasoning_content replay must be a string"),
             ),
@@ -121,6 +127,57 @@ impl ProviderReplayEnvelope {
             ),
             _ => Ok(()),
         }
+    }
+
+    /// Resolve the ordered anchors against the current projected message.
+    /// Only this copy supplies text and arguments, including any redactions.
+    /// The opaque record therefore never stores a second visible transcript.
+    pub fn resolve_output_anchors(&self, message: &crate::chat::ChatMessage) -> Option<Vec<Value>> {
+        let mut items = self.payload["items"].as_array()?.clone();
+        let mut calls = message.tool_calls.iter();
+        let mut remaining = message.text.as_str();
+        let mut slots = items
+            .iter()
+            .filter_map(|item| {
+                if item["type"] == "message" {
+                    item["content"].as_array()
+                } else {
+                    None
+                }
+            })
+            .map(Vec::len)
+            .sum::<usize>();
+        for item in &mut items {
+            match item["type"].as_str()? {
+                "message" => {
+                    for part in item["content"].as_array_mut()? {
+                        slots -= 1;
+                        let len = if slots == 0 {
+                            remaining.len()
+                        } else {
+                            usize::try_from(part["bytes"].as_u64()?).ok()?
+                        };
+                        let (text, tail) = remaining.split_at_checked(len)?;
+                        remaining = tail;
+                        *part =
+                            serde_json::json!({"type":"output_text","text":text,"annotations":[]});
+                    }
+                }
+                "function_call" | "tool_search_call" => {
+                    let call = calls.next().filter(|call| item["call_id"] == call.id)?;
+                    item.as_object_mut()?.remove("original_call_id");
+                    if item["type"] == "function_call" {
+                        item["name"] = call.name.clone().into();
+                        item["arguments"] = call.arguments_json.clone().into();
+                    } else {
+                        item["arguments"] = serde_json::from_str(&call.arguments_json).ok()?;
+                    }
+                }
+                "reasoning" => {}
+                _ => return None,
+            }
+        }
+        (remaining.is_empty() && calls.next().is_none()).then_some(items)
     }
 
     pub fn encoded_cost(&self) -> usize {

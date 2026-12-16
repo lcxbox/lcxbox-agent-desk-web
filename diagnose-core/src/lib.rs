@@ -206,4 +206,5 @@ pub mod tool_call_ids;
 pub mod tool_exposure;
 
 pub mod approval_observation;
+pub mod native_tools;
 pub mod prompt_cache;

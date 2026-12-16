@@ -19,7 +19,9 @@ A **Test connection** button next to Save probes the provider fields currently s
 
 A blank API-key field reuses the stored secret; a newly entered key is used only for the probe until Save is selected. The API key stays server-side throughout.
 
-The wire protocol is explicit and fail-closed: select `open_ai_chat_completions` or `anthropic_messages`; an empty, unknown, or reserved value is shown as unsupported and cannot be saved or tested. Standard, DeepSeek, Anthropic adaptive/manual, and Custom presets only populate explicit request options. The runtime never guesses behavior from a model or vendor name.
+Choose `open_ai_chat_completions`, `open_ai_responses` or `anthropic_messages` to match the provider's API. The service URL and model name never select a protocol automatically. Check that existing models support a new protocol before switching.
+
+For **Responses**, enter the API root, for example `https://api.openai.com/v1` or `https://api.deepseek.com`. The application appends only `/responses`. The gateway must support server-sent events (SSE) and `max_output_tokens`. The OpenAI Responses preset requests encrypted reasoning items for subsequent tool calls. DeepSeek Responses replays plain-text reasoning and its preset turns thinking off with `reasoning.effort` set to `none`. Enable thinking only after confirming that the provider supports the selected replay format. For a compatible endpoint that needs no reasoning, select the conservative contract. Responses rejects Chat's `reasoning_effort`, Anthropic cache breakpoints and signature binding.
 
 New OSS configurations and presets default to a 65536-token runtime output limit. Standard uses `{}`, DeepSeek explicitly disables thinking, and Anthropic adaptive uses `display: omitted`. Connection tests use the same runtime output limit; there is no separate probe output budget. The manual preset is editable. Its thinking budget must be smaller than the effective output limit from the model runtime and terminal completion policy; the server validates this on save and use. Existing explicit output settings keep their saved values.
 
@@ -40,6 +42,16 @@ The device allows screenshots by default (`allow_screen = true`). Container logs
 On Linux and macOS, the same local AI policy page also controls **one-shot PTY execution** for approved commands that need standard input. It is a machine-wide setting and is enabled by default; turning it off blocks new PTY dispatches but does not terminate a command that is already running. **Interactive elevation** is a separate, default-off subordinate setting available on Linux only.
 
 It remains disabled in the UI until the ServiceDaemon root-containment path is available. macOS does not support interactive elevation, so interactive `sudo` or `doas` commands are refused there. PTY input is relayed as ordinary bytes: the remote program controls terminal echo, and LCXBOX does not identify, retain, or add a separate password field for that input.
+
+## Native on-demand tool loading
+
+This option defaults to off and applies only to agent models. Anthropic Messages requires support for deferred tool references. Responses requires client-side tool search. Models with signed thinking bound to the request prefix use the standard loading mode. Approval and completion calls ignore this setting.
+
+1. Save the connection and model. A connection test checks the basic response and any declared image capability.
+2. Verify the endpoint and model in an isolated environment. On a test device with no sensitive data, ask the agent to check system information and then list processes. Ask a follow-up question and resume the task. Check that the agent can call the newly loaded tools and still use the previous result and approval records. Leave the option off if the provider ignores deferred loading or rejects the reference format.
+3. After verification, edit the saved agent model, enable **Native on-demand tool loading**, and save. Changes to the connection or model profile require verification and activation again. If a save conflicts with another edit, reload and check the latest settings.
+
+The application chooses a loading mode for a new session or model source. Changing the switch alone leaves ongoing tasks in their original mode. Context compression, tool definition changes and revoked access can require rebuilding the available tool list, which can reduce prompt cache hits. Check actual usage reported by the provider. If a request is rejected, review task receipts and endpoint compatibility before disabling the option and starting a new session.
 
 ## Output token settings
 

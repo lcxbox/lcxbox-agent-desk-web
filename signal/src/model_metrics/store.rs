@@ -935,10 +935,12 @@ impl Store {
             let current = detail::Entity::find_by_id(&observed.object_id)
                 .one(txn)
                 .await?;
+            let session_link = state.event.session_link();
             let projected = record(&state.event, false);
             let snapshot = encode(&state.event)?;
             let bytes = resources::charge(&[
                 &projected.id,
+                session_link.unwrap_or_default(),
                 projected.call_id.as_deref().unwrap_or(""),
                 &projected.kind,
                 &projected.provider_id,
@@ -970,6 +972,7 @@ impl Store {
                 detail::Entity::insert(detail::ActiveModel {
                     storage_bytes: Set(bytes),
                     object_id: Set(projected.id),
+                    session_link: Set(session_link.map(str::to_owned)),
                     call_id: Set(projected.call_id),
                     kind: Set(projected.kind),
                     provider_id: Set(projected.provider_id),
@@ -1002,6 +1005,7 @@ impl Store {
                         .update_columns([
                             detail::Column::StorageBytes,
                             detail::Column::SnapshotJson,
+                            detail::Column::SessionLink,
                             detail::Column::UpdatedAtMs,
                             detail::Column::Outcome,
                             detail::Column::Output,

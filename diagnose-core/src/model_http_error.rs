@@ -3,6 +3,88 @@
 
 use desk_agent_protocol::{AgentError, AgentErrorKind};
 
+/// Extract only closed, request-owned diagnostic labels from an upstream error.
+/// Provider messages and unknown scalar values can contain reflected user input
+/// or credentials, so they are never returned.
+pub fn safe_provider_error_metadata(body: &[u8]) -> Option<String> {
+    let root: serde_json::Value = serde_json::from_slice(body).ok()?;
+    let object = root
+        .get("error")
+        .and_then(serde_json::Value::as_object)
+        .or_else(|| root.as_object())?;
+    if object
+        .get("message")
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(rejects_required_tool_choice_message)
+    {
+        return Some("category=unsupported param=tool_choice".to_owned());
+    }
+    let category_for = |value: &str| match value.to_ascii_lowercase().as_str() {
+        "invalid_request" | "invalid_request_error" | "bad_request" => "invalid_request",
+        "authentication_error" | "invalid_api_key" | "unauthorized" => "authentication",
+        "permission_error" | "permission_denied" => "permission",
+        "rate_limit_error" | "rate_limit_exceeded" => "rate_limit",
+        "insufficient_quota" => "quota",
+        "model_not_found" => "model_not_found",
+        _ => "other",
+    };
+    let type_category = object
+        .get("type")
+        .and_then(serde_json::Value::as_str)
+        .map(category_for);
+    let code_category = object
+        .get("code")
+        .and_then(serde_json::Value::as_str)
+        .map(category_for);
+    let category = match (type_category, code_category) {
+        (Some(category), _) if category != "other" => Some(category),
+        (_, Some(category)) if category != "other" => Some(category),
+        (Some(category), _) => Some(category),
+        (None, Some(category)) => Some(category),
+        (None, None) => None,
+    };
+    let param = object
+        .get("param")
+        .and_then(serde_json::Value::as_str)
+        .map(|value| match value {
+            "response_format"
+            | "response_format.type"
+            | "response_format.json_schema"
+            | "thinking"
+            | "thinking.type"
+            | "model"
+            | "input"
+            | "instructions"
+            | "text.format"
+            | "max_output_tokens"
+            | "messages"
+            | "max_tokens"
+            | "max_completion_tokens" => value,
+            _ => "other",
+        });
+    match (category, param) {
+        (Some(category), Some(param)) => Some(format!("category={category} param={param}")),
+        (Some(category), None) => Some(format!("category={category}")),
+        (None, Some(param)) => Some(format!("param={param}")),
+        (None, None) => None,
+    }
+}
+
+pub(crate) fn rejects_required_tool_choice_message(message: &str) -> bool {
+    let message = message.to_ascii_lowercase();
+    (message.contains("tool_choice") || message.contains("tool choice"))
+        && [
+            "unsupported",
+            "not supported",
+            "invalid",
+            "unknown",
+            "required",
+            "any",
+        ]
+        .iter()
+        .any(|term| message.contains(term))
+}
+
 pub fn from_status(status: u16, message: impl Into<String>) -> AgentError {
     let retryable =
         status == 408 || status == 425 || status == 429 || (500..=599).contains(&status);
@@ -40,6 +122,29 @@ pub fn retry_after_unix_ms(raw: &str, now_unix_ms: u64) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reflected_input_never_reaches_diagnostics_or_triggers_an_unrelated_correction() {
+        for (message, reject) in [
+            ("tool_choice unsupported", true),
+            ("invalid input", false),
+            ("tool choice", false),
+        ] {
+            let body = serde_json::json!({"error":{"type":"invalid_request_error","param":"tool_choice","message":format!("{message} sk-secret input_image ciphertext")}});
+            let safe = safe_provider_error_metadata(body.to_string().as_bytes()).unwrap();
+            assert!(
+                !safe.contains("secret")
+                    && !safe.contains("input_image")
+                    && !safe.contains("ciphertext")
+            );
+            assert_eq!(rejects_required_tool_choice_message(&safe), reject);
+        }
+        assert_eq!(
+            safe_provider_error_metadata(br#"{"error":{"param":"max_output_tokens"}}"#).as_deref(),
+            Some("param=max_output_tokens")
+        );
+        assert!(safe_provider_error_metadata(b"not json sk-secret").is_none());
+    }
 
     #[test]
     fn only_transient_provider_statuses_are_retryable() {

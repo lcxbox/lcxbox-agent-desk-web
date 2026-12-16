@@ -77,6 +77,24 @@ pub fn project_replay(
     }
 }
 
+/// Apply the same replay boundary during history sizing and final rendering.
+/// Only the projected copy loses incompatible anchors.
+pub fn project_response_replay(
+    message: &mut ChatMessage,
+    contract: crate::model_profile::ReasoningContract,
+    source: Option<&SourceContextKey>,
+    native: bool,
+) {
+    if let Some(ReplayDisposition::Present { envelope }) = &message.replay_disposition
+        && envelope.codec == ReplayCodec::OpenAiResponsesItems
+        && (source != Some(&envelope.source_context_key)
+            || envelope.payload["contract"] != contract.as_str()
+            || envelope.payload["native"] != native)
+    {
+        message.replay_disposition = None;
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ThinkingPrefixState {
     pub bindings: BTreeMap<String, String>,
@@ -131,21 +149,14 @@ pub fn project_anthropic_prefix(
         .cloned()
         .unwrap_or_default();
     let mut invalidated = state.invalidated.clone();
-    let mut prefix = json!([
-        source,
-        canonical_content(&body["system"]),
-        without_cache(&body["tools"]),
-        []
-    ]);
-    let ids: Vec<_> = request
-        .messages
-        .iter()
-        .filter(|m| m.role != ChatRole::System)
-        .collect();
+    let tools = without_cache(&body["tools"]);
+    let (stable_tools, mut deferred) = crate::prompt_cache::DeferredDefinitions::split(&tools);
+    let mut prefix = json!([source, canonical_content(&body["system"]), stable_tools, []]);
+    let ids = crate::native_tools::message_groups(request);
     let mut runtime_tail = None;
     if let Some(messages) = body["messages"].as_array_mut() {
         for (index, message) in messages.iter_mut().enumerate() {
-            let Some(original) = ids.get(index) else {
+            let Some(original) = ids.get(index).and_then(|group| group.first()) else {
                 continue;
             };
             if runtime_tail.is_none() && crate::runtime_context::is_runtime(original) {
@@ -187,6 +198,11 @@ pub fn project_anthropic_prefix(
             let mut message = without_cache(message);
             if let Some(content) = message.get_mut("content") {
                 *content = canonical_content(content);
+                if let Some(parts) = content.as_array_mut() {
+                    for part in parts {
+                        deferred.at_result(part);
+                    }
+                }
             }
             prefix[3].as_array_mut().unwrap().push(message);
         }

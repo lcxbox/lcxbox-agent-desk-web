@@ -198,6 +198,11 @@ pub struct PinnedContextPolicy {
     pub preserve_history: bool,
     pub reasoning_contract: crate::model_profile::ReasoningContract,
     pub anthropic_prefix_binding: bool,
+    /// Host routing choices, not checkpoint semantics.
+    #[serde(skip)]
+    pub native_tool_loading: bool,
+    #[serde(skip)]
+    pub wire_protocol: Option<crate::model_profile::WireProtocol>,
     pub source_context_key: SourceContextKey,
     pub profile_revision: i64,
     pub max_context_bytes: usize,
@@ -227,6 +232,8 @@ impl PinnedContextPolicy {
             preserve_history: false,
             reasoning_contract: Default::default(),
             anthropic_prefix_binding: false,
+            native_tool_loading: false,
+            wire_protocol: None,
             source_context_key,
             profile_revision,
             max_context_bytes,

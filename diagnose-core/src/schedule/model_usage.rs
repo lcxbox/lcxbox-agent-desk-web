@@ -9,7 +9,7 @@ pub fn text_request_reservation(body: &serde_json::Value, output_limit: u64) -> 
     if output_limit == 0 {
         return None;
     }
-    let frames = ["messages", "tools"]
+    let frames = ["messages", "tools", "input"]
         .into_iter()
         .try_fold(1u64, |sum, key| {
             sum.checked_add(

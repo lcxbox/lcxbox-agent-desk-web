@@ -195,6 +195,26 @@ pub async fn get_model_metrics_call(
     Ok(HttpResponse::Ok().json(RestResponse::succeed_with_data(data)))
 }
 
+#[utoipa::path(tag = TAG, summary = "Read retained session prompt cache statistics", params(("observation_id" = String, Path, description = "Retained execution call id"), SessionCacheQuery), responses((status = 200, body = RestResponse<SessionCachePage>)))]
+#[get("/model/metrics/calls/{observation_id}/session-cache")]
+pub async fn get_model_metrics_session_cache(
+    session: Session,
+    id: web::Path<String>,
+    query: web::Query<SessionCacheQuery>,
+) -> Result<HttpResponse, DeskSignalError> {
+    authorize(&session)?;
+    let request = desk_signal_facade::service::model_metrics::cache::SessionRead::new(
+        &id,
+        &query,
+        jiff::Timestamp::now().as_millisecond(),
+        false,
+    )
+    .map_err(|reason| DeskSignalError::new_custom_error(DeskErrorCode::INVALID_PARAMS, reason))?;
+    let page=read(store()?.session_cache(&id,request)).await?.ok_or_else(||
+        DeskSignalError::new_custom_error(DeskErrorCode::INVALID_STATE,"Session details expired or changed, or the query is too large. Refresh or narrow the range."))?;
+    Ok(HttpResponse::Ok().json(RestResponse::succeed_with_data(page)))
+}
+
 #[utoipa::path(tag = TAG, summary = "Get shared model observation settings", responses((status = 200, body = RestResponse<MetricsSettings>)))]
 #[get("/model/metrics/settings")]
 pub async fn get_model_metrics_settings(session: Session) -> Result<HttpResponse, DeskSignalError> {

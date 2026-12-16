@@ -255,7 +255,7 @@ OSS saves AI gateways, search and global policies in the same `config.toml` as h
 | --- | --- |
 | `[device_codes]` | `length`: generated length for new device codes; default `8`, range `6`–`64`. Applies to first assignments and explicit regenerations; existing codes stay unchanged |
 | `[access_code_protection]` | Access-code request limits and failure backoff; also editable on the Device Codes settings page |
-| `[ai_gateway]` | `wire_protocol`, `base_url`, `model`, `api_key`, `supports_image_input`; `profile_schema_version`, `reasoning_contract`, `anthropic_prefix_binding`, `request_options_json`, `output_limit_field`, `runtime_max_output_tokens`, `max_context_bytes`; `response_format`, `execution_mode`, `max_steps_per_turn` (`1–1000`, default 200), `max_same_tool_calls_per_turn` (`1–500`, default 100, not above `max_steps_per_turn`), `exec_approval_timeout_secs` (seconds) |
+| `[ai_gateway]` | `wire_protocol`, `base_url`, `model`, `api_key`, `supports_image_input`, `native_tool_loading`; `profile_schema_version`, `reasoning_contract`, `anthropic_prefix_binding`, `request_options_json`, `output_limit_field`, `runtime_max_output_tokens`, `max_context_bytes`; `response_format`, `execution_mode`, `max_steps_per_turn` (`1–1000`, default 200), `max_same_tool_calls_per_turn` (`1–500`, default 100, not above `max_steps_per_turn`), `exec_approval_timeout_secs` (seconds) |
 | `[approval_gateway]` | `enabled`; its independent model settings are in `[approval_gateway.gateway]`, with the same fields as the main gateway. OSS has no price, currency or accounting settings |
 | `[web_search]` | `schema_version`, `provider` (`duck_duck_go`, `brave`, `tavily`), optional `api_key` |
 | `[agent_skill_settings]` | `enable_remote_skill_fetch` defaults to `true`. Set it to `false` to disable skill imports from public GitHub repositories. |
@@ -344,7 +344,11 @@ max_output_tokens = 512
 
 For OpenAI-compatible providers that support thinking options, `enable_thinking` in `request_options` can use the provider default, on or off. The optional `thinking_budget` accepts a positive integer. Resetting a field removes that option and keeps the other request parameters.
 
-The current profile schema is `2`. Set `reasoning_contract` explicitly to `conservative`, `openai_chat`, `deepseek_chat` or `anthropic_messages`, matching `wire_protocol`. `anthropic_prefix_binding` defaults to `false`; enable it only for an Anthropic endpoint that binds signed thinking to the request prefix. Thinking effort and optional native clearing remain inside `request_options_json`; see [AI diagnostics](../features/agent-models.md#thinking-replay-clearing-and-short-references). Both the main and approval gateways use these fields.
+The current profile schema is `2`. Set `reasoning_contract` explicitly to `conservative`, `openai_chat`, `deepseek_chat`, `openai_responses`, `deepseek_responses` or `anthropic_messages`, matching `wire_protocol`. `anthropic_prefix_binding` defaults to `false`; enable it only for an Anthropic endpoint that binds signed thinking to the request prefix. Thinking effort and optional native clearing remain inside `request_options_json`; see [AI diagnostics](../features/agent-models.md#thinking-replay-clearing-and-short-references). Both the main and approval gateways use these fields.
+
+For `wire_protocol = "open_ai_responses"` on the main or approval gateway, set `output_limit_field = "max_output_tokens"` and enter the API root. Select `openai_responses` for encrypted replay, `deepseek_responses` for plain-text replay, or `conservative` when no reasoning is needed. To turn off thinking for DeepSeek Responses, set `request_options_json = '{"reasoning":{"effort":"none"}}'`.
+
+`native_tool_loading` in `[ai_gateway]` defaults to `false`. Enable it only for a verified Anthropic Messages or Responses agent model. Keep it outside `request_options_json`. Changing the switch alone preserves the profile revision. Connection or profile changes clear this confirmation. Save the new configuration, verify it and enable the switch again.
 
 Agent data policy files use the same field checks as the management API. Invalid values report their fields; startup and successful policy updates log only matching warnings. See [AI Agent memory and history policy](#agent-data-policy) for warning semantics and shared read budgets.
 

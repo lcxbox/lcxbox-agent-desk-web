@@ -805,7 +805,37 @@ pub enum MergeResult {
 /// Merge independent lifecycle axes without letting late start events undo facts.
 pub fn merge(current: &mut ObservationEvent, incoming: &ObservationEvent) -> MergeResult {
     let mut candidate = current.clone();
-    let result = merge_candidate(&mut candidate, incoming);
+    let mut result = merge_candidate(&mut candidate, incoming);
+    // Linkage and send metadata are independent of the terminal state machine.
+    if result != MergeResult::Conflict
+        && let (
+            ObservationPayload::Call(old),
+            ObservationPayload::Call(next),
+            ObservationPayload::Call(new),
+        ) = (&current.payload, &mut candidate.payload, &incoming.payload)
+    {
+        if old
+            .session_link
+            .as_ref()
+            .zip(new.session_link.as_ref())
+            .is_some_and(|(a, b)| a != b)
+            || old
+                .wire_cache
+                .as_ref()
+                .zip(new.wire_cache.as_ref())
+                .is_some_and(|(a, b)| a != b)
+        {
+            return MergeResult::Conflict;
+        }
+        next.session_link = old
+            .session_link
+            .clone()
+            .or_else(|| new.session_link.clone());
+        next.wire_cache = old.wire_cache.clone().or_else(|| new.wire_cache.clone());
+        if next.session_link != old.session_link || next.wire_cache != old.wire_cache {
+            result = MergeResult::Applied;
+        }
+    }
     if result == MergeResult::Applied {
         *current = candidate;
     }

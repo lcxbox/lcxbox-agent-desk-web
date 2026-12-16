@@ -11,16 +11,13 @@
 //! complete, normalized [`ModelTurn`] (the structured answer parse runs on the full
 //! text). A caller that does not want streaming passes a no-op sink.
 //!
-//! Two dialects are supported, resolved from the provider identifier exactly as
-//! the edge did: `anthropic` → the Anthropic Messages API, everything else → an
-//! OpenAI-compatible `/chat/completions` endpoint. The body builders and the SSE
-//! event parsers are pure so they are unit-tested without a network; the HTTP send
-//! and the byte-stream pump are a thin `awc` wrapper.
+//! The explicit wire protocol selects the request builder and stream decoder.
 //!
 //! `?Send`: `awc` is `!Send` and the orchestration runs on actix's
 //! single-threaded runtime, so the seam future is non-`Send`, matching the core's
 //! `ModelSeam` contract.
 
+mod responses;
 use std::collections::BTreeMap;
 
 use async_trait::async_trait;
@@ -36,6 +33,7 @@ use desk_diagnose_core::model_profile::{
     resolve_effective_output_limit,
 };
 use desk_diagnose_core::prompt::ResponseFormatSpec;
+use desk_diagnose_core::prompt_cache::ProjectedBody;
 use desk_diagnose_core::replay::{
     ProviderReplayEnvelope, ProviderResponseMeta, ReplayCodec, ReplayDisposition, SourceContextKey,
 };
@@ -163,6 +161,7 @@ pub enum Dialect {
     /// OpenAI-compatible `/chat/completions` (OpenAI, Azure-compatible gateways,
     /// most local inference servers).
     OpenAiCompatible,
+    OpenAiResponses,
     /// Anthropic Messages `/v1/messages`.
     Anthropic,
 }
@@ -172,9 +171,7 @@ impl Dialect {
         match protocol {
             WireProtocol::OpenAiChatCompletions => Ok(Dialect::OpenAiCompatible),
             WireProtocol::AnthropicMessages => Ok(Dialect::Anthropic),
-            WireProtocol::OpenAiResponses => Err(config_error(
-                "open_ai_responses is reserved but not implemented",
-            )),
+            WireProtocol::OpenAiResponses => Ok(Dialect::OpenAiResponses),
         }
     }
 }
@@ -216,6 +213,7 @@ pub struct SignalModelSeam {
     retry_after_unix_ms: std::cell::Cell<Option<u64>>,
     connection_revision: u64,
     dialect: Dialect,
+    native_tool_loading: bool,
     base_url: String,
     api_key: String,
     model: String,
@@ -227,6 +225,10 @@ pub struct SignalModelSeam {
 }
 
 impl SignalModelSeam {
+    pub(crate) fn is_responses(&self) -> bool {
+        self.dialect == Dialect::OpenAiResponses
+    }
+
     /// Build the seam from the configured provider, failing closed if a required
     /// field (model / base url / api key) is unset.
     pub fn from_config(config: &ModelProviderConfig) -> Result<Self, AgentError> {
@@ -292,6 +294,9 @@ impl SignalModelSeam {
             connection_revision: u64::try_from(config.connection_revision)
                 .map_err(|_| config_error("invalid connection revision"))?,
             dialect: Dialect::from_protocol(protocol)?,
+            native_tool_loading: matches!(configuration_source, ModelConfigurationSource::Agent)
+                && config.native_tool_loading
+                && protocol.supports_native_tool_loading(profile.anthropic_prefix_binding),
             base_url,
             api_key,
             model,
@@ -557,7 +562,11 @@ impl SignalModelSeam {
             self.dialect,
             request.tools.len()
         );
-        let mut body = self.build_body(request).inspect_err(|_| {
+        let ProjectedBody {
+            body,
+            thinking_prefix,
+            mut cache_projection,
+        } = self.projected_body(request).inspect_err(|_| {
             if let Some(observation) = observation {
                 observation.not_started(
                     desk_diagnose_core::model_observability::NotStartedReason::RequestValidation,
@@ -565,17 +574,11 @@ impl SignalModelSeam {
                 );
             }
         })?;
-        let mut cache_projection = desk_diagnose_core::prompt_cache::observe(
-            &mut body,
-            request.previous_cache_projection.as_ref(),
-            self.api_key.as_bytes(),
-            &self.source_context_key,
-        );
         let mut http = client
             .post(self.endpoint())
             .timeout(std::time::Duration::from_secs(REQUEST_TIMEOUT_SECS));
         http = match self.dialect {
-            Dialect::OpenAiCompatible => {
+            Dialect::OpenAiCompatible | Dialect::OpenAiResponses => {
                 http.insert_header(("Authorization", format!("Bearer {}", self.api_key)))
             }
             Dialect::Anthropic => http
@@ -595,18 +598,6 @@ impl SignalModelSeam {
                 desk_diagnose_core::model_profile::CONTEXT_MANAGEMENT_BETA,
             ));
         }
-        let thinking_prefix = if self.profile.anthropic_prefix_binding {
-            Some(
-                desk_diagnose_core::thinking_context::project_anthropic_prefix(
-                    &mut body,
-                    request,
-                    &self.source_context_key,
-                )
-                .map_err(|error| config_error(error.to_string()))?,
-            )
-        } else {
-            None
-        };
         if let Some(db) = &self.context_db {
             self.validate_current_on(db).await.inspect_err(|_| {
                 if let Some(observation) = observation {
@@ -638,6 +629,14 @@ impl SignalModelSeam {
             }
         })?;
         if let Some(observation) = observation {
+            observation.context.pending_wire = Some(
+                desk_diagnose_core::model_observability::WireCacheStats::measure(
+                    &body,
+                    request,
+                    cache_projection.as_ref(),
+                )
+                .into(),
+            );
             observation.outbound(jiff::Timestamp::now().as_millisecond());
         }
         sink.on_provider_request(&body);
@@ -686,19 +685,20 @@ impl SignalModelSeam {
                     )
                 });
             self.retry_after_unix_ms.set(retry_after);
-            // The gateway's own error text never contains our api_key, so the
-            // bounded body is safe to surface (a bad model name / auth failure).
             let err_body = response.body().limit(16 * 1024).await.unwrap_or_default();
-            let detail = String::from_utf8_lossy(&err_body);
-            let detail = detail.trim();
-            log::warn!("[model-dial] gateway returned {status}: {detail}");
+            let detail =
+                desk_diagnose_core::model_http_error::safe_provider_error_metadata(&err_body);
+            let message = match detail {
+                Some(metadata) => format!(
+                    "model gateway returned status {}: {metadata}",
+                    status.as_u16()
+                ),
+                None => format!("model gateway returned status {}", status.as_u16()),
+            };
+            log::warn!("[model-dial] {message}");
             return Err(desk_diagnose_core::model_http_error::from_status(
                 status.as_u16(),
-                if detail.is_empty() {
-                    format!("model gateway returned status {status}")
-                } else {
-                    format!("model gateway returned status {status}: {detail}")
-                },
+                message,
             ));
         }
 
@@ -716,7 +716,9 @@ impl SignalModelSeam {
                 response.body().limit(16 * 1024 * 1024).await.map_err(|_| {
                     transport_error("Non-streaming model response could not be read")
                 })?;
-            if let Ok(value) = serde_json::from_slice::<Value>(&body) {
+            if !self.is_responses()
+                && let Ok(value) = serde_json::from_slice::<Value>(&body)
+            {
                 sink.on_provider_json_response(&value);
             }
             if let Some(observation) = observation {
@@ -735,7 +737,13 @@ impl SignalModelSeam {
         // dialect accumulator, and forward any text delta to the sink as it
         // arrives. The fully assembled, normalized turn is returned at the end.
         let mut decoder = SseDecoder::new();
-        let mut state = StreamState::new(self.dialect, self.source_context_key.clone());
+        let mut state = StreamState::new(
+            self.dialect,
+            self.source_context_key.clone(),
+            self.profile.reasoning_contract,
+            request.native_tools.is_some(),
+            &body,
+        );
         while let Some(item) = response.next().await {
             let chunk = item.map_err(|e| {
                 if let Some(observation) = observation {
@@ -748,12 +756,13 @@ impl SignalModelSeam {
                 transport_error(format!("model stream interrupted: {e}"))
             })?;
             for data in decoder.push(&chunk) {
-                if let Some(reasoning) =
-                    desk_diagnose_core::approval_observation::readable_reasoning_delta(&data)
+                if !self.is_responses()
+                    && let Some(reasoning) =
+                        desk_diagnose_core::approval_observation::readable_reasoning_delta(&data)
                 {
                     sink.on_reasoning_delta(&reasoning);
                 }
-                if let Some(delta) = state.apply(&data) {
+                if let Some(delta) = state.apply(&data, sink) {
                     sink.on_text_delta(&delta);
                 }
                 if state.content_observed()
@@ -762,7 +771,7 @@ impl SignalModelSeam {
                     observation.content();
                 }
             }
-            if let Some(err) = state.take_error() {
+            if state.take_error().is_some() {
                 if let Some(observation) = observation {
                     observation.finish(
                         desk_diagnose_core::model_observability::RequestOutcome::ProviderError,
@@ -770,11 +779,26 @@ impl SignalModelSeam {
                         jiff::Timestamp::now().as_millisecond(),
                     );
                 }
-                return Err(transport_error(err));
+                return Err(transport_error("Provider reported a stream error"));
             }
         }
         let completion_reason = state.completion_reason();
-        let mut turn = state.into_turn();
+        let mut turn = state.into_turn().map_err(|failure| {
+            if let Some(observation) = observation {
+                observation.snapshot.usage.normalized = failure.usage;
+                observation.finish(
+                    failure.request,
+                    failure.output,
+                    jiff::Timestamp::now().as_millisecond(),
+                );
+            }
+            if failure.request == desk_diagnose_core::model_observability::RequestOutcome::Returned
+            {
+                config_error("Responses output cannot be safely replayed")
+            } else {
+                transport_error("Invalid or incomplete Responses stream")
+            }
+        })?;
         turn.provider_meta.seen_tasks = seen_tasks;
         if let Some(observation) = observation {
             observation.snapshot.usage.normalized = turn.usage;
@@ -784,7 +808,11 @@ impl SignalModelSeam {
                 Some(turn.tool_calls.len().min(u32::MAX as usize) as u32);
             observation.finish(
                 desk_diagnose_core::model_observability::RequestOutcome::Returned,
-                desk_diagnose_core::model_observability::OutputOutcome::NotEvaluated,
+                if self.is_responses() && turn.stop_reason == StopReason::MaxTokens {
+                    desk_diagnose_core::model_observability::OutputOutcome::OutputTruncated
+                } else {
+                    desk_diagnose_core::model_observability::OutputOutcome::NotEvaluated
+                },
                 jiff::Timestamp::now().as_millisecond(),
             );
         }
@@ -832,7 +860,8 @@ impl SignalModelSeam {
             turn.stop_reason,
             turn.tool_calls.len(),
             body.get("max_tokens")
-                .or_else(|| body.get("max_completion_tokens")),
+                .or_else(|| body.get("max_completion_tokens"))
+                .or_else(|| body.get("max_output_tokens")),
             turn.usage
         );
         Ok(turn)
@@ -842,6 +871,7 @@ impl SignalModelSeam {
         let base = self.base_url.trim_end_matches('/');
         match self.dialect {
             Dialect::OpenAiCompatible => format!("{base}/chat/completions"),
+            Dialect::OpenAiResponses => format!("{base}/responses"),
             Dialect::Anthropic => format!("{base}/v1/messages"),
         }
     }
@@ -853,36 +883,40 @@ impl SignalModelSeam {
     }
 
     fn build_body(&self, request: &ModelRequest) -> Result<Value, AgentError> {
+        Ok(self.projected_body(request)?.body)
+    }
+
+    fn projected_body(&self, request: &ModelRequest) -> Result<ProjectedBody, AgentError> {
         let effective = resolve_effective_output_limit(
             request.use_case,
             self.profile.runtime_max_output_tokens,
             request.caller_output_hard_cap,
         )
         .map_err(|error| config_error(error.to_string()))?;
-        let mut body = match self.dialect {
+        let projection = match self.dialect {
+            Dialect::OpenAiResponses => {
+                responses::render(request, &self.model, &self.profile, effective)
+                    .map(ProjectedBody::from)
+            }
             Dialect::OpenAiCompatible => render_openai_body_profiled(
                 &self.model,
                 request,
                 self.protocol,
                 &self.profile,
                 effective,
-            ),
+            )
+            .map(ProjectedBody::from),
             Dialect::Anthropic => render_anthropic_body_profiled(
                 &self.model,
                 request,
                 self.protocol,
                 &self.profile,
                 effective,
+                Some(&self.source_context_key),
             ),
         }
         .map_err(|error| config_error(error.to_string()))?;
-        desk_diagnose_core::prompt_cache::observe(
-            &mut body,
-            request.previous_cache_projection.as_ref(),
-            self.api_key.as_bytes(),
-            &self.source_context_key,
-        );
-        Ok(body)
+        Ok(projection.observed(request, self.api_key.as_bytes(), &self.source_context_key))
     }
 
     /// Account the exact immutable body that `call_uncancelled` will send.
@@ -973,7 +1007,10 @@ impl ModelSeam for SignalModelSeam {
             provider_id: format!("local.{slot}.{}", self.connection_revision),
             model_id: format!("local.{slot}.{}", self.connection_revision),
             model_name: bounded_label(&self.model, 128),
-            configuration_revision: self.connection_revision.to_string(),
+            configuration_revision: format!(
+                "{}.{}",
+                self.connection_revision, self.profile.profile_revision
+            ),
             contract_revision: DEFINITION_VERSION.to_string(),
             surface: match use_case {
                 desk_diagnose_core::model_profile::ModelUseCase::Probe => Surface::Probe,
@@ -986,6 +1023,7 @@ impl ModelSeam for SignalModelSeam {
             configuration_scope: ConfigurationScope::Local,
             protocol: match self.dialect {
                 Dialect::OpenAiCompatible => Protocol::OpenAiChatCompletions,
+                Dialect::OpenAiResponses => Protocol::OpenAiResponses,
                 Dialect::Anthropic => Protocol::AnthropicMessages,
             },
         })
@@ -1049,7 +1087,12 @@ impl ModelSeam for SignalModelSeam {
                             .max_context_bytes()
                             .map_err(|e| config_error(e.to_string()))?,
                     )
-                    .map(|policy| policy.with_reasoning_profile(&self.profile))
+                    .map(|policy| {
+                        let mut pinned = policy.with_reasoning_profile(&self.profile);
+                        pinned.native_tool_loading = self.native_tool_loading;
+                        pinned.wire_protocol = Some(self.protocol);
+                        pinned
+                    })
                     .map_err(|e| config_error(e.to_string()))
             })
             .await
@@ -1188,6 +1231,7 @@ fn error_message(err: &Value) -> String {
 /// The dialect-specific stream accumulator: applies each SSE `data` payload and
 /// assembles the normalized [`ModelTurn`] at the end.
 enum StreamState {
+    Responses(Box<responses::Scan>),
     OpenAi(OpenAiStreamState),
     Anthropic(Box<AnthropicStreamState>),
 }
@@ -1195,12 +1239,25 @@ enum StreamState {
 impl StreamState {
     fn content_observed(&self) -> bool {
         match self {
+            Self::Responses(state) => state.observed,
             Self::OpenAi(state) => state.content_observed,
             Self::Anthropic(state) => state.content_observed,
         }
     }
-    fn new(dialect: Dialect, source_context_key: SourceContextKey) -> Self {
+    fn new(
+        dialect: Dialect,
+        source_context_key: SourceContextKey,
+        contract: desk_diagnose_core::model_profile::ReasoningContract,
+        native: bool,
+        body: &Value,
+    ) -> Self {
         match dialect {
+            Dialect::OpenAiResponses => Self::Responses(Box::new(responses::Scan::new(
+                source_context_key,
+                contract,
+                native,
+                body,
+            ))),
             Dialect::OpenAiCompatible => StreamState::OpenAi(OpenAiStreamState {
                 source_context_key: Some(source_context_key),
                 ..Default::default()
@@ -1213,8 +1270,12 @@ impl StreamState {
     }
 
     /// Apply one event payload; return the text delta to forward (if any).
-    fn apply(&mut self, data: &str) -> Option<String> {
+    fn apply(&mut self, data: &str, sink: &mut dyn TurnSink) -> Option<String> {
         match self {
+            Self::Responses(s) => {
+                s.apply(data, sink);
+                None
+            }
             StreamState::OpenAi(s) => s.apply(data),
             StreamState::Anthropic(s) => s.apply(data),
         }
@@ -1223,6 +1284,7 @@ impl StreamState {
     /// Take a mid-stream provider error, if one was reported.
     fn take_error(&mut self) -> Option<String> {
         match self {
+            Self::Responses(_) => None,
             StreamState::OpenAi(s) => s.error.take(),
             StreamState::Anthropic(s) => s.error.take(),
         }
@@ -1230,15 +1292,17 @@ impl StreamState {
 
     fn completion_reason(&self) -> &'static str {
         desk_diagnose_core::chat::completion_reason_label(match self {
+            Self::Responses(s) => return s.reason(),
             Self::OpenAi(s) => s.finish_reason.as_deref(),
             Self::Anthropic(s) => s.stop_reason.as_deref(),
         })
     }
 
-    fn into_turn(self) -> ModelTurn {
+    fn into_turn(self) -> Result<ModelTurn, responses::Failure> {
         match self {
-            StreamState::OpenAi(s) => s.into_turn(),
-            StreamState::Anthropic(s) => (*s).into_turn(),
+            Self::Responses(s) => s.finish(),
+            StreamState::OpenAi(s) => Ok(s.into_turn()),
+            StreamState::Anthropic(s) => Ok((*s).into_turn()),
         }
     }
 }
@@ -1710,8 +1774,15 @@ fn build_anthropic_body_profiled(
     profile: &ModelRequestProfile,
     effective_output_limit: PositiveOutputLimit,
 ) -> Result<Value, desk_diagnose_core::model_profile::ProfileError> {
-    let body =
-        render_anthropic_body_profiled(model, request, protocol, profile, effective_output_limit)?;
+    let body = render_anthropic_body_profiled(
+        model,
+        request,
+        protocol,
+        profile,
+        effective_output_limit,
+        request.pinned_source_context_key.as_ref(),
+    )?
+    .body;
     desk_diagnose_core::prompt_cache::validate_wire_budget(&body, profile.max_context_bytes()?)?;
     Ok(body)
 }
@@ -1722,23 +1793,64 @@ fn render_anthropic_body_profiled(
     protocol: WireProtocol,
     profile: &ModelRequestProfile,
     effective_output_limit: PositiveOutputLimit,
-) -> Result<Value, desk_diagnose_core::model_profile::ProfileError> {
+    source: Option<&SourceContextKey>,
+) -> Result<ProjectedBody, desk_diagnose_core::model_profile::ProfileError> {
     let mut projected = desk_diagnose_core::ui_model_ids::project_request(request);
     for message in &mut projected.messages {
         desk_diagnose_core::thinking_context::project_replay(message, profile.reasoning_contract);
     }
     let request = &projected;
     let mut system = String::new();
-    let mut messages: Vec<Value> = Vec::new();
-    for m in &request.messages {
-        if m.role == ChatRole::System {
+    let mut messages = Vec::new();
+    for message in &request.messages {
+        if message.role == ChatRole::System {
             if !system.is_empty() {
                 system.push_str("\n\n");
             }
-            system.push_str(&m.text);
-            continue;
+            system.push_str(&message.text);
+        } else if request.native_tools.is_none() {
+            messages.push(anthropic_message_to_json(message));
         }
-        messages.push(anthropic_message_to_json(m));
+    }
+    if let Some(native) = request.native_tools.as_deref() {
+        for group in desk_diagnose_core::native_tools::message_groups(request) {
+            let message = group[0];
+            if message.role != ChatRole::Tool {
+                messages.push(anthropic_message_to_json(message));
+                continue;
+            }
+            let mut results = Vec::with_capacity(group.len());
+            for result in group {
+                let mut block = anthropic_message_to_json(result);
+                let mut output = block["content"][0].take();
+                let loaded = native
+                    .results
+                    .iter()
+                    .find(|r| r.message_id == result.message_id);
+                let image = block.pointer_mut("/content/1").map(Value::take);
+                if image.is_some() || loaded.is_some() {
+                    let mut content = Vec::new();
+                    if !result.text.is_empty() {
+                        content.push(json!({"type":"text","text":result.text}));
+                    }
+                    content.extend(image);
+                    if let Some(loaded) = loaded {
+                        content.extend(
+                            loaded
+                                .names
+                                .iter()
+                                .map(|name| json!({"type":"tool_reference","tool_name":name})),
+                        );
+                        if !loaded.guidance.is_empty() {
+                            content.push(json!({"type":"text","text":loaded.guidance}));
+                        }
+                    }
+                    output["content"] = Value::Array(content);
+                }
+                results.push(output);
+            }
+            messages.push(json!({"role":"user","content":results}));
+        }
     }
     let mut body = json!({
         "model": model,
@@ -1750,19 +1862,33 @@ fn render_anthropic_body_profiled(
     }
     // Anthropic has no `tool_choice:"none"`; express it by omitting the tools.
     if request.tool_choice != ToolChoice::None && !request.tools.is_empty() {
-        body["tools"] = Value::Array(
-            request
-                .tools
-                .iter()
-                .map(|tool| {
-                    json!({
-                        "name": tool.name,
-                        "description": tool.description,
-                        "input_schema": tool.parameters_schema,
-                    })
-                })
-                .collect(),
-        );
+        let declaration = |tool: &desk_diagnose_core::chat::ToolSpec| {
+            json!({
+                "name":tool.name, "description":tool.description,"input_schema":tool.parameters_schema
+            })
+        };
+        body["tools"] = if let Some(native) = request.native_tools.as_deref() {
+            let mut tools = Vec::with_capacity(request.tools.len());
+            for (index, name) in native.names().enumerate() {
+                let tool = request
+                    .tools
+                    .iter()
+                    .find(|t| t.name == name)
+                    .ok_or_else(|| {
+                        desk_diagnose_core::model_profile::ProfileError::InvalidRequestOption(
+                            "A referenced tool definition is no longer available.".into(),
+                        )
+                    })?;
+                let mut value = declaration(tool);
+                if index >= native.initial.len() {
+                    value["defer_loading"] = json!(true);
+                }
+                tools.push(value);
+            }
+            Value::Array(tools)
+        } else {
+            Value::Array(request.tools.iter().map(declaration).collect())
+        };
         if request.tool_choice == ToolChoice::Required {
             body["tool_choice"] = json!({"type": "any"});
         }
@@ -1774,16 +1900,7 @@ fn render_anthropic_body_profiled(
         effective_output_limit,
         &mut body,
     )?;
-    if profile.anthropic_prefix_binding {
-        // Source is bound by the pinned seam; use the same key as durable replay.
-        if let Some(source) = request.pinned_source_context_key.as_ref() {
-            desk_diagnose_core::thinking_context::project_anthropic_prefix(
-                &mut body, request, source,
-            )?;
-        }
-    }
-    desk_diagnose_core::prompt_cache::apply_anthropic(&mut body, request, &profile.request_options);
-    Ok(body)
+    ProjectedBody::anthropic(body, request, profile, source)
 }
 
 /// Map an Anthropic `stop_reason` onto the neutral [`StopReason`].
@@ -2022,30 +2139,89 @@ fn sent_subagent_tasks(
     request: &ModelRequest,
     body: &Value,
 ) -> Vec<desk_diagnose_core::subagent::seen::SeenTask> {
-    desk_diagnose_core::subagent::seen::sent_tasks(
-        request,
-        body["messages"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|message| {
-                if message["role"] == "tool" {
-                    return Some((
-                        message["tool_call_id"].as_str()?,
-                        message["content"].as_str()?,
-                    ));
+    use desk_diagnose_core::subagent::seen::sent_tasks;
+    if body.get("input").is_some() {
+        return sent_tasks(request, responses::wire_results(body));
+    }
+    let mut results = Vec::new();
+    for message in body["messages"].as_array().into_iter().flatten() {
+        if message["role"] == "tool"
+            && let Some(id) = message["tool_call_id"].as_str()
+        {
+            results.push((id, message["content"].as_str().unwrap_or_default()));
+        } else if message["role"] == "user" {
+            for block in message["content"].as_array().into_iter().flatten() {
+                if block["type"] == "tool_result"
+                    && let Some(id) = block["tool_use_id"].as_str()
+                {
+                    let text = block["content"]
+                        .as_str()
+                        .or_else(|| block.pointer("/content/0/text").and_then(Value::as_str))
+                        .unwrap_or_default();
+                    results.push((id, text));
                 }
-                let block = message.pointer("/content/0")?;
-                if message["role"] == "user" && block["type"] == "tool_result" {
-                    return Some((block["tool_use_id"].as_str()?, block["content"].as_str()?));
-                }
-                None
-            }),
-    )
+            }
+        }
+    }
+    sent_tasks(request, results.into_iter())
 }
 
 #[cfg(test)]
 mod tests {
+    mod native_projection {
+        include!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../signal-facade/tests/fixtures/native_tool_projection.rs"
+        ));
+    }
+
+    #[test]
+    fn cache_observation_uses_the_same_final_thinking_projection_as_dispatch() {
+        let mut seam = SignalModelSeam::from_config(&ModelProviderConfig {
+            base_url: Some("https://example.test".into()),
+            api_key: Some("test-key".into()),
+            model: Some("model".into()),
+            wire_protocol: Some(WireProtocol::AnthropicMessages),
+            max_context_bytes: Some(131_072),
+            ..Default::default()
+        })
+        .unwrap();
+        seam.profile = native_projection::bound_profile(test_profile());
+        native_projection::verify_observation(&seam.source_context_key, |request| {
+            seam.projected_body(request).unwrap()
+        });
+    }
+
+    #[test]
+    fn native_tool_loading_replays_all_mixed_results_before_interruption() {
+        native_projection::verify(|request| build_anthropic_body("model", request));
+    }
+
+    mod responses_http {
+        use super::*;
+        async fn send(url: String, request: ModelRequest) -> Result<ModelTurn, AgentError> {
+            let config = ModelProviderConfig {
+                base_url: Some(url),
+                model: Some("model".into()),
+                api_key: Some("test-only".into()),
+                wire_protocol: Some(WireProtocol::OpenAiResponses),
+                native_tool_loading: request.native_tools.is_some(),
+                output_limit_field:
+                    desk_diagnose_core::model_profile::OutputLimitField::MaxOutputTokens,
+                max_context_bytes: Some(131072),
+                ..Default::default()
+            };
+            SignalModelSeam::from_config(&config)
+                .unwrap()
+                .call(request, &mut desk_diagnose_core::seam::NullTurnSink)
+                .await
+        }
+        include!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../signal-facade/tests/fixtures/responses_http.rs"
+        ));
+    }
+
     mod subagent_projection {
         include!(concat!(
             env!("CARGO_MANIFEST_DIR"),
@@ -2863,6 +3039,7 @@ mod tests {
             pinned_source_context_key: None,
             ui_references: None,
             result_locators: Default::default(),
+            native_tools: None,
             previous_cache_projection: None,
             delegation_call: None,
             preparation: None,
@@ -2887,7 +3064,10 @@ mod tests {
             Dialect::from_protocol(WireProtocol::OpenAiChatCompletions).unwrap(),
             Dialect::OpenAiCompatible
         );
-        assert!(Dialect::from_protocol(WireProtocol::OpenAiResponses).is_err());
+        assert_eq!(
+            Dialect::from_protocol(WireProtocol::OpenAiResponses).unwrap(),
+            Dialect::OpenAiResponses
+        );
     }
 
     #[actix_web::test]
@@ -3956,6 +4136,7 @@ mod tests {
                 pinned_source_context_key: None,
                 ui_references: None,
                 result_locators: Default::default(),
+                native_tools: None,
                 previous_cache_projection: None,
                 delegation_call: None,
                 preparation: None,
@@ -4375,6 +4556,7 @@ mod tests {
                 pinned_source_context_key: None,
                 ui_references: None,
                 result_locators: Default::default(),
+                native_tools: None,
                 previous_cache_projection: None,
                 delegation_call: None,
                 preparation: None,
@@ -4832,7 +5014,8 @@ mod tests {
         let mut sink = desk_diagnose_core::seam::NullTurnSink;
         let turn = seam.call(request, &mut sink).await.unwrap();
         assert_eq!(turn.stop_reason, StopReason::EndTurn);
-        desk_diagnose_core::provider_probe::verify_probe_response(&expectation, &turn.text)
+        expectation
+            .verify_turn(&turn)
             .expect("provider must read the marker from the owned PNG");
         assert!(turn.usage.output_tokens.is_some_and(|tokens| tokens > 0));
     }

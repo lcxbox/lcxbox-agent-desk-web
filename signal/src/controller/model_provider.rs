@@ -5,7 +5,7 @@ use desk_agent_protocol::provenance::AiProvenance;
 use desk_diagnose_core::model_capability::ModelCapabilities;
 use desk_diagnose_core::model_profile::{ModelUseCase, OutputLimitField, WireProtocol};
 use desk_diagnose_core::prompt::ResponseFormatSpec;
-use desk_diagnose_core::provider_probe::{provider_probe_request, verify_probe_response};
+use desk_diagnose_core::provider_probe::provider_probe_request;
 use desk_diagnose_core::seam::{ModelRequest, ModelSeam, NullTurnSink};
 use desk_utils::error::DeskErrorCode;
 use desk_utils::rest::RestResponse;
@@ -222,6 +222,19 @@ pub async fn update_model_provider(
              max_same_tool_calls_per_turn",
         ));
     }
+    let loading_change = match (
+        update.expected_native_tool_loading,
+        update.native_tool_loading,
+    ) {
+        (Some(expected), Some(enabled)) => Some((expected, enabled)),
+        (None, None) => None,
+        _ => {
+            return Err(DeskSignalError::new_custom_error(
+                DeskErrorCode::INVALID_PARAMS,
+                "native_tool_loading and its expected value must be supplied together",
+            ));
+        }
+    };
     config.apply_update(update);
     validate_shared_profile(
         &config,
@@ -248,11 +261,12 @@ pub async fn update_model_provider(
             )
         })?;
     }
-    if !model_provider::save_if_revisions_match(
+    let Some(saved) = model_provider::save_if_revisions_match(
         db,
-        config.clone(),
+        config,
         expected_connection_revision,
         expected_profile_revision,
+        loading_change,
     )
     .await
     .map_err(|error| match error {
@@ -260,13 +274,14 @@ pub async fn update_model_provider(
             DeskSignalError::new_custom_error(DeskErrorCode::INVALID_PARAMS, &message)
         }
         model_provider::ModelConfigWriteError::Db(error) => error.into(),
-    })? {
+    })?
+    else {
         return Err(DeskSignalError::new_custom_error(
             DeskErrorCode::PRECONDITION_FAILED,
             "provider configuration revision conflict",
         ));
-    }
-    Ok(HttpResponse::Ok().json(RestResponse::succeed_with_data(config.public_view())))
+    };
+    Ok(HttpResponse::Ok().json(RestResponse::succeed_with_data(saved)))
 }
 
 /// Run a minimal chat probe against `seam` and shape the outcome. Kept separate
@@ -318,7 +333,7 @@ async fn run_probe(
             "Test failed: the reasoning budget exhausted the probe output limit before any answer was produced; increase runtime_max_output_tokens",
         ));
     }
-    let validation = verify_probe_response(&expectation, &turn.text);
+    let validation = expectation.verify_turn(&turn);
     desk_diagnose_core::model_observability::record_structured_output(
         &turn,
         validation.is_ok(),
@@ -327,7 +342,9 @@ async fn run_probe(
     );
     validation.map_err(|message| {
         DeskSignalError::new_custom_error(
-            if expectation.required_marker.is_some() {
+            if expectation.required_marker.is_some()
+                && turn.stop_reason == desk_diagnose_core::chat::StopReason::EndTurn
+            {
                 DeskErrorCode::AI_MODEL_IMAGE_INPUT_UNSUPPORTED
             } else {
                 DeskErrorCode::SYSTEM_ERROR
@@ -441,6 +458,7 @@ mod tests {
             assert_eq!(request.use_case, ModelUseCase::Probe);
             assert_eq!(request.caller_output_hard_cap, None);
             Ok(ModelTurn {
+                stop_reason: desk_diagnose_core::chat::StopReason::EndTurn,
                 text: if visual { "LCXL7F" } else { "pong" }.into(),
                 ..Default::default()
             })
@@ -551,6 +569,7 @@ mod tests {
             _sink: &mut dyn TurnSink,
         ) -> Result<ModelTurn, AgentError> {
             Ok(ModelTurn {
+                stop_reason: desk_diagnose_core::chat::StopReason::EndTurn,
                 text: "I received your request".into(),
                 ..Default::default()
             })
@@ -719,6 +738,13 @@ mod tests {
             ),
             (
                 Some(""),
+                false,
+                StopReason::MaxTokens,
+                Some(OutputOutcome::OutputTruncated),
+                false,
+            ),
+            (
+                Some("pong"),
                 false,
                 StopReason::MaxTokens,
                 Some(OutputOutcome::OutputTruncated),

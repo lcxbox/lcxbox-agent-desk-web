@@ -177,6 +177,47 @@ async fn agent_settings_and_limits_survive_runtime_database_recreation_in_the_or
 }
 
 #[test]
+fn native_loading_survives_reload_but_not_a_connection_or_profile_edit() {
+    use desk_diagnose_core::model_profile::{OutputLimitField, ReasoningContract, WireProtocol};
+    let mut config = GlobalConfig::default();
+    config.ai_gateway.wire_protocol = Some(WireProtocol::OpenAiResponses);
+    config.ai_gateway.output_limit_field = OutputLimitField::MaxOutputTokens;
+    config.ai_gateway.reasoning_contract = ReasoningContract::OpenaiResponses;
+    config.ai_gateway.request_options = serde_json::json!({"reasoning":{"effort":"medium"}});
+    config.initialize_metadata().unwrap();
+    config.ai_gateway.native_tool_loading = true;
+    let encoded = toml::to_string(&config).unwrap();
+    let mut restored: GlobalConfig = toml::from_str(&encoded).unwrap();
+    assert!(!restored.initialize_metadata().unwrap());
+    assert!(restored.ai_gateway.native_tool_loading);
+    assert_eq!(
+        restored.ai_gateway.profile_revision,
+        config.ai_gateway.profile_revision
+    );
+    assert_eq!(
+        restored.ai_gateway.request_options,
+        config.ai_gateway.request_options
+    );
+    for field in [
+        "connection",
+        "profile",
+        "connection_revision",
+        "profile_revision",
+    ] {
+        let mut edited: GlobalConfig = toml::from_str(&encoded).unwrap();
+        match field {
+            "connection" => edited.ai_gateway.base_url = Some("https://example.test/v1".into()),
+            "profile" => edited.ai_gateway.model = Some("different".into()),
+            "connection_revision" => edited.ai_gateway.connection_revision += 1,
+            "profile_revision" => edited.ai_gateway.profile_revision += 1,
+            _ => unreachable!(),
+        }
+        assert!(edited.initialize_metadata().unwrap());
+        assert!(!edited.ai_gateway.native_tool_loading);
+    }
+}
+
+#[test]
 fn gateways_persist_only_the_runtime_budget_and_edits_invalidate_their_probes() {
     let mut config = GlobalConfig::default();
     config.ai_gateway.runtime_max_output_tokens = 8192;

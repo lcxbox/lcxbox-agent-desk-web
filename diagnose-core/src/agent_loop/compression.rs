@@ -25,6 +25,7 @@ fn build_compression_request(
         pinned_source_context_key: None,
         ui_references: None,
         result_locators: Default::default(),
+        native_tools: None,
         previous_cache_projection: None,
         delegation_call: None,
         preparation: None,

@@ -97,3 +97,11 @@ Approval, ordinary denial and confirmed fault rates share **N = approved + denie
 Counts select the first eligible automatic-review queue cohort `[from,to)`. Later completion updates its original bucket. Result waiting time runs from queue entry to committed review settlement; pre-model waiting and current pending age are separate. Actual reviewed conversation identity determines main/subagent classification even when a child shares the root delegation. Percentiles are bucket estimates; overflow and missing times are explicit. Filters cover time, model/provider, source, conversation category, result and fixed failure category.
 
 Statistics reuse content-free collection, shared idempotent aggregation, retention and capacity controls independently of detail recording and body retention. Failures do not change business outcomes. The page shows one snapshot watermark and coverage; uncollected or cleaned history is not a complete zero. Business reviews do not increase original model call counts. Ordinary call detail and CSV never disclose private review facts.
+
+## Check the prompt cache hit rate
+
+Expand **Session cache hit rate** in a call’s details to review retained main model calls in the same execution session. Only the time range carries over. Select provider, model, protocol, configuration revision or tool loading mode to compare successive calls under the same conditions. The summary includes matches across all pages. Refresh if records change. The option appears only for calls linked to a session.
+
+The rate is weighted by input tokens. Divide total cache reads by total input across the same paired calls. Input includes reads, applicable writes and uncached input. Zero reads show 0% only when the provider reports all required fields and input is positive. Missing usage and zero input show a dash. Paired estimates count toward the rate. Check the estimate count before comparing measured results.
+
+Overview and trend data cannot show the share of calls with paired usage. Session details show returned, paired and missing counts. Incomplete collection or retention limits the results to available records. Prefix changes, tool counts and request size help explain changes. Provider usage determines the hit rate.

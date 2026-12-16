@@ -43,6 +43,23 @@ pub fn make_unique(turn: &mut ModelTurn, issued: &BTreeSet<String>) {
         return;
     }
     if let Some(ReplayDisposition::Present { envelope }) = &mut turn.provider_meta.replay
+        && envelope.codec == ReplayCodec::OpenAiResponsesItems
+        && let Some(items) = envelope.payload["items"].as_array_mut()
+    {
+        let calls = items.iter_mut().filter(|v| {
+            matches!(
+                v["type"].as_str(),
+                Some("function_call" | "tool_search_call")
+            )
+        });
+        for (index, item) in calls.enumerate() {
+            if let Some((_, original)) = renamed.iter().find(|(at, _)| *at == index) {
+                item["original_call_id"] = original.clone().into();
+                item["call_id"] = turn.tool_calls[index].id.clone().into();
+            }
+        }
+    }
+    if let Some(ReplayDisposition::Present { envelope }) = &mut turn.provider_meta.replay
         && envelope.codec == ReplayCodec::AnthropicContentBlocks
         && let Some(blocks) = envelope.payload.as_array_mut()
     {

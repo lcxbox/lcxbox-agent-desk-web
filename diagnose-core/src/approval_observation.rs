@@ -97,6 +97,10 @@ pub fn readable_request(body: &Value) -> Value {
         "messages",
         "max_tokens",
         "max_completion_tokens",
+        "instructions",
+        "max_output_tokens",
+        "include",
+        "store",
         "temperature",
         "top_p",
         "stream",
@@ -112,6 +116,30 @@ pub fn readable_request(body: &Value) -> Value {
             result.insert(key.into(), redact(value));
         }
     }
+    if let Some(items) = body.get("input").and_then(Value::as_array) {
+        let blocks = |values: &Value| match values.as_array() {
+            Some(parts) => Value::Array(
+                parts
+                    .iter()
+                    .map(|block| match block["type"].as_str() {
+                        Some("input_text" | "output_text") => {
+                            serde_json::json!({"type":block["type"],"text":block["text"].as_str()})
+                        }
+                        _ => serde_json::json!({"omitted":true}),
+                    })
+                    .collect(),
+            ),
+            None => Value::from(values.as_str()),
+        };
+        result.insert("input".into(),Value::Array(items.iter().map(|item|match item["type"].as_str(){
+            Some("message")|None if item["role"].is_string()=>serde_json::json!({"role": item["role"],"content":blocks(&item["content"])}),
+            Some("function_call_output")=>serde_json::json!({"type":"function_call_output","output":blocks(&item["output"])}),
+            _=>serde_json::json!({"omitted":true})
+        }).collect()));
+    }
+    if let Some(format) = body.pointer("/text/format") {
+        result.insert("text".into(), serde_json::json!({"format":redact(format)}));
+    }
     let omitted = body
         .as_object()
         .map_or(0, |map| map.len().saturating_sub(result.len()));
@@ -124,7 +152,7 @@ fn redact(value: &Value) -> Value {
         Value::Object(object) => {
             if matches!(
                 object.get("type").and_then(Value::as_str),
-                Some("image" | "image_url" | "redacted_thinking")
+                Some("image" | "image_url" | "input_image" | "redacted_thinking")
             ) {
                 return serde_json::json!({"type": object.get("type"), "omitted": true});
             }
@@ -162,6 +190,9 @@ fn redact(value: &Value) -> Value {
 /// Readable deltas only; opaque signatures and replay blocks are excluded.
 pub fn readable_reasoning_delta(data: &str) -> Option<String> {
     let value: Value = serde_json::from_str(data).ok()?;
+    if value["type"] == "response.reasoning_text.delta" {
+        return value["delta"].as_str().map(str::to_owned);
+    }
     if let Some(text) = value["choices"][0]["delta"]["reasoning_content"].as_str() {
         return Some(text.to_owned());
     }
@@ -362,6 +393,25 @@ mod tests {
             ReviewOutcome::PolicyBlocked
         );
     }
+    #[test]
+    fn responses_projection_omits_images_opaque_items_and_unknown_fields() {
+        let image = serde_json::json!({"type":"input_image","image_url":"private-image"});
+        let readable = readable_request(&serde_json::json!({
+            "instructions":"policy","max_output_tokens":20,"store":false,
+            "input":[{"role":"user","content":[image,{"type":"input_text","text":"visible","extra":"private-extra"}]},
+                {"type":"function_call_output","output":[image]},
+                {"type":"reasoning","encrypted_content":"private-cipher"}]
+        }));
+        assert_eq!(readable["max_output_tokens"], 20);
+        assert!(readable.to_string().contains("visible"));
+        assert!(!readable.to_string().contains("private-"));
+        assert_eq!(
+            readable_reasoning_delta(r#"{"type":"response.reasoning_text.delta","delta":"fact"}"#)
+                .as_deref(),
+            Some("fact")
+        );
+    }
+
     #[test]
     fn request_projection_excludes_credentials_and_opaque_content() {
         let body = serde_json::json!({"model":"m", "api_key":"secret", "custom":"secret", "messages":[{"role":"user", "content":[{"type":"image_url", "image_url":{"url":"data:secret"}}, {"type":"text", "text":"visible"}]}], "thinking":{"type":"enabled", "signature":"secret"}});

@@ -3010,8 +3010,7 @@ async fn prepare_composed_turn(
                                             return Ok(PreparationStep::Ready(None));
                                         }
                                     }
-                                    let mut system_prompt =
-                                        build_ai_agent_system_message(ask.locale.as_deref());
+                                    let mut system_prompt = build_ai_agent_system_message(None);
                                     if scheduled
                                         .as_ref()
                                         .is_some_and(|resume| resume.fresh.is_some())

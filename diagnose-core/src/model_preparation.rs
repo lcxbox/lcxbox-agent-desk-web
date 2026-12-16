@@ -27,23 +27,24 @@ impl ModelRequestPreparation {
             context_bytes: crate::prompt_cache::wire_context_bytes(body),
             total_bytes: bytes.len(),
             maximum_context_bytes,
-            system_prompt_bytes: body.get("system").map_or_else(
-                || {
-                    body["messages"].as_array().map_or(0, |messages| {
-                        messages
-                            .iter()
-                            .filter(|message| message["role"] == "system")
-                            .map(|message| {
-                                serde_json::to_vec(message).map_or(0, |bytes| bytes.len())
-                            })
-                            .sum()
-                    })
-                },
-                |system| serde_json::to_vec(system).map_or(0, |bytes| bytes.len()),
-            ),
-            tool_definitions_bytes: body.get("tools").map_or(0, |tools| {
-                serde_json::to_vec(tools).map_or(0, |bytes| bytes.len())
-            }),
+            system_prompt_bytes: body
+                .get("system")
+                .or_else(|| body.get("instructions"))
+                .map_or_else(
+                    || {
+                        body["messages"].as_array().map_or(0, |messages| {
+                            messages
+                                .iter()
+                                .filter(|message| message["role"] == "system")
+                                .map(|message| {
+                                    serde_json::to_vec(message).map_or(0, |bytes| bytes.len())
+                                })
+                                .sum()
+                        })
+                    },
+                    |system| serde_json::to_vec(system).map_or(0, |bytes| bytes.len()),
+                ),
+            tool_definitions_bytes: tool_definition_bytes(body),
             body_sha256: format!("{:x}", Sha256::digest(&bytes)),
             source_message_ids: request
                 .messages
@@ -145,5 +146,72 @@ mod tests {
         assert!(ModelRequestPreparation::verify_send(&changed, &request, 4096).is_err());
         request.messages.clear();
         assert!(ModelRequestPreparation::verify_send(&body, &request, 4096).is_err());
+    }
+}
+
+pub(crate) fn tool_definition_bytes(body: &Value) -> usize {
+    body.get("tools")
+        .into_iter()
+        .chain(
+            body["input"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|item| item["type"] == "tool_search_output")
+                .filter_map(|item| item.get("tools")),
+        )
+        .map(|tools| serde_json::to_vec(tools).map_or(0, |bytes| bytes.len()))
+        .sum()
+}
+
+#[cfg(test)]
+mod responses_tests {
+    use super::*;
+    use crate::{
+        model_observability::WireCacheStats, prompt::ResponseFormatSpec,
+        schedule::model_usage::text_request_reservation,
+    };
+    use serde_json::json;
+
+    #[test]
+    fn responses_measure_the_same_final_body_for_budget_reservation_and_telemetry() {
+        let mut request = ModelRequest::text_only(vec![], ResponseFormatSpec::None);
+        request.native_tools = Some(Box::new(crate::native_tools::NativeTools {
+            search: true,
+            added: 1,
+            ..Default::default()
+        }));
+        let mut body = json!({"instructions":"策略","tools":[{"type":"tool_search","execution":"client"}],"input":[
+            {"type":"tool_search_call","arguments":{"query":"files"}},
+            {"type":"tool_search_output","tools":[{"type":"function","name":"index"}]},
+            {"type":"message","role":"user","content":"continue"}
+        ]});
+        let size = body.to_string().len();
+        let defs = body["tools"].to_string().len() + body["input"][1]["tools"].to_string().len();
+        let prepared = ModelRequestPreparation::measure(&body, &request, size).unwrap();
+        assert_eq!((prepared.context_bytes, prepared.total_bytes), (size, size));
+        assert_eq!(
+            prepared.system_prompt_bytes,
+            body["instructions"].to_string().len()
+        );
+        assert_eq!(prepared.tool_definitions_bytes, defs);
+        assert_eq!(
+            text_request_reservation(&body, 512),
+            Some(size as u64 + 512 + 5 * 1024)
+        );
+        let stats = WireCacheStats::measure(&body, &request, None);
+        request.preparation = Some(Box::new(prepared));
+        assert_eq!(WireCacheStats::measure(&body, &request, None), stats);
+        assert_eq!(
+            (stats.definition_bytes, stats.request_bytes),
+            (defs as u64, size as u64)
+        );
+        assert_eq!(
+            (stats.search_definitions, stats.search_added, stats.deferred),
+            (Some(1), Some(1), None)
+        );
+        ModelRequestPreparation::verify_send(&body, &request, size).unwrap();
+        body["input"][2]["content"] = json!("changed!");
+        assert!(ModelRequestPreparation::verify_send(&body, &request, size).is_err());
     }
 }

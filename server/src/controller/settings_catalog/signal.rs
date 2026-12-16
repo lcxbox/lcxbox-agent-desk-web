@@ -153,6 +153,11 @@ pub(super) fn append(config: &GlobalConfig, mut add: impl FnMut(&str, &str, Sett
         from_override(config.web_search.public().has_api_key),
     );
 
+    add(
+        "gateway",
+        "ai_gateway.native_tool_loading",
+        fixed(config.ai_gateway.native_tool_loading),
+    );
     for (group, prefix, model, initial) in [
         (
             "gateway",
@@ -221,6 +226,7 @@ pub(super) fn append(config: &GlobalConfig, mut add: impl FnMut(&str, &str, Sett
         for field in [
             "thinking",
             "reasoning_effort",
+            "reasoning",
             "enable_thinking",
             "thinking_budget",
             "prompt_cache",
@@ -352,10 +358,12 @@ mod tests {
         let mut settings = Settings::default();
         let config = &mut settings.global_config;
         config.ai_gateway.api_key = Some("never-index-this-key".into());
+        config.ai_gateway.native_tool_loading = true;
         config.ai_gateway.request_options = json!({
             "enable_thinking": false,
             "thinking_budget": null,
             "reasoning_effort": "medium",
+            "reasoning": {"effort":"high"},
             "never-index-this-name": "never-index-this-value",
         });
         config.approval_gateway.gateway.request_options = json!({
@@ -372,6 +380,8 @@ mod tests {
             "ai_gateway.request_options",
             "ai_gateway.request_options.enable_thinking",
             "ai_gateway.request_options.reasoning_effort",
+            "ai_gateway.request_options.reasoning",
+            "ai_gateway.native_tool_loading",
             "approval_gateway.request_options",
             "approval_gateway.request_options.thinking_budget",
             "approval_gateway.request_options.enable_thinking",
@@ -406,6 +416,11 @@ mod tests {
         config.approval_gateway.gateway.request_options = json!({});
         config.agent_user_instructions.content.clear();
         config.agent_bundled_skills.disabled.clear();
+        assert_eq!(
+            customized(&settings),
+            BTreeSet::from([String::from("ai_gateway.native_tool_loading")])
+        );
+        settings.global_config.ai_gateway.native_tool_loading = false;
         assert!(customized(&settings).is_empty());
     }
 }

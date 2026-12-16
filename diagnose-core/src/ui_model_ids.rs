@@ -944,6 +944,15 @@ pub fn project_request(request: &crate::seam::ModelRequest) -> crate::seam::Mode
             }
         }
     }
+    if let Some(native) = request.native_tools.as_mut() {
+        for result in &mut native.results {
+            if let std::borrow::Cow::Owned(redacted) =
+                crate::redaction::redact_model_egress(&result.guidance, &custom, &known)
+            {
+                result.guidance = redacted;
+            }
+        }
+    }
     project_terminal_inputs(&mut request.messages);
     project_outbound_tools(&mut request.tools, &custom);
     request

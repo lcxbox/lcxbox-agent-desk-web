@@ -53,6 +53,12 @@ pub fn model_context_cost(msg: &ChatMessage) -> usize {
         return cost.bytes;
     }
     if let Some(crate::replay::ReplayDisposition::Present { envelope }) = &msg.replay_disposition
+        && envelope.codec == crate::replay::ReplayCodec::OpenAiResponsesItems
+        && let Some(items) = envelope.resolve_output_anchors(msg)
+    {
+        return serde_json::to_vec(&items).map_or(0, |v| v.len());
+    }
+    if let Some(crate::replay::ReplayDisposition::Present { envelope }) = &msg.replay_disposition
         && envelope.codec == crate::replay::ReplayCodec::AnthropicContentBlocks
     {
         return serde_json::json!({"role":msg.role,"content":envelope.payload})

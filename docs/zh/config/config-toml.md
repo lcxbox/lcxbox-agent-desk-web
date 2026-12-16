@@ -205,7 +205,7 @@ OSS 的 AI 网关、审批网关、搜索和策略配置与主机设置保存在
 | --- | --- |
 | `[device_codes]` | `length`：新设备码生成长度，默认 `8`，范围 `6`～`64`；只影响首次分配和主动重新生成，保留现有码 |
 | `[access_code_protection]` | 访问码请求频率与失败退避设置；也可在设备码设置页修改 |
-| `[ai_gateway]` | `wire_protocol`、`base_url`、`model`、`api_key`、`supports_image_input`；`profile_schema_version`、`reasoning_contract`、`anthropic_prefix_binding`、`request_options_json`、`output_limit_field`、`runtime_max_output_tokens`、`max_context_bytes`；`response_format`、`execution_mode`、`max_steps_per_turn`（`1–1000`，默认 200）、`max_same_tool_calls_per_turn`（`1–500`，默认 100，不得大于 `max_steps_per_turn`）、`exec_approval_timeout_secs`（秒） |
+| `[ai_gateway]` | `wire_protocol`、`base_url`、`model`、`api_key`、`supports_image_input`、`native_tool_loading`；`profile_schema_version`、`reasoning_contract`、`anthropic_prefix_binding`、`request_options_json`、`output_limit_field`、`runtime_max_output_tokens`、`max_context_bytes`；`response_format`、`execution_mode`、`max_steps_per_turn`（`1–1000`，默认 200）、`max_same_tool_calls_per_turn`（`1–500`，默认 100，不得大于 `max_steps_per_turn`）、`exec_approval_timeout_secs`（秒） |
 | `[approval_gateway]` | `enabled`；独立模型配置位于 `[approval_gateway.gateway]`，字段沿用主网关。OSS 不包含价格、货币或记账配置 |
 | `[web_search]` | `schema_version`、`provider`（`duck_duck_go` / `brave` / `tavily`）、可选 `api_key` |
 | `[agent_skill_settings]` | `enable_remote_skill_fetch` 默认开启，设为 `false` 可关闭从 GitHub 公开仓库导入 Skill。 |
@@ -294,7 +294,11 @@ max_output_tokens = 512
 
 使用兼容 OpenAI 的模型且供应商支持思考选项时，`request_options` 中的 `enable_thinking` 可以跟随供应商默认值、明确开启或明确关闭。`thinking_budget` 是可选的正整数。恢复默认会移除对应选项，保留其他请求参数。
 
-当前 profile schema 为 `2`。`reasoning_contract` 显式选择 `conservative`、`openai_chat`、`deepseek_chat` 或 `anthropic_messages`，并与 `wire_protocol` 匹配。`anthropic_prefix_binding` 默认 `false`，只在端点将签名思考绑定到请求前缀时启用。思考强度和可选原生清理保存在 `request_options_json`；详见 [AI 诊断](../features/ai-diagnostics.md)。主模型与审批模型使用相同字段。
+当前 profile schema 为 `2`。`reasoning_contract` 显式选择 `conservative`、`openai_chat`、`deepseek_chat`、`openai_responses`、`deepseek_responses` 或 `anthropic_messages`，并与 `wire_protocol` 匹配。`anthropic_prefix_binding` 默认 `false`，只在端点将签名思考绑定到请求前缀时启用。思考强度和可选原生清理保存在 `request_options_json`；详见 [AI 诊断](../features/ai-diagnostics.md)。主模型与审批模型使用相同字段。
+
+主网关和审批网关选择 `wire_protocol = "open_ai_responses"` 时，指定 `output_limit_field = "max_output_tokens"`，地址填写 API 根地址。按模型选择 `openai_responses`（加密回传）、`deepseek_responses`（明文回传）或 `conservative`（无需思考）。例如，关闭 DeepSeek Responses 的思考可设置 `request_options_json = '{"reasoning":{"effort":"none"}}'`。
+
+`[ai_gateway]` 的 `native_tool_loading` 默认为 `false`。仅为已验证的 Anthropic Messages 或 Responses 执行模型开启，不写入 `request_options_json`。单独修改开关不改变模型配置版本。修改连接或档案将清除确认，请先保存新配置，再重新验证和开启。
 
 AI 智能体资料策略文件与管理 API 使用相同字段规则。无效值会指出字段；启动与成功保存策略时仅记录实际命中的提示。提示语义及共享读取预算见[AI 智能体记忆与历史策略](#agent-data-policy)。
 

@@ -6806,6 +6806,59 @@ export type BundledSkillToggle = {
     expectedRevision: number;
 };
 
+export type CacheSummary = {
+    /**
+     * @type string
+    */
+    cache_read: string;
+    /**
+     * @type string,null
+    */
+    cache_write?: string | null;
+    /**
+     * @minLength 0
+     * @type integer, int32
+    */
+    calls: number;
+    /**
+     * @minLength 0
+     * @type integer, int32
+    */
+    estimated_pairs: number;
+    /**
+     * @type number,null, double
+    */
+    hit_rate?: number | null;
+    /**
+     * @minLength 0
+     * @type integer, int32
+    */
+    missing: number;
+    /**
+     * @minLength 0
+     * @type integer, int32
+    */
+    paired: number;
+    /**
+     * @minLength 0
+     * @type integer, int32
+    */
+    returned: number;
+    /**
+     * @type string
+    */
+    total_input: string;
+    /**
+     * @type string
+    */
+    uncached_input: string;
+    /**
+     * @minLength 0
+     * @type integer, int32
+    */
+    zero_input: number;
+};
+
 export type CancelWaylandRequest = {
     /**
      * @minLength 0
@@ -11370,9 +11423,21 @@ export type StageResult = {
 
 export type ObservationRecord = {
     /**
+     * @type number,null, double
+    */
+    cache_hit_rate?: number | null;
+    /**
+     * @type string,null
+    */
+    cache_pair_status?: string | null;
+    /**
      * @type string,null
     */
     cache_read_tokens?: string | null;
+    /**
+     * @type boolean,null
+    */
+    cache_write_applicable?: boolean | null;
     /**
      * @type string,null
     */
@@ -11381,6 +11446,11 @@ export type ObservationRecord = {
      * @type string,null
     */
     call_id?: string | null;
+    /**
+     * @minLength 0
+     * @type integer,null, int32
+    */
+    common_prefix_blocks?: number | null;
     /**
      * @type string
     */
@@ -11415,6 +11485,16 @@ export type ObservationRecord = {
     */
     correction_status?: string | null;
     /**
+     * @minLength 0
+     * @type integer,null, int32
+    */
+    declared_tool_count?: number | null;
+    /**
+     * @minLength 0
+     * @type integer,null, int32
+    */
+    deferred_tool_count?: number | null;
+    /**
      * @type boolean
     */
     detail_trimmed: boolean;
@@ -11427,6 +11507,11 @@ export type ObservationRecord = {
      * @type integer,null, int64
     */
     duration_ms?: number | null;
+    /**
+     * @minLength 0
+     * @type integer,null, int32
+    */
+    effective_tool_count?: number | null;
     /**
      * @minLength 0
      * @type integer,null, int64
@@ -11472,6 +11557,14 @@ export type ObservationRecord = {
     */
     kind: string;
     /**
+     * @type string,null
+    */
+    loading_change?: string | null;
+    /**
+     * @type string,null
+    */
+    loading_mode?: string | null;
+    /**
      * @type string
     */
     model_id: string;
@@ -11507,7 +11600,23 @@ export type ObservationRecord = {
     /**
      * @type string,null
     */
+    paired_cache_read_tokens?: string | null;
+    /**
+     * @type string,null
+    */
+    paired_cache_write_tokens?: string | null;
+    /**
+     * @type string,null
+    */
+    paired_input_tokens?: string | null;
+    /**
+     * @type string,null
+    */
     permission?: string | null;
+    /**
+     * @type string,null
+    */
+    prefix_change?: string | null;
     /**
      * @type string
     */
@@ -11523,7 +11632,34 @@ export type ObservationRecord = {
     /**
      * @type string,null
     */
+    rebuild_reason?: string | null;
+    /**
+     * @minLength 0
+     * @type integer,null, int32
+    */
+    references_added?: number | null;
+    /**
+     * @type string,null
+    */
+    request_bytes?: string | null;
+    /**
+     * @type string,null
+    */
     schema_path?: string | null;
+    /**
+     * @minLength 0
+     * @type integer,null, int32
+    */
+    search_added?: number | null;
+    /**
+     * @minLength 0
+     * @type integer,null, int32
+    */
+    search_definitions?: number | null;
+    /**
+     * @type boolean,null
+    */
+    session_cache_available?: boolean | null;
     /**
      * @type array
     */
@@ -11552,7 +11688,24 @@ export type ObservationRecord = {
     /**
      * @type string,null
     */
+    tool_definition_bytes?: string | null;
+    /**
+     * @type string,null
+    */
     tool_observation_id?: string | null;
+    /**
+     * @type boolean,null
+    */
+    tools_changed?: boolean | null;
+    /**
+     * @minLength 0
+     * @type integer,null, int32
+    */
+    total_prefix_blocks?: number | null;
+    /**
+     * @type string,null
+    */
+    uncached_input_tokens?: string | null;
     /**
      * @type string
     */
@@ -11561,6 +11714,10 @@ export type ObservationRecord = {
      * @type boolean,null
     */
     usage_complete?: boolean | null;
+    /**
+     * @type boolean,null
+    */
+    usage_estimated?: boolean | null;
 };
 
 export type MetricsCallDetail = {
@@ -12132,6 +12289,10 @@ export type ModelProviderPublic = {
     */
     model?: string | null;
     /**
+     * @type boolean
+    */
+    native_tool_loading: boolean;
+    /**
      * @type string
     */
     output_limit_field: string;
@@ -12214,6 +12375,10 @@ export type ModelProviderUpdate = {
     */
     expected_connection_revision?: number | null;
     /**
+     * @type boolean,null
+    */
+    expected_native_tool_loading?: boolean | null;
+    /**
      * @description Optimistic-lock revision from the last GET. Required by the update API;\nit is not itself persisted as a client-selected value.
      * @type integer,null, int64
     */
@@ -12242,6 +12407,11 @@ export type ModelProviderUpdate = {
      * @type string,null
     */
     model?: string | null;
+    /**
+     * @description Explicit opt-in for a verified, unchanged execution model.
+     * @type boolean,null
+    */
+    native_tool_loading?: boolean | null;
     /**
      * @type string,null
     */
@@ -17666,6 +17836,10 @@ export type RestResponseModelProviderPublic = {
         */
         model?: string | null;
         /**
+         * @type boolean
+        */
+        native_tool_loading: boolean;
+        /**
          * @type string
         */
         output_limit_field: string;
@@ -18466,6 +18640,58 @@ export type RestResponseServiceOperationStatus = {
          * @type string
         */
         state: ServiceOperationState;
+    };
+    /**
+     * @type string,null
+    */
+    message?: string | null;
+    /**
+     * @type boolean
+    */
+    success: boolean;
+};
+
+export type RestResponseSessionCachePage = {
+    /**
+     * @type integer, int32
+    */
+    code: number;
+    /**
+     * @type object | undefined
+    */
+    data?: {
+        /**
+         * @type string
+        */
+        available_from: string;
+        /**
+         * @type string
+        */
+        from: string;
+        /**
+         * @type string,null
+        */
+        next_cursor?: string | null;
+        /**
+         * @type boolean
+        */
+        partial: boolean;
+        /**
+         * @type string
+        */
+        received_before: string;
+        /**
+         * @type array
+        */
+        records: ObservationRecord[];
+        /**
+         * @type object
+        */
+        summary: CacheSummary;
+        /**
+         * @type string
+        */
+        to: string;
     };
     /**
      * @type string,null
@@ -21900,6 +22126,41 @@ export type ServiceOperationStatus = {
     state: ServiceOperationState;
 };
 
+export type SessionCachePage = {
+    /**
+     * @type string
+    */
+    available_from: string;
+    /**
+     * @type string
+    */
+    from: string;
+    /**
+     * @type string,null
+    */
+    next_cursor?: string | null;
+    /**
+     * @type boolean
+    */
+    partial: boolean;
+    /**
+     * @type string
+    */
+    received_before: string;
+    /**
+     * @type array
+    */
+    records: ObservationRecord[];
+    /**
+     * @type object
+    */
+    summary: CacheSummary;
+    /**
+     * @type string
+    */
+    to: string;
+};
+
 /**
  * @description Safe, user-visible projection of one daemon-owned session worker target.\nRaw OS session ids and worker keys are intentionally not exposed.
 */
@@ -25184,6 +25445,65 @@ export type GetModelMetricsCallQueryResponse = GetModelMetricsCall200;
 export type GetModelMetricsCallQuery = {
     Response: GetModelMetricsCall200;
     PathParams: GetModelMetricsCallPathParams;
+    Errors: any;
+};
+
+export type GetModelMetricsSessionCachePathParams = {
+    /**
+     * @description Retained execution call id
+     * @type string
+    */
+    observation_id: string;
+};
+
+export type GetModelMetricsSessionCacheQueryParams = {
+    /**
+     * @type string
+    */
+    from: string;
+    /**
+     * @type string
+    */
+    to: string;
+    /**
+     * @type string,null
+    */
+    provider_id?: string | null;
+    /**
+     * @type string,null
+    */
+    model_id?: string | null;
+    /**
+     * @type string,null
+    */
+    protocol?: string | null;
+    /**
+     * @type string,null
+    */
+    configuration_revision?: string | null;
+    /**
+     * @type string,null
+    */
+    loading_mode?: string | null;
+    /**
+     * @minLength 0
+     * @type integer,null, int32
+    */
+    limit?: number | null;
+    /**
+     * @type string,null
+    */
+    cursor?: string | null;
+};
+
+export type GetModelMetricsSessionCache200 = RestResponseSessionCachePage;
+
+export type GetModelMetricsSessionCacheQueryResponse = GetModelMetricsSessionCache200;
+
+export type GetModelMetricsSessionCacheQuery = {
+    Response: GetModelMetricsSessionCache200;
+    PathParams: GetModelMetricsSessionCachePathParams;
+    QueryParams: GetModelMetricsSessionCacheQueryParams;
     Errors: any;
 };
 

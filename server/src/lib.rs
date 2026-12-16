@@ -546,6 +546,7 @@ pub fn configure_api_surface(
                     cfg.service(desk_signal::controller::model_metrics::get_model_metrics_calls);
                     cfg.service(desk_signal::controller::model_metrics::get_model_metrics_unassociated);
                     cfg.service(desk_signal::controller::model_metrics::get_model_metrics_call);
+                    cfg.service(desk_signal::controller::model_metrics::get_model_metrics_session_cache);
                     cfg.service(desk_signal::controller::model_metrics::get_model_metrics_settings);
                     cfg.service(desk_signal::controller::model_metrics::update_model_metrics_settings);
                 }

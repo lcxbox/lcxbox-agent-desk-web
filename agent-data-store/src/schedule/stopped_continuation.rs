@@ -47,22 +47,22 @@ pub async fn cancel_stopped_run_on<C: ConnectionTrait, H: ScheduleHostStores<C>>
         .filter(run::Column::FailureAccounted.eq(false))
         .exec(txn)
         .await?;
-    settle_locked(host, txn, history, run_id, now).await
+    settle_locked(host, txn, history, run_id, now, None).await
 }
 
-/// Settles a run a main stop released: its cancellation is recorded and the
-/// conversation no longer binds it. `None` while a running run's lease is
-/// live or an action of its turn is still dispatching; Conflict for any run
-/// a stop did not release.
+/// Recovers an unbound run. A concurrent settlement may have released the
+/// binding between the run and session reads. Otherwise only a recorded stop
+/// can settle it, after its lease lapses and dispatching actions finish.
 pub async fn settle_stopped_continuation_on<C: ConnectionTrait, H: ScheduleHostStores<C>>(
     host: &H,
     txn: &C,
-    run_id: &str,
+    observed: &run::Model,
 ) -> Result<Option<run::Model>, ScheduleStoreError> {
+    let run_id = &observed.run_id;
     let history = open_settlement_scope(host, txn, run_id).await?;
     lock_task(txn, run_id).await?;
     let now = authority_now(txn).await?;
-    settle_locked(host, txn, history.as_deref(), run_id, now).await
+    settle_locked(host, txn, history.as_deref(), run_id, now, Some(observed)).await
 }
 
 async fn lock_task<C: ConnectionTrait>(txn: &C, run_id: &str) -> Result<(), ScheduleStoreError> {
@@ -92,6 +92,7 @@ async fn settle_locked<C: ConnectionTrait, H: ScheduleHostStores<C>>(
     history: Option<&H::NativeScope>,
     run_id: &str,
     now: i64,
+    recovery: Option<&run::Model>,
 ) -> Result<Option<run::Model>, ScheduleStoreError> {
     let initial = run::Entity::find()
         .filter(run::Column::RunId.eq(run_id))
@@ -124,15 +125,34 @@ async fn settle_locked<C: ConnectionTrait, H: ScheduleHostStores<C>>(
         .one(txn)
         .await?
         .ok_or(ScheduleStoreError::NotFound)?;
-    if work.failure_accounted
-        || work.cancel_requested_at.is_none()
-        || !matches!(work.status.as_str(), "running" | "awaiting_permission")
-        || task.kind != "conversation_resume"
-        || task.active_run_id.as_deref() != Some(run_id)
+    if task.kind != "conversation_resume"
         || session
             .scheduled_request
             .as_ref()
             .is_some_and(|binding| binding.run_id == run_id)
+    {
+        return Err(ScheduleStoreError::Conflict);
+    }
+    if let Some(observed) = recovery {
+        if work.owner_user_id != observed.owner_user_id
+            || work.lease_epoch != observed.lease_epoch
+            || work.lease_owner != observed.lease_owner
+        {
+            return Err(ScheduleStoreError::Conflict);
+        }
+        if work.failure_accounted
+            && matches!(
+                work.status.as_str(),
+                "succeeded" | "failed" | "cancelled" | "outcome_unknown"
+            )
+        {
+            return Ok(Some(work));
+        }
+    }
+    if work.failure_accounted
+        || work.cancel_requested_at.is_none()
+        || !matches!(work.status.as_str(), "running" | "awaiting_permission")
+        || task.active_run_id.as_deref() != Some(run_id)
     {
         return Err(ScheduleStoreError::Conflict);
     }
@@ -248,7 +268,8 @@ mod tests {
             let lease = (status == "running").then_some(1);
             let db = rows(status, lease, true).await;
             let host = host(&actions);
-            let settled = settle_stopped_continuation_on(&host, &db, "run")
+            let (observed, _) = stored(&db).await;
+            let settled = settle_stopped_continuation_on(&host, &db, &observed)
                 .await
                 .unwrap()
                 .unwrap();
@@ -276,7 +297,7 @@ mod tests {
             let db = rows("running", Some(lease), true).await;
             let before = stored(&db).await;
             assert!(
-                settle_stopped_continuation_on(&host(&actions), &db, "run")
+                settle_stopped_continuation_on(&host(&actions), &db, &before.0)
                     .await
                     .unwrap()
                     .is_none()
@@ -305,8 +326,9 @@ mod tests {
                     },
                 ));
             }
+            let (observed, _) = stored(&db).await;
             assert!(matches!(
-                settle_stopped_continuation_on(&host, &db, "run").await,
+                settle_stopped_continuation_on(&host, &db, &observed).await,
                 Err(ScheduleStoreError::Conflict)
             ));
         }

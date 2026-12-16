@@ -201,7 +201,13 @@ fn sse(protocol: WireProtocol, index: usize) -> String {
             for fact in facts { output.push_str(&format!("event: {}\ndata: {fact}\n\n", fact["type"].as_str().unwrap())); }
             output
         }
-        WireProtocol::OpenAiResponses => panic!("unsupported production dialect"),
+        WireProtocol::OpenAiResponses => {
+            let item = if tool {json!({"type":"function_call","id":"fc_1","status":"completed","call_id":id,"name":"sysinfo","arguments":arguments})}
+                else {json!({"type":"message","id":"msg_1","status":"completed","role":"assistant","content":[{"type":"output_text","text":"corrected"}]})};
+            let response = json!({"type":"response.completed","response":{"id":"resp_1","status":"completed","output":[item],
+                "usage":{"input_tokens":11,"input_tokens_details":{"cached_tokens":5},"output_tokens":3,"total_tokens":14}}});
+            format!("data: {response}\n\n")
+        },
     }
 }
 
@@ -339,11 +345,34 @@ async fn execute(protocol: WireProtocol, mode: CaptureMode) -> BusinessResult {
         }
         let calls = store.calls(&range, now()).await.unwrap();
         assert_eq!(calls.records.len(), 3);
+        use desk_signal_facade::{model::model_metrics::SessionCacheQuery,service::model_metrics::cache::SessionRead};
+        let anchor=&calls.records[0].id;
+        assert!(calls.records.iter().all(|r|r.session_cache_available==Some(true)));
+        let mut filters=SessionCacheQuery{from:timestamp(started-1000),to:timestamp(now()+1000),
+            limit:Some(1), ..Default::default()};
+        let read=|params:&SessionCacheQuery|SessionRead::new(anchor,params,now()+1000,false).unwrap();
+        let page=store.session_cache(anchor,read(&filters)).await.unwrap().unwrap();
+        assert_eq!((page.records.len(),page.summary.calls,page.summary.returned),(1,3,3));
+        assert!(!serde_json::to_string(&page).unwrap().contains("chain-conversation"));
+        if protocol==WireProtocol::OpenAiResponses {
+            assert_eq!(page.summary.cache_read,"15");
+            assert_eq!(page.summary.total_input,"33");
+            assert_eq!(page.summary.paired,3);
+        }
+        filters.cursor=Some(page.next_cursor.unwrap());
+        let second=store.session_cache(anchor,read(&filters)).await.unwrap().unwrap();
+        assert_eq!(page.summary.calls,second.summary.calls);
+        assert_ne!(page.records[0].id,second.records[0].id);
+        filters.configuration_revision=Some("other".into());
+        assert!(store.session_cache(anchor,read(&filters)).await.unwrap().is_none());
+        filters.cursor=None;
+        assert_eq!(store.session_cache(anchor,read(&filters)).await.unwrap().unwrap().summary.calls,0);
         let mut tool_range = range.clone();
         tool_range.tool = Some("sysinfo".into());
         let tools = store.calls(&tool_range, now()).await.unwrap();
         assert_eq!(tools.records.len(), 2);
         let original = tools.records.iter().find(|tool| tool.input_conclusion.as_deref() == Some("rejected")).unwrap();
+        assert!(store.session_cache(&original.id,SessionRead::new(&original.id,&filters,now()+1000,false).unwrap()).await.unwrap().is_none());
         let detail = store.call_detail(&original.id).await.unwrap().unwrap();
         let group = detail.call.correction_group.as_ref().unwrap();
         assert_eq!(group.outcome, "input_accepted");
@@ -370,7 +399,7 @@ async fn execute(protocol: WireProtocol, mode: CaptureMode) -> BusinessResult {
 
 #[actix_web::test]
 async fn real_agent_http_collector_store_query_preserves_business_for_both_protocols_and_writer_failure() {
-    for protocol in [WireProtocol::OpenAiChatCompletions, WireProtocol::AnthropicMessages] {
+    for protocol in [WireProtocol::OpenAiChatCompletions, WireProtocol::AnthropicMessages, WireProtocol::OpenAiResponses] {
         let healthy = execute(protocol, CaptureMode::Healthy).await;
         let disabled = execute(protocol, CaptureMode::Disabled).await;
         let failed = execute(protocol, CaptureMode::WriteUnavailable).await;
@@ -380,3 +409,5 @@ async fn real_agent_http_collector_store_query_preserves_business_for_both_proto
         assert_eq!(healthy, missing, "a missing metrics table must not affect the original model loop");
     }
 }
+
+include!("model_metrics_flash.rs");

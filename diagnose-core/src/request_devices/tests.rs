@@ -2037,6 +2037,48 @@ fn c2_projected_exec_command_and_platform_specific_sandbox_notes() {
 }
 
 #[test]
+fn prerequisite_hints_fit_individual_devices_in_order_without_truncating_lines() {
+    let mut session = session();
+    let mut devices = [device("a", vec![]), device("b", vec![])];
+    devices[0].read_target = None;
+    devices[1].online = false;
+    session
+        .ui_references
+        .observe_request_devices(&devices, None)
+        .unwrap();
+    let hints = |slice: &[RequestDevice], remaining| {
+        prerequisite_hints(
+            slice,
+            &session,
+            crate::ai_agent::ai_agent_provider_registry_ref(),
+            true,
+            None,
+            &Default::default(),
+            remaining,
+        )
+    };
+    let first = hints(&devices[..1], 2048);
+    let second = hints(&devices[1..], 2048);
+    assert!(first.contains("dev1") && first.contains("no_current_report"));
+    assert!(second.contains("dev2") && second.contains("offline"));
+    assert_eq!(hints(&devices, first.len() - 1), second);
+    assert_eq!(hints(&devices, first.len()), first);
+    assert_eq!(
+        hints(&devices, first.len() + second.len()),
+        format!("{first}{second}")
+    );
+    assert!(hints(&devices, second.len() - 1).is_empty());
+    let many = (0..100)
+        .map(|_| {
+            let mut value = device("a", vec![]);
+            value.read_target = None;
+            value
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(hints(&many, usize::MAX), first.repeat(2048 / first.len()));
+}
+
+#[test]
 fn prerequisite_hints_distinguish_each_subagents_file_selection_and_directory_tool() {
     use crate::input_read_context::{ReadContextSelection, live_read::LiveReadTarget};
     use std::collections::BTreeSet;

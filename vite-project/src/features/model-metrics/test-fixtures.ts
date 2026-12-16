@@ -65,6 +65,7 @@ export function apiFixture(): MetricsApi {
         calls: vi.fn(async () => ({ coverage: coverage(), records: [], next_cursor: null, received_before: '2026-10-09T00:00:00Z' })),
         unassociated: vi.fn(async () => ({ coverage: { ...coverage(), cohort_basis: 'fact_received' }, records: [], next_cursor: null })),
         runtime: vi.fn(async () => ({ coverage: coverage(), groups: [], other: null })),
+        sessionCache: vi.fn(async () => { throw new Error('Missing session fixture'); }),
         detail: vi.fn(async () => { throw new Error('No detail fixture'); }),
         settings: vi.fn(async () => { throw new Error('No settings fixture'); }),
         save: vi.fn(async (value) => value),
