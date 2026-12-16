@@ -2,10 +2,10 @@ import type * as Clients from '@/services/clients';
 import { deskErrorCodeEnum } from '@/services/types';
 import type { MetricsApi } from './dashboard';
 
-type MetricsClients = Pick<typeof Clients, 'getModelMetricsStatus' | 'getModelMetricsOverview' | 'getModelMetricsSeries' | 'getModelMetricsModels' | 'getModelMetricsTools' | 'getModelMetricsRuntime' | 'getModelMetricsCalls' | 'getModelMetricsUnassociated' | 'getModelMetricsCall' | 'getModelMetricsSettings' | 'updateModelMetricsSettings'> & Partial<Pick<typeof Clients, 'getApprovalMetricsOverview'>>;
+type MetricsClients = Pick<typeof Clients, 'getModelMetricsStatus' | 'getModelMetricsOverview' | 'getModelMetricsSeries' | 'getModelMetricsModels' | 'getModelMetricsTools' | 'getModelMetricsRuntime' | 'getModelMetricsCalls' | 'getModelMetricsUnassociated' | 'getModelMetricsCall' | 'getModelMetricsSessionCache' | 'getModelMetricsSettings' | 'updateModelMetricsSettings'> & Partial<Pick<typeof Clients, 'getApprovalMetricsOverview'>>;
 
-function data<T>(response: { data?: T | null }): T {
-    if (response.data == null) throw new Error('Model metrics unavailable');
+function data<T>(response: { data?: T | null; success?: boolean; code?: unknown }): T {
+    if (response.success === false || response.data == null) throw Object.assign(new Error('Model metrics unavailable'), { code: response.code });
     return response.data;
 }
 
@@ -24,6 +24,7 @@ export function createMetricsApi(clients: MetricsClients): MetricsApi {
         runtime: (query, signal) => clients.getModelMetricsRuntime(query, { signal }).then((response) => data(response)),
         calls: (query, signal) => clients.getModelMetricsCalls(query, { signal }).then((response) => data(response)),
         unassociated: (query, signal) => clients.getModelMetricsUnassociated(query, { signal }).then((response) => data(response)),
+        sessionCache: (id, query, signal) => clients.getModelMetricsSessionCache(id, query, { signal }).then((response) => data(response)),
         detail: (id, signal) => clients.getModelMetricsCall(id, { signal }).then((response) => data(response)),
         settings: (signal) => clients.getModelMetricsSettings({ signal }).then((response) => data(response)),
         save: (settings) => clients.updateModelMetricsSettings(settings).then((response) => data(response)),

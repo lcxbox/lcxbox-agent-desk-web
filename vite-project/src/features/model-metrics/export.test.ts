@@ -17,6 +17,17 @@ describe('bounded, content-free metric CSV', () => {
         for (const text of ['private-', '9007199254740992', 'actor_id', 'device_id', 'prompt', 'response', 'correction_group_root', 'correction_of', 'call_id']) expect(value).not.toContain(text);
     });
 
+    it('exports the session-safe cache measures without linking two calls', () => {
+        const row = { ...recordFixture(), kind: 'call', cache_pair_status: 'paired', cache_hit_rate: 0,
+            paired_input_tokens: '9007199254740997', paired_cache_read_tokens: '0', loading_mode: 'native',
+            tools_changed: true, prefix_change: 'runtime_or_append', session_link: 'private-link', session_cache_available: true };
+        const csv = callsCsv({ coverage: coverage(), records: [row], received_before: '2026-10-09T00:00:00Z' }, {});
+        for (const field of ['cache_hit_rate','paired_input_tokens','tools_changed','prefix_change','9007199254740997','runtime_or_append','native']) {
+            expect(csv).toContain(field);
+        }
+        for (const field of ['session_link', 'session_cache_available', 'private-link']) expect(csv).not.toContain(field);
+    });
+
     it('exports record-only conditions and collected-count completeness without cursors', () => {
         const record = { ...recordFixture(), kind: 'call', tool_count: '1', input_rejected_count: '1', generated_tool_count: '2', tool_counts_status: 'partial' as const };
         const value = callsCsv({ coverage: coverage(), records: [record], next_cursor: null, received_before: '2026-10-09T00:00:00Z' }, { record_kind: 'call', outcome: 'request_error', min_duration_ms: 5000, cursor: 'secret-cursor' });

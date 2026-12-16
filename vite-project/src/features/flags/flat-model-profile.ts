@@ -1,3 +1,4 @@
+import { outputLimitFields, reasoningContracts, responseEfforts } from '@/lib/model-protocol-options';
 import type { TFunction } from 'i18next';
 import type { Fields, Item, Value } from './flat-types';
 
@@ -16,6 +17,8 @@ const labels: Record<string, string> = {
     enable_thinking: 'flags.enableThinking',
     thinking_budget: 'flags.thinkingBudget',
     thinking: 'pages.aiModel.thinking.mode',
+    native_tool_loading: 'pages.aiModel.settings.nativeToolLoading',
+    reasoning: 'pages.aiModel.thinking.effort',
     reasoning_effort: 'pages.aiModel.thinking.effort',
     output_config: 'pages.aiModel.thinking.effort',
     prompt_cache: 'pages.aiModel.cache.label',
@@ -29,6 +32,7 @@ export function profileLabel(key: string) {
 export const choices = (...values: string[]) => values.map(value => ({ value, label: value }));
 export const protocols = (t: TFunction) => [
     { value: 'open_ai_chat_completions', label: t('pages.aiModel.settings.provider.openaiCompatible') },
+    { value: 'open_ai_responses', label: t('pages.aiModel.settings.provider.responses') },
     { value: 'anthropic_messages', label: t('pages.aiModel.settings.provider.anthropic') },
 ];
 
@@ -44,7 +48,8 @@ interface Profile {
 export function profileFields(t: TFunction, protocol: string | null | undefined, profile: Profile,
     save: (change: Partial<Profile>) => Promise<unknown>): Fields {
     const anthropic = protocol === 'anthropic_messages';
-    const contracts = anthropic ? ['conservative', 'anthropic_messages'] : ['conservative', 'openai_chat', 'deepseek_chat'];
+    const responses = protocol === 'open_ai_responses';
+    const contracts = reasoningContracts(protocol);
     const options = (profile.request_options ?? {}) as Record<string, unknown>;
     const fallback = t('flags.providerDefault');
     const invalid = t('pages.aiModel.thinking.invalidJson');
@@ -75,24 +80,34 @@ export function profileFields(t: TFunction, protocol: string | null | undefined,
         runtime_max_output_tokens: { kind: 'number', value: profile.runtime_max_output_tokens, min: 1, max: Number.MAX_SAFE_INTEGER, required: true,
             save: async v => save({ runtime_max_output_tokens: Number(v) }) },
         output_limit_field: { kind: 'select', value: profile.output_limit_field,
-            choices: anthropic ? choices('max_tokens') : choices('max_tokens', 'max_completion_tokens'),
+            choices: choices(...outputLimitFields(protocol)),
             save: async v => save({ output_limit_field: String(v) }) },
         reasoning_contract: { kind: 'select', value: profile.reasoning_contract,
             choices: contracts.map(value => ({ value, label: t('pages.aiModel.thinking.contract.' + value) })),
             confirm: v => profile.anthropic_prefix_binding && v !== 'anthropic_messages'
                 ? t('pages.aiModel.thinking.prefix') + ' → ' + t('settings.choice.off') : undefined,
-            save: async v => save({ reasoning_contract: String(v), anthropic_prefix_binding: v === 'anthropic_messages' && profile.anthropic_prefix_binding }) },
+            save: async v => {
+                const effort = (options.reasoning as { effort?: string })?.effort;
+                const next = { ...options };
+                if (responses && effort && !responseEfforts(String(v)).includes(effort)) delete next.reasoning;
+                return save({ reasoning_contract: String(v), anthropic_prefix_binding: v === 'anthropic_messages' && profile.anthropic_prefix_binding,
+                    ...(next.reasoning !== options.reasoning && { request_options: next }) });
+            } },
         anthropic_prefix_binding: { kind: 'select', value: profile.anthropic_prefix_binding, disabled: profile.reasoning_contract !== 'anthropic_messages',
             save: async v => save({ anthropic_prefix_binding: v === true }) },
         request_options: { kind: 'list', value: rows(options), columns, newItem: { name: '', value: '' }, validate,
             save: async v => save({ request_options: decode(v) }) },
-        'request_options.enable_thinking': { kind: 'select', disabled: anthropic, defaultLabel: fallback,
+        'request_options.enable_thinking': { kind: 'select', disabled: anthropic || responses, defaultLabel: fallback,
             value: typeof options.enable_thinking === 'boolean' ? options.enable_thinking : null,
             save: async v => writeOption('enable_thinking', v) },
-        'request_options.thinking_budget': { kind: 'number', disabled: anthropic, defaultLabel: fallback, min: 1,
+        'request_options.thinking_budget': { kind: 'number', disabled: anthropic || responses, defaultLabel: fallback, min: 1,
             value: typeof options.thinking_budget === 'number' ? options.thinking_budget : null,
             save: async v => writeOption('thinking_budget', v) },
-        'request_options.reasoning_effort': { kind: 'select', disabled: anthropic, defaultLabel: fallback,
+        'request_options.reasoning': { kind: 'select', disabled: !responses, defaultLabel: fallback,
+            choices: choices(...responseEfforts(profile.reasoning_contract)),
+            value: (options.reasoning as { effort?: string })?.effort ?? null,
+            save: async v => writeOption('reasoning', v == null ? null : { effort: v }) },
+        'request_options.reasoning_effort': { kind: 'select', disabled: anthropic || responses, defaultLabel: fallback,
             choices: profile.reasoning_contract === 'deepseek_chat' ? choices('low','high','max') : choices('none','minimal','low','medium','high','xhigh'),
             value: typeof options.reasoning_effort === 'string' ? options.reasoning_effort : null,
             save: async v => writeOption('reasoning_effort', v) },
@@ -105,7 +120,7 @@ export function profileFields(t: TFunction, protocol: string | null | undefined,
     const modes = ['enabled', 'disabled', ...(anthropic ? ['adaptive'] : [])]
         .map(value => ({ value, label: t('pages.aiModel.thinking.mode.' + value) }));
     fields['request_options.thinking'] = {
-        kind: 'list', fixed: true, defaultLabel: fallback, disabled: !anthropic && profile.reasoning_contract === 'openai_chat',
+        kind: 'list', fixed: true, defaultLabel: fallback, disabled: responses || profile.reasoning_contract === 'openai_chat',
         columns: [
             { name: 'type', kind: 'select', label: t('pages.aiModel.thinking.mode'), choices: modes, required: true },
             ...(anthropic ? [{ name: 'budget', kind: 'number' as const, min: 1, label: t('pages.aiModel.thinking.manualBudget') }] : []),

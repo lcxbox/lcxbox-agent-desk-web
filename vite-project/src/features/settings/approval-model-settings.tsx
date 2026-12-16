@@ -1,8 +1,9 @@
 import { useSettingsDraft } from '@/features/flags/settings-drafts';
 import { ApprovalRuntimeSettingsPanel } from '@/features/approval/runtime-settings';
 import { ApprovalTraceSettingsPanel } from '@/features/approval/settings';
+import { modelProtocols, outputLimitFields } from '@/lib/model-protocol-options';
 import { ModelThinkingSettings } from '@/components/model-thinking-settings';
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useEffectEvent, useState, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Loader2 } from 'lucide-react';
 import { getApprovalModelProvider, updateApprovalModelProvider, testApprovalModelProvider, getModelProvider, reuseAiGatewayForApproval } from '@/services/clients';
@@ -51,9 +52,8 @@ function probeParams(editor: Editor): ApprovalModelProbeParams {
     const request_options: unknown = JSON.parse(editor.request_options_text);
     if (!request_options || typeof request_options !== 'object' || Array.isArray(request_options)) throw new Error();
     if (!editor.model.trim() || !editor.base_url.trim()
-        || !['open_ai_chat_completions', 'anthropic_messages'].includes(editor.wire_protocol)
-        || !['max_tokens', 'max_completion_tokens'].includes(editor.output_limit_field)
-        || (editor.wire_protocol === 'anthropic_messages' && editor.output_limit_field !== 'max_tokens')
+        || !modelProtocols.some(protocol => protocol === editor.wire_protocol)
+        || !outputLimitFields(editor.wire_protocol).includes(editor.output_limit_field)
         || LIMIT_FIELDS.some(({ name, minimum, maximum }) => !Number.isSafeInteger(editor[name])
             || editor[name] < minimum || editor[name] > maximum)) {
         throw new Error();
@@ -74,7 +74,7 @@ function probeParams(editor: Editor): ApprovalModelProbeParams {
 
 function canReuseGateway(config: ModelProviderPublic | null): boolean {
     return !!config && !!config.model?.trim() && !!config.base_url?.trim() && config.api_key_set
-        && ['open_ai_chat_completions', 'anthropic_messages'].includes(config.wire_protocol ?? '')
+        && modelProtocols.some(protocol => protocol === config.wire_protocol)
         && LIMIT_FIELDS.every(({ name, minimum, maximum }) => {
             const value = config[name];
             return typeof value === 'number' && Number.isSafeInteger(value) && value >= minimum && value <= maximum;
@@ -108,13 +108,14 @@ export function ApprovalModelSettings() {
             duration: 15000 });
     };
 
+    const loadFailure = useEffectEvent((error: unknown) => failure(error, t('pages.approvalModel.loadFailed')));
     useEffect(() => {
         let cancelled = false;
         void getApprovalModelProvider().then(result => {
             if (cancelled) return;
-            if (!result.success || !result.data) { failure(null, t('pages.approvalModel.loadFailed')); return; }
+            if (!result.success || !result.data) { loadFailure(null); return; }
             apply(result.data);
-        }).catch(caught => { if (!cancelled) failure(caught, t('pages.approvalModel.loadFailed')); })
+        }).catch(caught => { if (!cancelled) loadFailure(caught); })
             .finally(() => { if (!cancelled) setLoading(false); });
         void getModelProvider().then(result => {
             if (cancelled) return;
@@ -228,11 +229,13 @@ export function ApprovalModelSettings() {
                                 change('wire_protocol', value);
                                 change('reasoning_contract', 'conservative');
                                 change('anthropic_prefix_binding', false);
-                                if (value === 'anthropic_messages') change('output_limit_field', 'max_tokens');
+                                change('output_limit_field', outputLimitFields(value)[0]);
+                                change('request_options_text', '{}');
                             }} disabled={busy}>
                                 <SelectTrigger id="approval-protocol" data-setting-key="approval_gateway.wire_protocol"><SelectValue /></SelectTrigger>
                                 <SelectContent>
                                     <SelectItem value="open_ai_chat_completions">{t('pages.aiModel.settings.provider.openaiCompatible')}</SelectItem>
+                                    <SelectItem value="open_ai_responses">{t("pages.aiModel.settings.provider.responses")}</SelectItem>
                                     <SelectItem value="anthropic_messages">{t('pages.aiModel.settings.provider.anthropic')}</SelectItem>
                                 </SelectContent>
                             </Select>
@@ -244,7 +247,7 @@ export function ApprovalModelSettings() {
                         <div className="space-y-2">
                             <Label htmlFor="approval-url">{t('pages.aiModel.settings.baseUrl')}</Label>
                             <Input id="approval-url" data-setting-key="approval_gateway.base_url" value={editor.base_url} onChange={event => change('base_url', event.target.value)} required />
-                            <p className="text-sm text-muted-foreground">{t(editor.wire_protocol === 'anthropic_messages' ? 'pages.aiModel.settings.baseUrl.anthropic' : 'pages.aiModel.settings.baseUrl.openai')}</p>
+                            <p className="text-sm text-muted-foreground">{t(editor.wire_protocol === 'anthropic_messages' ? 'pages.aiModel.settings.baseUrl.anthropic' : editor.wire_protocol === 'open_ai_responses' ? 'pages.aiModel.settings.baseUrl.responses' : 'pages.aiModel.settings.baseUrl.openai')}</p>
                         </div>
                         <div className="space-y-2">
                             <Label htmlFor="approval-key">{t('pages.aiModel.settings.apiKey')}</Label>
@@ -263,11 +266,10 @@ export function ApprovalModelSettings() {
                         </div>
                         <div className="space-y-2">
                             <Label htmlFor="approval-output-field">{t('pages.aiModel.settings.outputLimitField')}</Label>
-                            <Select value={editor.output_limit_field} onValueChange={value => change('output_limit_field', value)} disabled={busy}>
+                            <Select key={editor.wire_protocol} value={editor.output_limit_field} onValueChange={value => change('output_limit_field', value)} disabled={busy}>
                                 <SelectTrigger id="approval-output-field" data-setting-key="approval_gateway.output_limit_field"><SelectValue /></SelectTrigger>
                                 <SelectContent>
-                                    <SelectItem value="max_tokens">max_tokens</SelectItem>
-                                    <SelectItem value="max_completion_tokens" disabled={editor.wire_protocol === 'anthropic_messages'}>max_completion_tokens</SelectItem>
+                                    {outputLimitFields(editor.wire_protocol).map(limit => <SelectItem key={limit} value={limit}>{limit}</SelectItem>)}
                                 </SelectContent>
                             </Select>
                         </div>

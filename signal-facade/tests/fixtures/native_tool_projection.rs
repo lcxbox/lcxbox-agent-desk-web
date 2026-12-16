@@ -1,0 +1,174 @@
+// Each host invokes its production Messages renderer on the same mixed batch.
+use desk_diagnose_core::{
+    chat::{ChatMessage, ChatRole, ToolCallRef, ToolChoice, ToolSpec},
+    native_tools::{LoadedTools, NativeTools},
+    prompt::ResponseFormatSpec,
+    seam::ModelRequest,
+};
+use serde_json::{Value, json};
+
+pub fn verify(render: impl Fn(&ModelRequest) -> Value) {
+    let load = "describe_tools";
+    let capture = "screenshot";
+    let extra = "added";
+    let assistant = ChatMessage::agent_tool_calls(
+        "a",
+        "",
+        vec![
+            ToolCallRef {
+                id: "pic".into(),
+                name: capture.into(),
+                arguments_json: "{}".into(),
+            },
+            ToolCallRef {
+                id: "load".into(),
+                name: load.into(),
+                arguments_json: r#"{"tool_names":["added"]}"#.into(),
+            },
+        ],
+    );
+    let mut picture = ChatMessage::tool_result("t1", "pic", "picture");
+    picture.image_data_url = Some("data:image/jpeg;base64,AQID".into());
+    let mut request = ModelRequest::text_only(
+        vec![
+            assistant,
+            picture,
+            ChatMessage::text("u", ChatRole::User, "interruption"),
+            ChatMessage::tool_result("t2", "load", "loaded"),
+        ],
+        ResponseFormatSpec::None,
+    );
+    request.use_case = desk_diagnose_core::model_profile::ModelUseCase::Agent;
+    request.tools = [extra, load, capture]
+        .map(|name| ToolSpec {
+            name: name.into(),
+            description: "description".into(),
+            parameters_schema: json!({"type":"object"}),
+        })
+        .into();
+    request.tool_choice = ToolChoice::Auto;
+    let ordinary = render(&request);
+    assert_eq!(ordinary["messages"][1]["content"][1]["type"], "image");
+    assert_eq!(ordinary["messages"][3]["content"][0]["content"], "loaded");
+    request.native_tools = Some(Box::new(NativeTools {
+        initial: vec![load.into(), capture.into()],
+        results: vec![LoadedTools {
+            batch_id: "a".into(),
+            message_id: "t2".into(),
+            call_id: "load".into(),
+            names: vec![extra.into()],
+            guidance: "specialized rule".into(),
+        }],
+        ..NativeTools::default()
+    }));
+    let native = render(&request);
+    let tools = native["tools"].as_array().unwrap();
+    assert_eq!(
+        tools
+            .iter()
+            .map(|t| t["name"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        [load, capture, extra]
+    );
+    assert!(tools[..2].iter().all(|t| t.get("defer_loading").is_none()));
+    assert_eq!(tools[2]["defer_loading"], true);
+    assert!(tools[2].get("cache_control").is_none());
+    let messages = native["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 3);
+    assert_eq!(messages[0], ordinary["messages"][0]);
+    assert_eq!(messages[2], ordinary["messages"][2]);
+    let batch = messages[1]["content"].as_array().unwrap();
+    assert_eq!(batch.len(), 2);
+    assert_eq!(batch[0]["tool_use_id"], "pic");
+    assert_eq!(batch[0]["content"][0]["text"], "picture");
+    assert_eq!(
+        batch[0]["content"][1],
+        ordinary["messages"][1]["content"][1]
+    );
+    assert_eq!(batch[1]["tool_use_id"], "load");
+    assert_eq!(
+        batch[1]["content"],
+        json!([
+            {"type":"text","text":"loaded"},
+            {"type":"tool_reference","tool_name":"added"},
+            {"type":"text","text":"specialized rule"}
+        ])
+    );
+    assert_eq!(native, render(&request));
+    assert_eq!(request.messages[3].text, "loaded");
+}
+
+pub fn bound_profile(
+    mut profile: desk_diagnose_core::model_profile::ModelRequestProfile,
+) -> desk_diagnose_core::model_profile::ModelRequestProfile {
+    profile.anthropic_prefix_binding = true;
+    profile.reasoning_contract =
+        desk_diagnose_core::model_profile::ReasoningContract::AnthropicMessages;
+    profile.request_options =
+        json!({"prompt_cache":{"mode":"anthropic_explicit","cache_history":true}});
+    profile
+}
+
+pub fn verify_observation(
+    source: &desk_diagnose_core::replay::SourceContextKey,
+    render: impl Fn(&ModelRequest) -> desk_diagnose_core::prompt_cache::ProjectedBody,
+) {
+    use desk_diagnose_core::replay::{ProviderReplayEnvelope, ReplayCodec, ReplayDisposition};
+    let mut agent = ChatMessage::text("answer", ChatRole::Assistant, "done");
+    agent.replay_disposition = Some(ReplayDisposition::Present {
+        envelope: ProviderReplayEnvelope::new(
+            ReplayCodec::AnthropicContentBlocks,
+            source.clone(),
+            json!([
+                {"type":"thinking","thinking":"private","signature":"signed"},
+                {"type":"text","text":"done"}
+            ]),
+        ),
+    });
+    let mut request = ModelRequest::text_only(
+        vec![
+            ChatMessage::text("system", ChatRole::System, "stable"),
+            ChatMessage::text("question", ChatRole::User, "hello"),
+            agent,
+            ChatMessage::system_event(desk_diagnose_core::runtime_context::MESSAGE_ID, "state"),
+        ],
+        ResponseFormatSpec::None,
+    );
+    request.use_case = desk_diagnose_core::model_profile::ModelUseCase::Agent;
+    for pinned in [None, Some(source.clone())] {
+        request.pinned_source_context_key = pinned;
+        let projection = render(&request);
+        let mut final_body = projection.body.clone();
+        assert!(
+            projection
+                .thinking_prefix
+                .unwrap()
+                .invalidated
+                .contains("answer")
+        );
+        assert_eq!(
+            final_body["messages"][1]["content"],
+            json!([{"type":"text","text":"done","cache_control":{"type":"ephemeral"}}])
+        );
+        assert_eq!(
+            desk_diagnose_core::prompt_cache::observe(&mut final_body, None, b"test-key", source),
+            projection.cache_projection
+        );
+        assert_eq!(final_body, projection.body);
+        request.preparation = Some(Box::new(
+            desk_diagnose_core::model_preparation::ModelRequestPreparation::measure(
+                &final_body,
+                &request,
+                131_072,
+            )
+            .unwrap(),
+        ));
+        let sent = render(&request);
+        desk_diagnose_core::model_preparation::ModelRequestPreparation::verify_send(
+            &sent.body, &request, 131_072,
+        )
+        .unwrap();
+        assert_eq!(sent.cache_projection, projection.cache_projection);
+        assert_eq!(sent.body, final_body);
+    }
+}

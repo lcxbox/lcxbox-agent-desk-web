@@ -1,10 +1,14 @@
 import { markSaved } from './settings-payload';
 import { useSettingsDraft } from '@/features/flags/settings-drafts';
-import { ModelThinkingSettings } from '@/components/model-thinking-settings';
+import {
+    isProfilePresetSelectable, loadingProfileChanged, modelProtocols as PROVIDERS, outputLimitFields,
+    presetContract, presetProfile, presetProtocol, PROFILE_PRESETS, responsePreview, supportsNativeToolLoading,
+} from '@/lib/model-protocol-options';
+import { ModelThinkingSettings, NativeToolLoadingSetting } from '@/components/model-thinking-settings';
 import { PromptCacheSettings } from '@/components/prompt-cache-settings';
 import { Textarea } from '@/components/ui/textarea';
-import { useEffect, useState } from "react"
-import { useForm } from "react-hook-form"
+import { useState } from "react"
+import { useForm, useWatch } from "react-hook-form"
 import { zodResolver } from "@hookform/resolvers/zod"
 import * as z from "zod"
 import type { TFunction } from "i18next"
@@ -15,7 +19,7 @@ import { Loader2, Save, PlugZap } from "lucide-react"
 import { getModelProviderQueryKey, useGetModelProvider } from "@/services/hooks/modelProviderController/useGetModelProvider"
 import { useUpdateModelProvider } from "@/services/hooks/modelProviderController/useUpdateModelProvider"
 import { useTestModelProvider } from "@/services/hooks/modelProviderController/useTestModelProvider"
-import type { ModelProviderUpdate, ProviderTestParams } from "@/services/types"
+import type { ModelProviderPublic, ModelProviderUpdate, ProviderTestParams } from "@/services/types"
 
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
@@ -29,11 +33,6 @@ import { DEFAULT_MODEL_RUNTIME_OUTPUT_TOKENS } from '@/lib/output-token-settings
 
 import { PageTitle } from '@/features/layout/shell-header';
 const RESPONSE_FORMATS = ["none", "json_object", "json_schema"] as const
-
-// Providers the backend maps to a wire adapter. "openai-compatible" covers
-// OpenAI and any OpenAI-compatible gateway; "anthropic" uses the Messages API.
-const PROVIDERS = ["open_ai_chat_completions", "anthropic_messages"] as const
-const PROFILE_PRESETS = ["standard", "deepseek", "anthropic_adaptive", "anthropic_manual", "custom"] as const
 
 // The execution modes the confirm-execute flow supports. `session_approved` /
 // `automated` are frozen in the protocol but not selectable yet (the backend
@@ -60,6 +59,7 @@ const providerSchema = z.object({
     supports_image_input: z.boolean(),
     reasoning_contract: z.string(),
     anthropic_prefix_binding: z.boolean(),
+    native_tool_loading: z.boolean(),
     max_context_bytes: z.number().int().min(4096).max(16777216),
     // The preset is an editor convenience, not part of the persisted profile.
     // Radix Select can briefly unregister it during hydration, so preserve the
@@ -102,26 +102,6 @@ function pendingApiKey(values: ProviderFormValues): string | undefined {
     return values.api_key.trim() === "" ? undefined : values.api_key
 }
 
-export function presetProfile(preset: (typeof PROFILE_PRESETS)[number]) {
-    if (preset === "deepseek") {
-        return {
-            requestOptions: { thinking: { type: "disabled" } },
-            runtimeBudget: DEFAULT_MODEL_RUNTIME_OUTPUT_TOKENS,
-        }
-    }
-    if (preset === "anthropic_adaptive") {
-        return {
-            requestOptions: { thinking: { type: "adaptive", display: "omitted" } },
-            runtimeBudget: DEFAULT_MODEL_RUNTIME_OUTPUT_TOKENS,
-        }
-    }
-    return { requestOptions: {}, runtimeBudget: DEFAULT_MODEL_RUNTIME_OUTPUT_TOKENS }
-}
-
-export function isProfilePresetSelectable(preset: (typeof PROFILE_PRESETS)[number]): boolean {
-    return PROFILE_PRESETS.includes(preset)
-}
-
 function errorMessage(error: unknown, fallback: string): string {
     return error instanceof Error && error.message ? error.message : fallback
 }
@@ -151,80 +131,64 @@ function modelProviderErrorMessage(error: unknown, t: TFunction, fallback: strin
 }
 
 export function AiModelSettings() {
+    const { data: providerResponse, isLoading } = useGetModelProvider()
+    if (isLoading) {
+        return (
+            <div className="flex h-full items-center justify-center">
+                <Loader2 className="h-8 w-8 animate-spin text-muted-foreground" />
+            </div>
+        )
+    }
+
+    return <ProviderEditor initial={providerResponse?.data ?? undefined} />
+}
+
+function ProviderEditor({ initial }: { initial?: ModelProviderPublic }) {
     const { t } = useTranslation()
     const { toast } = useToast()
     const queryClient = useQueryClient()
-
-    // Model provider lives on the central signaling brain. In portable mode the
-    // signaling server is embedded in this process, so the same origin serves it.
-    const { data: providerResponse, isLoading } = useGetModelProvider()
+    // Bind edits to the original snapshot even when another tab refreshes the query.
+    const [hydrated, setHydrated] = useState(initial)
+    const observation = initial?.connection_revision === hydrated?.connection_revision && initial?.profile_revision === hydrated?.profile_revision
+        ? initial?.probe_observation : hydrated?.probe_observation
     const { mutateAsync: updateProvider, isPending: isProviderUpdating } = useUpdateModelProvider()
     const { mutateAsync: testProvider, isPending: isTesting } = useTestModelProvider()
 
     // Whether a key is already stored (the value itself is never returned).
-    const [apiKeySet, setApiKeySet] = useState(false)
+    const [apiKeySet, setApiKeySet] = useState(initial?.api_key_set ?? false)
 
     const form = useForm<ProviderFormValues>({
         resolver: zodResolver(providerSchema),
         defaultValues: {
-            wire_protocol: "open_ai_chat_completions",
-            model: "",
-            base_url: "",
+            wire_protocol: initial?.wire_protocol ?? (initial ? "" : "open_ai_chat_completions"),
+            model: initial?.model ?? "",
+            base_url: initial?.base_url ?? "",
             api_key: "",
             clear_api_key: false,
-            supports_image_input: false,
-            max_context_bytes: 0,
-            reasoning_contract: "conservative",
-            anthropic_prefix_binding: false,
+            supports_image_input: initial?.supports_image_input ?? false,
+            max_context_bytes: initial?.max_context_bytes ?? 0,
+            reasoning_contract: initial?.reasoning_contract ?? "conservative",
+            anthropic_prefix_binding: initial?.anthropic_prefix_binding ?? false,
+            native_tool_loading: initial?.native_tool_loading ?? false,
             profile_preset: "custom",
-            request_options_text: "{}",
-            output_limit_field: "max_tokens",
-            runtime_max_output_tokens: DEFAULT_MODEL_RUNTIME_OUTPUT_TOKENS,
-            response_format: "json_object",
-            exec_enabled: true,
-            max_steps_per_turn: MAX_STEPS_DEFAULT,
-            max_same_tool_calls_per_turn: SAME_TOOL_LIMIT_DEFAULT,
-            exec_approval_timeout_secs: EXEC_APPROVAL_TIMEOUT_DEFAULT_SECS,
-            application_scope_default_uses: APPLICATION_SCOPE_USES_DEFAULT,
+            request_options_text: JSON.stringify(initial?.request_options ?? {}, null, 2),
+            output_limit_field: initial?.output_limit_field ?? "max_tokens",
+            runtime_max_output_tokens: initial?.runtime_max_output_tokens ?? DEFAULT_MODEL_RUNTIME_OUTPUT_TOKENS,
+            response_format: initial && RESPONSE_FORMATS.includes(initial.response_format as (typeof RESPONSE_FORMATS)[number])
+                ? initial.response_format as (typeof RESPONSE_FORMATS)[number] : "json_object",
+            exec_enabled: initial?.exec_enabled ?? true,
+            max_steps_per_turn: initial?.max_steps_per_turn ?? MAX_STEPS_DEFAULT,
+            max_same_tool_calls_per_turn:
+                initial?.max_same_tool_calls_per_turn ?? SAME_TOOL_LIMIT_DEFAULT,
+            exec_approval_timeout_secs:
+                initial?.exec_approval_timeout_secs ?? EXEC_APPROVAL_TIMEOUT_DEFAULT_SECS,
+            application_scope_default_uses:
+                initial?.application_scope_default_uses ?? APPLICATION_SCOPE_USES_DEFAULT,
         },
     })
 
+    const draft = useWatch({ control: form.control }) as ProviderFormValues
     useSettingsDraft(form.formState.isDirty);
-    const [hydrated, setHydrated] = useState(false)
-    useEffect(() => {
-        if (providerResponse?.data && !isLoading && !hydrated) {
-            const data = providerResponse.data
-            setApiKeySet(data.api_key_set)
-            const rf = RESPONSE_FORMATS.includes(data.response_format as (typeof RESPONSE_FORMATS)[number])
-                ? (data.response_format as (typeof RESPONSE_FORMATS)[number])
-                : "json_object"
-            form.reset({
-                wire_protocol: data.wire_protocol ?? "",
-                model: data.model ?? "",
-                base_url: data.base_url ?? "",
-                api_key: "",
-                clear_api_key: false,
-                supports_image_input: data.supports_image_input,
-                max_context_bytes: data.max_context_bytes ?? 0,
-                reasoning_contract: data.reasoning_contract ?? "conservative",
-                anthropic_prefix_binding: data.anthropic_prefix_binding ?? false,
-                profile_preset: "custom",
-                request_options_text: JSON.stringify(data.request_options ?? {}, null, 2),
-                output_limit_field: data.output_limit_field,
-                runtime_max_output_tokens: data.runtime_max_output_tokens,
-                response_format: rf,
-                exec_enabled: data.exec_enabled ?? true,
-                max_steps_per_turn: data.max_steps_per_turn ?? MAX_STEPS_DEFAULT,
-                max_same_tool_calls_per_turn:
-                    data.max_same_tool_calls_per_turn ?? SAME_TOOL_LIMIT_DEFAULT,
-                exec_approval_timeout_secs:
-                    data.exec_approval_timeout_secs ?? EXEC_APPROVAL_TIMEOUT_DEFAULT_SECS,
-                application_scope_default_uses:
-                    data.application_scope_default_uses ?? APPLICATION_SCOPE_USES_DEFAULT,
-            })
-            setHydrated(true)
-        }
-    }, [providerResponse?.data, isLoading, hydrated, form])
 
     const onSubmit = async (values: ProviderFormValues) => {
         if (values.max_steps_per_turn < values.max_same_tool_calls_per_turn) {
@@ -239,8 +203,12 @@ export function AiModelSettings() {
         const api_key = pendingApiKey(values)
 
         const payload: ModelProviderUpdate = {
-            expected_connection_revision: providerResponse?.data?.connection_revision,
-            expected_profile_revision: providerResponse?.data?.profile_revision,
+            expected_connection_revision: hydrated?.connection_revision,
+            expected_profile_revision: hydrated?.profile_revision,
+            ...(hydrated && !loadingProfileChanged(form.formState.defaultValues, values) && values.native_tool_loading !== (hydrated.native_tool_loading ?? false) && {
+                native_tool_loading: values.native_tool_loading,
+                expected_native_tool_loading: hydrated.native_tool_loading,
+            }),
             wire_protocol: values.wire_protocol,
             model: values.model,
             base_url: values.base_url,
@@ -273,7 +241,10 @@ export function AiModelSettings() {
             else if (api_key) setApiKeySet(true)
             if (form.getValues("api_key") === values.api_key) form.setValue("api_key", "")
             if (form.getValues("clear_api_key") === values.clear_api_key) form.setValue("clear_api_key", false)
-            markSaved(form, { ...values, api_key: "", clear_api_key: false })
+            const native_tool_loading = response.data.native_tool_loading ?? false
+            setHydrated(response.data)
+            if (form.getValues("native_tool_loading") === values.native_tool_loading) form.setValue("native_tool_loading", native_tool_loading)
+            markSaved(form, { ...values, api_key: "", clear_api_key: false, native_tool_loading })
             toast({
                 title: t("pages.system.settings.success"),
                 description: t("pages.aiModel.settings.updateSucceedMessage"),
@@ -301,8 +272,8 @@ export function AiModelSettings() {
                 supports_image_input: values.supports_image_input,
                 base_url: values.base_url,
                 request_options: JSON.parse(values.request_options_text),
-            reasoning_contract: values.reasoning_contract,
-            anthropic_prefix_binding: values.anthropic_prefix_binding,
+                reasoning_contract: values.reasoning_contract,
+                anthropic_prefix_binding: values.anthropic_prefix_binding,
                 output_limit_field: values.output_limit_field,
                 runtime_max_output_tokens: values.runtime_max_output_tokens,
                 max_context_bytes: values.max_context_bytes,
@@ -341,14 +312,6 @@ export function AiModelSettings() {
         }
     }
 
-    if (isLoading || (providerResponse?.data && !hydrated)) {
-        return (
-            <div className="flex h-full items-center justify-center">
-                <Loader2 className="h-8 w-8 animate-spin text-muted-foreground" />
-            </div>
-        )
-    }
-
     return (
         <div className="container mx-auto max-w-4xl py-8">
             <div className="mb-8">
@@ -359,17 +322,17 @@ export function AiModelSettings() {
                 <p className="mt-2 text-sm text-amber-600 dark:text-amber-500">
                     {t("pages.aiModel.settings.tlsHint")}
                 </p>
-                {providerResponse?.data && (
+                {hydrated && (
                     <p className="mt-2 text-xs text-muted-foreground">
                         {t("pages.aiModel.settings.revisions", {
-                            connection: providerResponse.data.connection_revision,
-                            profile: providerResponse.data.profile_revision,
+                            connection: hydrated.connection_revision,
+                            profile: hydrated.profile_revision,
                         })}
                         {" · "}
-                        {providerResponse.data.probe_observation
-                            ? t(providerResponse.data.probe_observation.current
+                        {observation
+                            ? t(observation.current
                                 ? "pages.aiModel.settings.observationCurrent"
-                                : "pages.aiModel.settings.observationStale", { time: providerResponse.data.probe_observation.tested_at })
+                                : "pages.aiModel.settings.observationStale", { time: observation.tested_at })
                             : t("pages.aiModel.settings.observationMissing")}
                     </p>
                 )}
@@ -398,7 +361,9 @@ export function AiModelSettings() {
                                                     field.onChange(value)
                                                     form.setValue('reasoning_contract', 'conservative')
                                                     form.setValue('anthropic_prefix_binding', false)
-                                                    if (value === 'anthropic_messages') form.setValue('output_limit_field', 'max_tokens')
+                                                    form.setValue('output_limit_field', outputLimitFields(value)[0])
+                                                    form.setValue('request_options_text', '{}')
+                                                    form.setValue('profile_preset', 'custom')
                                                 }}
                                                 defaultValue={field.value}
                                             >
@@ -409,6 +374,7 @@ export function AiModelSettings() {
                                                 </FormControl>
                                                 <SelectContent>
                                                     <SelectItem value="open_ai_chat_completions">{t("pages.aiModel.settings.provider.openaiCompatible")}</SelectItem>
+                                                    <SelectItem value="open_ai_responses">{t("pages.aiModel.settings.provider.responses")}</SelectItem>
                                                     <SelectItem value="anthropic_messages">{t("pages.aiModel.settings.provider.anthropic")}</SelectItem>
                                                     {!PROVIDERS.includes(field.value as (typeof PROVIDERS)[number]) && field.value && (
                                                         <SelectItem value={field.value} disabled>
@@ -443,7 +409,7 @@ export function AiModelSettings() {
                                 control={form.control}
                                 name="base_url"
                                 render={({ field }) => {
-                                    const isAnthropic = form.watch("wire_protocol") === "anthropic_messages"
+                                    const isAnthropic = draft.wire_protocol === "anthropic_messages"
                                     return (
                                         <FormItem>
                                             <FormLabel>{t("pages.aiModel.settings.baseUrl")}</FormLabel>
@@ -456,7 +422,9 @@ export function AiModelSettings() {
                                             <FormDescription>
                                                 {isAnthropic
                                                     ? t("pages.aiModel.settings.baseUrl.anthropic")
-                                                    : t("pages.aiModel.settings.baseUrl.openai")}
+                                                    : draft.wire_protocol === "open_ai_responses"
+                                                        ? t("pages.aiModel.settings.baseUrl.responses")
+                                                        : t("pages.aiModel.settings.baseUrl.openai")}
                                             </FormDescription>
                                             <FormMessage />
                                         </FormItem>
@@ -479,7 +447,7 @@ export function AiModelSettings() {
                                                         ? t("pages.aiModel.settings.apiKeySet")
                                                         : t("pages.aiModel.settings.apiKeyUnset")
                                                 }
-                                                disabled={form.watch("clear_api_key")}
+                                                disabled={draft.clear_api_key}
                                                 {...field}
                                             />
                                         </FormControl>
@@ -548,10 +516,10 @@ export function AiModelSettings() {
                                                     if (value !== "custom") {
                                                         const profile = presetProfile(value)
                                                         form.setValue("request_options_text", JSON.stringify(profile.requestOptions, null, 2))
-                                                        form.setValue("reasoning_contract", value === "deepseek" ? "deepseek_chat" : value.startsWith("anthropic") ? "anthropic_messages" : "openai_chat")
+                                                        form.setValue("reasoning_contract", presetContract(value))
                                                         form.setValue("anthropic_prefix_binding", false)
-                                                        form.setValue("output_limit_field", "max_tokens")
-                                                        form.setValue("wire_protocol", value.startsWith("anthropic") ? "anthropic_messages" : "open_ai_chat_completions")
+                                                        form.setValue("output_limit_field", outputLimitFields(presetProtocol(value))[0])
+                                                        form.setValue("wire_protocol", presetProtocol(value))
                                                     }
                                                 }}
                                             >
@@ -580,11 +548,10 @@ export function AiModelSettings() {
                                     render={({ field }) => (
                                         <FormItem>
                                             <FormLabel>{t("pages.aiModel.settings.outputLimitField")}</FormLabel>
-                                            <Select value={field.value} onValueChange={field.onChange}>
+                                            <Select key={draft.wire_protocol} value={field.value} onValueChange={field.onChange}>
                                                 <FormControl><SelectTrigger><SelectValue /></SelectTrigger></FormControl>
                                                 <SelectContent>
-                                                    <SelectItem value="max_tokens">max_tokens</SelectItem>
-                                                    <SelectItem value="max_completion_tokens">max_completion_tokens</SelectItem>
+                                                    {outputLimitFields(draft.wire_protocol).map(limit => <SelectItem key={limit} value={limit}>{limit}</SelectItem>)}
                                                 </SelectContent>
                                             </Select>
                                         </FormItem>
@@ -592,11 +559,17 @@ export function AiModelSettings() {
                                 />
                             </div>
 
-                            <ModelThinkingSettings protocol={form.watch('wire_protocol')} contract={form.watch('reasoning_contract')} prefixBinding={form.watch('anthropic_prefix_binding')}
-                                value={form.watch('request_options_text')} onContractChange={value => form.setValue('reasoning_contract', value, { shouldDirty: true })}
+                            <ModelThinkingSettings protocol={draft.wire_protocol} contract={draft.reasoning_contract} prefixBinding={draft.anthropic_prefix_binding}
+                                value={draft.request_options_text} onContractChange={value => form.setValue('reasoning_contract', value, { shouldDirty: true })}
                                 onPrefixBindingChange={value => form.setValue('anthropic_prefix_binding', value, { shouldDirty: true })} onChange={value => { form.setValue('request_options_text', value, { shouldDirty: true }); form.setValue('profile_preset', 'custom'); }} />
-                            {form.watch('wire_protocol') === 'anthropic_messages' && <PromptCacheSettings
-                                value={form.watch('request_options_text')}
+                            {supportsNativeToolLoading(draft.wire_protocol) && <NativeToolLoadingSetting
+                                checked={draft.native_tool_loading}
+                                disabled={!hydrated?.model || !hydrated.base_url || !apiKeySet || draft.anthropic_prefix_binding ||
+                                    loadingProfileChanged(form.formState.defaultValues, draft)}
+                                onChange={value => form.setValue('native_tool_loading', value, { shouldDirty: true })}
+                            />}
+                            {draft.wire_protocol === 'anthropic_messages' && <PromptCacheSettings
+                                value={draft.request_options_text}
                                 onChange={value => { form.setValue('request_options_text', value, { shouldDirty: true }); form.setValue('profile_preset', 'custom'); }}
                             />}
                             <FormField
@@ -636,9 +609,10 @@ export function AiModelSettings() {
                                     {t("pages.aiModel.settings.requestPreview")}
                                 </div>
                                 <pre className="max-h-40 overflow-auto rounded-md bg-muted p-3 text-xs">{JSON.stringify({
-                                    model: form.watch("model"),
-                                    [form.watch("output_limit_field")]: form.watch("runtime_max_output_tokens"),
-                                    ...(() => { try { const options = JSON.parse(form.watch("request_options_text") || "{}"); delete options.prompt_cache; return options } catch { return {} } })(),
+                                    model: draft.model,
+                                    ...responsePreview(draft.wire_protocol, draft.reasoning_contract),
+                                    [draft.output_limit_field]: draft.runtime_max_output_tokens,
+                                    ...(() => { try { const options = JSON.parse(draft.request_options_text || "{}"); delete options.prompt_cache; return options } catch { return {} } })(),
                                 }, null, 2)}</pre>
                             </div>
 
@@ -864,11 +838,11 @@ export function AiModelSettings() {
                             />
 
                             <div className="flex justify-end gap-2">
-                                <Button type="button" variant="outline" onClick={onTestConnection} disabled={isTesting || isProviderUpdating || form.formState.isSubmitting || !PROVIDERS.includes(form.watch("wire_protocol") as (typeof PROVIDERS)[number])}>
+                                <Button type="button" variant="outline" onClick={onTestConnection} disabled={isTesting || isProviderUpdating || form.formState.isSubmitting || !PROVIDERS.includes(draft.wire_protocol as (typeof PROVIDERS)[number])}>
                                     {isTesting ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <PlugZap className="mr-2 h-4 w-4" />}
                                     {t("pages.aiModel.settings.testConnection")}
                                 </Button>
-                                <Button type="submit" disabled={isProviderUpdating || form.formState.isSubmitting || !PROVIDERS.includes(form.watch("wire_protocol") as (typeof PROVIDERS)[number])}>
+                                <Button type="submit" disabled={isProviderUpdating || form.formState.isSubmitting || !PROVIDERS.includes(draft.wire_protocol as (typeof PROVIDERS)[number])}>
                                     {isProviderUpdating || form.formState.isSubmitting ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Save className="mr-2 h-4 w-4" />}
                                     {t("pages.system.settings.save")}
                                 </Button>

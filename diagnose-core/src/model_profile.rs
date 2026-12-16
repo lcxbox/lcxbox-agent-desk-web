@@ -19,9 +19,17 @@ pub const MODEL_PROFILE_SCHEMA_VERSION: u16 = 2;
 
 const OUTPUT_LIMIT_KEYS: [&str; 3] = ["max_tokens", "max_completion_tokens", "max_output_tokens"];
 
-const RESERVED_OPTION_KEYS: [&str; 13] = [
+const RESERVED_OPTION_KEYS: [&str; 21] = [
     "model",
     "messages",
+    "instructions",
+    "input",
+    "store",
+    "include",
+    "previous_response_id",
+    "truncation",
+    "text",
+    "conversation",
     "system",
     "stream",
     "stream_options",
@@ -41,8 +49,6 @@ const RESERVED_OPTION_KEYS: [&str; 13] = [
 pub enum WireProtocol {
     OpenAiChatCompletions,
     AnthropicMessages,
-    /// Reserved for a future adapter. It must never be rendered as Chat
-    /// Completions merely because both protocols are associated with OpenAI.
     OpenAiResponses,
 }
 
@@ -53,6 +59,11 @@ impl WireProtocol {
             Self::AnthropicMessages => "anthropic_messages",
             Self::OpenAiResponses => "open_ai_responses",
         }
+    }
+
+    /// Native discovery requires a protocol with client-managed tool references.
+    pub const fn supports_native_tool_loading(self, anthropic_prefix_binding: bool) -> bool {
+        matches!(self, Self::OpenAiResponses | Self::AnthropicMessages) && !anthropic_prefix_binding
     }
 
     /// Parse a persisted/API value without aliases or empty-value defaults.
@@ -194,6 +205,8 @@ pub enum ReasoningContract {
     Conservative,
     OpenaiChat,
     DeepseekChat,
+    OpenaiResponses,
+    DeepseekResponses,
     AnthropicMessages,
 }
 
@@ -203,6 +216,8 @@ impl ReasoningContract {
             Self::Conservative => "conservative",
             Self::OpenaiChat => "openai_chat",
             Self::DeepseekChat => "deepseek_chat",
+            Self::OpenaiResponses => "openai_responses",
+            Self::DeepseekResponses => "deepseek_responses",
             Self::AnthropicMessages => "anthropic_messages",
         }
     }
@@ -212,6 +227,8 @@ impl ReasoningContract {
             "conservative" => Ok(Self::Conservative),
             "openai_chat" => Ok(Self::OpenaiChat),
             "deepseek_chat" => Ok(Self::DeepseekChat),
+            "openai_responses" => Ok(Self::OpenaiResponses),
+            "deepseek_responses" => Ok(Self::DeepseekResponses),
             "anthropic_messages" => Ok(Self::AnthropicMessages),
             _ => Err(ProfileError::InvalidRequestOption(
                 "unknown reasoning_contract".into(),
@@ -230,12 +247,27 @@ impl ReasoningContract {
             Self::OpenaiChat | Self::DeepseekChat => {
                 protocol == WireProtocol::OpenAiChatCompletions
             }
+            Self::OpenaiResponses | Self::DeepseekResponses => {
+                protocol == WireProtocol::OpenAiResponses
+            }
             Self::AnthropicMessages => protocol == WireProtocol::AnthropicMessages,
         };
         if !valid || (prefix && self != Self::AnthropicMessages) {
             return Err(ProfileError::InvalidRequestOption(
                 "reasoning_contract/prefix binding does not match the wire protocol".into(),
             ));
+        }
+        if protocol == WireProtocol::OpenAiResponses {
+            let effort = options.pointer("/reasoning/effort").and_then(Value::as_str);
+            if self == Self::Conservative && effort.is_some_and(|effort| effort != "none")
+                || self == Self::DeepseekResponses
+                    && effort
+                        .is_some_and(|effort| !matches!(effort, "none" | "low" | "high" | "max"))
+            {
+                return Err(ProfileError::InvalidRequestOption(
+                    "reasoning.effort is not supported by the selected Responses contract".into(),
+                ));
+            }
         }
         if self == Self::OpenaiChat && options.get("thinking").is_some() {
             return Err(ProfileError::InvalidRequestOption("thinking is a vendor extension; standard OpenAI Chat uses reasoning_effort. Choose the actual DeepSeek or conservative gateway contract when using this extension.".into()));
@@ -375,7 +407,7 @@ pub fn apply_model_request_profile(
     profile
         .output_limit_field
         .set_positive(body, effective_output_limit)?;
-    options.apply(body)?;
+    options.apply(body, profile.reasoning_contract)?;
     options.validate_effective_limit(effective_output_limit)?;
     profile.output_limit_field.read_positive(body)?;
     Ok(())
@@ -396,9 +428,6 @@ fn validate_output_field(
     if !valid {
         return Err(ProfileError::OutputFieldProtocolMismatch { protocol, field });
     }
-    if protocol == WireProtocol::OpenAiResponses {
-        return Err(ProfileError::UnsupportedWireProtocol(protocol));
-    }
     Ok(())
 }
 
@@ -413,6 +442,18 @@ fn reject_reserved_option_keys(options: &Value) -> Result<(), ProfileError> {
         return Err(ProfileError::ReservedRequestOption(key));
     }
     Ok(())
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ResponsesRequestOptions {
+    reasoning: Option<ResponsesReasoning>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ResponsesReasoning {
+    effort: OpenAiReasoningEffort,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -526,6 +567,7 @@ enum AnthropicEffort {
 }
 
 enum TypedRequestOptions {
+    Responses(ResponsesRequestOptions),
     OpenAi(OpenAiRequestOptions),
     Anthropic(AnthropicRequestOptions),
 }
@@ -533,6 +575,7 @@ enum TypedRequestOptions {
 impl TypedRequestOptions {
     fn validate_limits(&self, runtime: i64) -> Result<(), ProfileError> {
         match self {
+            Self::Responses(_) => {}
             Self::OpenAi(options) => {
                 if let Some(value) = options.thinking_budget
                     && value <= 0
@@ -606,9 +649,24 @@ impl TypedRequestOptions {
         Ok(())
     }
 
-    fn apply(&self, body: &mut Value) -> Result<(), ProfileError> {
+    fn apply(&self, body: &mut Value, contract: ReasoningContract) -> Result<(), ProfileError> {
         let object = body.as_object_mut().ok_or(ProfileError::BodyMustBeObject)?;
         match self {
+            Self::Responses(options) => {
+                object.insert("stream".into(), Value::Bool(true));
+                if contract != ReasoningContract::DeepseekResponses {
+                    object.insert("store".into(), Value::Bool(false));
+                }
+                if contract == ReasoningContract::OpenaiResponses {
+                    object.insert(
+                        "include".into(),
+                        serde_json::json!(["reasoning.encrypted_content"]),
+                    );
+                }
+                if let Some(reasoning) = &options.reasoning {
+                    object.insert("reasoning".into(), to_value(reasoning)?);
+                }
+            }
             Self::OpenAi(options) => {
                 if let Some(thinking) = &options.thinking {
                     object.insert("thinking".to_string(), to_value(thinking)?);
@@ -657,7 +715,9 @@ fn parse_options(
         WireProtocol::AnthropicMessages => serde_json::from_value(value.clone())
             .map(TypedRequestOptions::Anthropic)
             .map_err(|error| ProfileError::InvalidRequestOption(error.to_string())),
-        WireProtocol::OpenAiResponses => Err(ProfileError::UnsupportedWireProtocol(protocol)),
+        WireProtocol::OpenAiResponses => serde_json::from_value(value.clone())
+            .map(TypedRequestOptions::Responses)
+            .map_err(|error| ProfileError::InvalidRequestOption(error.to_string())),
     }
 }
 
@@ -670,7 +730,6 @@ fn to_value<T: Serialize>(value: &T) -> Result<Value, ProfileError> {
 pub enum ProfileError {
     UnknownWireProtocol(String),
     UnknownOutputLimitField(String),
-    UnsupportedWireProtocol(WireProtocol),
     UnsupportedProfileSchemaVersion(u16),
     InvalidProfileRevision(i64),
     OutputLimitMustBePositive(i64),
@@ -698,9 +757,6 @@ impl fmt::Display for ProfileError {
             Self::UnknownWireProtocol(value) => write!(f, "unknown wire protocol: {value}"),
             Self::UnknownOutputLimitField(value) => {
                 write!(f, "unknown output limit field: {value}")
-            }
-            Self::UnsupportedWireProtocol(protocol) => {
-                write!(f, "wire protocol is not implemented: {protocol}")
             }
             Self::UnsupportedProfileSchemaVersion(version) => {
                 write!(f, "unsupported model profile schema version: {version}")
@@ -1027,5 +1083,66 @@ mod tests {
         );
         candidate.reasoning_contract = ReasoningContract::AnthropicMessages;
         assert!(candidate.validate(WireProtocol::AnthropicMessages).is_ok());
+    }
+
+    #[test]
+    fn responses_applies_only_contract_options_and_clamps_caller_limits() {
+        let protocol = WireProtocol::OpenAiResponses;
+        for contract in [
+            ReasoningContract::OpenaiResponses,
+            ReasoningContract::DeepseekResponses,
+            ReasoningContract::Conservative,
+        ] {
+            let effort = if contract == ReasoningContract::Conservative {
+                "none"
+            } else {
+                "high"
+            };
+            let mut profile = profile(json!({"reasoning":{"effort":effort}}));
+            profile.output_limit_field = OutputLimitField::MaxOutputTokens;
+            profile.reasoning_contract = contract;
+            assert_eq!(ReasoningContract::parse(contract.as_str()), Ok(contract));
+            let cap = profile
+                .validate_for_use_case(protocol, ModelUseCase::Approval, Some(256))
+                .unwrap();
+            let mut body = json!({"input":[]});
+            apply_model_request_profile(protocol, ModelUseCase::Approval, &profile, cap, &mut body)
+                .unwrap();
+            assert_eq!(body["stream"], true);
+            assert_eq!(body["max_output_tokens"], 256);
+            assert_eq!(body["reasoning"]["effort"], effort);
+            assert_eq!(
+                body.get("store"),
+                (contract != ReasoningContract::DeepseekResponses).then_some(&Value::Bool(false))
+            );
+            assert_eq!(
+                body.get("include").is_some(),
+                contract == ReasoningContract::OpenaiResponses
+            );
+            assert!(body.get("reasoning_effort").is_none());
+            assert!(
+                profile
+                    .validate(WireProtocol::OpenAiChatCompletions)
+                    .is_err()
+            );
+            for invalid in [
+                json!({"input": []}),
+                json!({"stream":false}),
+                json!({"reasoning_effort":"high"}),
+                json!({"prompt_cache":{}}),
+                json!({"reasoning":{"summary":"auto"}}),
+            ] {
+                profile.request_options = invalid;
+                assert!(profile.validate(protocol).is_err());
+            }
+            profile.request_options = json!({"reasoning":{"effort":"medium"}});
+            assert_eq!(
+                profile.validate(protocol).is_ok(),
+                contract == ReasoningContract::OpenaiResponses
+            );
+            profile.request_options = json!({});
+            profile.anthropic_prefix_binding = true;
+            assert!(profile.validate(protocol).is_err());
+        }
     }
 }

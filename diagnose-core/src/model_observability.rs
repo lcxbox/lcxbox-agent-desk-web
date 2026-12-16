@@ -107,6 +107,7 @@ closed_enum!(ConfigurationScope {
 });
 closed_enum!(Protocol {
     OpenAiChatCompletions,
+    OpenAiResponses,
     AnthropicMessages,
     Unknown
 });
@@ -379,6 +380,10 @@ impl UsageReport {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CallSnapshot {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_link: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wire_cache: Option<Box<WireCacheStats>>,
     pub outcome: RequestOutcome,
     pub not_started_reason: Option<NotStartedReason>,
     pub output: OutputOutcome,
@@ -394,9 +399,86 @@ pub struct CallSnapshot {
     pub metered_at_ms: Option<i64>,
 }
 
+/// Numeric observations only. No request fragments, MACs, credentials or replay data.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WireCacheStats {
+    pub change: Option<crate::prompt_cache::ChangeReason>,
+    pub tools_changed: Option<bool>,
+    pub common_blocks: Option<u32>,
+    pub total_blocks: Option<u32>,
+    pub declarations: u32,
+    pub effective: u32,
+    pub deferred: Option<u32>,
+    pub references_added: Option<u32>,
+    pub search_definitions: Option<u32>,
+    pub search_added: Option<u32>,
+    pub definition_bytes: u64,
+    pub request_bytes: u64,
+    pub native: bool,
+    pub rebuild: Option<String>,
+}
+
+impl WireCacheStats {
+    pub fn measure(
+        body: &serde_json::Value,
+        request: &crate::seam::ModelRequest,
+        prefix: Option<&crate::prompt_cache::WireObservation>,
+    ) -> Self {
+        let tools = body["tools"].as_array().map_or(&[][..], Vec::as_slice);
+        let native = request.native_tools.as_deref();
+        let search = native.is_some() && body.get("input").is_some();
+        let deferred = native.is_some() && !search;
+        let found = if search {
+            body["input"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|item| item["type"] == "tool_search_output")
+                .filter_map(|item| item["tools"].as_array())
+                .map(|tools| tools.len() as u32)
+                .sum()
+        } else {
+            0
+        };
+        let (definitions, request_bytes) = request.preparation.as_deref().map_or_else(
+            || {
+                (
+                    crate::model_preparation::tool_definition_bytes(body),
+                    serde_json::to_vec(body).map_or(0, |bytes| bytes.len()),
+                )
+            },
+            |p| (p.tool_definitions_bytes, p.total_bytes),
+        );
+        Self {
+            change: prefix.map(|p| p.change_reason),
+            tools_changed: prefix.and_then(|p| p.tools_changed),
+            common_blocks: prefix.map(|p| p.common_prefix_blocks as u32),
+            total_blocks: prefix.map(|p| p.blocks.len() as u32),
+            declarations: tools.len() as u32,
+            effective: if native.is_some() {
+                request.tools.len()
+            } else {
+                tools.len()
+            } as u32,
+            deferred: deferred
+                .then(|| tools.iter().filter(|t| t["defer_loading"] == true).count() as u32),
+            references_added: native.filter(|_| deferred).map(|n| n.added as u32),
+            search_definitions: search.then_some(found),
+            search_added: native.filter(|_| search).map(|n| n.added as u32),
+            definition_bytes: definitions as u64,
+            request_bytes: request_bytes as u64,
+            native: native.is_some(),
+            rebuild: native.and_then(|n| n.reason).map(str::to_owned),
+        }
+    }
+}
+
 impl Default for CallSnapshot {
     fn default() -> Self {
         Self {
+            session_link: None,
+            wire_cache: None,
             outcome: RequestOutcome::NotStarted,
             not_started_reason: None,
             output: OutputOutcome::NotEvaluated,
@@ -539,6 +621,13 @@ pub fn safe_schema_path(path: &str) -> bool {
 }
 
 impl ObservationEvent {
+    pub fn session_link(&self) -> Option<&str> {
+        match &self.payload {
+            ObservationPayload::Call(call) => call.session_link.as_deref(),
+            _ => None,
+        }
+    }
+
     pub fn is_bounded(&self) -> bool {
         let id_ok = |id: &str| {
             !id.is_empty()
@@ -557,6 +646,19 @@ impl ObservationEvent {
             && id_ok(&self.object_id)
             && self.call_id.as_deref().is_none_or(id_ok)
             && match &self.payload {
+                ObservationPayload::Call(call) => {
+                    call.session_link
+                        .as_ref()
+                        .is_none_or(|key| !key.is_empty() && key.len() <= 256)
+                        && call
+                            .wire_cache
+                            .as_ref()
+                            .and_then(|wire| wire.rebuild.as_deref())
+                            .is_none_or(|s| {
+                                s.len() <= 32
+                                    && s.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
+                            })
+                }
                 ObservationPayload::Tool(tool) => {
                     tool.tool_key.len() <= 96
                         && tool
@@ -602,6 +704,8 @@ pub struct ObservationContext {
     pub attribution: Attribution,
     seam: Arc<dyn ObservabilitySeam>,
     snapshot: Arc<Mutex<Option<CallSnapshot>>>,
+    session_link: Option<Arc<str>>,
+    pub pending_wire: Option<Arc<WireCacheStats>>,
 }
 
 impl fmt::Debug for ObservationContext {
@@ -623,7 +727,7 @@ pub struct ObservationCapture {
 enum CaptureState {
     #[default]
     Vacant,
-    Recorded(ObservationContext),
+    Recorded(Box<ObservationContext>),
     Taken,
 }
 
@@ -632,14 +736,14 @@ impl ObservationCapture {
         if let Ok(mut state) = self.state.try_lock()
             && matches!(*state, CaptureState::Vacant)
         {
-            *state = CaptureState::Recorded(context);
+            *state = CaptureState::Recorded(Box::new(context));
         }
     }
 
     pub fn take(&self) -> Option<ObservationContext> {
         let mut state = self.state.try_lock().ok()?;
         match std::mem::replace(&mut *state, CaptureState::Taken) {
-            CaptureState::Recorded(context) => Some(context),
+            CaptureState::Recorded(context) => Some(*context),
             CaptureState::Vacant | CaptureState::Taken => None,
         }
     }
@@ -670,6 +774,19 @@ pub fn record_structured_output(
 }
 
 impl ObservationContext {
+    pub(crate) fn bind_session(&mut self, id: &str, created: &str) {
+        if !id.is_empty() && !created.is_empty() {
+            use sha2::{Digest, Sha256};
+            // Index the variable-length tuple without exposing execution IDs in metric events.
+            let key = Sha256::new()
+                .chain_update((id.len() as u64).to_be_bytes())
+                .chain_update(id)
+                .chain_update(created)
+                .finalize();
+            self.session_link = Some(format!("{key:x}").into());
+        }
+    }
+
     pub fn output(&self, outcome: OutputOutcome, now_ms: i64) {
         self.call(
             ObservationPhase::Output,
@@ -722,6 +839,8 @@ impl ObservationContext {
             attribution,
             seam,
             snapshot: Arc::new(Mutex::new(None)),
+            session_link: None,
+            pending_wire: None,
         }
     }
 
@@ -769,8 +888,9 @@ impl ObservationContext {
         phase: ObservationPhase,
         sequence: u32,
         occurred_at_ms: i64,
-        snapshot: CallSnapshot,
+        mut snapshot: CallSnapshot,
     ) {
+        snapshot.session_link = self.session_link.as_deref().map(str::to_owned);
         if matches!(
             phase,
             ObservationPhase::Started | ObservationPhase::Progress | ObservationPhase::Terminal
@@ -914,6 +1034,7 @@ impl RequestObservation {
 
     pub fn outbound(&mut self, now_ms: i64) {
         self.clock = Some(Instant::now());
+        self.snapshot.wire_cache = self.context.pending_wire.as_deref().cloned().map(Box::new);
         self.snapshot.outcome = RequestOutcome::Pending;
         self.attempt.outbound_at_ms = now_ms;
         self.attempt.outcome = RequestOutcome::Pending;
@@ -1041,6 +1162,61 @@ mod tests {
             },
             recorder,
         )
+    }
+
+    #[test]
+    fn late_link_and_wire_metadata_survive_terminal_replacement() {
+        use super::aggregate::{MergeResult, merge};
+        let recorder = Arc::new(Recorder::default());
+        let mut ctx = context(recorder.clone());
+        ctx.bind_session("conversation", "2026-12-15");
+        let request =
+            crate::seam::ModelRequest::text_only(vec![], crate::prompt::ResponseFormatSpec::None);
+        let body = serde_json::json!({"tools":[{"type":"function","name":"test"}],"input":[]});
+        let stats = WireCacheStats::measure(&body, &request, None);
+        assert_eq!(stats.declarations, 1);
+        assert_eq!(stats.request_bytes, body.to_string().len() as u64);
+        ctx.pending_wire = Some(Arc::new(stats.clone()));
+        let mut obs = RequestObservation::new(ctx, 1, 1);
+        obs.outbound(1001);
+        obs.finish(RequestOutcome::Returned, OutputOutcome::Accepted, 1002);
+        let events = recorder.0.lock().unwrap();
+        let calls = events
+            .iter()
+            .filter(|e| matches!(e.payload, ObservationPayload::Call(_)))
+            .collect::<Vec<_>>();
+        assert_eq!(calls.len(), 3);
+        assert!(
+            !serde_json::to_string(&*events)
+                .unwrap()
+                .contains("conversation")
+        );
+        assert!(calls.iter().all(|e| e.session_link().is_some()));
+        assert!(
+            events
+                .iter()
+                .filter(|e| matches!(e.payload, ObservationPayload::Attempt(_)))
+                .all(|e| e.session_link().is_none())
+        );
+        let mut last = calls[2].clone();
+        let ObservationPayload::Call(call) = &mut last.payload else {
+            unreachable!()
+        };
+        call.session_link = None;
+        call.wire_cache = None;
+        let mut first = calls[1].clone();
+        assert_eq!(merge(&mut first, &last), MergeResult::Applied);
+        assert_eq!(merge(&mut last, calls[0]), MergeResult::Applied);
+        assert_eq!(merge(&mut last, calls[1]), MergeResult::Applied);
+        assert_eq!(merge(&mut last, calls[0]), MergeResult::Duplicate);
+        for snapshot in [last, first] {
+            assert_eq!(snapshot.session_link(), calls[0].session_link());
+            let ObservationPayload::Call(call) = &snapshot.payload else {
+                unreachable!()
+            };
+            assert_eq!(call.outcome, RequestOutcome::Returned);
+            assert_eq!(call.wire_cache.as_deref(), Some(&stats));
+        }
     }
 
     #[test]

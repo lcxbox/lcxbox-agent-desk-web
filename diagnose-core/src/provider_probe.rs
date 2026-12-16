@@ -21,6 +21,15 @@ pub struct ProbeExpectation {
 }
 
 impl ProbeExpectation {
+    /// A correct-looking prefix from an incomplete turn cannot prove that
+    /// the configured provider can complete the probe.
+    pub fn verify_turn(&self, turn: &crate::chat::ModelTurn) -> Result<(), String> {
+        if turn.stop_reason != crate::chat::StopReason::EndTurn || !turn.tool_calls.is_empty() {
+            return Err("provider did not complete the text or image probe".into());
+        }
+        verify_probe_response(self, &turn.text)
+    }
+
     pub fn validated_capabilities(&self) -> Vec<String> {
         let mut capabilities = vec!["text".to_string()];
         if self.required_marker.is_some() {
@@ -72,6 +81,21 @@ pub fn verify_probe_response(expectation: &ProbeExpectation, content: &str) -> R
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn probe_never_accepts_a_truncated_answer_even_if_the_marker_matches() {
+        for image_input in [false, true] {
+            let probe = provider_probe_request(ModelCapabilities { image_input });
+            let mut turn = crate::chat::ModelTurn {
+                text: probe.required_marker.unwrap_or("pong").into(),
+                stop_reason: crate::chat::StopReason::MaxTokens,
+                ..Default::default()
+            };
+            assert!(probe.verify_turn(&turn).is_err());
+            turn.stop_reason = crate::chat::StopReason::EndTurn;
+            assert!(probe.verify_turn(&turn).is_ok());
+        }
+    }
 
     #[test]
     fn visual_probe_carries_owned_png_and_requires_marker() {

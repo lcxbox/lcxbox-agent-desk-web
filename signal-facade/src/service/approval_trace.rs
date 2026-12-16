@@ -352,6 +352,18 @@ impl TurnSink for ApprovalTraceSink {
                 }
             }
         }
+        for item in body["output"].as_array().into_iter().flatten() {
+            for part in item["content"].as_array().into_iter().flatten() {
+                let Some(text) = part["text"].as_str() else {
+                    continue;
+                };
+                match (item["type"].as_str(), part["type"].as_str()) {
+                    (Some("message"), Some("output_text")) => self.on_text_delta(text),
+                    (Some("reasoning"), Some("reasoning_text")) => self.on_reasoning_delta(text),
+                    _ => {}
+                }
+            }
+        }
         self.stage = "non_stream_response".into();
     }
 
@@ -361,7 +373,8 @@ impl TurnSink for ApprovalTraceSink {
             state.model_name = body["model"].as_str().map(str::to_owned);
             state.output_limit = body["max_tokens"]
                 .as_i64()
-                .or_else(|| body["max_completion_tokens"].as_i64());
+                .or_else(|| body["max_completion_tokens"].as_i64())
+                .or_else(|| body["max_output_tokens"].as_i64());
         }
         if let Some(tracking) = &self.tracking
             && let Ok(mut tracking) = tracking.try_lock()

@@ -42,6 +42,28 @@ describe('flat model gateway', () => {
         expect(api.updateModelProvider).toHaveBeenLastCalledWith(expect.objectContaining({ wire_protocol: initial.wire_protocol, max_context_bytes: 65536 }));
     });
 
+    it('switches to Responses with a clean profile and saves loading independently', async () => {
+        api.getModelProvider.mockResolvedValue({ data: initial });
+        await (await load())['ai_gateway.wire_protocol'].save!('open_ai_responses', confirm);
+        expect(api.updateModelProvider).toHaveBeenLastCalledWith(expect.objectContaining({
+            wire_protocol: 'open_ai_responses', request_options: {}, output_limit_field: 'max_output_tokens',
+        }));
+        const source = { ...initial, model: 'agent', base_url: 'https://example.test', wire_protocol: 'open_ai_responses', request_options: {}, reasoning_contract: 'deepseek_responses', native_tool_loading: false };
+        api.getModelProvider.mockResolvedValue({ data: source });
+        const fields = await load();
+        expect(fields['ai_gateway.request_options.enable_thinking'].disabled).toBe(true);
+        const effort = fields['ai_gateway.request_options.reasoning'];
+        expect(effort.choices!.map(choice => choice.value)).toEqual(['none', 'low', 'high', 'max']);
+        await effort.save!('max', confirm);
+        expect(api.updateModelProvider).toHaveBeenLastCalledWith(expect.objectContaining({ request_options: { reasoning: { effort: 'max' } } }));
+        expect(fields['ai_gateway.native_tool_loading'].disabled).toBe(false);
+        await fields['ai_gateway.native_tool_loading'].save!(true, confirm);
+        expect(api.updateModelProvider).toHaveBeenLastCalledWith({ expected_connection_revision: 4, expected_profile_revision: 5,
+            native_tool_loading: true, expected_native_tool_loading: false, request_options: {} });
+        api.getApprovalModelProvider.mockResolvedValue({ data: { ...source, enabled: true, configuration_revision: 9 } });
+        expect((await load(true))['approval_gateway.native_tool_loading']).toBeUndefined();
+    });
+
     it('uses approval revisions when clearing the stored key', async () => {
         api.getApprovalModelProvider.mockResolvedValue({ data: { ...initial, enabled: false, configuration_revision: 8 } });
         const fields = await load(true);

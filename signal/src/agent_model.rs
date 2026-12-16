@@ -367,7 +367,10 @@ impl ModelSeam for MeteredModel {
             .await
         })
         .await?;
-        if turn.text.trim().is_empty() && turn.tool_calls.is_empty() {
+        if (turn.text.trim().is_empty() && turn.tool_calls.is_empty())
+            || (self.inner.is_responses()
+                && turn.stop_reason == desk_diagnose_core::chat::StopReason::MaxTokens)
+        {
             // Reject unusable output after recording actual usage. Only empty
             // turns return to the agent loop's bounded empty-EndTurn recovery.
             desk_diagnose_core::future::boxed(|| async { egress_store

@@ -96,13 +96,14 @@ pub struct ModelProviderConfig {
     pub model: Option<String>,
     /// Whether the configured model accepts image content in user messages.
     pub supports_image_input: bool,
-    /// Base URL of the (OpenAI-compatible) chat completions endpoint.
+    /// Base URL of the selected model API.
     pub base_url: Option<String>,
     /// Server-side secret. Never serialized into a public view; its `Debug` is
     /// redacted.
     pub api_key: Option<String>,
     pub reasoning_contract: ReasoningContract,
     pub anthropic_prefix_binding: bool,
+    pub native_tool_loading: bool,
     pub profile_schema_version: u16,
     pub request_options: serde_json::Value,
     pub output_limit_field: OutputLimitField,
@@ -143,6 +144,7 @@ impl Default for ModelProviderConfig {
             api_key: None,
             reasoning_contract: Default::default(),
             anthropic_prefix_binding: false,
+            native_tool_loading: false,
             profile_schema_version: MODEL_PROFILE_SCHEMA_VERSION,
             request_options: serde_json::json!({}),
             output_limit_field: OutputLimitField::MaxTokens,
@@ -236,12 +238,15 @@ impl ModelProviderConfig {
     /// Whether the provider has the minimum fields needed to attempt a call:
     /// `model`, `base_url`, and `api_key` all present and non-empty.
     pub fn is_configured(&self) -> bool {
+        self.has_endpoint() && self.request_profile().is_ok()
+    }
+
+    fn has_endpoint(&self) -> bool {
         let nonempty = |o: &Option<String>| o.as_deref().is_some_and(|v| !v.is_empty());
         self.wire_protocol.is_some()
             && nonempty(&self.model)
             && nonempty(&self.base_url)
             && self.api_key_set()
-            && self.request_profile().is_ok()
     }
 
     /// Project the masked public view returned by the query endpoint.
@@ -260,6 +265,7 @@ impl ModelProviderConfig {
             runtime_max_output_tokens: self.runtime_max_output_tokens,
             connection_revision: self.connection_revision,
             profile_revision: self.profile_revision,
+            native_tool_loading: self.native_tool_loading,
             probe_observation: self.probe_observation.clone(),
             response_format: self.response_format,
             exec_enabled: self.exec_enabled,
@@ -386,6 +392,9 @@ impl ModelProviderConfig {
             profile_changed |=
                 desk_diagnose_core::prompt_cache::reset_history(&mut self.request_options);
         }
+        if connection_changed || profile_changed {
+            self.native_tool_loading = false;
+        }
         if connection_changed {
             self.connection_revision = self.connection_revision.saturating_add(1).max(1);
             self.probe_observation = None;
@@ -463,6 +472,7 @@ pub struct ModelProviderPublic {
     #[schema(value_type = String)]
     pub reasoning_contract: ReasoningContract,
     pub anthropic_prefix_binding: bool,
+    pub native_tool_loading: bool,
     pub profile_schema_version: u16,
     #[schema(value_type = Object)]
     pub request_options: serde_json::Value,
@@ -503,6 +513,9 @@ pub struct ModelProviderUpdate {
     /// Optimistic-lock revision from the last GET. Required by the update API;
     /// it is not itself persisted as a client-selected value.
     pub expected_connection_revision: Option<i64>,
+    /// Explicit opt-in for a verified, unchanged execution model.
+    pub native_tool_loading: Option<bool>,
+    pub expected_native_tool_loading: Option<bool>,
     /// Optimistic-lock revision from the last GET. Required by the update API;
     /// it is not itself persisted as a client-selected value.
     pub expected_profile_revision: Option<i64>,
@@ -640,14 +653,15 @@ impl From<DbErr> for ModelConfigWriteError {
 
 pub async fn save_if_revisions_match(
     db: &DatabaseConnection,
-    config: ModelProviderConfig,
+    mut config: ModelProviderConfig,
     expected_connection_revision: i64,
     expected_profile_revision: i64,
-) -> Result<bool, ModelConfigWriteError> {
+    loading_change: Option<(bool, bool)>,
+) -> Result<Option<ModelProviderPublic>, ModelConfigWriteError> {
     config
         .request_profile()
         .map_err(|error| DbErr::Custom(error.to_string()))?;
-    Ok(db
+    db
         .config_context()
         .update::<_, ModelConfigWriteError, _>(|candidate| {
             if candidate.ai_gateway.connection_revision != expected_connection_revision
@@ -666,11 +680,26 @@ pub async fn save_if_revisions_match(
                     Some(i64::from(candidate.terminal_completion.max_output_tokens)),
                 )
                 .map_err(|error| ModelConfigWriteError::Invalid(error.to_string()))?;
+            let unchanged = (config.connection_revision, config.profile_revision)
+                == (expected_connection_revision, expected_profile_revision);
+            config.native_tool_loading = if let Some((expected, enabled)) = loading_change {
+                if expected != candidate.ai_gateway.native_tool_loading {
+                    return Ok(None);
+                }
+                if enabled && (!unchanged || !config.has_endpoint() || !config.wire_protocol
+                    .is_some_and(|p| p.supports_native_tool_loading(config.anthropic_prefix_binding))) {
+                    return Err(ModelConfigWriteError::Invalid(
+                        "Save a supported model first, then enable native tool loading after verification.".into(),
+                    ));
+                }
+                enabled
+            } else {
+                unchanged && candidate.ai_gateway.native_tool_loading
+            };
             candidate.ai_gateway = config;
-            Ok(Some(()))
+            Ok(Some(candidate.ai_gateway.public_view()))
         })
-        .await?
-        .is_some())
+        .await
 }
 
 /// The transaction pins the file identity before taking the SQLite writer.
@@ -747,6 +776,7 @@ mod tests {
             max_context_bytes: Some(131_072),
             reasoning_contract: Default::default(),
             anthropic_prefix_binding: false,
+            native_tool_loading: false,
             profile_schema_version: MODEL_PROFILE_SCHEMA_VERSION,
             request_options: serde_json::json!({}),
             output_limit_field: OutputLimitField::MaxTokens,
@@ -1022,6 +1052,123 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn native_loading_compare_and_set_is_separate_from_profile_and_cache() {
+        let db = memory_db().await;
+        let mut initial = configured();
+        initial.wire_protocol = Some(WireProtocol::AnthropicMessages);
+        initial.request_options =
+            serde_json::json!({"prompt_cache":{"mode":"anthropic_explicit","cache_history":true}});
+        save(&db, initial.clone()).await.unwrap();
+        let enabled = save_if_revisions_match(&db, initial.clone(), 1, 1, Some((false, true)))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(enabled.native_tool_loading);
+        assert_eq!(enabled.profile_revision, 1);
+        assert_eq!(enabled.request_options, initial.request_options);
+        assert!(
+            save_if_revisions_match(&db, initial.clone(), 1, 1, Some((false, true)))
+                .await
+                .unwrap()
+                .is_none()
+        );
+        initial.exec_enabled = true;
+        assert!(
+            save_if_revisions_match(&db, initial.clone(), 1, 1, None)
+                .await
+                .unwrap()
+                .unwrap()
+                .native_tool_loading
+        );
+        initial.apply_update(ModelProviderUpdate {
+            api_key: Some("new-synthetic-key".into()),
+            ..Default::default()
+        });
+        let changed = save_if_revisions_match(&db, initial, 1, 1, None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(changed.connection_revision, 2);
+        assert!(!changed.native_tool_loading);
+        assert!(!load(&db).await.unwrap().native_tool_loading);
+    }
+
+    #[tokio::test]
+    async fn native_loading_race_preserves_the_file_and_pinned_request() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("signal.sqlite");
+        let url = format!("sqlite://{}?mode=rwc", path.display());
+        let db = crate::config::test_support::Database::connect(&url)
+            .await
+            .unwrap();
+        crate::db::initialize_schema(&db).await.unwrap();
+        let mut initial = configured();
+        initial.wire_protocol = Some(WireProtocol::OpenAiResponses);
+        initial.output_limit_field = OutputLimitField::MaxOutputTokens;
+        initial.reasoning_contract = ReasoningContract::OpenaiResponses;
+        save(&db, initial).await.unwrap();
+        let saved = load(&db).await.unwrap();
+        let pinned = crate::model_dial::SignalModelSeam::from_config(&saved).unwrap();
+        let change = || save_if_revisions_match(&db, saved.clone(), 1, 1, Some((false, true)));
+        let (first, second) = tokio::join!(change(), change());
+        assert_ne!(first.unwrap().is_some(), second.unwrap().is_some());
+        pinned.validate_current_on(&db).await.unwrap();
+        db.close().await.unwrap();
+        let db = crate::config::test_support::Database::connect(&url)
+            .await
+            .unwrap();
+        let mut reloaded = load(&db).await.unwrap();
+        assert!(reloaded.native_tool_loading);
+        assert_eq!(
+            reloaded.destination_identity().unwrap(),
+            saved.destination_identity().unwrap()
+        );
+        pinned.validate_current_on(&db).await.unwrap();
+        reloaded.apply_update(ModelProviderUpdate {
+            model: Some("another-model".into()),
+            ..Default::default()
+        });
+        assert!(matches!(
+            save_if_revisions_match(&db, reloaded.clone(), 1, 1, Some((true, true))).await,
+            Err(ModelConfigWriteError::Invalid(_))
+        ));
+        assert!(
+            !save_if_revisions_match(&db, reloaded, 1, 1, None)
+                .await
+                .unwrap()
+                .unwrap()
+                .native_tool_loading
+        );
+        assert!(pinned.validate_current_on(&db).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn native_loading_requires_a_compatible_protocol_and_replay_contract() {
+        let db = memory_db().await;
+        for config in [
+            configured(),
+            ModelProviderConfig {
+                wire_protocol: Some(WireProtocol::AnthropicMessages),
+                api_key: None,
+                ..configured()
+            },
+            ModelProviderConfig {
+                wire_protocol: Some(WireProtocol::AnthropicMessages),
+                reasoning_contract: ReasoningContract::AnthropicMessages,
+                anthropic_prefix_binding: true,
+                ..configured()
+            },
+        ] {
+            save(&db, config.clone()).await.unwrap();
+            assert!(matches!(
+                save_if_revisions_match(&db, config, 1, 1, Some((false, true))).await,
+                Err(ModelConfigWriteError::Invalid(_))
+            ));
+            assert!(!load(&db).await.unwrap().native_tool_loading);
+        }
+    }
+
+    #[tokio::test]
     async fn revision_cas_rejects_stale_updates_and_first_writer_loses_no_data() {
         let db = memory_db().await;
         let mut first = configured();
@@ -1035,8 +1182,18 @@ mod tests {
             ..Default::default()
         });
 
-        assert!(save_if_revisions_match(&db, first, 1, 1).await.unwrap());
-        assert!(!save_if_revisions_match(&db, second, 1, 1).await.unwrap());
+        assert!(
+            save_if_revisions_match(&db, first, 1, 1, None)
+                .await
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            save_if_revisions_match(&db, second, 1, 1, None)
+                .await
+                .unwrap()
+                .is_none()
+        );
         let saved = load(&db).await.unwrap();
         assert_eq!(saved.model.as_deref(), Some("first-model"));
         assert_eq!(saved.profile_revision, 2);
@@ -1052,9 +1209,11 @@ mod tests {
                 current,
                 saved.connection_revision,
                 saved.profile_revision,
+                None,
             )
             .await
             .unwrap()
+            .is_some()
         );
         assert_eq!(load(&db).await.unwrap().profile_revision, 3);
     }
@@ -1068,7 +1227,7 @@ mod tests {
         config.request_options =
             serde_json::json!({"thinking":{"type":"enabled","budget_tokens":1024}});
         assert!(matches!(
-            save_if_revisions_match(&db, config.clone(), 1, 1).await,
+            save_if_revisions_match(&db, config.clone(), 1, 1, None).await,
             Err(ModelConfigWriteError::Invalid(_))
         ));
         crate::terminal_completion_config::update(
@@ -1081,9 +1240,10 @@ mod tests {
         .await
         .unwrap();
         assert!(
-            save_if_revisions_match(&db, config.clone(), 1, 1)
+            save_if_revisions_match(&db, config.clone(), 1, 1, None)
                 .await
                 .unwrap()
+                .is_some()
         );
         let current = load(&db).await.unwrap();
         crate::terminal_completion_config::update(
@@ -1100,7 +1260,8 @@ mod tests {
                 &db,
                 config,
                 current.connection_revision,
-                current.profile_revision
+                current.profile_revision,
+                None
             )
             .await,
             Err(ModelConfigWriteError::Invalid(_))

@@ -205,6 +205,7 @@ impl Store {
             object_id: Set(prepared.id),
             call_id: Set(prepared.incoming.call_id.clone()),
             kind: Set("unassociated".into()),
+            session_link: Set(None),
             provider_id: Set(prepared.provider),
             model_id: Set(prepared.model),
             purpose: Set(prepared.purpose),

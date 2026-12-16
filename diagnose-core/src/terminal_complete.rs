@@ -261,7 +261,7 @@ pub fn parse_completions_observed(
     observation: Option<&crate::model_observability::ObservationContext>,
     now_ms: i64,
 ) -> Vec<CommandCompletion> {
-    let (completions, outcome) = parse_completions_detailed(&turn.text, prefix, default_shell);
+    let (completions, outcome) = parse_completion_turn(turn, prefix, default_shell);
     crate::model_observability::record_structured_output(
         turn,
         outcome == crate::text_parse::ParseOutcome::Structured,
@@ -269,6 +269,19 @@ pub fn parse_completions_observed(
         now_ms,
     );
     completions
+}
+
+/// Only complete, tool-free answers can provide terminal suggestions.
+/// Even a truncated stream can contain a syntactically valid JSON prefix.
+pub fn parse_completion_turn(
+    turn: &crate::chat::ModelTurn,
+    prefix: &str,
+    default_shell: &str,
+) -> (Vec<CommandCompletion>, CompletionParseOutcome) {
+    if turn.stop_reason != crate::chat::StopReason::EndTurn || !turn.tool_calls.is_empty() {
+        return (Vec::new(), CompletionParseOutcome::Degraded);
+    }
+    parse_completions_detailed(&turn.text, prefix, default_shell)
 }
 
 pub fn parse_completions_detailed(
@@ -448,6 +461,25 @@ mod tests {
         ]}"#;
         let got = parse_completions(content, "cat ", "bash");
         assert!(got.is_empty());
+    }
+
+    #[test]
+    fn complete_json_inside_a_truncated_turn_is_not_a_completion() {
+        let mut turn = crate::chat::ModelTurn {
+            text: r#"{"completions":[{"command":"echo hi","note":"n"}]}"#.into(),
+            stop_reason: crate::chat::StopReason::MaxTokens,
+            ..Default::default()
+        };
+        assert!(parse_completions_observed(&turn, "echo ", "bash", None, 0).is_empty());
+        assert_eq!(
+            parse_completion_turn(&turn, "echo ", "bash").1,
+            CompletionParseOutcome::Degraded
+        );
+        turn.stop_reason = crate::chat::StopReason::EndTurn;
+        assert_eq!(
+            parse_completions_observed(&turn, "echo ", "bash", None, 0).len(),
+            1
+        );
     }
 
     #[test]

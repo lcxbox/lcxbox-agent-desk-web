@@ -722,6 +722,8 @@ pub struct PersistedAgentSession {
         skip_serializing_if = "crate::result_candidates::DeliveredHandles::is_empty"
     )]
     pub(crate) delivered_handles: crate::result_candidates::DeliveredHandles,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) tool_views: Vec<crate::native_tools::ToolView>,
     pub thinking_prefix: crate::thinking_context::ThinkingPrefixState,
     pub latest_model_context: Option<crate::thinking_context::ProviderContextObservation>,
     /// Bounded state owned by the current AI Agent user-input epoch.
@@ -1063,44 +1065,76 @@ impl PersistedAgentSession {
         Box::new(self.clone())
     }
 
+    /// Simulate the exact durable projection before allowing an output to
+    /// start a tool batch. A checkpoint may release old, unprotected groups.
+    pub(crate) fn protocol_replay_fits(
+        &self,
+        replay: Option<&ReplayDisposition>,
+        sent: &HashSet<String>,
+        preserve_window: bool,
+        native: bool,
+    ) -> bool {
+        let Some(ReplayDisposition::Present { envelope }) = replay else {
+            return true;
+        };
+        if !native
+            && envelope.codec != crate::replay::ReplayCodec::OpenAiResponsesItems
+            && self.tool_views.is_empty()
+        {
+            return true;
+        }
+        let cost = envelope.encoded_cost();
+        if cost > MAX_REPLAY_ENVELOPE_BYTES {
+            return false;
+        }
+        let evicted = self.replay_evictions(cost);
+        if evicted.is_empty() {
+            return true;
+        }
+        let protected = crate::thinking_context::protected_replay_ids(self);
+        evicted.iter().all(|index| {
+            let id = &self.conversation[*index].message_id;
+            !preserve_window
+                && !sent.contains(id)
+                && !protected.contains(id)
+                && !crate::native_tools::replay_needed(self, *index)
+        })
+    }
+
+    /// Reserve the newest records first. An individually oversized record is
+    /// tombstoned separately and cannot force out any smaller record.
+    fn replay_evictions(&self, mut total: usize) -> Vec<usize> {
+        let mut evicted = Vec::new();
+        for (index, message) in self.conversation.iter().enumerate().rev() {
+            let Some(ReplayDisposition::Present { envelope }) = &message.replay_disposition else {
+                continue;
+            };
+            let cost = envelope.encoded_cost();
+            if cost <= MAX_REPLAY_ENVELOPE_BYTES {
+                total = total.saturating_add(cost);
+                if total <= MAX_SESSION_REPLAY_BYTES {
+                    continue;
+                }
+            }
+            evicted.push(index);
+        }
+        evicted
+    }
+
     /// Replace oversized/old opaque replay payloads with fail-closed tombstones.
     /// Visible transcript fields and tool grouping are never removed.
     pub fn enforce_replay_storage_limits(&mut self) {
-        let mut total = 0usize;
-        for message in &mut self.conversation {
-            let Some(ReplayDisposition::Present { envelope }) = message.replay_disposition.as_ref()
-            else {
-                continue;
-            };
-            let cost = envelope.encoded_cost();
-            if cost > MAX_REPLAY_ENVELOPE_BYTES {
-                let source_context_key = envelope.source_context_key.clone();
-                message.replay_disposition = Some(ReplayDisposition::Unavailable {
-                    source_context_key: Some(source_context_key),
-                    reason: ReplayUnavailableReason::EvictedByStorageLimit,
-                });
-            } else {
-                total = total.saturating_add(cost);
-            }
-        }
-        if total <= MAX_SESSION_REPLAY_BYTES {
-            return;
-        }
-        for message in &mut self.conversation {
-            let Some(ReplayDisposition::Present { envelope }) = message.replay_disposition.as_ref()
-            else {
-                continue;
-            };
-            let cost = envelope.encoded_cost();
-            let source_context_key = envelope.source_context_key.clone();
+        for index in self.replay_evictions(0) {
+            let message = &mut self.conversation[index];
+            let source_context_key = message
+                .replay_disposition
+                .as_ref()
+                .and_then(ReplayDisposition::source_context_key)
+                .cloned();
             message.replay_disposition = Some(ReplayDisposition::Unavailable {
-                source_context_key: Some(source_context_key),
+                source_context_key,
                 reason: ReplayUnavailableReason::EvictedByStorageLimit,
             });
-            total = total.saturating_sub(cost);
-            if total <= MAX_SESSION_REPLAY_BYTES {
-                break;
-            }
         }
     }
 
@@ -1791,6 +1825,7 @@ impl PersistedAgentSession {
             ),
             ui_references: Default::default(),
             delivered_handles: Default::default(),
+            tool_views: Vec::new(),
             thinking_prefix: Default::default(),
             latest_model_context: None,
             model_context_state: ModelContextState::default(),
@@ -6736,6 +6771,93 @@ mod tests {
         ));
         assert!(matches!(
             value.conversation[0].replay_disposition,
+            Some(ReplayDisposition::Present { .. })
+        ));
+    }
+
+    #[test]
+    fn responses_projection_rejects_lost_records_before_dispatch() {
+        use crate::replay::{ProviderReplayEnvelope, ReplayCodec, SourceContextKey};
+        let replay = |size: usize| {
+            let mut envelope = ProviderReplayEnvelope::new(
+                ReplayCodec::OpenAiResponsesItems,
+                SourceContextKey::derive(
+                    crate::model_profile::WireProtocol::OpenAiResponses,
+                    "source",
+                    "model",
+                    "model",
+                ),
+                serde_json::json!({"contract":"openai_responses","native":false,"items":[{"type":"reasoning","encrypted_content":""}]}),
+            );
+            let padding = size - envelope.encoded_cost();
+            envelope.payload["items"][0]["encrypted_content"] = "x".repeat(padding).into();
+            assert_eq!(envelope.encoded_cost(), size);
+            ReplayDisposition::Present { envelope }
+        };
+        let mut value = session();
+        let full = replay(MAX_REPLAY_ENVELOPE_BYTES);
+        let sent = HashSet::from(["m0".to_owned()]);
+        assert!(value.protocol_replay_fits(Some(&full), &sent, true, false));
+        assert!(!value.protocol_replay_fits(
+            Some(&replay(MAX_REPLAY_ENVELOPE_BYTES + 1)),
+            &sent,
+            true,
+            false
+        ));
+        let mut claude = ProviderReplayEnvelope::new(
+            ReplayCodec::AnthropicContentBlocks,
+            SourceContextKey::derive(
+                crate::model_profile::WireProtocol::AnthropicMessages,
+                "source",
+                "model",
+                "model",
+            ),
+            serde_json::json!([{"type":"thinking","thinking":""}]),
+        );
+        let padding = MAX_REPLAY_ENVELOPE_BYTES - claude.encoded_cost();
+        claude.payload[0]["thinking"] = "x".repeat(padding).into();
+        assert!(value.protocol_replay_fits(
+            Some(&ReplayDisposition::Present {
+                envelope: claude.clone()
+            }),
+            &sent,
+            true,
+            true
+        ));
+        claude.payload[0]["thinking"] = "x".repeat(padding + 1).into();
+        assert!(!value.protocol_replay_fits(
+            Some(&ReplayDisposition::Present { envelope: claude }),
+            &sent,
+            true,
+            true
+        ));
+        for index in 0..8 {
+            let mut message =
+                ChatMessage::text(format!("m{index}"), ChatRole::Assistant, "visible");
+            message.replay_disposition = Some(if index == 0 {
+                replay(MAX_REPLAY_ENVELOPE_BYTES / 2)
+            } else {
+                full.clone()
+            });
+            value.conversation.push(message);
+        }
+        let half = MAX_REPLAY_ENVELOPE_BYTES / 2;
+        assert!(value.protocol_replay_fits(Some(&replay(half)), &sent, true, false));
+        let over = replay(half + 1);
+        assert!(!value.protocol_replay_fits(Some(&over), &sent, false, false));
+        assert!(!value.protocol_replay_fits(Some(&over), &HashSet::new(), true, false));
+        assert!(value.protocol_replay_fits(Some(&over), &HashSet::new(), false, false));
+        let mut next = ChatMessage::text("last", ChatRole::Assistant, "done");
+        next.replay_disposition = Some(over);
+        value.conversation.push(next);
+        let stored =
+            PersistedAgentSession::decode_json(&value.encode_json_for_storage().unwrap()).unwrap();
+        assert!(matches!(
+            stored.conversation[0].replay_disposition,
+            Some(ReplayDisposition::Unavailable { .. })
+        ));
+        assert!(matches!(
+            stored.conversation[1].replay_disposition,
             Some(ReplayDisposition::Present { .. })
         ));
     }

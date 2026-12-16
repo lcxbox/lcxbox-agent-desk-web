@@ -1,5 +1,5 @@
 //! Explicit cache hints on final protocol blocks; never edits history or replay.
-use crate::{chat::ChatRole, seam::ModelRequest};
+use crate::seam::ModelRequest;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -61,13 +61,11 @@ pub fn apply_anthropic(body: &mut Value, request: &ModelRequest, options: &Value
     if !options.cache_history {
         return;
     }
-    // Each neutral non-system message has one wire message at this point.
-    // Mark before runtime state, even when the API subsequently merges user runs.
-    let Some(boundary) = request
-        .messages
+    // Mixed tool results share one wire message. Anchor to the actual block
+    // preceding the first group that carries ephemeral runtime data.
+    let Some(boundary) = crate::native_tools::message_groups(request)
         .iter()
-        .filter(|m| m.role != ChatRole::System)
-        .position(crate::runtime_context::is_runtime)
+        .position(|group| group.iter().any(|m| crate::runtime_context::is_runtime(m)))
     else {
         return;
     };
@@ -85,7 +83,7 @@ pub fn apply_anthropic(body: &mut Value, request: &ModelRequest, options: &Value
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::chat::ChatMessage;
+    use crate::chat::{ChatMessage, ChatRole};
     use crate::prompt::ResponseFormatSpec;
     #[test]
     fn hints_stop_before_runtime_and_preserve_signed_thinking() {
@@ -140,11 +138,68 @@ pub struct WireObservation {
     pub binding: String,
     pub source_binding: String,
     pub options_binding: String,
+    pub tools_binding: String,
+    pub tools_changed: Option<bool>,
     pub change_reason: ChangeReason,
     pub blocks: Vec<String>,
     pub anchor: Option<usize>,
     pub common_prefix_blocks: usize,
     pub response_digest: Option<String>,
+}
+
+/// Carry the exact body together with observations made on that projection.
+/// Rendering, pure preparation and sending all use the same ordered operations.
+#[derive(Default)]
+pub struct ProjectedBody {
+    pub body: Value,
+    pub thinking_prefix: Option<crate::thinking_context::ThinkingPrefixObservation>,
+    pub cache_projection: Option<WireObservation>,
+}
+
+impl From<Value> for ProjectedBody {
+    fn from(body: Value) -> Self {
+        Self {
+            body,
+            ..Self::default()
+        }
+    }
+}
+
+impl ProjectedBody {
+    pub fn anthropic(
+        mut body: Value,
+        request: &ModelRequest,
+        profile: &crate::model_profile::ModelRequestProfile,
+        source: Option<&crate::replay::SourceContextKey>,
+    ) -> Result<Self, crate::model_profile::ProfileError> {
+        let thinking_prefix = source
+            .filter(|_| profile.anthropic_prefix_binding)
+            .map(|source| {
+                crate::thinking_context::project_anthropic_prefix(&mut body, request, source)
+            })
+            .transpose()?;
+        apply_anthropic(&mut body, request, &profile.request_options);
+        Ok(Self {
+            body,
+            thinking_prefix,
+            cache_projection: None,
+        })
+    }
+
+    pub fn observed(
+        mut self,
+        request: &ModelRequest,
+        key: &[u8],
+        source: &crate::replay::SourceContextKey,
+    ) -> Self {
+        self.cache_projection = observe(
+            &mut self.body,
+            request.previous_cache_projection.as_ref(),
+            key,
+            source,
+        );
+        self
+    }
 }
 
 fn mac(key: &[u8], bytes: &[u8]) -> String {
@@ -163,6 +218,49 @@ fn plain_block(value: &Value) -> Value {
     value
 }
 
+/// In the comparison view a deferred definition first contributes to the
+/// provider prefix at the result that introduces it. Never edit the wire body.
+pub(crate) struct DeferredDefinitions<'a> {
+    remaining: std::collections::BTreeMap<&'a str, &'a Value>,
+}
+
+impl<'a> DeferredDefinitions<'a> {
+    pub(crate) fn split(tools: &'a Value) -> (Value, Self) {
+        let mut remaining = std::collections::BTreeMap::new();
+        let mut stable = tools.clone();
+        if let Some(items) = tools.as_array() {
+            for tool in items {
+                if tool["defer_loading"] == true
+                    && let Some(name) = tool["name"].as_str()
+                {
+                    remaining.insert(name, tool);
+                }
+            }
+            if !remaining.is_empty()
+                && let Some(values) = stable.as_array_mut()
+            {
+                values.retain(|tool| tool["defer_loading"] != true);
+            }
+        }
+        (stable, Self { remaining })
+    }
+    pub(crate) fn at_result(&mut self, block: &mut Value) {
+        if !self.remaining.is_empty()
+            && block["type"] == "tool_result"
+            && let Some(parts) = block.get_mut("content").and_then(Value::as_array_mut)
+        {
+            for part in parts {
+                if part["type"] == "tool_reference"
+                    && let Some(name) = part["tool_name"].as_str()
+                    && let Some(definition) = self.remaining.remove(name)
+                {
+                    *part = json!([part, definition]);
+                }
+            }
+        }
+    }
+}
+
 /// Compare the final wire projection, including model/options, schema, roles,
 /// replay and inline images. Never use message IDs as content identity.
 pub fn observe(
@@ -174,13 +272,25 @@ pub fn observe(
     if key.is_empty() {
         return None;
     }
-    let mut header = body.clone();
-    let object = header.as_object_mut()?;
-    object.remove("messages");
-    object.remove("system");
-    object.remove("tools");
+    let header = Value::Object(
+        body.as_object()?
+            .iter()
+            .filter(|(key, _)| {
+                !matches!(
+                    key.as_str(),
+                    "messages" | "input" | "instructions" | "system" | "tools"
+                )
+            })
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect(),
+    );
     let source_binding = mac(key, &serde_json::to_vec(source).ok()?);
     let options_binding = mac(key, &serde_json::to_vec(&header).ok()?);
+    // The full declaration list may change while deferred definitions preserve the prefix.
+    let tools_binding = mac(key, &serde_json::to_vec(&body["tools"]).ok()?);
+    let tools_changed = previous
+        .filter(|old| old.source_binding == source_binding)
+        .map(|old| old.tools_binding != tools_binding);
     let binding = mac(key, &serde_json::to_vec(&(source, header)).ok()?);
     let mut blocks = Vec::new();
     let mut positions = Vec::new();
@@ -196,9 +306,11 @@ pub fn observe(
         positions.push(position);
         blocks.len() - 1
     };
-    append(body.get("tools").cloned().unwrap_or(Value::Null), None);
+    let (stable_tools, mut deferred) = DeferredDefinitions::split(&body["tools"]);
+    append(stable_tools, None);
     append(
         body.get("system")
+            .or_else(|| body.get("instructions"))
             .map(|value| {
                 if let Some(items) = value.as_array() {
                     Value::Array(items.iter().map(plain_block).collect())
@@ -209,7 +321,17 @@ pub fn observe(
             .unwrap_or(Value::Null),
         None,
     );
-    for (message_index, message) in body["messages"].as_array()?.iter().enumerate() {
+    let responses = body.get("input").is_some();
+    for (message_index, message) in body[if responses { "input" } else { "messages" }]
+        .as_array()?
+        .iter()
+        .enumerate()
+    {
+        if responses {
+            // Identity, item kind and the complete payload all participate in replay.
+            append(message.clone(), None);
+            continue;
+        }
         let role = &message["role"];
         if let Some(items) = message["content"].as_array() {
             let mut previous_kind = "";
@@ -219,8 +341,10 @@ pub fn observe(
                     logical_position += 1;
                 }
                 previous_kind = kind;
+                let mut compared = plain_block(block);
+                deferred.at_result(&mut compared);
                 let index = append(
-                    json!([role, plain_block(block)]),
+                    json!([role, compared]),
                     Some((message_index, block_index, logical_position)),
                 );
                 if block.get("cache_control").is_some() {
@@ -278,6 +402,8 @@ pub fn observe(
         binding,
         source_binding,
         options_binding,
+        tools_binding,
+        tools_changed,
         change_reason,
         blocks,
         anchor,
@@ -294,6 +420,24 @@ pub fn record_response(
     if let Some(observation) = observation {
         observation.response_digest = serde_json::to_vec(turn).ok().map(|bytes| mac(key, &bytes));
     }
+}
+
+fn responses_image_bytes(body: &Value) -> usize {
+    body["input"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|item| match item["type"].as_str() {
+            Some("function_call_output") => item["output"].as_array(),
+            Some("message") | None => item["content"].as_array(),
+            _ => None,
+        })
+        .flatten()
+        .filter(|block| block["type"] == "input_image")
+        .filter_map(|block| block["image_url"].as_str())
+        .filter(|url| crate::image_input::validate_image_data_url(url).is_ok())
+        .map(str::len)
+        .sum()
 }
 
 fn inline_image_bytes(block: &Value) -> usize {
@@ -332,14 +476,17 @@ fn inline_image_bytes(block: &Value) -> usize {
 /// strings in text, tool arguments and schemas remain charged as text. Cached
 /// input occupies the same context budget as uncached input.
 pub fn wire_context_bytes(body: &Value) -> usize {
-    let image_bytes = body["messages"].as_array().map_or(0, |messages| {
-        messages
-            .iter()
-            .filter_map(|message| message["content"].as_array())
-            .flatten()
-            .map(inline_image_bytes)
-            .sum::<usize>()
-    });
+    let image_bytes = body["messages"].as_array().map_or_else(
+        || responses_image_bytes(body),
+        |messages| {
+            messages
+                .iter()
+                .filter_map(|message| message["content"].as_array())
+                .flatten()
+                .map(inline_image_bytes)
+                .sum::<usize>()
+        },
+    );
     serde_json::to_vec(body)
         .ok()
         .and_then(|bytes| bytes.len().checked_sub(image_bytes))
@@ -446,6 +593,51 @@ mod projection_tests {
             "model",
         )
     }
+    #[test]
+    fn deferred_declaration_changes_are_separate_from_the_reusable_prefix() {
+        let mut first = body(1);
+        first["tools"] = json!([{"name":"load"}]);
+        let initial = observe(&mut first, None, b"key", &source()).unwrap();
+        let mut next = first.clone();
+        next["tools"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"name":"extra","defer_loading":true}));
+        let changed = observe(&mut next, Some(&initial), b"key", &source()).unwrap();
+        assert_eq!(changed.tools_changed, Some(true));
+        assert_eq!(changed.common_prefix_blocks, initial.blocks.len());
+        let stable = observe(&mut next, Some(&changed), b"key", &source()).unwrap();
+        assert_eq!(stable.tools_changed, Some(false));
+    }
+
+    #[test]
+    fn responses_append_preserves_earlier_items_and_charges_only_actual_images() {
+        let url = "data:image/jpeg;base64,QUJD";
+        let picture = json!({"type":"input_image","image_url":url});
+        let mut request = json!({"instructions":"policy","tools":[{"type":"tool_search","execution":"client"}],
+            "input":[{"role":"user","content":[picture]},{"type":"function_call_output","output":[picture]},
+                {"type":"function_call","arguments":picture.to_string()}]});
+        assert_eq!(
+            wire_context_bytes(&request),
+            request.to_string().len() - 2 * url.len()
+        );
+        let first = observe(&mut request, None, b"key", &source()).unwrap();
+        request["input"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"type":"tool_search_output","tools":[{"name":"extra"}]}));
+        let next = observe(&mut request, Some(&first), b"key", &source()).unwrap();
+        assert_eq!(next.common_prefix_blocks, first.blocks.len());
+        assert_eq!(next.change_reason, ChangeReason::RuntimeOrAppend);
+        request["instructions"] = json!("changed");
+        assert_eq!(
+            observe(&mut request, Some(&next), b"key", &source())
+                .unwrap()
+                .change_reason,
+            ChangeReason::StaticInstructions
+        );
+    }
+
     fn body(count: usize) -> Value {
         let mut messages = (0..count)
             .map(|i| json!({"role":"user","content":[{"type":"text","text":format!("fact {i}")}]}))

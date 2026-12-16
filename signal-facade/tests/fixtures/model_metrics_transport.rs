@@ -82,11 +82,11 @@ async fn single_response(status: u16, body: String, framing: ResponseFraming) ->
 
 #[actix_web::test]
 async fn both_real_http_dialects_keep_request_output_and_attempt_failure_axes_separate() {
-    for protocol in [WireProtocol::OpenAiChatCompletions, WireProtocol::AnthropicMessages] {
+    for protocol in [WireProtocol::OpenAiChatCompletions, WireProtocol::AnthropicMessages, WireProtocol::OpenAiResponses] {
         let provider_error = match protocol {
             WireProtocol::OpenAiChatCompletions => "data: {\"error\":{\"message\":\"private-provider-error\"}}\n\n".to_string(),
             WireProtocol::AnthropicMessages => "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"private-provider-error\"}}\n\n".to_string(),
-            WireProtocol::OpenAiResponses => unreachable!(),
+            WireProtocol::OpenAiResponses => format!("data: {}\n\n",json!({"type":"response.failed","response":{"error":{"message":"private-provider-error"}}})),
         };
         let good = sse(protocol, 2);
         let reasoned = match protocol {
@@ -97,13 +97,17 @@ async fn both_real_http_dialects_keep_request_output_and_attempt_failure_axes_se
                 response.insert_str(before, "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"\"}}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"private-reasoning\"}}\n\nevent: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n");
                 response
             }
-            WireProtocol::OpenAiResponses => unreachable!(),
+            WireProtocol::OpenAiResponses => {
+                let mut response:Value=serde_json::from_str(good.strip_prefix("data: ").unwrap()).unwrap();
+                response["response"]["output"].as_array_mut().unwrap().push(json!({"type":"reasoning","id":"rs_1","content":[{"type":"reasoning_text","text":"private-reasoning"}]}));
+                format!("data: {}\n\ndata: {response}\n\n",json!({"type":"response.reasoning_text.delta","output_index":1,"delta":"private-reasoning"}))
+            },
         };
         let empty = good.replace("corrected", "");
         let truncated = match protocol {
             WireProtocol::OpenAiChatCompletions => good.replace("\"finish_reason\":\"stop\"", "\"finish_reason\":\"length\""),
             WireProtocol::AnthropicMessages => good.replace("\"stop_reason\":\"end_turn\"", "\"stop_reason\":\"max_tokens\""),
-            WireProtocol::OpenAiResponses => unreachable!(),
+            WireProtocol::OpenAiResponses => good.replace("response.completed","response.incomplete").replace(r#""status":"completed""#,r#""status":"incomplete","incomplete_details":{"reason":"max_output_tokens"}"#),
         };
         for (status, body, extra, expected, content, output) in [
             (200, good, ResponseFraming::Complete, RequestOutcome::Returned, true, Some(OutputOutcome::Accepted)),
@@ -113,9 +117,12 @@ async fn both_real_http_dialects_keep_request_output_and_attempt_failure_axes_se
             (401, "private-provider-error".into(), ResponseFraming::Complete, RequestOutcome::HttpError, false, None),
             (503, "private-provider-error".into(), ResponseFraming::Complete, RequestOutcome::HttpError, false, None),
             (200, provider_error, ResponseFraming::Complete, RequestOutcome::ProviderError, false, None),
-            // The adapters accept clean EOF as a response. Its unresolved output
-            // remains distinct from a transport decoder's framing error.
-            (200, ": heartbeat\n\n".into(), ResponseFraming::ShortBody, RequestOutcome::Returned, false, Some(OutputOutcome::InvalidProtocol)),
+            // Responses requires a terminal object, even on an otherwise clean EOF.
+            if protocol==WireProtocol::OpenAiResponses {
+                (200, ": heartbeat\n\n".into(), ResponseFraming::ShortBody, RequestOutcome::StreamError, false, None)
+            } else {
+                (200, ": heartbeat\n\n".into(), ResponseFraming::ShortBody, RequestOutcome::Returned, false, Some(OutputOutcome::InvalidProtocol))
+            },
             (200, ": heartbeat\n\n".into(), ResponseFraming::MalformedChunked, RequestOutcome::StreamError, false, None),
         ] {
             let (url, server) = single_response(status, body, extra).await;
@@ -141,7 +148,7 @@ async fn both_real_http_dialects_keep_request_output_and_attempt_failure_axes_se
 
 #[actix_web::test]
 async fn dns_and_local_tls_failures_are_transport_outcomes_without_headers_or_output() {
-    for protocol in [WireProtocol::OpenAiChatCompletions, WireProtocol::AnthropicMessages] {
+    for protocol in [WireProtocol::OpenAiChatCompletions, WireProtocol::AnthropicMessages, WireProtocol::OpenAiResponses] {
         // Reserved invalid endpoint: no external model request or paid service.
         let parts = adapter("http://unresolvable-model.invalid/v1", protocol);
         let recorder = Arc::new(TransportRecorder::default());
@@ -168,7 +175,7 @@ async fn dns_and_local_tls_failures_are_transport_outcomes_without_headers_or_ou
 
 #[actix_web::test]
 async fn the_actual_provider_header_timeout_and_a_dropped_model_future_have_distinct_terminal_outcomes() {
-    for protocol in [WireProtocol::OpenAiChatCompletions, WireProtocol::AnthropicMessages] {
+    for protocol in [WireProtocol::OpenAiChatCompletions, WireProtocol::AnthropicMessages, WireProtocol::OpenAiResponses] {
         for dropped in [false, true] {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let address = listener.local_addr().unwrap();

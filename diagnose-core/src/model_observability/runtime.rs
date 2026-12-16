@@ -81,6 +81,7 @@ pub enum AiAgentPermissionDecision {
 #[serde(rename_all = "snake_case")]
 pub enum ContentSafetyProviderFamily {
     OpenAiCompatible,
+    OpenAiResponses,
     Anthropic,
     Unknown,
 }

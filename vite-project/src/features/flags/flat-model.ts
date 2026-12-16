@@ -1,3 +1,4 @@
+import { outputLimitFields, supportsNativeToolLoading } from '@/lib/model-protocol-options';
 import { getApprovalModelProvider, getModelProvider, updateApprovalModelProvider, updateModelProvider } from '@/services/clients';
 import type { ApprovalModelUpdate, ModelProviderUpdate, ResponseFormatMode } from '@/services/types';
 import type { Fields, Resolver } from './flat-types';
@@ -43,10 +44,11 @@ export const modelSource: Resolver = ({ key }, { t }) => {
                 confirm: value => [
                     t('pages.aiModel.thinking.contract') + ' → ' + t('pages.aiModel.thinking.contract.conservative'),
                     t('pages.aiModel.thinking.prefix') + ' → ' + t('settings.choice.off'),
-                    ...(value === 'anthropic_messages' ? [t('pages.aiModel.settings.outputLimitField') + ' → max_tokens'] : []),
+                    t('pages.aiModel.settings.outputLimitField') + ' → ' + outputLimitFields(String(value))[0],
+                    t('pages.aiModel.settings.requestOptions') + ' → {}',
                 ].join(' · '),
                 save: async v => save({ wire_protocol: String(v), reasoning_contract: 'conservative', anthropic_prefix_binding: false,
-                    ...(v === 'anthropic_messages' ? { output_limit_field: 'max_tokens' } : {}) }) },
+                    request_options: {}, output_limit_field: outputLimitFields(String(v))[0] }) },
             model: { kind: 'text', required: true, value: current.model ?? '', save: async v => save({ model: String(v) }) },
             base_url: { kind: 'text', required: true, value: current.base_url ?? '', confirm: t('flags.confirm'),
                 save: async v => save({ base_url: String(v) }) },
@@ -56,6 +58,11 @@ export const modelSource: Resolver = ({ key }, { t }) => {
         if ('enabled' in current) {
             fields.enabled = { kind: 'select', value: current.enabled, confirm: t('flags.confirm'), save: async v => save({ enabled: v === true }) };
         } else {
+            fields.native_tool_loading = { kind: 'select', value: current.native_tool_loading,
+                disabled: !current.model || !current.base_url || !current.api_key_set ||
+                    !supportsNativeToolLoading(current.wire_protocol, current.anthropic_prefix_binding),
+                confirm: t('pages.aiModel.settings.nativeToolLoadingHint'),
+                save: async v => save({ native_tool_loading: v === true, expected_native_tool_loading: current.native_tool_loading }) };
             fields.supports_image_input = { kind: 'select', value: current.supports_image_input, save: async v => save({ supports_image_input: v === true }) };
             fields.response_format = { kind: 'select', choices: [
                 { value: 'none', label: t('pages.aiModel.settings.responseFormat.none') },
@@ -83,11 +90,11 @@ export const modelSource: Resolver = ({ key }, { t }) => {
                     { name: 'protocol', kind: 'select', choices: protocols(t), label: t('pages.aiModel.settings.provider'), required: true },
                     { name: 'bytes', kind: 'number', min: 4096, max: 16777216, required: true, label: t('pages.aiModel.settings.maxContextBytes') },
                 ],
-                save: async v => Array.isArray(v) && save({ wire_protocol: String(v[0].protocol), max_context_bytes: Number(v[0].bytes) }),
+                save: async v => Array.isArray(v) && save({ wire_protocol: String(v[0].protocol), output_limit_field: outputLimitFields(String(v[0].protocol))[0], max_context_bytes: Number(v[0].bytes) }),
             };
         }
         const draftScope = [current.connection_revision, current.profile_revision,
-            'configuration_revision' in current ? current.configuration_revision : ''].join(':');
+            'configuration_revision' in current ? current.configuration_revision : current.native_tool_loading].join(':');
         return Object.fromEntries(Object.entries(fields).map(([name, field]) => [prefix + '.' + name, { ...field, draftScope }]));
     } };
 };

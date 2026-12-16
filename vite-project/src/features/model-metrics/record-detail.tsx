@@ -1,5 +1,5 @@
 import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from '@/components/ui/table';
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { ObservationRecord } from '@/services/types';
 import { Button } from '@/components/ui/button';
@@ -8,6 +8,8 @@ import { observationText, metricTime } from './format';
 import { MetricTime } from './time';
 
 const enums: Partial<Record<keyof ObservationRecord, string>> = {
+    cache_pair_status: 'cache_pair_status', loading_mode: 'loading_mode', loading_change: 'loading_change',
+    prefix_change: 'prefix_change', rebuild_reason: 'rebuild_reason',
     kind: 'kind', purpose: 'purpose', surface: 'surface', origin: 'origin',
     tool_counts_status: 'state', configuration_scope: 'scope', protocol: 'protocol', output: 'output',
     input_conclusion: 'input', input_issue: 'issue', permission: 'permission',
@@ -32,16 +34,17 @@ export function RecordOutcome({ record }: { record: ObservationRecord }) {
 
 export function ObservationDetails({ record, expanded, select }: { record: ObservationRecord; expanded: boolean; select: (id: string) => void }) {
     const { t, i18n } = useTranslation();
-    const [open, setOpen] = useState(expanded);
-    useEffect(() => setOpen(expanded), [expanded]);
-    const fields = Object.entries(record).filter(([field, value]) => !['stages', 'correction_group', 'correction_group_unavailable'].includes(field) && (value != null || (record.kind === 'operation' && field === 'dispatched')));
-    return <Disclosure open={open} onOpenChange={setOpen} className="rounded-lg border p-3" title={<>{t(`modelMetrics.value.kind.${record.kind}`)} · {record.tool || record.model_name || t('modelMetrics.value.unknown')} · <RecordOutcome record={record}/></>}>
+    const [toggle, setToggle] = useState({ expanded, open: expanded });
+    if (toggle.expanded !== expanded) setToggle({ expanded, open: expanded });
+    const fields = Object.entries(record).filter(([field, value]) => !['session_cache_available', 'stages', 'correction_group', 'correction_group_unavailable'].includes(field) && (value != null || (record.kind === 'operation' && field === 'dispatched')));
+    return <Disclosure open={toggle.open} onOpenChange={open => setToggle({ expanded, open })} className="rounded-lg border p-3" title={<>{t(`modelMetrics.value.kind.${record.kind}`)} · {record.tool || record.model_name || t('modelMetrics.value.unknown')} · <RecordOutcome record={record}/></>}>
         <div className="space-y-3 pt-3">
             <dl className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
                 {fields.map(([field, value]) => {
                     const parent = field === 'call_id' || field === 'tool_observation_id' || field === 'correction_of' || field === 'correction_group_root';
                     const group = field === 'outcome' ? outcomeGroup(record) : enums[field as keyof ObservationRecord];
                     let shown = value == null || value === '' ? t('modelMetrics.value.unknown')
+                        : field === 'cache_hit_rate' ? `${(Number(value) * 100).toFixed(2)}%`
                         : typeof value === 'boolean' ? t(value ? 'modelMetrics.value.yes' : 'modelMetrics.value.no')
                         : group ? t(group === 'state' ? `modelMetrics.state.${String(value)}` : `modelMetrics.value.${group}.${String(value)}`)
                         : field === 'started_at' || field === 'updated_at' ? metricTime(String(value), i18n.language)

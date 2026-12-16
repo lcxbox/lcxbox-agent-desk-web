@@ -302,7 +302,7 @@ fn invalid(error: CapabilityDisclosureError) -> AgentError {
             format!("advertised Provider tools are too large ({actual} > {maximum} bytes)")
         }
         CapabilityDisclosureError::InvalidLoad(reason) => format!(
-            "Invalid describe_tools input: {reason}. Required: tool_names, a non-empty array of exact tool names from the capability index. No permission or focus was changed."
+            "Invalid discovery input: {reason}. Required: tool_names, a non-empty array of exact tool names from the capability index. No permission or focus was changed."
         ),
         CapabilityDisclosureError::UnknownOrOutOfSurface(name) => {
             if name == crate::command_confirmation::COMMAND_TOOL {
@@ -378,6 +378,26 @@ pub fn capability_name_index_prompt(
     permission_candidates: &[RegisteredTool],
     deferred_builtin_tools: &[RegisteredTool],
     advertised_tool_names: &BTreeSet<&str>,
+) -> Result<String, CapabilityDisclosureError> {
+    render_index(
+        registry,
+        inventory,
+        callable_tools,
+        permission_candidates,
+        deferred_builtin_tools,
+        advertised_tool_names,
+        false,
+    )
+}
+
+fn render_index(
+    registry: &ProviderRegistry,
+    inventory: &[CapabilityAvailability],
+    callable_tools: &[RegisteredTool],
+    permission_candidates: &[RegisteredTool],
+    deferred_builtin_tools: &[RegisteredTool],
+    advertised_tool_names: &BTreeSet<&str>,
+    search: bool,
 ) -> Result<String, CapabilityDisclosureError> {
     let callable = names_of(callable_tools);
     let requestable = names_of(permission_candidates);
@@ -469,10 +489,23 @@ pub fn capability_name_index_prompt(
     if advertised_tool_names.contains(LOAD_CAPABILITY_DETAILS_TOOL_NAME)
         && let Some(name) = example
     {
-        index["describe_tools_example"] = json!({"tool_names": [name]});
+        index[if search {
+            "tool_search_example"
+        } else {
+            "describe_tools_example"
+        }] = json!({"tool_names": [name]});
     }
+    let loading = if advertised_tool_names.contains(LOAD_CAPABILITY_DETAILS_TOOL_NAME) {
+        if search {
+            " For missing definitions, batch exact names in tool_search once; use them next request."
+        } else {
+            " For missing definitions, batch exact names in describe_tools once; use them next request."
+        }
+    } else {
+        ""
+    };
     let prompt = format!(
-        "Use tools defined in this request directly. For missing definitions, call {LOAD_CAPABILITY_DETAILS_TOOL_NAME} once with the exact names needed together; use them in the next request. Check the device prerequisites. Loading cannot change availability. Follow the actual result before continuing; never repeat a rejected action or an uncertain write.\n<capability_index>{}</capability_index>",
+        "Use current definitions directly.{loading} Check device prerequisites. Loading grants nothing. Follow the actual result; never repeat refusals or uncertain writes.\n<capability_index>{}</capability_index>",
         serde_json::to_string(&index).expect("name index is serializable")
     );
     if prompt.len() > MAX_CAPABILITY_INDEX_BYTES {
@@ -656,6 +689,31 @@ pub fn project_capability_disclosure(
     state: &CapabilityDisclosureState,
     max_context_bytes: usize,
 ) -> Result<CapabilityDisclosureProjection, CapabilityDisclosureError> {
+    project_loaded_candidate(
+        registry,
+        inventory,
+        callable_tools,
+        permission_candidates,
+        deferred_builtin_tools,
+        required_pins,
+        state,
+        max_context_bytes,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn project_loaded_candidate(
+    registry: &ProviderRegistry,
+    inventory: &[CapabilityAvailability],
+    callable_tools: &[RegisteredTool],
+    permission_candidates: &[RegisteredTool],
+    deferred_builtin_tools: &[RegisteredTool],
+    required_pins: &[String],
+    state: &CapabilityDisclosureState,
+    max_context_bytes: usize,
+    entry: Option<bool>,
+) -> Result<CapabilityDisclosureProjection, CapabilityDisclosureError> {
     let loaded = canonical_names(
         state.loaded_tool_names.iter(),
         registry,
@@ -682,7 +740,11 @@ pub fn project_capability_disclosure(
         &loaded_or_pinned_builtins,
         max_context_bytes,
     )?;
-    let advertised = active_working_set.iter().map(String::as_str).collect();
+    let mut advertised: BTreeSet<_> = active_working_set.iter().map(String::as_str).collect();
+    if entry.is_some() {
+        advertised.insert(LOAD_CAPABILITY_DETAILS_TOOL_NAME);
+        advertised.extend(loaded_or_pinned_builtins.iter().map(|tool| tool.name()));
+    }
     project_advertised(
         registry,
         inventory,
@@ -692,6 +754,7 @@ pub fn project_capability_disclosure(
         state,
         &advertised,
         max_context_bytes,
+        entry.unwrap_or(false),
     )
 }
 
@@ -706,6 +769,7 @@ pub(crate) fn project_advertised(
     state: &CapabilityDisclosureState,
     advertised: &BTreeSet<&str>,
     max_context_bytes: usize,
+    search: bool,
 ) -> Result<CapabilityDisclosureProjection, CapabilityDisclosureError> {
     let loaded = canonical_names(
         state.loaded_tool_names.iter(),
@@ -714,13 +778,14 @@ pub(crate) fn project_advertised(
         deferred_builtin_tools,
     )?;
     let active_working_set = advertised.iter().map(|name| (*name).to_owned()).collect();
-    let index_prompt = capability_name_index_prompt(
+    let index_prompt = render_index(
         registry,
         inventory,
         callable_tools,
         permission_candidates,
         deferred_builtin_tools,
         advertised,
+        search,
     )?;
     let details = detail_entries(
         registry,
@@ -831,6 +896,17 @@ pub fn apply_load_call(
     input_revision: u64,
     context: &CapabilityLoadContext<'_>,
 ) -> Result<String, AgentError> {
+    apply_offered_load(call, state, input_revision, context, None)
+}
+
+/// Check the actual discovery entry and native framing before committing focus.
+pub(crate) fn apply_offered_load(
+    call: &ToolCall,
+    state: &mut CapabilityDisclosureState,
+    input_revision: u64,
+    context: &CapabilityLoadContext<'_>,
+    budget: Option<crate::native_tools::LoadBudget<'_>>,
+) -> Result<String, AgentError> {
     if call.name != LOAD_CAPABILITY_DETAILS_TOOL_NAME {
         return Err(invalid(CapabilityDisclosureError::UnknownOrOutOfSurface(
             call.name.clone(),
@@ -883,7 +959,7 @@ pub fn apply_load_call(
         updated_input_revision: input_revision,
         ..state.clone()
     };
-    project_capability_disclosure(
+    let projection = project_loaded_candidate(
         context.registry,
         context.inventory,
         context.callable_tools,
@@ -892,11 +968,19 @@ pub fn apply_load_call(
         &[],
         &candidate,
         context.max_context_bytes,
+        Some(budget.as_ref().is_some_and(|b| b.search)),
     )
     .map_err(|error| load_error(error, state, input_revision))?;
+    let receipt =
+        serde_json::to_string(&json!({"loaded": names})).expect("load receipt is serializable");
+    if let Some(budget) = budget {
+        budget
+            .check(context, &projection, &names, &call.id, &receipt)
+            .map_err(|error| load_error(error, state, input_revision))?;
+    }
     candidate.record_use(&names);
     *state = candidate;
-    Ok(serde_json::to_string(&json!({"loaded": names})).expect("load receipt is serializable"))
+    Ok(receipt)
 }
 
 #[cfg(test)]
@@ -1107,6 +1191,43 @@ mod tests {
                 .select_definitions(&tools, &released, &[], &[], &[], true, budget)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn index_limits_count_the_actual_entry_and_utf8_bytes() {
+        let (registry, inventory, callable) = all_ready();
+        let mut builtin = capability_discovery_tool_registry();
+        let offered = BTreeSet::from([LOAD_CAPABILITY_DETAILS_TOOL_NAME]);
+        for search in [false, true] {
+            let build = |builtin: &[RegisteredTool]| {
+                render_index(
+                    &registry,
+                    &inventory,
+                    &callable,
+                    &[],
+                    builtin,
+                    &offered,
+                    search,
+                )
+            };
+            builtin[0].spec.name = "工具".into();
+            let prompt = build(&builtin).unwrap();
+            assert_eq!(prompt.contains("tool_search_example"), search);
+            assert_eq!(prompt.contains("describe_tools_example"), !search);
+            builtin[0]
+                .spec
+                .name
+                .push_str(&"x".repeat(MAX_CAPABILITY_INDEX_BYTES - prompt.len()));
+            assert_eq!(build(&builtin).unwrap().len(), MAX_CAPABILITY_INDEX_BYTES);
+            builtin[0].spec.name.push('x');
+            assert_eq!(
+                build(&builtin),
+                Err(CapabilityDisclosureError::IndexTooLarge {
+                    actual: MAX_CAPABILITY_INDEX_BYTES + 1,
+                    maximum: MAX_CAPABILITY_INDEX_BYTES
+                })
+            );
+        }
     }
 
     #[test]

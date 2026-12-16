@@ -67,8 +67,11 @@ pub async fn reuse_ai_gateway(
             // This independent connection has no approval-specific cache validation.
             desk_diagnose_core::prompt_cache::reset_connection(&mut options);
             copied.gateway.profile_schema_version = source.profile_schema_version;
+            copied.gateway.native_tool_loading = false;
             copied.apply_update(ApprovalModelUpdate {
                 wire_protocol: source.wire_protocol,
+                reasoning_contract: Some(source.reasoning_contract),
+                anthropic_prefix_binding: Some(source.anthropic_prefix_binding),
                 model: source.model.clone(),
                 base_url: source.base_url.clone(),
                 api_key: source.api_key.clone(),

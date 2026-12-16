@@ -252,6 +252,8 @@ export type { GetModelMetricsRuntimeQueryKey } from "./modelMetricsController/us
 export type { GetModelMetricsRuntimeSuspenseQueryKey } from "./modelMetricsController/useGetModelMetricsRuntimeSuspense.ts";
 export type { GetModelMetricsSeriesQueryKey } from "./modelMetricsController/useGetModelMetricsSeries.ts";
 export type { GetModelMetricsSeriesSuspenseQueryKey } from "./modelMetricsController/useGetModelMetricsSeriesSuspense.ts";
+export type { GetModelMetricsSessionCacheQueryKey } from "./modelMetricsController/useGetModelMetricsSessionCache.ts";
+export type { GetModelMetricsSessionCacheSuspenseQueryKey } from "./modelMetricsController/useGetModelMetricsSessionCacheSuspense.ts";
 export type { GetModelMetricsSettingsQueryKey } from "./modelMetricsController/useGetModelMetricsSettings.ts";
 export type { GetModelMetricsSettingsSuspenseQueryKey } from "./modelMetricsController/useGetModelMetricsSettingsSuspense.ts";
 export type { GetModelMetricsStatusQueryKey } from "./modelMetricsController/useGetModelMetricsStatus.ts";
@@ -1127,6 +1129,12 @@ export { useGetModelMetricsSeries } from "./modelMetricsController/useGetModelMe
 export { getModelMetricsSeriesSuspenseQueryKey } from "./modelMetricsController/useGetModelMetricsSeriesSuspense.ts";
 export { getModelMetricsSeriesSuspenseQueryOptions } from "./modelMetricsController/useGetModelMetricsSeriesSuspense.ts";
 export { useGetModelMetricsSeriesSuspense } from "./modelMetricsController/useGetModelMetricsSeriesSuspense.ts";
+export { getModelMetricsSessionCacheQueryKey } from "./modelMetricsController/useGetModelMetricsSessionCache.ts";
+export { getModelMetricsSessionCacheQueryOptions } from "./modelMetricsController/useGetModelMetricsSessionCache.ts";
+export { useGetModelMetricsSessionCache } from "./modelMetricsController/useGetModelMetricsSessionCache.ts";
+export { getModelMetricsSessionCacheSuspenseQueryKey } from "./modelMetricsController/useGetModelMetricsSessionCacheSuspense.ts";
+export { getModelMetricsSessionCacheSuspenseQueryOptions } from "./modelMetricsController/useGetModelMetricsSessionCacheSuspense.ts";
+export { useGetModelMetricsSessionCacheSuspense } from "./modelMetricsController/useGetModelMetricsSessionCacheSuspense.ts";
 export { getModelMetricsSettingsQueryKey } from "./modelMetricsController/useGetModelMetricsSettings.ts";
 export { getModelMetricsSettingsQueryOptions } from "./modelMetricsController/useGetModelMetricsSettings.ts";
 export { useGetModelMetricsSettings } from "./modelMetricsController/useGetModelMetricsSettings.ts";

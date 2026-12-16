@@ -1034,6 +1034,18 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
         let exposed = owned_exposed.iter().collect::<Vec<_>>();
         let permission_candidates = owned_permission_candidates.as_slice();
         let deferred_builtin_tools = owned_deferred_builtins.as_slice();
+        let native = disclosure_enabled
+            && deps.model.command_completion_event_id().is_none()
+            && crate::native_tools::enabled(
+                session,
+                &pinned_context,
+                exposed.iter().any(|tool| {
+                    tool.name() == crate::capability_disclosure::LOAD_CAPABILITY_DETAILS_TOOL_NAME
+                }),
+            );
+        let search = native
+            && pinned_context.wire_protocol
+                == Some(crate::model_profile::WireProtocol::OpenAiResponses);
         let mut stable_system = Box::new(deps.system_prompt.clone());
         let disclosed_tools = exposed.iter().map(|tool| tool.name()).collect::<Vec<_>>();
         if deps.provider_registry.is_some() {
@@ -1146,6 +1158,7 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                 &session.capability_disclosure,
                 &advertised,
                 pinned_context.max_context_bytes,
+                search,
             )
             .map_err(|error| AgentError {
                 kind: AgentErrorKind::InvalidInput,
@@ -1357,7 +1370,7 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                 )
             } else {
                 format!(
-                    "RUNTIME INPUT WATERMARK (server authoritative): input_revision={} latest_input_seq={}. The newest user message in the transcript is the active requirement and overrides conflicting earlier requests. Do not continue a superseded plan. If update_task_status already succeeded for this requirement, do not call it again unless actual task progress materially changed; continue the work or answer.",
+                    "RUNTIME INPUT WATERMARK (server authoritative): input_revision={} latest_input_seq={}. The newest user message overrides conflicts. Stop superseded work. Continue the task or answer; repeat update_task_status only for material progress.",
                     session.input_revision, session.latest_input_seq
                 )
             };
@@ -1382,7 +1395,7 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                         safe_for_model: false,
                         error_code: None,
                     })?;
-                marker_text.push_str(&format!(" Original user input recorded_at_unix_ms={} statement_timezone={} local_anchor={}. Interpret relative dates in that input from this accepted-input anchor; later processing time does not change it. Recording time alone does not prove when an external action occurred.",
+                marker_text.push_str(&format!(" Original user input recorded_at_unix_ms={} statement_timezone={} local_anchor={}. Use this anchor for relative dates in that input, not as evidence of an external action time.",
                     data.current_input_recorded_at_unix_ms, data.current_input_timezone, desk_utils::datetime::rfc3339_at(anchor, timezone.to_offset(anchor))));
             } else if let Some(data) = &session.agent_data {
                 // Only a timezone the server recognizes is repeated, so the
@@ -1648,6 +1661,12 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                     &mut projected,
                     pinned_context.reasoning_contract,
                 );
+                crate::thinking_context::project_response_replay(
+                    &mut projected,
+                    pinned_context.reasoning_contract,
+                    Some(&pinned_context.source_context_key),
+                    search,
+                );
                 if pinned_context.anthropic_prefix_binding {
                     crate::thinking_context::project_known_invalid(
                         &mut projected,
@@ -1808,11 +1827,21 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
             // agent answer / tool-call save below), so it never fires an automation
             // turn for a result the model already handled.
             let request = Box::new(ModelRequest {
-                observation: deps.model.observation_context(
-                    crate::model_profile::ModelUseCase::Agent,
-                    crate::model_observability::Origin::from(session.trigger_origin),
-                ),
+                observation: deps
+                    .model
+                    .observation_context(
+                        crate::model_profile::ModelUseCase::Agent,
+                        crate::model_observability::Origin::from(session.trigger_origin),
+                    )
+                    .map(|mut context| {
+                        if deps.model.command_completion_event_id().is_none() {
+                            context.bind_session(&session.conversation_id, &session.created_at);
+                        }
+                        context
+                    }),
                 messages,
+                native_tools: native
+                    .then(|| crate::native_tools::NativeTools::seed(search, &specs)),
                 tools: specs,
                 tool_requirements,
                 tool_choice: if require_tool_choice && !state.required_tool_choice_rejected {
@@ -2275,6 +2304,13 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                             session.capability_disclosure.definition_revision
                         );
                     }
+                    let tool_view = if disclosure_enabled
+                        && deps.model.command_completion_event_id().is_none()
+                    {
+                        crate::native_tools::candidate(&pinned_context, &request)
+                    } else {
+                        None
+                    };
                     let observation = request.observation.clone();
                     let correction_fence = observation.as_ref().and_then(|context| {
                         crate::model_observability::correction::CorrectionFence::new(
@@ -2595,6 +2631,23 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                         })));
                     }
 
+                    if !session.protocol_replay_fits(
+                        turn.provider_meta.replay.as_ref(),
+                        &request_message_ids,
+                        history_policy.preserve_history
+                            && history_policy.strategy
+                                == crate::model_context::ContextManagementStrategy::Window,
+                        tool_view
+                            .as_deref()
+                            .is_some_and(crate::native_tools::ToolView::native),
+                    ) {
+                        sink.on_turn_retracted(StreamRetractionReason::Incomplete, None);
+                        return Err(model_context_error(
+                            crate::model_context::ModelContextError::ProtectedReplayUnsafe(
+                                "Provider replay storage limit".into(),
+                            ),
+                        ));
+                    }
                     let safety_decision = match review_model_turn(deps, &turn).await {
                         Ok(decision) => decision,
                         Err(error) => {
@@ -2708,6 +2761,11 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                                 {
                                     message.model_controls = Some(Box::new(model_controls.clone()));
                                 }
+                                crate::native_tools::commit(
+                                    session,
+                                    tool_view,
+                                    &message.message_id,
+                                );
                                 session.conversation.push(message);
                                 // The model reacted to this request; drop seen events and pending
                                 // auto-triggers (including compacted items listed in work_state
@@ -2800,6 +2858,11 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                                     message.model_controls = Some(Box::new(model_controls.clone()));
                                 }
                                 let response_message_id = message.message_id.clone();
+                                crate::native_tools::commit(
+                                    session,
+                                    tool_view,
+                                    &message.message_id,
+                                );
                                 session.conversation.push(message);
 
                                 // The model reacted to this request (with tool calls); drop seen

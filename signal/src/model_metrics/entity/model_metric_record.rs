@@ -9,6 +9,7 @@ pub struct Model {
     pub object_id: String,
     #[sea_orm(indexed)]
     pub call_id: Option<String>,
+    pub session_link: Option<String>,
     #[sea_orm(indexed)]
     pub kind: String,
     #[sea_orm(indexed)]

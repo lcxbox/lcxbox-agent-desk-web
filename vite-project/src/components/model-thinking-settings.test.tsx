@@ -1,7 +1,8 @@
 import { useState } from 'react';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
-import { ModelThinkingSettings, updateThinkingOption } from './model-thinking-settings';
+import { updateThinkingOption } from '@/lib/model-protocol-options';
+import { ModelThinkingSettings } from './model-thinking-settings';
 
 vi.mock('react-i18next', () => import('@/test-utils/i18n-mock').then(m => m.reactI18nextMock()));
 

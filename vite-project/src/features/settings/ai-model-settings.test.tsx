@@ -37,11 +37,8 @@ vi.mock("@/services/hooks/modelProviderController/useTestModelProvider", () => (
     useTestModelProvider: () => ({ mutateAsync: h.testMutateAsync, isPending: false }),
 }))
 
-import {
-    AiModelSettings,
-    isProfilePresetSelectable,
-    presetProfile,
-} from "./ai-model-settings"
+import { AiModelSettings } from "./ai-model-settings"
+import { isProfilePresetSelectable, presetProfile } from "@/lib/model-protocol-options"
 import { RestResponseError } from "@/lib/kubb-client"
 import { deskErrorCodeEnum } from "@/services/types"
 
@@ -85,6 +82,22 @@ beforeEach(() => {
 })
 
 describe("AiModelSettings", () => {
+    it("saves native loading with the revisions from editor open and keeps it out of probes", async () => {
+        Object.assign(h.providerData, { wire_protocol: 'open_ai_responses', reasoning_contract: 'deepseek_responses',
+            output_limit_field: 'max_output_tokens', native_tool_loading: false, request_options: { reasoning: { effort: 'none' } } })
+        render(<AiModelSettings />)
+        const loading = await screen.findByRole("switch", { name: "Native on-demand tool loading" })
+        fireEvent.click(loading)
+        act(() => { queryClient.setQueryData([{ url: '/api/model/provider' }], { success: true,
+            data: { ...h.providerData, profile_revision: 3, connection_revision: 2 } }) })
+        fireEvent.click(screen.getByRole("button", { name: "Test connection" }))
+        await waitFor(() => expect(h.testMutateAsync).toHaveBeenCalledOnce())
+        expect(h.testMutateAsync.mock.calls[0][0]).not.toHaveProperty("data.native_tool_loading")
+        fireEvent.click(screen.getAllByText("Save Settings")[0])
+        await waitFor(() => expect(h.providerMutateAsync).toHaveBeenCalledOnce())
+        expect(lastProviderPayload()).toMatchObject({ native_tool_loading: true, expected_native_tool_loading: false,
+            expected_connection_revision: 1, expected_profile_revision: 1, request_options: { reasoning: { effort: 'none' } } })
+    })
     it("keeps the context byte budget field focused while a value is typed", async () => {
         render(<AiModelSettings />)
         await waitFor(() => expect(screen.getByDisplayValue("gpt-4o-mini")).toBeInTheDocument())
@@ -459,6 +472,20 @@ describe("AiModelSettings", () => {
             }),
         )
         expect(h.providerMutateAsync).not.toHaveBeenCalled()
+    })
+
+    it("switches from Chat to the Responses preset without keeping Chat fields", async () => {
+        h.providerData.request_options = { thinking: { type: "disabled" } }
+        render(<AiModelSettings />)
+        fireEvent.click(await screen.findByRole("combobox", { name: "Request profile preset" }))
+        fireEvent.click(await screen.findByRole("option", { name: "DeepSeek Responses (thinking off)" }))
+        expect(screen.getByRole("switch", { name: "Native on-demand tool loading" })).toBeDisabled()
+        fireEvent.click(screen.getByRole("button", { name: "Test connection" }))
+        await waitFor(() => expect(h.testMutateAsync).toHaveBeenCalledOnce())
+        expect(h.testMutateAsync.mock.calls[0][0]).toMatchObject({ data: {
+            wire_protocol: "open_ai_responses", reasoning_contract: "deepseek_responses",
+            output_limit_field: "max_output_tokens", request_options: { reasoning: { effort: "none" } },
+        } })
     })
 
     it("materializes the preset budgets and allows configured manual thinking", async () => {

@@ -223,6 +223,13 @@ pub async fn create_schema(db: &DatabaseConnection) -> Result<(), DbErr> {
         ObjectId
     );
     index!(
+        "idx_model_metric_record_session",
+        model_metric_record,
+        SessionLink,
+        StartedAtMs,
+        ObjectId
+    );
+    index!(
         "idx_model_metric_record_page",
         model_metric_record,
         Kind,

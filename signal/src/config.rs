@@ -374,9 +374,18 @@ impl GlobalConfig {
                     .ok_or_else(|| invalid("oss_config_metadata.revisions"))?;
                 file_codec::advance_revision(self, &key, &previous)?;
             }
-            self.metadata
-                .revisions
-                .insert(key.clone(), file_codec::revision(self, &key));
+            let revision = file_codec::revision(self, &key);
+            if manual_edit
+                && matches!(key.as_str(), "ai_gateway.connection" | "ai_gateway.profile")
+                && self
+                    .metadata
+                    .revisions
+                    .get(&key)
+                    .is_some_and(|old| old != &revision)
+            {
+                self.ai_gateway.native_tool_loading = false;
+            }
+            self.metadata.revisions.insert(key.clone(), revision);
             self.metadata.fingerprints.insert(key, fingerprint);
         }
         Ok(())

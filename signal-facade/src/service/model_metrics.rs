@@ -1,5 +1,6 @@
 //! Shared bounded query semantics and content-free REST projections.
 
+pub mod cache;
 pub mod collector;
 pub mod projection;
 pub mod unassociated;
@@ -767,6 +768,30 @@ fn denominator_scope(rate: Rate) -> &'static str {
 pub fn record(event: &ObservationEvent, detail_trimmed: bool) -> ObservationRecord {
     let attribution = &event.attribution;
     let mut result = ObservationRecord {
+        session_cache_available: None,
+        cache_pair_status: None,
+        cache_hit_rate: None,
+        paired_input_tokens: None,
+        uncached_input_tokens: None,
+        paired_cache_read_tokens: None,
+        paired_cache_write_tokens: None,
+        cache_write_applicable: None,
+        usage_estimated: None,
+        prefix_change: None,
+        tools_changed: None,
+        common_prefix_blocks: None,
+        total_prefix_blocks: None,
+        declared_tool_count: None,
+        effective_tool_count: None,
+        deferred_tool_count: None,
+        references_added: None,
+        search_definitions: None,
+        search_added: None,
+        tool_definition_bytes: None,
+        request_bytes: None,
+        loading_mode: None,
+        loading_change: None,
+        rebuild_reason: None,
         id: event.object_id.clone(),
         call_id: event.call_id.clone(),
         tool_observation_id: None,
@@ -825,6 +850,7 @@ pub fn record(event: &ObservationEvent, detail_trimmed: bool) -> ObservationReco
             result.headers_ms = call.timing.headers_ms;
             result.first_content_ms = call.timing.first_content_ms;
             result.http_status = call.http_status;
+            cache::project(call, &mut result);
             result.usage_complete = Some(call.usage.basic_complete());
             result.generated_tool_count = call.generated_tool_count.map(|value| value.to_string());
             result.tool_counts_status = SampleStatus::Unknown;

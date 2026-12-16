@@ -59,6 +59,7 @@ pub struct ModelRequest {
     pub result_locators: Vec<crate::result_model_ids::ResultLocator>,
     pub thinking_prefix: Option<crate::thinking_context::ThinkingPrefixState>,
     pub protected_replay_message_ids: std::collections::BTreeSet<String>,
+    pub native_tools: Option<Box<crate::native_tools::NativeTools>>,
     pub previous_cache_projection: Option<crate::prompt_cache::WireObservation>,
     /// Trusted admission receipt carried to the audited provider boundary. It
     /// never becomes a wire parameter or a model-controlled tool argument.
@@ -186,6 +187,7 @@ impl ModelRequest {
             pinned_source_context_key: None,
             ui_references: None,
             result_locators,
+            native_tools: None,
             previous_cache_projection: None,
             delegation_call: None,
             caller_output_hard_cap: None,
@@ -1968,6 +1970,7 @@ mod tests {
             pinned_source_context_key: None,
             ui_references: None,
             result_locators: Default::default(),
+            native_tools: None,
             previous_cache_projection: None,
             delegation_call: None,
             preparation: None,

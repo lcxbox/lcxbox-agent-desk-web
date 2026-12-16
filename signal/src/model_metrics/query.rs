@@ -974,6 +974,68 @@ impl Store {
         Ok(())
     }
 
+    pub async fn session_cache(
+        &self,
+        id: &str,
+        mut read: desk_signal_facade::service::model_metrics::cache::SessionRead,
+    ) -> Result<Option<SessionCachePage>, DbErr> {
+        let txn = self
+            .db
+            .begin_with_config(
+                Some(IsolationLevel::RepeatableRead),
+                Some(AccessMode::ReadOnly),
+            )
+            .await?;
+        let Some(link) = detail::Entity::find_by_id(id)
+            .filter(detail::Column::Kind.eq("call"))
+            .one(&txn)
+            .await?
+            .and_then(|row| row.session_link)
+        else {
+            txn.commit().await?;
+            return Ok(None);
+        };
+        let config = settings::Entity::find_by_id(1)
+            .one(&txn)
+            .await?
+            .ok_or_else(|| DbErr::Custom("metrics unavailable".into()))?;
+        let q = &read.range;
+        let mut selection = detail::Entity::find()
+            .filter(detail::Column::SessionLink.eq(link))
+            .filter(detail::Column::Kind.eq("call"))
+            .filter(detail::Column::StartedAtMs.gte(q.requested_from_ms))
+            .filter(detail::Column::StartedAtMs.lt(q.requested_to_ms))
+            .filter(detail::Column::ReceivedAtMs.lte(read.cutoff));
+        if let Some(value) = &q.provider_id {
+            selection = selection.filter(detail::Column::ProviderId.eq(value));
+        }
+        if let Some(value) = &q.model_id {
+            selection = selection.filter(detail::Column::ModelId.eq(value));
+        }
+        let rows = selection
+            .order_by_asc(detail::Column::StartedAtMs)
+            .order_by_asc(detail::Column::ObjectId)
+            .limit(MAX_QUERY_ROWS + 1)
+            .all(&txn)
+            .await?;
+        txn.commit().await?;
+        if rows.len() as u64 > MAX_QUERY_ROWS {
+            return Ok(None);
+        }
+        for row in rows {
+            read.add(
+                &decode::<ObservationEvent>(&row.snapshot_json)?,
+                row.updated_at_ms,
+            );
+        }
+        Ok(read.finish(
+            config.available_from_ms,
+            config.coverage_partial
+                || config.trimmed_details > 0
+                || config.dropped_pending_events > 0,
+        ))
+    }
+
     pub async fn call_detail(&self, id: &str) -> Result<Option<MetricsCallDetail>, DbErr> {
         if id.is_empty() || id.len() > 192 {
             return Err(DbErr::Custom("invalid observation identity".into()));

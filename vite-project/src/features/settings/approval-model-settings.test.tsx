@@ -31,6 +31,7 @@ beforeEach(() => {
     };
     h.get.mockImplementation(async () => ({ success: true, data: config }));
     gateway = {
+        native_tool_loading: false,
         ...config, model: 'main-model', connection_revision: 41, profile_revision: 17,
         request_options: { reasoning_effort: 'high' }, runtime_max_output_tokens: 8192,
         exec_enabled: true, supports_image_input: true, response_format: 'json_object',
@@ -40,6 +41,7 @@ beforeEach(() => {
     h.gateway.mockImplementation(async () => ({ success: true, data: gateway }));
     h.reuse.mockImplementation(async () => ({ success: true, data: {
         ...config, wire_protocol: gateway.wire_protocol, model: gateway.model, base_url: gateway.base_url, api_key_set: true,
+        reasoning_contract: gateway.reasoning_contract, anthropic_prefix_binding: gateway.anthropic_prefix_binding,
         request_options: gateway.request_options, runtime_max_output_tokens: gateway.runtime_max_output_tokens,
         output_limit_field: gateway.output_limit_field,
         max_context_bytes: gateway.max_context_bytes,
@@ -65,6 +67,25 @@ async function expectToast(description: string) {
 }
 
 describe('explicitly reusing the saved AI gateway', () => {
+    it('accepts a Responses source and probes its saved profile without execution-only settings', async () => {
+        config = { ...config, enabled: false, model: null, base_url: null, wire_protocol: null, api_key_set: false };
+        gateway = { ...gateway, wire_protocol: 'open_ai_responses', reasoning_contract: 'deepseek_responses',
+            output_limit_field: 'max_output_tokens', request_options: { reasoning: { effort: 'none' } }, native_tool_loading: true };
+        render(<ApprovalModelSettings />);
+        await requestReuse();
+        await screen.findByDisplayValue('main-model');
+        expect(screen.queryByRole('switch', { name: 'Native on-demand tool loading' })).toBeNull();
+        await waitFor(() => {
+            expect(screen.getByRole('button', { name: 'Save', exact: true })).toBeDisabled();
+            expect(screen.getByRole('button', { name: 'Test approval model' })).toBeEnabled();
+        });
+        fireEvent.click(screen.getByRole('button', { name: 'Test approval model' }));
+        await waitFor(() => expect(h.test).toHaveBeenCalledOnce());
+        expect(h.test.mock.calls[0][0]).toMatchObject({ wire_protocol: 'open_ai_responses', reasoning_contract: 'deepseek_responses',
+            output_limit_field: 'max_output_tokens', request_options: { reasoning: { effort: 'none' } } });
+        expect(h.test.mock.calls[0][0]).not.toHaveProperty('native_tool_loading');
+    });
+
     it('copies an empty approval configuration immediately without secrets or an automatic probe', async () => {
         config = { ...config, enabled: false, model: null, base_url: null, wire_protocol: null, api_key_set: false };
         render(<ApprovalModelSettings />);

@@ -454,6 +454,30 @@ pub struct MetricsGroups {
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct ObservationRecord {
+    pub session_cache_available: Option<bool>,
+    pub cache_pair_status: Option<String>,
+    pub cache_hit_rate: Option<f64>,
+    pub paired_input_tokens: Option<String>,
+    pub uncached_input_tokens: Option<String>,
+    pub paired_cache_read_tokens: Option<String>,
+    pub paired_cache_write_tokens: Option<String>,
+    pub cache_write_applicable: Option<bool>,
+    pub usage_estimated: Option<bool>,
+    pub prefix_change: Option<String>,
+    pub tools_changed: Option<bool>,
+    pub common_prefix_blocks: Option<u32>,
+    pub total_prefix_blocks: Option<u32>,
+    pub declared_tool_count: Option<u32>,
+    pub effective_tool_count: Option<u32>,
+    pub deferred_tool_count: Option<u32>,
+    pub references_added: Option<u32>,
+    pub search_definitions: Option<u32>,
+    pub search_added: Option<u32>,
+    pub tool_definition_bytes: Option<String>,
+    pub request_bytes: Option<String>,
+    pub loading_mode: Option<String>,
+    pub loading_change: Option<String>,
+    pub rebuild_reason: Option<String>,
     pub id: String,
     pub call_id: Option<String>,
     pub tool_observation_id: Option<String>,
@@ -645,4 +669,45 @@ pub struct MetricsRuntimeGroups {
     pub coverage: QueryCoverage,
     pub groups: Vec<MetricsRuntimeGroup>,
     pub other: Option<MetricsSummary>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, IntoParams, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SessionCacheQuery {
+    pub from: String,
+    pub to: String,
+    pub provider_id: Option<String>,
+    pub model_id: Option<String>,
+    pub protocol: Option<String>,
+    pub configuration_revision: Option<String>,
+    pub loading_mode: Option<String>,
+    pub limit: Option<u32>,
+    pub cursor: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
+pub struct CacheSummary {
+    pub calls: u32,
+    pub returned: u32,
+    pub paired: u32,
+    pub missing: u32,
+    pub zero_input: u32,
+    pub estimated_pairs: u32,
+    pub cache_read: String,
+    pub cache_write: Option<String>,
+    pub uncached_input: String,
+    pub total_input: String,
+    pub hit_rate: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct SessionCachePage {
+    pub from: String,
+    pub to: String,
+    pub received_before: String,
+    pub available_from: String,
+    pub partial: bool,
+    pub summary: CacheSummary,
+    pub records: Vec<ObservationRecord>,
+    pub next_cursor: Option<String>,
 }
