@@ -889,3 +889,53 @@ async fn abrupt_process_loss_preserves_only_committed_original_binding_acceptanc
         db.close().await.unwrap();
     }
 }
+
+#[tokio::test]
+async fn dispatched_at_ms_freezes_on_first_bind_and_drives_dispatch_to_receipt_ms() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("freeze.db");
+    let f = Fixture::new_before_binding(file_db(&path).await, "actor-1", false, false, false).await;
+    f.bind().await;
+    let first_row = agent_capability_dispatch_outbox::Entity::find()
+        .one(&f.store.db)
+        .await
+        .unwrap()
+        .unwrap();
+    let first_raw = first_row.computer_binding_json.clone().unwrap();
+    let first_binding: ComputerBinding = serde_json::from_str(&first_raw).unwrap();
+    let frozen_ts = first_binding.dispatched_at_ms;
+    assert!(frozen_ts > 0, "dispatched_at_ms must be set on first bind");
+
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    f.bind().await;
+    let replayed_row = agent_capability_dispatch_outbox::Entity::find()
+        .one(&f.store.db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        replayed_row.computer_binding_json.as_deref(),
+        Some(first_raw.as_str()),
+        "replayed transport bind must preserve exact frozen JSON and timestamp"
+    );
+
+    let completed_at = frozen_ts + 37;
+    let mut events = Vec::new();
+    desk_diagnose_core::model_observability::operations::provider_completion(
+        desk_diagnose_core::model_observability::ObservationAlias::source_message("msg", 0)
+            .unwrap(),
+        1,
+        frozen_ts,
+        completed_at,
+        &completion::verified(&f.plan),
+        None,
+        |event| events.push(event),
+    );
+    assert!(events.iter().any(|event| {
+        matches!(
+            &event.payload,
+            desk_diagnose_core::model_observability::ObservationPayload::Tool(tool)
+                if tool.stage_timings.dispatch_to_receipt_ms == Some(37)
+        )
+    }));
+}

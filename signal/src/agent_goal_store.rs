@@ -1869,7 +1869,7 @@ pub fn claim_slice<'a>(
             .await?;
             return Ok(None);
         }
-        desk_diagnose_core::future::send_phase(|| async {
+        let begin_turn_wait_ends = desk_diagnose_core::future::send_phase(|| async {
             crate::agent_subagent_store::initialize_goal_group_on(
                 &txn,
                 &mut session,
@@ -1915,7 +1915,11 @@ pub fn claim_slice<'a>(
                     .release_awaiting_permission(&request_id)
                     .map_err(|_| invalid())?;
             }
-            session
+            let pre_begin_turn =
+                desk_diagnose_core::model_observability::permission::PendingWaitEnds::snapshot_from_markers(
+                    &session,
+                );
+            let closed_in_begin_turn = session
                 .begin_turn(
                     params.turn_id.clone(),
                     params.request_id.clone(),
@@ -1937,7 +1941,7 @@ pub fn claim_slice<'a>(
             })
             .await?;
             session.last_event_seq = session.last_event_seq.checked_add(1).ok_or_else(invalid)?;
-            Ok::<(), DbErr>(())
+            Ok::<_, DbErr>(pre_begin_turn.retain_closed(&closed_in_begin_turn))
         })
         .await?;
         let mut ledger = GoalLedgerEvent::new(
@@ -2012,6 +2016,12 @@ pub fn claim_slice<'a>(
             desk_diagnose_core::future::boxed(|| history.capture_on(&txn)).await?;
         }
         txn.commit().await?;
+        if !begin_turn_wait_ends.is_empty() {
+            begin_turn_wait_ends.submit(
+                desk_diagnose_core::model_observability::tool::now_ms(),
+                crate::model_metrics::runtime::submit,
+            );
+        }
         Ok(Some(ClaimedGoalSlice {
             goal,
             session: *session,

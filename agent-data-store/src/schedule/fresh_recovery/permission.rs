@@ -7,6 +7,7 @@ use super::super::{
     },
 };
 use crate::entity::{agent_schedule as entity, agent_schedule_run as run};
+use desk_diagnose_core::model_observability::permission::PendingWaitEnds;
 use desk_diagnose_core::session::{ExecutionState, PersistedAgentSession, TurnState};
 use sea_orm::{ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter, Set};
 
@@ -19,7 +20,7 @@ pub(in crate::schedule) async fn recover<C: ConnectionTrait, H: ScheduleHostStor
     row: SessionRow<H::Row>,
     mut session: PersistedAgentSession,
     now: i64,
-) -> Result<Finish<bool>, ScheduleStoreError> {
+) -> Result<Finish<(bool, PendingWaitEnds)>, ScheduleStoreError> {
     let unfinished = desk_diagnose_core::schedule::permission_wait::unfinished_pause(&session);
     if (session.turn_state != TurnState::Idle && unfinished.is_none())
         || session.execution_state != ExecutionState::None
@@ -29,10 +30,10 @@ pub(in crate::schedule) async fn recover<C: ConnectionTrait, H: ScheduleHostStor
         || !session.unclosed_tool_call_ids().is_empty()
         || row.lease_deadline_ms.is_some_and(|deadline| deadline > now)
     {
-        return Ok(Finish::Rollback(false));
+        return Ok(Finish::Rollback((false, PendingWaitEnds::default())));
     }
     if unfinished.is_some() && row.lease_deadline_ms.is_none() {
-        return Ok(Finish::Rollback(false));
+        return Ok(Finish::Rollback((false, PendingWaitEnds::default())));
     }
     let request_id = session
         .terminal_permission_request_id
@@ -63,7 +64,7 @@ pub(in crate::schedule) async fn recover<C: ConnectionTrait, H: ScheduleHostStor
         .await?
         .is_some()
     {
-        return Ok(Finish::Rollback(false));
+        return Ok(Finish::Rollback((false, PendingWaitEnds::default())));
     }
     if reference.starts_with("permission:") {
         host.verify_fresh_wait_request(txn, &session, &request_id)
@@ -150,5 +151,5 @@ pub(in crate::schedule) async fn recover<C: ConnectionTrait, H: ScheduleHostStor
     }
     // Keep started_at and cancellation intent. The wait scanner applies an
     // already elapsed deadline, rejection or cancellation without dispatch.
-    Ok(Finish::Commit(true))
+    Ok(Finish::Commit((true, PendingWaitEnds::default())))
 }

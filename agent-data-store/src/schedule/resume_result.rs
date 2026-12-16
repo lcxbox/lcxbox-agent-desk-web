@@ -14,6 +14,7 @@ use desk_diagnose_core::{
     chat::ChatRole,
     dynamic_run::PermissionRequestState,
     file_scope::DirectoryConsentState,
+    model_observability::permission::PendingWaitEnds,
     session::{AgentSessionSurface, PersistedAgentSession, TriggerOrigin, TurnState},
 };
 use sea_orm::{
@@ -113,7 +114,7 @@ pub async fn record_committed_continuation_on<C: ConnectionTrait, H: ScheduleHos
     lease: ContinuationLease<'_>,
     result: CommittedResult<'_>,
     settlement_lease: SettlementLease,
-) -> Result<Finish<run::Model>, ScheduleStoreError> {
+) -> Result<Finish<(run::Model, PendingWaitEnds)>, ScheduleStoreError> {
     let interrupted = matches!(result, CommittedResult::Interrupted { .. });
     let cancelled = matches!(result, CommittedResult::Interrupted { cancelled: true });
     let (mut outcome, state, expected_error, mut error_kind) = match result {
@@ -191,11 +192,11 @@ pub async fn record_committed_continuation_on<C: ConnectionTrait, H: ScheduleHos
             reference == format!("permission:{id}") || reference == format!("directory:{id}")
         })
     {
-        return Ok(Finish::Rollback(work));
+        return Ok(Finish::Rollback((work, PendingWaitEnds::default())));
     }
     if work.failure_accounted {
         return if work.status == status && work.error_kind == error_kind {
-            Ok(Finish::Rollback(work))
+            Ok(Finish::Rollback((work, PendingWaitEnds::default())))
         } else {
             Err(ScheduleStoreError::Conflict)
         };
@@ -253,11 +254,11 @@ pub async fn record_committed_continuation_on<C: ConnectionTrait, H: ScheduleHos
             reference == format!("permission:{id}") || reference == format!("directory:{id}")
         })
     {
-        return Ok(Finish::Rollback(work));
+        return Ok(Finish::Rollback((work, PendingWaitEnds::default())));
     }
     if work.failure_accounted {
         return if work.status == status && work.error_kind == error_kind {
-            Ok(Finish::Rollback(work))
+            Ok(Finish::Rollback((work, PendingWaitEnds::default())))
         } else {
             Err(ScheduleStoreError::Conflict)
         };
@@ -403,13 +404,16 @@ pub async fn record_committed_continuation_on<C: ConnectionTrait, H: ScheduleHos
     };
     // The unstarted calls of a released step get their result before the host
     // reconciles dispatched work; only the call being dispatched is left open.
+    let mut wait_ends = PendingWaitEnds::default();
     if interrupted {
-        session
+        let pre_wait_ends = PendingWaitEnds::snapshot_from_markers(&session);
+        let closed_released = session
             .close_released_unstarted(
                 desk_diagnose_core::session::RELEASED_TURN_ENDED,
                 desk_diagnose_core::session::RELEASED_TURN_ENDED,
             )
             .map_err(|_| ScheduleStoreError::Conflict)?;
+        wait_ends = pre_wait_ends.retain_closed(&closed_released);
     }
     let before_recovery = session.clone();
     if interrupted {
@@ -527,7 +531,7 @@ pub async fn record_committed_continuation_on<C: ConnectionTrait, H: ScheduleHos
         }
     }
     if awaiting_result {
-        return Ok(Finish::Commit(work));
+        return Ok(Finish::Commit((work, wait_ends)));
     }
     host.settle_scheduled_decision(txn, &session, now)
         .await
@@ -574,7 +578,7 @@ pub async fn record_committed_continuation_on<C: ConnectionTrait, H: ScheduleHos
             .one(txn)
             .await?
             .ok_or(ScheduleStoreError::NotFound)?;
-        return Ok(Finish::Commit(result));
+        return Ok(Finish::Commit((result, wait_ends)));
     }
     settle_on(
         host,
@@ -590,7 +594,7 @@ pub async fn record_committed_continuation_on<C: ConnectionTrait, H: ScheduleHos
         },
     )
     .await
-    .map(Finish::Commit)
+    .map(|settled| Finish::Commit((settled, wait_ends)))
 }
 
 /// Whether an action leaves the continuation unsettled. Only the session's own

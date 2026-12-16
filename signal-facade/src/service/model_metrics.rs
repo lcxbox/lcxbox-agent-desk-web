@@ -724,6 +724,15 @@ pub fn summary(totals: &Totals, query: &ResolvedQuery, partial: bool) -> Metrics
                 kind: tag(kind),
                 summary: latency(value),
             })
+            .chain(
+                totals
+                    .stage_timings
+                    .iter()
+                    .map(|(stage, value)| NamedLatency {
+                        kind: format!("tool_stage_{}", tag(stage)),
+                        summary: latency(value),
+                    }),
+            )
             .collect(),
     }
 }
@@ -762,6 +771,10 @@ fn denominator_scope(rate: Rate) -> &'static str {
         Rate::CacheReadShare => "paired_input_and_cache_read_tokens",
         Rate::CorrectionLinkCoverage => "feedback_followed_by_comparable_response",
         Rate::CorrectionConclusionCoverage => "uniquely_linked_next_input",
+        Rate::SameTurnDirectWaitMatch => "same_turn_direct_executed_ui_wait",
+        Rate::SameTurnResumedWaitMatch => "same_turn_resumed_executed_ui_wait",
+        Rate::SameTurnWaitDependencySkip => "same_turn_settled_ui_wait",
+        Rate::UiWaitMatch => "executed_ui_wait",
     }
 }
 
@@ -1436,5 +1449,89 @@ mod tests {
                 (None, None, None)
             );
         }
+    }
+
+    #[test]
+    fn ui_wait_rates_and_tool_stage_timings_appear_in_summary() {
+        use desk_diagnose_core::model_observability::{
+            ObjectKind, ToolTimingStage,
+            aggregate::{Contribution, Totals},
+        };
+        let now = 1_800_000_000_000;
+        let query = ResolvedQuery::resolve(&MetricsQuery::default(), now).unwrap();
+        let mut contribution = Contribution {
+            kind: ObjectKind::Tool,
+            ..Default::default()
+        };
+        contribution.counts.extend([
+            (Count::SameTurnDirectWaitExecuted, 4),
+            (Count::SameTurnDirectWaitMatched, 3),
+            (Count::SameTurnResumedWaitExecuted, 2),
+            (Count::SameTurnResumedWaitMatched, 1),
+            (Count::SameTurnWaitDependencySkipped, 1),
+            (Count::SameTurnWaitSettled, 7),
+            (Count::UiWaitExecuted, 6),
+            (Count::UiWaitMatched, 4),
+        ]);
+        contribution.stage_timings.insert(ToolTimingStage::Queue, 9);
+        contribution
+            .stage_timings
+            .insert(ToolTimingStage::Completion, 21);
+        let mut second = Contribution {
+            kind: ObjectKind::Tool,
+            ..Default::default()
+        };
+        second.stage_timings.insert(ToolTimingStage::Queue, 5);
+        let mut totals = Totals::default();
+        totals
+            .change(&Contribution::default(), &contribution)
+            .unwrap();
+        totals.change(&Contribution::default(), &second).unwrap();
+        let result = summary(&totals, &query, false);
+        let expected_rates = [
+            (
+                "same_turn_direct_wait_match",
+                "3",
+                "4",
+                "same_turn_direct_executed_ui_wait",
+            ),
+            (
+                "same_turn_resumed_wait_match",
+                "1",
+                "2",
+                "same_turn_resumed_executed_ui_wait",
+            ),
+            (
+                "same_turn_wait_dependency_skip",
+                "1",
+                "7",
+                "same_turn_settled_ui_wait",
+            ),
+            ("ui_wait_match", "4", "6", "executed_ui_wait"),
+        ];
+        for (key, num, den, scope) in expected_rates {
+            let rate = result
+                .rates
+                .iter()
+                .find(|rate| rate.key == key)
+                .unwrap_or_else(|| panic!("missing rate {key}"));
+            assert_eq!(rate.numerator.as_deref(), Some(num));
+            assert_eq!(rate.denominator.as_deref(), Some(den));
+            assert_eq!(rate.denominator_scope, scope);
+            assert_eq!(rate.sample_status, SampleStatus::Complete);
+        }
+        assert!(
+            result
+                .other_duration
+                .iter()
+                .any(|entry| entry.kind == "tool_stage_queue" && entry.summary.count == "2")
+        );
+        assert!(
+            result
+                .other_duration
+                .iter()
+                .any(|entry| entry.kind == "tool_stage_completion"
+                    && entry.summary.max_ms == Some(21))
+        );
     }
 }

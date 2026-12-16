@@ -237,6 +237,7 @@ impl SignalAiAgentTools {
         call: &ToolCall,
         now_unix_ms: u64,
     ) -> Result<Box<SemanticBindings>, AgentError> {
+        let mut preflight_ms: u64 = 0;
         let shared_launch = desk_diagnose_core::future::phase(|| async {
             let shared_launch = if call.name == desk_diagnose_core::application_launch::TOOL_NAME {
                 Some(
@@ -342,7 +343,8 @@ impl SignalAiAgentTools {
             Ok::<_, AgentError>(shared_skill_materialize.map(Box::new))
         })
         .await?;
-        let shared_ui = desk_diagnose_core::future::phase(|| async {
+        let (shared_ui, ui_ms) = desk_diagnose_core::future::phase(|| async {
+            let sync_start = std::time::Instant::now();
             let shared_ui = if call.name == EXECUTE_CONFIRMED_UI_ACTION_TOOL {
                 Some(
                     desk_diagnose_core::provider_preflight::UiCallPreflight::build(
@@ -358,10 +360,13 @@ impl SignalAiAgentTools {
             } else {
                 None
             };
-            Ok::<_, AgentError>(shared_ui.map(Box::new))
+            let elapsed = u64::try_from(sync_start.elapsed().as_millis()).unwrap_or(u64::MAX);
+            Ok::<_, AgentError>((shared_ui.map(Box::new), elapsed))
         })
         .await?;
-        let shared_background = desk_diagnose_core::future::phase(|| async {
+        preflight_ms = preflight_ms.saturating_add(ui_ms);
+        let (shared_background, bg_ms) = desk_diagnose_core::future::phase(|| async {
+            let sync_start = std::time::Instant::now();
             let shared_background = if call.name == EXECUTE_BACKGROUND_INPUT_TOOL {
                 Some(
                     desk_diagnose_core::provider_preflight::BackgroundInputCallPreflight::build(
@@ -377,9 +382,11 @@ impl SignalAiAgentTools {
             } else {
                 None
             };
-            Ok::<_, AgentError>(shared_background.map(Box::new))
+            let elapsed = u64::try_from(sync_start.elapsed().as_millis()).unwrap_or(u64::MAX);
+            Ok::<_, AgentError>((shared_background.map(Box::new), elapsed))
         })
         .await?;
+        preflight_ms = preflight_ms.saturating_add(bg_ms);
         let shared_output = desk_diagnose_core::future::phase(|| async {
             let shared_output = if call.name == desk_diagnose_core::ai_agent::linux::OUTPUT_TOOL {
                 Some(
@@ -432,6 +439,7 @@ impl SignalAiAgentTools {
             background: shared_background,
             output: shared_output,
             raw_input: shared_raw_input,
+            preflight_ms,
         }))
     }
 
@@ -1110,7 +1118,12 @@ impl SignalAiAgentTools {
             })?;
             let prepared = match prepared {
                 crate::capability_grant_store::CapabilityPreparation::Ready(work) => {
-                    self.observe_ready(call, &session, work.work_id);
+                    self.observe_ready_with_preflight(
+                        call,
+                        &session,
+                        work.work_id,
+                        Some(shared.preflight_ms),
+                    );
                     work
                 }
                 crate::capability_grant_store::CapabilityPreparation::PermissionRequired(

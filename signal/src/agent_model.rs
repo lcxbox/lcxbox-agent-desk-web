@@ -75,6 +75,13 @@ impl ModelSeam for MeteredModel {
     ) -> Option<desk_diagnose_core::model_observability::ObservationContext> {
         self.inner.observation_context(use_case, origin)
     }
+    fn submit_deferred_observation(
+        &self,
+        _session: &desk_diagnose_core::session::PersistedAgentSession,
+        event: desk_diagnose_core::model_observability::ObservationEvent,
+    ) {
+        crate::model_metrics::runtime::submit(event);
+    }
     fn model_output_token_limit(&self, request: &ModelRequest) -> Result<i64, AgentError> {
         self.inner.model_output_token_limit(request)
     }

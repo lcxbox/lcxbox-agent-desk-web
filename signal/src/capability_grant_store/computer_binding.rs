@@ -28,6 +28,7 @@ pub(crate) struct ComputerBinding {
     /// Original user-selected model sink; execution grants never imply export.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_export: Option<super::computer_export::ComputerExportContext>,
+    pub dispatched_at_ms: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -295,6 +296,14 @@ impl SignalCapabilityGrantStore {
             let origin =
                 ActionResultOrigin::capture_for_device(&registry, session, &plan.device_id, call)
                     .map_err(|_| invalid())?;
+            let dispatched_at_ms = match outbox.computer_binding_json.as_deref() {
+                Some(existing) => {
+                    serde_json::from_str::<ComputerBinding>(existing)
+                        .map_err(|_| invalid())?
+                        .dispatched_at_ms
+                }
+                None => desk_agent_data_store::datetime::utc_now().timestamp_millis(),
+            };
             let binding = ComputerBinding {
                 schema_version: 1,
                 connection_id: connection_id.into(),
@@ -320,6 +329,7 @@ impl SignalCapabilityGrantStore {
                     },
                     chain_id: session.chain_id.clone(),
                 }),
+                dispatched_at_ms,
             };
             validate_binding(&binding, outbox, work, payload)?;
             let json = serde_json::to_string(&binding).map_err(|_| invalid())?;
@@ -358,7 +368,7 @@ impl SignalCapabilityGrantStore {
             }
             #[cfg(test)]
             pause_crash_fixture_before_commit("computer_binding_before_commit");
-            Ok(Some((work.id, outbox.updated_at.timestamp_millis())))
+            Ok(Some((work.id, dispatched_at_ms)))
         }
         .await;
         match result {

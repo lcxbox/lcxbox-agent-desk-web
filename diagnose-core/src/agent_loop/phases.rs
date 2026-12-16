@@ -24,6 +24,7 @@ pub(super) struct LoopState<M> {
     /// Deliveries settled by a call of the current tool-call group, to be
     /// acknowledged once every result of the group is saved.
     pub deferred_acks: Vec<String>,
+    pub pending_wait_ends: crate::model_observability::permission::PendingWaitEnds,
 }
 
 enum PhaseResult<F> {
@@ -963,7 +964,7 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
         exposed.retain(|tool| !unadvertised.contains(tool.name()));
         let mut display_sink =
             crate::device_display::DisplaySink::from_session(sink, session, &request_devices, None);
-        let outcome = crate::future::boxed(|| {
+        let outcome = crate::future::checked_boxed(|| {
             released_dispatch::run(
                 deps,
                 session,
@@ -2990,7 +2991,8 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                                     return Ok(None);
                                 }
 
-                                if let Some(outcome) = crate::future::boxed(|| {
+                                let mut prior_ui_writes = Vec::new();
+                                if let Some(outcome) = crate::future::checked_boxed(|| {
                                     step_calls::run(
                                         deps,
                                         session,
@@ -3019,6 +3021,7 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                                             planning_goal: &planning_goal,
                                             tool_batch: &tool_batch,
                                             continuation: false,
+                                            prior_ui_writes: &mut prior_ui_writes,
                                         },
                                         0,
                                         None,

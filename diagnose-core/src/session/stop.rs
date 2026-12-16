@@ -10,18 +10,18 @@ use sha2::{Digest, Sha256};
 pub fn stop_main_session(
     session: &mut PersistedAgentSession,
     now: &str,
-) -> Result<(), &'static str> {
+) -> Result<Vec<String>, &'static str> {
     if !session.agent_role.is_main() || session.surface != super::AgentSessionSurface::AiAgent {
         return Err("main stop requires an owner agent session");
     }
     let mut next = session.clone();
-    stop_current_work(&mut next, now)?;
+    let closed_awaiting = stop_current_work(&mut next, now)?;
     next.main_stopped = true;
     next.stopped_at = Some(next.control_revision);
     next.main_coordination = None;
     next.coordinating_work = None;
     *session = next;
-    Ok(())
+    Ok(closed_awaiting)
 }
 
 /// A stop that includes the subagents, or a deletion, ends the subagent's
@@ -29,17 +29,20 @@ pub fn stop_main_session(
 pub fn stop_subagent_session(
     session: &mut PersistedAgentSession,
     now: &str,
-) -> Result<(), &'static str> {
+) -> Result<Vec<String>, &'static str> {
     if session.agent_role.subagent().is_none() {
         return Err("subagent stop requires a subagent session");
     }
     let mut next = session.clone();
-    stop_current_work(&mut next, now)?;
+    let closed_awaiting = stop_current_work(&mut next, now)?;
     *session = next;
-    Ok(())
+    Ok(closed_awaiting)
 }
 
-fn stop_current_work(next: &mut PersistedAgentSession, now: &str) -> Result<(), &'static str> {
+fn stop_current_work(
+    next: &mut PersistedAgentSession,
+    now: &str,
+) -> Result<Vec<String>, &'static str> {
     next.control_revision = next
         .control_revision
         .checked_add(1)
@@ -50,7 +53,8 @@ fn stop_current_work(next: &mut PersistedAgentSession, now: &str) -> Result<(), 
         .checked_add(1)
         .filter(|value| *value <= i64::MAX as u64)
         .ok_or("lease exhausted")?;
-    next.close_awaiting_permission("not executed: the owner stopped generation before approval")
+    let closed_awaiting = next
+        .close_awaiting_permission("not executed: the owner stopped generation before approval")
         .map_err(|_| "paused permission call is missing")?;
     close_unclosed_calls(
         next,
@@ -70,7 +74,7 @@ fn stop_current_work(next: &mut PersistedAgentSession, now: &str) -> Result<(), 
     next.pending_auto_triggers.clear();
     next.pending_model_events.clear();
     next.finish_turn(TurnState::Cancelled, now);
-    Ok(())
+    Ok(closed_awaiting)
 }
 
 /// Answer every call the conversation left open with an unavailable result,

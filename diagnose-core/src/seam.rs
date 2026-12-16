@@ -478,6 +478,18 @@ pub trait ModelSeam {
     ) -> Option<crate::model_observability::ObservationContext> {
         None
     }
+    fn submit_deferred_observation(
+        &self,
+        session: &PersistedAgentSession,
+        event: crate::model_observability::ObservationEvent,
+    ) {
+        if let Some(context) = self.observation_context(
+            ModelUseCase::Agent,
+            crate::model_observability::Origin::from(session.trigger_origin),
+        ) {
+            context.submit_raw(event);
+        }
+    }
     /// Effective positive output limit from the already pinned model profile.
     fn model_output_token_limit(&self, _request: &ModelRequest) -> Result<i64, AgentError> {
         Err(AgentError {

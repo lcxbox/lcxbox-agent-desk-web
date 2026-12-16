@@ -36,7 +36,7 @@ impl SignalAgentSessionStore {
         }
 
         let now_text = now.to_rfc3339();
-        recover_dangling_calls(&self.db, &mut session, &now_text).await?;
+        let pending_wait_ends = recover_dangling_calls(&self.db, &mut session, &now_text).await?;
         let txn = crate::db::begin_write(&self.db, agent_session::Entity)
             .await
             .map_err(|e| internal(format!("begin lapsed session transaction: {e}")))?;
@@ -202,6 +202,12 @@ impl SignalAgentSessionStore {
         txn.commit()
             .await
             .map_err(|e| internal(format!("commit lapsed session: {e}")))?;
+        if !pending_wait_ends.is_empty() {
+            pending_wait_ends.submit(
+                desk_diagnose_core::model_observability::tool::now_ms(),
+                crate::model_metrics::runtime::submit,
+            );
+        }
         Ok(true)
     }
 }

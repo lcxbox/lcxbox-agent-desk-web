@@ -105,6 +105,11 @@ fn completion(
     } else {
         ObservationPhase::Completed
     };
+    let dispatch_to_receipt_ms = (phase == ObservationPhase::Completed)
+        .then(|| {
+            dispatched_at.and_then(|start| u64::try_from(received_at.checked_sub(start)?).ok())
+        })
+        .flatten();
     emit(
         &mut submit,
         ObservationEvent::deferred_tool(
@@ -116,6 +121,13 @@ fn completion(
             PermissionOutcome::NotReached,
             None,
             InputIssue::None,
+        )
+        .with_tool_extensions(
+            ToolStageTimings {
+                dispatch_to_receipt_ms,
+                ..Default::default()
+            },
+            None,
         ),
     );
     for ordinal in 0..steps {

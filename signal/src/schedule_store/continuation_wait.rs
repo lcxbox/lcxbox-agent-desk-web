@@ -13,12 +13,13 @@ impl ScheduleStore {
             run_id,
         )
         .await?;
-        let Some((work, now)) = desk_agent_data_store::schedule::cancel_continuation_wait_on(
-            &super::SignalScheduleHost,
-            &txn,
-            run_id,
-        )
-        .await?
+        let Some((work, now, wait_ends)) =
+            desk_agent_data_store::schedule::cancel_continuation_wait_on(
+                &super::SignalScheduleHost,
+                &txn,
+                run_id,
+            )
+            .await?
         else {
             return Ok(false);
         };
@@ -38,6 +39,12 @@ impl ScheduleStore {
         )
         .await?;
         txn.commit().await?;
+        if !wait_ends.is_empty() {
+            wait_ends.submit(
+                desk_diagnose_core::model_observability::tool::now_ms(),
+                crate::model_metrics::runtime::submit,
+            );
+        }
         Ok(true)
     }
 }

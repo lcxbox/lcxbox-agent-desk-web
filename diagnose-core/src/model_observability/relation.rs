@@ -270,8 +270,22 @@ impl ObservationEvent {
                 correction_input: None,
                 argument_bytes: 0,
                 stage_duration_ms: None,
+                stage_timings: ToolStageTimings::default(),
+                ui_wait: None,
             }),
         }
+    }
+
+    pub fn with_tool_extensions(
+        mut self,
+        stage_timings: ToolStageTimings,
+        ui_wait: Option<UiWaitMetrics>,
+    ) -> Self {
+        if let ObservationPayload::Tool(tool) = &mut self.payload {
+            tool.stage_timings = stage_timings;
+            tool.ui_wait = ui_wait;
+        }
+        self
     }
 }
 

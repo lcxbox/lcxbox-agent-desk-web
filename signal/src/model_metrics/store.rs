@@ -1307,8 +1307,10 @@ fn same_fact(rows: &[event::Model], observed: &ObservationEvent) -> bool {
                     || (matches!(
                         &observed.relation,
                         Some(ObservationRelation::ResolveTool(_))
-                    ) && observed.phase == ObservationPhase::Stage
-                        && observed.sequence == 0)
+                    ) && ((observed.phase == ObservationPhase::Stage
+                        && observed.sequence <= 1)
+                        || (observed.phase == ObservationPhase::Completed
+                            && observed.sequence == 1)))
                 {
                     stored.occurred_at_ms = observed.occurred_at_ms;
                 }

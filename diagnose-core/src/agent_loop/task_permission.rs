@@ -14,6 +14,7 @@ pub(super) async fn pause<F: FnMut() -> String>(
     mint: &mut F,
     sink: &mut dyn TurnSink,
     observation: &crate::model_observability::tool::ToolObservation,
+    prior_ui_writes: &[crate::session::PriorUiWriteState],
 ) -> Result<LoopOutcome, AgentError> {
     // Publish from a staged copy. Validation or persistence failure must not
     // leave an in-memory pending request for the outer error path to save.
@@ -70,6 +71,7 @@ pub(super) async fn pause<F: FnMut() -> String>(
         &request.request_id,
         &issuing_message_id,
         remaining,
+        prior_ui_writes,
     ));
     let event_seq = session.last_event_seq.checked_add(1).ok_or_else(invalid)?;
     let event = crate::dynamic_run::PermissionRequestedEvent {
@@ -111,6 +113,32 @@ pub(super) async fn pause<F: FnMut() -> String>(
         observation.bind(alias);
     }
     observation.permission(crate::model_observability::PermissionOutcome::Waiting);
+    if let Some((wait_alias, wait)) = crate::model_observability::permission::classify_ui_wait_call(
+        session,
+        &call.id,
+        prior_ui_writes,
+        true,
+        crate::model_observability::UiWaitOutcomeKind::Pending,
+    ) {
+        if observation.is_active() {
+            observation.record_ui_wait(wait, crate::model_observability::ObservationPhase::Stage);
+        } else {
+            let now_ms = crate::model_observability::tool::now_ms();
+            crate::model_observability::permission::link_permission_request(
+                session,
+                &call.id,
+                &request.request_id,
+                now_ms,
+                |event| deps.model.submit_deferred_observation(session, event),
+            );
+            crate::model_observability::permission::submit_ui_wait_patch(
+                wait_alias,
+                wait,
+                now_ms,
+                |event| deps.model.submit_deferred_observation(session, event),
+            );
+        }
+    }
     finish_tool(session, &call.id, true, sink);
     sink.on_permission_requested(&request.request_id, 1);
     std::mem::swap(held_session, &mut staged);

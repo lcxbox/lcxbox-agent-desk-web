@@ -143,6 +143,13 @@ impl ModelSeam for MeteredSignalModel {
     ) -> Option<desk_diagnose_core::model_observability::ObservationContext> {
         self.inner.observation_context(use_case, origin)
     }
+    fn submit_deferred_observation(
+        &self,
+        _session: &desk_diagnose_core::session::PersistedAgentSession,
+        event: desk_diagnose_core::model_observability::ObservationEvent,
+    ) {
+        crate::model_metrics::runtime::submit(event);
+    }
     fn context_compression_provenance(
         &self,
         turn_id: &str,
@@ -252,6 +259,13 @@ impl ModelSeam for CompletionModel {
         origin: desk_diagnose_core::model_observability::Origin,
     ) -> Option<desk_diagnose_core::model_observability::ObservationContext> {
         self.inner.observation_context(use_case, origin)
+    }
+    fn submit_deferred_observation(
+        &self,
+        _session: &desk_diagnose_core::session::PersistedAgentSession,
+        event: desk_diagnose_core::model_observability::ObservationEvent,
+    ) {
+        crate::model_metrics::runtime::submit(event);
     }
 
     fn context_compression_provenance(

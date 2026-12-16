@@ -455,22 +455,40 @@ async fn recover_dangling_calls(
     db: &DatabaseConnection,
     session: &mut PersistedAgentSession,
     now: &str,
-) -> Result<(), AgentError> {
+) -> Result<desk_diagnose_core::model_observability::permission::PendingWaitEnds, AgentError> {
     crate::agent_exec_store::close_task_controls_on(db, session)
         .await
         .map_err(|e| internal(format!("close interrupted task tools: {e}")))?;
     let unclosed = session.unclosed_tool_call_ids();
+    let pre_wait_ends =
+        desk_diagnose_core::model_observability::permission::PendingWaitEnds::collect_for_closed_ids(
+            session,
+            &unclosed,
+        );
     let task = find_recovery_task(db, &session.conversation_id, &unclosed)
         .await
         .map_err(|e| internal(format!("load interrupted agent execution: {e}")))?;
-    if crate::capability_grant_store::SignalCapabilityGrantStore::new(db.clone())
-        .recover_computer_session(session, now)
-        .await
-        .map_err(|_| internal("recover original Computer Action failed"))?
-    {
-        return Ok(());
+    let (recovered_computer, wait_ends) =
+        crate::capability_grant_store::SignalCapabilityGrantStore::new(db.clone())
+            .recover_computer_session(session, now)
+            .await
+            .map_err(|_| internal("recover original Computer Action failed"))?;
+    if recovered_computer {
+        return Ok(wait_ends);
     }
-    recover_command_on(db, session, task, now).await
+    let closed_released = session.close_released_unstarted(
+        desk_diagnose_core::session::RELEASED_TURN_ENDED,
+        desk_diagnose_core::session::RELEASED_TURN_ENDED,
+    )?;
+    recover_command_on(db, session, task, now).await?;
+    let open_after = session.unclosed_tool_call_ids();
+    let mut newly_closed = closed_released;
+    for call_id in unclosed {
+        if !open_after.contains(&call_id) && !newly_closed.contains(&call_id) {
+            newly_closed.push(call_id);
+        }
+    }
+    Ok(pre_wait_ends.retain_closed(&newly_closed))
 }
 
 async fn recover_command_on(
@@ -794,7 +812,9 @@ impl SessionSeam for SignalAgentSessionStore {
         session: &mut PersistedAgentSession,
         now: &str,
     ) -> Result<(), AgentError> {
-        recover_dangling_calls(&self.db, session, now).await
+        recover_dangling_calls(&self.db, session, now)
+            .await
+            .map(|_| ())
     }
 
     async fn application_scope_default_uses(&self) -> u32 {
@@ -1647,6 +1667,8 @@ impl SessionSeam for SignalAgentSessionStore {
                 !pending
             });
 
+            let mut pending_wait_ends =
+                desk_diagnose_core::model_observability::permission::PendingWaitEnds::default();
             let open = current.unclosed_tool_call_ids();
             let command = desk_diagnose_core::future::boxed(|| {
                 find_recovery_task(&txn, &current.conversation_id, &open)
@@ -1654,29 +1676,53 @@ impl SessionSeam for SignalAgentSessionStore {
             .await
             .map_err(|e| internal(format!("load command during supersession: {e}")))?;
             if !open.is_empty() {
-                let computer=desk_diagnose_core::future::boxed(||crate::capability_grant_store::SignalCapabilityGrantStore::recover_computer_session_on(&txn,&mut current,now))
-                    .await.map_err(|e|internal(format!("recover action during supersession: {e}")))?;
-                if !computer && let Some(task) = command {
-                    if task.status == crate::agent_exec_store::STATUS_RUNNING {
-                        let action = ActionIdentity::agent_exec(
-                            task.id,
-                            &task.exec_request_id,
-                            &task.execution_generation,
-                        );
-                        current.recover_session(
-                            RecoveryVerdict::BackgroundRunning {
-                                run_mode: crate::agent_exec_store::run_mode(&task),
-                                tool_call_id: task.tool_call_id.clone(),
-                                action,
-                            },
-                            now,
-                        );
-                    } else {
-                        desk_diagnose_core::future::boxed(|| {
-                            recover_command_on(&txn, &mut current, Some(task), now)
-                        })
-                        .await?;
+                let pre_wait_ends =
+                    desk_diagnose_core::model_observability::permission::PendingWaitEnds::collect_for_closed_ids(
+                        &current,
+                        &open,
+                    );
+                let (computer, computer_wait_ends) = desk_diagnose_core::future::boxed(|| {
+                    crate::capability_grant_store::SignalCapabilityGrantStore::recover_computer_session_on(&txn, &mut current, now)
+                })
+                .await
+                .map_err(|e| internal(format!("recover action during supersession: {e}")))?;
+                if computer {
+                    pending_wait_ends.extend(computer_wait_ends);
+                } else {
+                    let closed_released = current.close_released_unstarted(
+                        desk_diagnose_core::session::RELEASED_TURN_ENDED,
+                        desk_diagnose_core::session::RELEASED_TURN_ENDED,
+                    )?;
+                    if let Some(task) = command {
+                        if task.status == crate::agent_exec_store::STATUS_RUNNING {
+                            let action = ActionIdentity::agent_exec(
+                                task.id,
+                                &task.exec_request_id,
+                                &task.execution_generation,
+                            );
+                            current.recover_session(
+                                RecoveryVerdict::BackgroundRunning {
+                                    run_mode: crate::agent_exec_store::run_mode(&task),
+                                    tool_call_id: task.tool_call_id.clone(),
+                                    action,
+                                },
+                                now,
+                            );
+                        } else {
+                            desk_diagnose_core::future::boxed(|| {
+                                recover_command_on(&txn, &mut current, Some(task), now)
+                            })
+                            .await?;
+                        }
                     }
+                    let open_after = current.unclosed_tool_call_ids();
+                    let mut newly_closed = closed_released;
+                    for call_id in &open {
+                        if !open_after.contains(call_id) && !newly_closed.contains(call_id) {
+                            newly_closed.push(call_id.clone());
+                        }
+                    }
+                    pending_wait_ends.extend(pre_wait_ends.retain_closed(&newly_closed));
                 }
             }
             let known_call_ids = current
@@ -1704,6 +1750,12 @@ impl SessionSeam for SignalAgentSessionStore {
             current.conversation.append(&mut merged_results);
 
             let open_calls = current.unclosed_tool_call_ids();
+            pending_wait_ends.extend(
+                desk_diagnose_core::model_observability::permission::PendingWaitEnds::collect_for_closed_ids(
+                    &current,
+                    &open_calls,
+                ),
+            );
             for call_id in open_calls {
                 let parent = current
                     .conversation
@@ -1817,6 +1869,12 @@ impl SessionSeam for SignalAgentSessionStore {
             txn.commit()
                 .await
                 .map_err(|error| internal(format!("commit superseded transaction: {error}")))?;
+            if !pending_wait_ends.is_empty() {
+                pending_wait_ends.submit(
+                    desk_diagnose_core::model_observability::tool::now_ms(),
+                    crate::model_metrics::runtime::submit,
+                );
+            }
             return Ok(true);
         }
         Err(transport("superseded turn conflicted; retry"))

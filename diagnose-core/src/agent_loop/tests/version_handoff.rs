@@ -173,8 +173,10 @@ async fn execute(
         &mut None,
         &mut NullTurnSink,
         &crate::model_observability::tool::ToolObservation::default(),
+        &[],
     )
-    .await;
+    .await
+    .map(|outcome| outcome.loop_outcome);
     let observed = runtime.observed_version.get();
     let ack = runtime.acknowledged.get();
     (result, store.0.into_inner(), observed, ack)

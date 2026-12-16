@@ -185,28 +185,33 @@ impl SignalAgentSessionStore {
         self.reconcile_context_selection(&mut session)
             .map_err(ClaimError::Backend)?;
 
-        if session.turn_state.is_active() {
+        let mut pending_wait_ends = if session.turn_state.is_active() {
             let lease_live = row.lease_deadline.is_some_and(|d| d >= now);
             if lease_live {
                 return Err(ClaimError::Busy);
             }
             recover_dangling_calls(&self.db, &mut session, &params.now)
                 .await
-                .map_err(ClaimError::Backend)?;
-        }
-        if matches!(
-            session.begin_turn(
-                params.turn_id.clone(),
-                params.request_id.clone(),
-                params.connection_id.clone(),
-                params.policy_revision,
-                params.current_pdp_scope.clone(),
-                params.now.clone(),
-            ),
-            Err(TurnClaimError::Busy)
+                .map_err(ClaimError::Backend)?
+        } else {
+            desk_diagnose_core::model_observability::permission::PendingWaitEnds::default()
+        };
+        let pre_begin_turn =
+            desk_diagnose_core::model_observability::permission::PendingWaitEnds::snapshot_from_markers(
+                &session,
+            );
+        let closed_in_begin_turn = match session.begin_turn(
+            params.turn_id.clone(),
+            params.request_id.clone(),
+            params.connection_id.clone(),
+            params.policy_revision,
+            params.current_pdp_scope.clone(),
+            params.now.clone(),
         ) {
-            return Err(ClaimError::Busy);
-        }
+            Ok(closed) => closed,
+            Err(TurnClaimError::Busy) => return Err(ClaimError::Busy),
+        };
+        pending_wait_ends.extend(pre_begin_turn.retain_closed(&closed_in_begin_turn));
         session.adopt_trigger(params.trigger_origin, &params.turn_id);
         if self.decision_resume.is_some() {
             desk_diagnose_core::owner_question::claim_resume(&mut session);
@@ -356,6 +361,12 @@ impl SignalAgentSessionStore {
                 .map_err(|e| ClaimError::Backend(internal(format!("claim agent session: {e}"))))?
         };
         if result.rows_affected == 1 {
+            if !pending_wait_ends.is_empty() {
+                pending_wait_ends.submit(
+                    desk_diagnose_core::model_observability::tool::now_ms(),
+                    crate::model_metrics::runtime::submit,
+                );
+            }
             return Ok(Some(session));
         }
         Ok(None)

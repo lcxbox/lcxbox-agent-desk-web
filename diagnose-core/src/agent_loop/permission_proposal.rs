@@ -22,6 +22,8 @@ pub(super) struct ProposalContext<'a> {
     /// proposal prepares the card's plan with it. Never set for the step's
     /// other calls.
     pub command_policy: Option<&'a crate::command_confirmation::CommandPolicyContext>,
+    /// Earlier UI write states captured in the same step up to this pause.
+    pub prior_ui_writes: &'a [crate::session::PriorUiWriteState],
 }
 
 /// Result of a later call when the step stops at a pending request that an
@@ -39,6 +41,7 @@ pub(super) fn step_marker(
     request_id: &str,
     issuing_message_id: &str,
     remaining: &[crate::chat::ToolCall],
+    prior_ui_writes: &[crate::session::PriorUiWriteState],
 ) -> crate::session::AwaitingPermission {
     let issuing = session.conversation.iter().rposition(|message| {
         message.role == ChatRole::Assistant && message.message_id == issuing_message_id
@@ -52,6 +55,7 @@ pub(super) fn step_marker(
             .filter(|call| issuing.is_none_or(|index| !session.answered_after(index, &call.id)))
             .map(|call| call.id.clone())
             .collect(),
+        prior_ui_writes: prior_ui_writes.to_vec(),
         ..Default::default()
     }
 }
@@ -75,6 +79,7 @@ async fn propose<F: FnMut() -> String>(
         remaining,
         parent_envelope,
         issuing_message_id,
+        prior_ui_writes,
         ..
     } = context;
     sink.on_tool_started(&direct.name, &direct.id, &direct.arguments_json);
@@ -175,6 +180,7 @@ async fn propose<F: FnMut() -> String>(
                     &existing.request_id,
                     issuing_message_id,
                     remaining,
+                    prior_ui_writes,
                 );
                 marker.group_id = Some(group_id.clone());
                 session.pause_for_permission(marker);
@@ -341,6 +347,7 @@ async fn propose<F: FnMut() -> String>(
                 &request.request_id,
                 issuing_message_id,
                 remaining,
+                prior_ui_writes,
             ));
             if terminal_input::owns(deps, &call.id) {
                 session.advance_steering_phase();
@@ -356,6 +363,35 @@ async fn propose<F: FnMut() -> String>(
                 tool_observation.bind(alias);
             }
             tool_observation.permission(crate::model_observability::PermissionOutcome::Waiting);
+            if let Some((wait_alias, wait)) =
+                crate::model_observability::permission::classify_ui_wait_call(
+                    session,
+                    &call.id,
+                    prior_ui_writes,
+                    true,
+                    crate::model_observability::UiWaitOutcomeKind::Pending,
+                )
+            {
+                if tool_observation.is_active() {
+                    tool_observation
+                        .record_ui_wait(wait, crate::model_observability::ObservationPhase::Stage);
+                } else {
+                    let now_ms = crate::model_observability::tool::now_ms();
+                    crate::model_observability::permission::link_permission_request(
+                        session,
+                        &call.id,
+                        &request.request_id,
+                        now_ms,
+                        |event| deps.model.submit_deferred_observation(session, event),
+                    );
+                    crate::model_observability::permission::submit_ui_wait_patch(
+                        wait_alias,
+                        wait,
+                        now_ms,
+                        |event| deps.model.submit_deferred_observation(session, event),
+                    );
+                }
+            }
             finish_tool(session, &call.id, true, sink);
             sink.on_permission_requested(&request.request_id, request.items.len());
             return Ok(Some(LoopOutcome::PermissionRequested {
@@ -524,6 +560,7 @@ async fn publish_group(
         &requests[0].request_id,
         context.issuing_message_id,
         context.remaining,
+        context.prior_ui_writes,
     );
     marker.group_id = Some(group_id);
     marker.pre_requested = members
@@ -572,6 +609,36 @@ async fn publish_group(
             observation.bind(alias);
         }
         observation.permission(crate::model_observability::PermissionOutcome::Waiting);
+        if let Some(item) = request.items.first()
+            && let Some((wait_alias, wait)) =
+                crate::model_observability::permission::classify_ui_wait_call(
+                    session,
+                    &item.item_id,
+                    context.prior_ui_writes,
+                    true,
+                    crate::model_observability::UiWaitOutcomeKind::Pending,
+                )
+        {
+            if observation.is_active() {
+                observation
+                    .record_ui_wait(wait, crate::model_observability::ObservationPhase::Stage);
+            } else {
+                let now_ms = crate::model_observability::tool::now_ms();
+                crate::model_observability::permission::link_permission_request(
+                    session,
+                    &item.item_id,
+                    &request.request_id,
+                    now_ms,
+                    |event| deps.model.submit_deferred_observation(session, event),
+                );
+                crate::model_observability::permission::submit_ui_wait_patch(
+                    wait_alias,
+                    wait,
+                    now_ms,
+                    |event| deps.model.submit_deferred_observation(session, event),
+                );
+            }
+        }
     }
     finish_tool(session, &call.id, true, sink);
     for request in &requests {

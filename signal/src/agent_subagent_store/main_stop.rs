@@ -246,7 +246,7 @@ impl SubAgentStore {
         let mut effects = StopEffects::default();
         if control.subagent_choice == Some(SubAgentStopChoice::IncludeSubAgents) {
             for child in &children {
-                let cancelled = desk_diagnose_core::future::boxed(|| {
+                let (cancelled, wait_ends) = desk_diagnose_core::future::boxed(|| {
                     super::deletion::stop_subagent_on(
                         &txn,
                         child,
@@ -258,6 +258,7 @@ impl SubAgentStore {
                 })
                 .await?;
                 effects.cancel_request_ids.extend(cancelled);
+                effects.permission_ends.extend_wait_ends(wait_ends);
                 effects.stopped_subagents.push(child.subagent_id.clone());
             }
         }
@@ -501,8 +502,16 @@ async fn stop_native_parent_on(
     })
     .await?;
     let mut stopped = Box::new(parent.clone());
-    desk_diagnose_core::session::stop::stop_main_session(&mut stopped, &now.to_rfc3339())
-        .map_err(|_| invalid())?;
+    let pre_stop_wait =
+        desk_diagnose_core::model_observability::permission::PendingWaitEnds::snapshot_from_markers(
+            &stopped,
+        );
+    let closed_awaiting =
+        desk_diagnose_core::session::stop::stop_main_session(&mut stopped, &now.to_rfc3339())
+            .map_err(|_| invalid())?;
+    effects
+        .permission_ends
+        .extend_wait_ends(pre_stop_wait.retain_closed(&closed_awaiting));
     desk_diagnose_core::future::boxed(|| {
         main_request::steering::stop_preparing_on(txn, &mut stopped, now.timestamp_millis())
     })

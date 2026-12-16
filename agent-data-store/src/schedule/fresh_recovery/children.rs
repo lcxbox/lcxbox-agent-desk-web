@@ -5,6 +5,7 @@ use super::super::{
     session::{Finish, ScheduleHostStores, SessionGuard, SessionPatch, SessionRow},
 };
 use crate::entity::{agent_delegation_group as group_row, agent_schedule_run as run};
+use desk_diagnose_core::model_observability::permission::PendingWaitEnds;
 use desk_diagnose_core::session::{ExecutionState, PersistedAgentSession, TurnState};
 use sea_orm::{ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter, Set};
 
@@ -43,9 +44,9 @@ pub(in crate::schedule) async fn recover<C: ConnectionTrait, H: ScheduleHostStor
     row: SessionRow<H::Row>,
     mut session: Box<PersistedAgentSession>,
     now: i64,
-) -> Result<Finish<bool>, ScheduleStoreError> {
+) -> Result<Finish<(bool, PendingWaitEnds)>, ScheduleStoreError> {
     if row.lease_deadline_ms.is_some_and(|until| until > now) {
-        return Ok(Finish::Rollback(false));
+        return Ok(Finish::Rollback((false, PendingWaitEnds::default())));
     }
     // Owner stop closes model-visible calls before a background execution has
     // necessarily been projected into execution_state. Inspect the original
@@ -55,7 +56,7 @@ pub(in crate::schedule) async fn recover<C: ConnectionTrait, H: ScheduleHostStor
             .restore_completed_calls(txn, &work, &mut session, now)
             .await?
     {
-        return Ok(Finish::Rollback(false));
+        return Ok(Finish::Rollback((false, PendingWaitEnds::default())));
     }
     if session.terminal_permission_request_id.is_some()
         || !session.pending_auto_triggers.is_empty()
@@ -67,7 +68,7 @@ pub(in crate::schedule) async fn recover<C: ConnectionTrait, H: ScheduleHostStor
                         || !error.retryable
                 })))
     {
-        return Ok(Finish::Rollback(false));
+        return Ok(Finish::Rollback((false, PendingWaitEnds::default())));
     }
     let group_id = session
         .delegation_group_id
@@ -91,7 +92,7 @@ pub(in crate::schedule) async fn recover<C: ConnectionTrait, H: ScheduleHostStor
     let answer_wait = answer_wait_reference(&session, unfinished);
     let reference = if session.main_stopped {
         if session.turn_state != TurnState::Cancelled || !unfinished {
-            return Ok(Finish::Rollback(false));
+            return Ok(Finish::Rollback((false, PendingWaitEnds::default())));
         }
         // Explicitly distinguish owner stop from a model-visible wait tool.
         format!("stopped-children:{group_id}")
@@ -100,12 +101,12 @@ pub(in crate::schedule) async fn recover<C: ConnectionTrait, H: ScheduleHostStor
             session.turn_state,
             TurnState::Idle | TurnState::Running | TurnState::Failed
         ) {
-            return Ok(Finish::Rollback(false));
+            return Ok(Finish::Rollback((false, PendingWaitEnds::default())));
         }
         reference
     } else {
         if !matches!(session.turn_state, TurnState::Idle | TurnState::Running) {
-            return Ok(Finish::Rollback(false));
+            return Ok(Finish::Rollback((false, PendingWaitEnds::default())));
         }
         let wait = session
             .subagent_wait
@@ -176,5 +177,5 @@ pub(in crate::schedule) async fn recover<C: ConnectionTrait, H: ScheduleHostStor
     if changed.rows_affected != 1 {
         return Err(ScheduleStoreError::Conflict);
     }
-    Ok(Finish::Commit(true))
+    Ok(Finish::Commit((true, PendingWaitEnds::default())))
 }

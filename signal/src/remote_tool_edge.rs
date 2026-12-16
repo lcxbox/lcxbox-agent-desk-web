@@ -458,6 +458,7 @@ struct SemanticBindings {
     background: Option<Box<desk_diagnose_core::provider_preflight::BackgroundInputCallPreflight>>,
     output: Option<Box<desk_diagnose_core::provider_preflight::WaylandOutputInputPreflight>>,
     raw_input: Option<Box<desk_diagnose_core::provider_preflight::RawInputCallPreflight>>,
+    preflight_ms: u64,
 }
 
 type PreparedAction<'a> =
@@ -557,11 +558,22 @@ impl SignalAiAgentTools {
         session: &desk_diagnose_core::session::PersistedAgentSession,
         work_id: i64,
     ) {
-        self.observe_ready_as(
+        self.observe_ready_with_preflight(call, session, work_id, None);
+    }
+
+    fn observe_ready_with_preflight(
+        &self,
+        call: &ToolCall,
+        session: &desk_diagnose_core::session::PersistedAgentSession,
+        work_id: i64,
+        preflight_ms: Option<u64>,
+    ) {
+        self.observe_ready_as_with_preflight(
             call,
             session,
             work_id,
             desk_diagnose_core::model_observability::PermissionOutcome::Approved,
+            preflight_ms,
         );
     }
 
@@ -574,8 +586,20 @@ impl SignalAiAgentTools {
         work_id: i64,
         permission: desk_diagnose_core::model_observability::PermissionOutcome,
     ) {
+        self.observe_ready_as_with_preflight(call, session, work_id, permission, None);
+    }
+
+    fn observe_ready_as_with_preflight(
+        &self,
+        call: &ToolCall,
+        session: &desk_diagnose_core::session::PersistedAgentSession,
+        work_id: i64,
+        permission: desk_diagnose_core::model_observability::PermissionOutcome,
+        preflight_ms: Option<u64>,
+    ) {
         use desk_diagnose_core::model_observability::{
             InputIssue, ObservationAlias, ObservationEvent, ObservationPhase, Stage, StageOutcome,
+            ToolStageTimings,
         };
         let observation = self.observed(call);
         observation.stage(Stage::Preflight, StageOutcome::Passed);
@@ -593,19 +617,28 @@ impl SignalAiAgentTools {
                     alias.clone(),
                     now,
                 ));
-                crate::model_metrics::runtime::submit(ObservationEvent::deferred_tool(
-                    alias,
-                    ObservationPhase::Stage,
-                    0,
-                    now,
-                    std::collections::BTreeMap::from([
-                        (Stage::Preflight, StageOutcome::Passed),
-                        (Stage::Permission, StageOutcome::Passed),
-                    ]),
-                    permission,
-                    None,
-                    InputIssue::None,
-                ));
+                crate::model_metrics::runtime::submit(
+                    ObservationEvent::deferred_tool(
+                        alias,
+                        ObservationPhase::Stage,
+                        0,
+                        now,
+                        std::collections::BTreeMap::from([
+                            (Stage::Preflight, StageOutcome::Passed),
+                            (Stage::Permission, StageOutcome::Passed),
+                        ]),
+                        permission,
+                        None,
+                        InputIssue::None,
+                    )
+                    .with_tool_extensions(
+                        ToolStageTimings {
+                            preflight_ms,
+                            ..Default::default()
+                        },
+                        None,
+                    ),
+                );
             }
         }
     }

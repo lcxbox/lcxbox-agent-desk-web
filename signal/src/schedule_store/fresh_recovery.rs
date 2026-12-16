@@ -19,7 +19,7 @@ impl ScheduleStore {
                 )
             })
             .await?;
-            super::session_host::finish(txn, decision).await
+            super::session_host::finish_with_wait_ends(txn, decision).await
         })
     }
 }

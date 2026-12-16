@@ -875,6 +875,30 @@ pub(super) async fn finish<T>(
     }
 }
 
+/// Applies a shared rule's commit/rollback decision and emits collected wait ends strictly post-commit.
+pub(super) async fn finish_with_wait_ends<T>(
+    txn: crate::config::connection::DatabaseTransaction,
+    decision: desk_agent_data_store::schedule::session::Finish<(
+        T,
+        desk_diagnose_core::model_observability::permission::PendingWaitEnds,
+    )>,
+) -> Result<T, ScheduleStoreError> {
+    use desk_agent_data_store::schedule::session::Finish;
+    match decision {
+        Finish::Commit((value, wait_ends)) => {
+            txn.commit().await?;
+            if !wait_ends.is_empty() {
+                wait_ends.submit(
+                    desk_diagnose_core::model_observability::tool::now_ms(),
+                    crate::model_metrics::runtime::submit,
+                );
+            }
+            Ok(value)
+        }
+        Finish::Rollback((value, _)) => Ok(value),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

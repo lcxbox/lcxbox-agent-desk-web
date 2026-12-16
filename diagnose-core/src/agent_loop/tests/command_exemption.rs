@@ -249,8 +249,10 @@ async fn run(
         &mut grant_required,
         events,
         &crate::model_observability::tool::ToolObservation::default(),
+        &[],
     )
-    .await;
+    .await
+    .map(|outcome| outcome.loop_outcome);
     (result, grant_required)
 }
 

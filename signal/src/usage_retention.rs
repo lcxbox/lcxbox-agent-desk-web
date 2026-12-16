@@ -542,12 +542,17 @@ async fn delete_expired_session_candidates(
                     jiff::Timestamp::now().as_millisecond(),
                 )
                 .await?;
-                permission_ends.push(
+                let mut ends =
                     desk_diagnose_core::model_observability::permission::PendingEnds::waiting(
                         &session,
                         desk_diagnose_core::model_observability::PermissionOutcome::Cancelled,
+                    );
+                ends.extend_wait_ends(
+                    desk_diagnose_core::model_observability::permission::PendingWaitEnds::collect_for_physical_delete(
+                        &session,
                     ),
                 );
+                permission_ends.push(ends);
             }
         }
         let run_ids: Vec<_> = rows.iter().map(|row| row.conversation_id.clone()).collect();

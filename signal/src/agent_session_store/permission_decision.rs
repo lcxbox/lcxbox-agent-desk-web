@@ -561,8 +561,12 @@ impl SignalAgentSessionStore {
                     now_from(now).timestamp_millis(),
                 );
             }
-            desk_diagnose_core::model_observability::permission::decided(
+            let requested_at_ms = desk_utils::datetime::parse_rfc3339(&requested.created_at)
+                .ok()
+                .map(desk_utils::datetime::unix_millis);
+            desk_diagnose_core::model_observability::permission::decided_with_requested_at(
                 &event,
+                requested_at_ms,
                 now_from(now).timestamp_millis(),
                 crate::model_metrics::runtime::submit,
             );
