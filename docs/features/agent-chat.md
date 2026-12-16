@@ -4,6 +4,8 @@
 
 A conversation opened from a device page is fixed to that device. Personal conversations let you select devices. For the same selected device, both entries use the same device tools, approvals, execution and receipts.
 
+When you reopen the single-device agent on the web or in Tauri, including from a remote terminal, it tries to restore your last conversation. If that conversation was deleted and no messages are queued or awaiting confirmation, your next question starts a new conversation.
+
 An observed window, file or approved directory can identify the device for an operation. Resources from different devices cannot be combined in one device operation. **Open terminal and approve** connects to the device on the approval card. Action previews display proposals without executing them.
 
 Open **AI Agent → Multi-device conversation**. To compare devices, select them in **Devices** in the composer and send your question. For example, select two devices and ask for their OS versions. Each command approval shows the device and exact command, and its result returns to the original conversation. Changes to the selection apply to your next message.
