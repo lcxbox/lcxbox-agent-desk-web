@@ -212,12 +212,17 @@ fn sse(protocol: WireProtocol, index: usize) -> String {
 }
 
 async fn provider(protocol: WireProtocol) -> (String, tokio::task::JoinHandle<Vec<Value>>) {
+    scripted_provider((0..3).map(|index| sse(protocol,index)).collect()).await
+}
+
+async fn scripted_provider(replies: Vec<String>) -> (String, tokio::task::JoinHandle<Vec<Value>>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let task = tokio::spawn(async move {
         tokio::time::timeout(Duration::from_secs(15), async {
             let mut requests = Vec::new();
-            for index in 0..3 {
+            let mut script = replies.into_iter().peekable();
+            while script.peek().is_some() {
                 let (mut socket, _) = listener.accept().await.unwrap();
                 let mut received = Vec::new();
                 let (end, length) = loop {
@@ -232,8 +237,11 @@ async fn provider(protocol: WireProtocol) -> (String, tokio::task::JoinHandle<Ve
                         if received.len() >= end + 4 + length { break (end + 4, length); }
                     }
                 };
-                requests.push(serde_json::from_slice(&received[end..end + length]).unwrap());
-                let body = sse(protocol, index);
+                let request:Value=serde_json::from_slice(&received[end..end + length]).unwrap();
+                let body=if request["text"]["format"]["type"]=="json_object" && request["instructions"].as_str().is_some_and(|s|s.starts_with(desk_diagnose_core::model_context::compression_system_prompt())){
+                    cache_loop::summary(&request)
+                }else{script.next().unwrap()};
+                requests.push(request);
                 socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
                 socket.shutdown().await.unwrap();
             }
@@ -245,6 +253,16 @@ async fn provider(protocol: WireProtocol) -> (String, tokio::task::JoinHandle<Ve
 
 #[derive(Debug, PartialEq)]
 struct BusinessResult { outcome: LoopOutcome, reads: u32, stream: String, wire: Vec<Value> }
+
+fn os_tool() -> RegisteredTool {
+    RegisteredTool {
+        required_device_capability: Some(Capability::SystemInfo), effect: ToolEffect::ReadOnly,
+        spec: ToolSpec { name: "sysinfo".into(), description: "Read OS metadata".into(),
+            parameters_schema: json!({"type":"object","additionalProperties":false,"required":["fields"],
+                "properties":{"fields":{"type":"array","minItems":1,"uniqueItems":true,
+                    "items":{"type":"string","enum":["os","cpu"]}}}}) },
+    }
+}
 
 async fn execute(protocol: WireProtocol, mode: CaptureMode) -> BusinessResult {
     let started = now();
@@ -277,13 +295,7 @@ async fn execute(protocol: WireProtocol, mode: CaptureMode) -> BusinessResult {
     seeded.focus_epoch.input_revision = 1;
     let session = Session(RefCell::new(seeded));
     let device = ReadDevice::default();
-    let registry = [RegisteredTool {
-        required_device_capability: Some(Capability::SystemInfo), effect: ToolEffect::ReadOnly,
-        spec: ToolSpec { name: "sysinfo".into(), description: "Read OS metadata".into(),
-            parameters_schema: json!({"type":"object","additionalProperties":false,"required":["fields"],
-                "properties":{"fields":{"type":"array","minItems":1,"uniqueItems":true,
-                    "items":{"type":"string","enum":["os","cpu"]}}}}) },
-    }];
+    let registry = [os_tool()];
     let clock = || "2026-10-08T00:00:01Z".to_string();
     let deps = LoopDeps {
         session_seam: &session, model: &model, tools: &device, content_safety: ContentSafetyMode::Disabled,
@@ -411,3 +423,5 @@ async fn real_agent_http_collector_store_query_preserves_business_for_both_proto
 }
 
 include!("model_metrics_flash.rs");
+
+mod cache_loop { include!("cache_loop.rs"); }

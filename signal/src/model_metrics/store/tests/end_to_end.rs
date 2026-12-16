@@ -1,3 +1,4 @@
+use crate::model_dial::trial;
 use desk_diagnose_core::{
     model_observability::{ConfigurationScope, DEFINITION_VERSION, Protocol},
     replay::SourceContextKey,
@@ -13,8 +14,19 @@ fn fixture_adapter(
     live: Option<&str>,
     native: bool,
 ) -> AdapterParts {
+    configured_adapter(base_url, protocol, live, native, 131_072, "deepseek-flash")
+}
+
+fn configured_adapter(
+    base_url: &str,
+    protocol: WireProtocol,
+    live: Option<&str>,
+    native: bool,
+    maximum: usize,
+    live_model: &str,
+) -> AdapterParts {
     let model = if live.is_some() {
-        "deepseek-flash"
+        live_model
     } else {
         "metrics-model"
     };
@@ -40,9 +52,10 @@ fn fixture_adapter(
             json!({})
         },
         runtime_max_output_tokens: if live.is_some() { 256 } else { 4096 },
-        max_context_bytes: Some(131_072),
+        max_context_bytes: Some(maximum as i64),
         ..Default::default()
     };
+    let profile = config.request_profile().unwrap();
     let source = SourceContextKey::derive_for_endpoint(
         protocol,
         &format!(
@@ -55,7 +68,9 @@ fn fixture_adapter(
     );
     AdapterParts {
         model: Box::new(crate::model_dial::SignalModelSeam::from_config(&config).unwrap()),
-        policy: PinnedContextPolicy::window(source, config.profile_revision, 131_072).unwrap(),
+        policy: PinnedContextPolicy::window(source, profile.profile_revision, maximum)
+            .unwrap()
+            .with_reasoning_profile(&profile),
         attribution: Attribution {
             provider_id: "local.agent.1".into(),
             model_id: "local.agent.1".into(),
@@ -83,3 +98,14 @@ include!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../signal-facade/tests/fixtures/model_metrics_transport.rs"
 ));
+
+use crate::entity::agent_session;
+
+fn cache_row(_: &PersistedAgentSession) -> agent_session::ActiveModel {
+    let now = desk_agent_data_store::datetime::utc_now();
+    agent_session::ActiveModel {
+        created_at: sea_orm::Set(now),
+        updated_at: sea_orm::Set(now),
+        ..Default::default()
+    }
+}

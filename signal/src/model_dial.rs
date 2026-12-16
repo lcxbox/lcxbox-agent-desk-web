@@ -18,6 +18,8 @@
 //! `ModelSeam` contract.
 
 mod responses;
+#[cfg(test)]
+pub(crate) use responses::trial;
 use std::collections::BTreeMap;
 
 use async_trait::async_trait;
