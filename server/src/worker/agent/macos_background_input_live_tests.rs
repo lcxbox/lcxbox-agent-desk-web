@@ -76,6 +76,31 @@ fn production_background_input_textedit() {
             .expect("text value")
     };
     let before = text(&read());
+    let tree = read();
+    let initial_element = tree
+        .nodes
+        .iter()
+        .find(|n| n.role.starts_with("AXTextArea"))
+        .unwrap();
+    let before_sel = text_range(
+        app.process_id,
+        &app.image_path,
+        &initial_element.fingerprint,
+        "AXSelectedTextRange",
+    );
+    let oversized_grapheme = format!("e{}", "\u{0301}".repeat(24));
+    let payload = format!(
+        "[PRODUCTION-多片长文本-0123456789abcdefghijklmnopqrstuvwxyz-中文测试-🙂-👨‍👩‍👧‍👦-{oversized_grapheme}]"
+    );
+    assert!(payload.chars().count() > 60);
+    assert!(!before.contains(&payload));
+    let mut expected_utf16: Vec<u16> = before.encode_utf16().collect();
+    let sel_start = usize::try_from(before_sel.location).unwrap();
+    let sel_len = usize::try_from(before_sel.length).unwrap();
+    assert!(sel_start + sel_len <= expected_utf16.len());
+    expected_utf16.splice(sel_start..sel_start + sel_len, payload.encode_utf16());
+    let expected_full = String::from_utf16(&expected_utf16).unwrap();
+
     let target = background_target(
         app.process_id,
         app.image_path.clone(),
@@ -87,7 +112,7 @@ fn production_background_input_textedit() {
     input::apply(
         &target,
         &Action::TypeText {
-            text: "[PRODUCTION-后台🙂]".into(),
+            text: payload.clone(),
         },
         None,
         || Ok(()),
@@ -95,8 +120,11 @@ fn production_background_input_textedit() {
     .unwrap();
     std::thread::sleep(Duration::from_millis(200));
     let after = text(&read());
-    assert!(!before.contains("[PRODUCTION-后台🙂]"));
-    assert!(after.contains("[PRODUCTION-后台🙂]"));
+    assert_eq!(after, expected_full);
+    assert_eq!(after.matches(&payload).count(), 1);
+    assert_eq!(frontmost_application().unwrap().process_id, front);
+    let current = cursor();
+    assert_eq!((current.x, current.y), (initial.x, initial.y));
     let tree = read();
     let element = tree
         .nodes

@@ -679,7 +679,7 @@ impl UiReferenceState {
                 continue;
             };
             if native || accepted.is_some() {
-                crate::ui_model_output::expand_value(&mut value);
+                crate::ui_model_output::expand_references(&mut value);
             }
             let mut error = None;
             visit_references(&value, &mut |reference| {
@@ -2116,7 +2116,7 @@ impl UiReferenceState {
                 message.replace_identifiers(value.to_string());
                 return;
             }
-            crate::ui_model_output::expand_value(&mut value);
+            crate::ui_model_output::expand_references(&mut value);
             if crate::agent_data_model::tool(message).is_some() {
                 self.project_records(&mut value, &source);
                 self.project_conversations(&mut value, &source);

@@ -745,24 +745,9 @@ pub(crate) fn project_tool_message(
                 .pointer("/ReadContext/DesktopSessionInspect")
                 .is_some())
     {
-        // Expansion is needed to resolve compact internal references, but
-        // must not discard model guidance or duplicate fields on the wire.
-        let hints: Vec<_> = ["search_hint", "truncation_hint", "window_discovery_hint"]
-            .into_iter()
-            .filter_map(|key| {
-                value
-                    .pointer("/ReadContext/DesktopUiInspect")
-                    .and_then(|body| body.get(key))
-                    .cloned()
-                    .map(|v| (key, v))
-            })
-            .collect();
-        crate::ui_model_output::expand_value(&mut value);
-        if let Some(body) = value.pointer_mut("/ReadContext/DesktopUiInspect") {
-            for (key, hint) in hints {
-                body[key] = hint;
-            }
-        }
+        // Expansion is needed to resolve compact internal references while keeping
+        // model guidance intact on the wire.
+        crate::ui_model_output::expand_references(&mut value);
         crate::ui_model_output::add_window_discovery_hint(&mut value);
         hide_references(&mut value);
         if let Some(body) = value

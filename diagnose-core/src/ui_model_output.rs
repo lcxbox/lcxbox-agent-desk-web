@@ -12,12 +12,12 @@ pub fn serialize(output: &OperationOutput) -> Result<String, serde_json::Error> 
     let body = &mut value["ReadContext"]["DesktopUiInspect"];
     if ui.nodes.is_empty() {
         body["search_hint"] = json!(
-            "No results matched this bounded query. If your root is a macOS DesktopSession, this searched running application names only, not controls: when truncated=false and known localized/English application names have no match, open the requested application through an authorized launch tool, then search the session again. Do not increase UI depth or search button/date labels to find a non-running app. A truncated listing or read error does not prove absence. If your root is an application/window/control, this does not establish that the UI or operation is unsupported. Check the root and search task-specific localized/English labels or observed native_id (up to 16 OR alternatives). Locate the target window and any relevant dialog/popover/editor, then search within that root; use the window if no separate container exists. Only after targeted misses try control types such as AXTextField/input. Broad text/date/time terms can match unrelated calendar text; reserve them for fallback within a small region. Use allow_unfiltered=true only explicitly when targeted searches are insufficient."
+            "No match. On a DesktopSession root, this searched running application names only: if truncated=false and app-name queries miss, launch the app via an authorized tool rather than increasing UI depth. A truncated listing or read error does not prove absence; on app/window/control roots, narrow to the target window/dialog and retry specific labels or native_id before allow_unfiltered=true."
         );
     }
     if ui.truncated {
         body["truncation_hint"] = json!(
-            "This bounded UI tree is incomplete; do not conclude that the display/result is unreadable or the capability unsupported. First narrow root_id to the relevant observed dialog/editor/container if available; otherwise keep the target window. Search task-specific localized/English labels or native_id, then increase max_depth/max_nodes/max_bytes as needed to complete that bounded search. Do not add broad text/date/time alternatives by default or use element_only=true to search children. Read known controls with element_id and element_only=true. If still insufficient, inspect an authorized window screenshot to locate the target. Continue under active grants; no additional conversational confirmation is needed."
+            "Bounded UI tree is incomplete; do not infer absence or unsupported capability. Narrow root_id to the relevant dialog/container or target window, query specific labels/native_id, then raise max_depth/max_nodes/max_bytes or inspect an authorized window screenshot."
         );
     }
     if let Some(first) = ui.nodes.first() {
@@ -88,7 +88,7 @@ pub(crate) fn add_window_discovery_hint(value: &mut Value) {
         });
     if applications_only {
         body.insert("window_discovery_hint".into(), json!(
-            "This is an application catalog; windows have not been queried. Use the returned application object_ref.id as inspect_desktop_ui root_id with queries=[\"窗口\",\"window\"] to discover its windows. Then pass owner_selectable_windows[].object_ref.id as read_current_screen window_id. An application ID is not a window ID. Missing window entries here do not mean the application has no windows or cannot be captured."
+            "Application catalog only; windows have not been queried. Query windows via inspect_desktop_ui(root_id=application id, queries=[\"窗口\",\"window\"]), then pass owner_selectable_windows[].object_ref.id as window_id (not the application ID)."
         ));
     }
 }
@@ -100,15 +100,12 @@ pub fn deserialize(text: &str) -> Result<OperationOutput, serde_json::Error> {
     serde_json::from_value(value)
 }
 
-/// Restore internal reference defaults without allocating the large operation enum.
-pub fn expand_value(value: &mut Value) {
+/// Expand internal reference defaults while preserving model-facing guidance hints.
+pub(crate) fn expand_references(value: &mut Value) {
     if let Some(body) = value
         .pointer_mut("/ReadContext/DesktopUiInspect")
         .and_then(Value::as_object_mut)
     {
-        body.remove("truncation_hint");
-        body.remove("search_hint");
-        body.remove("window_discovery_hint");
         let stable_token = body.remove("element_id_is_reference_token") == Some(json!(true));
         if let Some(defaults) = body.remove("reference_defaults") {
             body.remove("node_defaults");
@@ -135,6 +132,19 @@ pub fn expand_value(value: &mut Value) {
             }
         }
     }
+}
+
+/// Restore internal reference defaults and strip model-only hints for typed decoding.
+pub fn expand_value(value: &mut Value) {
+    if let Some(body) = value
+        .pointer_mut("/ReadContext/DesktopUiInspect")
+        .and_then(Value::as_object_mut)
+    {
+        body.remove("truncation_hint");
+        body.remove("search_hint");
+        body.remove("window_discovery_hint");
+    }
+    expand_references(value);
 }
 
 #[cfg(test)]
@@ -309,5 +319,103 @@ mod tests {
         assert_eq!(body["nodes"][97]["toggle_state"], false);
         assert_eq!(body["nodes"][99]["is_protected"], true);
         assert!(encoded.len() < serde_json::to_string(&output).unwrap().len() * 2 / 3);
+    }
+
+    #[test]
+    fn tightened_hints_respect_byte_budgets_avoid_wait_and_strip_on_expand() {
+        let empty_truncated =
+            OperationOutput::ReadContext(ReadContextOutput::DesktopUiInspect(UiInspectOutput {
+                application_token: None,
+                wait: None,
+                snapshot_id: "snapshot".into(),
+                adapter: ComputerUseAdapterRef {
+                    kind: ComputerUseAdapterKind::MacosAccessibility,
+                    version: "test".into(),
+                },
+                nodes: vec![],
+                owner_selectable_windows: vec![],
+                truncated: true,
+            }));
+        let encoded = serialize(&empty_truncated).unwrap();
+        let mut parsed: Value = serde_json::from_str(&encoded).unwrap();
+        let body = &parsed["ReadContext"]["DesktopUiInspect"];
+        let search_hint = body["search_hint"].as_str().unwrap();
+        let truncation_hint = body["truncation_hint"].as_str().unwrap();
+        assert!(
+            search_hint.len() < 420,
+            "search_hint len={}",
+            search_hint.len()
+        );
+        assert!(
+            truncation_hint.len() < 300,
+            "truncation_hint len={}",
+            truncation_hint.len()
+        );
+        assert!(!search_hint.contains("wait"));
+        assert!(!truncation_hint.contains("wait"));
+
+        let catalog =
+            OperationOutput::ReadContext(ReadContextOutput::DesktopUiInspect(UiInspectOutput {
+                application_token: None,
+                wait: None,
+                snapshot_id: "catalog".into(),
+                adapter: ComputerUseAdapterRef {
+                    kind: ComputerUseAdapterKind::MacosAccessibility,
+                    version: "test".into(),
+                },
+                nodes: vec![UiNodeProjection {
+                    location: Default::default(),
+                    application_state: Some(ApplicationState::Foreground),
+                    element_id: None,
+                    matched_queries: vec![],
+                    collapsed_children: 0,
+                    native_id: None,
+                    object_ref: ObjectRef {
+                        token: "app-token".into(),
+                        snapshot_id: "identity".into(),
+                        object_kind: ObjectKind::Application,
+                        expires_at: String::new(),
+                    },
+                    parent_index: None,
+                    role: "application".into(),
+                    name: Some("Notes".into()),
+                    value: None,
+                    is_protected: false,
+                    toggle_state: None,
+                    enabled: Some(true),
+                    supported_actions: vec![],
+                }],
+                owner_selectable_windows: vec![],
+                truncated: false,
+            }));
+        let cat_encoded = serialize(&catalog).unwrap();
+        let mut cat_parsed: Value = serde_json::from_str(&cat_encoded).unwrap();
+        let window_hint = cat_parsed["ReadContext"]["DesktopUiInspect"]["window_discovery_hint"]
+            .as_str()
+            .unwrap();
+        assert!(
+            window_hint.len() < 280,
+            "window_discovery_hint len={}",
+            window_hint.len()
+        );
+        assert!(!window_hint.contains("wait"));
+
+        expand_value(&mut parsed);
+        assert!(
+            parsed["ReadContext"]["DesktopUiInspect"]
+                .get("search_hint")
+                .is_none()
+        );
+        assert!(
+            parsed["ReadContext"]["DesktopUiInspect"]
+                .get("truncation_hint")
+                .is_none()
+        );
+        expand_value(&mut cat_parsed);
+        assert!(
+            cat_parsed["ReadContext"]["DesktopUiInspect"]
+                .get("window_discovery_hint")
+                .is_none()
+        );
     }
 }

@@ -714,3 +714,180 @@ fn the_gateway_sees_original_arguments_and_paired_notices_on_the_wire_only() {
     assert_eq!(request.messages[1].text, json_result.text);
     assert_eq!(request.messages[2].text, text_result.text);
 }
+
+#[test]
+fn desktop_ui_inspect_final_result_view_keeps_hints_negative_facts_and_short_ids() {
+    use desk_agent_protocol::{
+        OperationOutput, ReadContextOutput,
+        computer_use::{
+            ApplicationState, ComputerUseAdapterKind, ComputerUseAdapterRef, ObjectKind, ObjectRef,
+            UiInspectOutput, UiNodeProjection,
+        },
+    };
+
+    let empty_truncated =
+        OperationOutput::ReadContext(ReadContextOutput::DesktopUiInspect(UiInspectOutput {
+            application_token: None,
+            wait: None,
+            snapshot_id: "empty-snap".into(),
+            adapter: ComputerUseAdapterRef {
+                kind: ComputerUseAdapterKind::MacosAccessibility,
+                version: "1".into(),
+            },
+            nodes: vec![],
+            owner_selectable_windows: vec![],
+            truncated: true,
+        }));
+    let empty_serialized = crate::ui_model_output::serialize(&empty_truncated).unwrap();
+    let mut empty_msgs = history(
+        "inspect_desktop_ui",
+        serde_json::from_str(&empty_serialized).unwrap(),
+    );
+    let mut empty_refs = crate::ui_references::UiReferenceState::default();
+    empty_refs.observe(&empty_msgs).unwrap();
+    let mut empty_view_msg = empty_msgs.pop().unwrap();
+    project_result_view(&mut empty_view_msg, Some(&empty_refs), None);
+    let empty_view: Value = serde_json::from_str(&empty_view_msg.text).unwrap();
+    let empty_body = &empty_view["ReadContext"]["DesktopUiInspect"];
+    let search_hint = empty_body["search_hint"].as_str().unwrap();
+    let truncation_hint = empty_body["truncation_hint"].as_str().unwrap();
+    assert!(search_hint.contains("running application names only"));
+    assert!(search_hint.contains("truncated=false"));
+    assert!(search_hint.contains("does not prove absence"));
+    assert!(truncation_hint.contains("do not infer absence or unsupported capability"));
+    assert!(!search_hint.contains("wait"));
+    assert!(!truncation_hint.contains("wait"));
+    // Strictly smaller than legacy static hint lengths (793 + 662 bytes).
+    assert!(empty_view_msg.text.len() < empty_serialized.len() + 64);
+    assert!(search_hint.len() + truncation_hint.len() < 750);
+
+    let catalog =
+        OperationOutput::ReadContext(ReadContextOutput::DesktopUiInspect(UiInspectOutput {
+            application_token: None,
+            wait: None,
+            snapshot_id: "cat-snap".into(),
+            adapter: ComputerUseAdapterRef {
+                kind: ComputerUseAdapterKind::MacosAccessibility,
+                version: "1".into(),
+            },
+            nodes: vec![UiNodeProjection {
+                location: Default::default(),
+                application_state: Some(ApplicationState::Foreground),
+                element_id: None,
+                matched_queries: vec![],
+                collapsed_children: 0,
+                native_id: None,
+                object_ref: ObjectRef {
+                    token: "opaque-application-token-secret".into(),
+                    snapshot_id: "identity".into(),
+                    object_kind: ObjectKind::Application,
+                    expires_at: String::new(),
+                },
+                parent_index: None,
+                role: "application".into(),
+                name: Some("Notes".into()),
+                value: None,
+                is_protected: false,
+                toggle_state: None,
+                enabled: Some(true),
+                supported_actions: vec![],
+            }],
+            owner_selectable_windows: vec![],
+            truncated: false,
+        }));
+    let cat_serialized = crate::ui_model_output::serialize(&catalog).unwrap();
+    let mut cat_msgs = history(
+        "inspect_desktop_ui",
+        serde_json::from_str(&cat_serialized).unwrap(),
+    );
+    let mut cat_refs = crate::ui_references::UiReferenceState::default();
+    cat_refs.observe(&cat_msgs).unwrap();
+    let mut cat_view_msg = cat_msgs.pop().unwrap();
+    project_result_view(&mut cat_view_msg, Some(&cat_refs), None);
+    let cat_view: Value = serde_json::from_str(&cat_view_msg.text).unwrap();
+    let cat_body = &cat_view["ReadContext"]["DesktopUiInspect"];
+    let window_hint = cat_body["window_discovery_hint"].as_str().unwrap();
+    assert!(window_hint.contains("windows have not been queried"));
+    assert!(window_hint.contains("not the application ID"));
+    assert!(!window_hint.contains("wait"));
+    assert!(window_hint.len() < 280);
+    assert!(
+        !cat_view_msg
+            .text
+            .contains("opaque-application-token-secret")
+    );
+    let app_id = cat_body["nodes"][0]["object_ref"]["id"].as_str().unwrap();
+    assert!(
+        app_id.starts_with('a'),
+        "expected short app id, got {app_id}"
+    );
+}
+
+#[test]
+fn project_tool_is_idempotent_and_guides_set_value_for_background_input() {
+    let registry = crate::ai_agent::ai_agent_provider_registry();
+    let tools = registry.registered_tools();
+    for name in [
+        crate::tool_names::INSPECT_DESKTOP_UI,
+        "execute_ui_actions",
+        "send_background_input",
+    ] {
+        let mut spec = tools
+            .iter()
+            .find(|t| t.spec.name == name)
+            .unwrap()
+            .spec
+            .clone();
+        project_tool(&mut spec);
+        let once = serde_json::to_value(&spec).unwrap();
+        project_tool(&mut spec);
+        let twice = serde_json::to_value(&spec).unwrap();
+        assert_eq!(twice, once, "project_tool must be idempotent for {name}");
+        if name == "send_background_input" {
+            assert!(spec.description.contains("execute_ui_actions set_value"));
+            assert!(spec.description.contains("NUL rejected"));
+        }
+    }
+}
+
+#[test]
+fn inspect_desktop_ui_projection_does_not_induce_wait_and_preserves_negative_facts() {
+    let registry = crate::ai_agent::ai_agent_provider_registry();
+    let base_spec = registry
+        .registered_tools()
+        .into_iter()
+        .find(|t| t.spec.name == crate::tool_names::INSPECT_DESKTOP_UI)
+        .unwrap()
+        .spec;
+    let mut with_wait = base_spec.clone();
+    assert!(
+        with_wait.parameters_schema["properties"]
+            .get("wait")
+            .is_some()
+    );
+    project_tool(&mut with_wait);
+
+    let mut without_wait = base_spec;
+    without_wait.parameters_schema["properties"]
+        .as_object_mut()
+        .unwrap()
+        .remove("wait");
+    project_tool(&mut without_wait);
+    assert!(
+        without_wait.parameters_schema["properties"]
+            .get("wait")
+            .is_none()
+    );
+    assert_eq!(without_wait.description, with_wait.description);
+    assert!(!without_wait.description.contains("wait="));
+    for fact in [
+        "first search running apps",
+        "increasing UI depth cannot find a non-running app",
+        "missing window entries do not mean capture is unavailable",
+        "Missing name/value/parent means null; missing supported_actions means empty",
+        "enabled=null means unknown, so inspect again before acting",
+        "Non-available locations omit bounds and do not imply that semantic ID-based actions are unsupported",
+    ] {
+        assert!(without_wait.description.contains(fact), "missing {fact}");
+    }
+}
