@@ -400,7 +400,7 @@ export function AiAgentWorkspace({
         acceptUnsolicitedPreviews: hasDevice,
     });
     const provider = useGetModelProvider();
-    const providerConfig = provider.data?.data;
+    const providerConfig = provider.data?.data?.active;
     const modelMissing = agentModelMissing(provider);
     // Inserted secrets: the draft keeps their markers, their values stay in memory.
     const [question, setQuestion] = useState(() => stripUnknownSecretMarkers(readAgentDraft(draftScope), rememberedSecretValues(draftScope)));

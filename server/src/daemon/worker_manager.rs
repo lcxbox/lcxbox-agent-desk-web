@@ -4781,6 +4781,10 @@ fn settings_without_account_secrets(
     let mut filtered = settings.clone();
     filtered.user.login_password_hash = None;
     filtered.user.password_reset_code = None;
+    filtered.global_config.ai_gateway = Default::default();
+    filtered.global_config.approval_gateway = Default::default();
+    filtered.global_config.ai_gateway_profiles = Default::default();
+    filtered.global_config.approval_gateway_profiles = Default::default();
     filtered
 }
 

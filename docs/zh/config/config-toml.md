@@ -205,8 +205,10 @@ OSS 的 AI 网关、审批网关、搜索和策略配置与主机设置保存在
 | --- | --- |
 | `[device_codes]` | `length`：新设备码生成长度，默认 `8`，范围 `6`～`64`；只影响首次分配和主动重新生成，保留现有码 |
 | `[access_code_protection]` | 访问码请求频率与失败退避设置；也可在设备码设置页修改 |
-| `[ai_gateway]` | `wire_protocol`、`base_url`、`model`、`api_key`、`supports_image_input`、`native_tool_loading`；`profile_schema_version`、`reasoning_contract`、`anthropic_prefix_binding`、`request_options_json`、`output_limit_field`、`runtime_max_output_tokens`、`max_context_bytes`；`response_format`、`execution_mode`、`max_steps_per_turn`（`1–1000`，默认 200）、`max_same_tool_calls_per_turn`（`1–500`，默认 100，不得大于 `max_steps_per_turn`）、`exec_approval_timeout_secs`（秒） |
+| `[ai_gateway]` | `wire_protocol`、`base_url`、`model`、`api_key`、`supports_image_input`、`native_tool_loading`；`profile_schema_version`、`reasoning_contract`、`anthropic_prefix_binding`、`request_options_json`、`output_limit_field`、`runtime_max_output_tokens`、`max_context_bytes`；`response_format`、`exec_enabled`、`max_steps_per_turn`（`1–1000`，默认 200）、`max_same_tool_calls_per_turn`（`1–500`，默认 100，不得大于 `max_steps_per_turn`）、`exec_approval_timeout_secs`（秒）、`application_scope_default_uses`（`1–16`，默认 8） |
+| `[ai_gateway_profiles]` | `revision`、可选 `active_profile_id`（UUIDv4），以及最多 32 条 `[[ai_gateway_profiles.profiles]]`（含 `id`、`name`、`wire_protocol`、`model`、`supports_image_input`、`base_url`、可选 `api_key`、`reasoning_contract`、`anthropic_prefix_binding`、`profile_schema_version`、`request_options_json`、`output_limit_field`、`runtime_max_output_tokens`、`max_context_bytes`、`response_format`；仅接受 `request_options_json` 并拒绝双写） |
 | `[approval_gateway]` | `enabled`；独立模型配置位于 `[approval_gateway.gateway]`，字段沿用主网关。OSS 不包含价格、货币或记账配置 |
+| `[approval_gateway_profiles]` | `revision`、可选 `active_profile_id`（UUIDv4），以及最多 32 条 `[[approval_gateway_profiles.profiles]]`（沿用 `[approval_gateway.gateway]` 的连接与档案字段，不含 `supports_image_input`、`response_format` 和 `native_tool_loading`） |
 | `[web_search]` | `schema_version`、`provider`（`duck_duck_go` / `brave` / `tavily`）、可选 `api_key` |
 | `[agent_skill_settings]` | `enable_remote_skill_fetch` 默认开启，设为 `false` 可关闭从 GitHub 公开仓库导入 Skill。 |
 | `[agent_bundled_skills]` | `revision`、`disabled`：本服务停用的随产品 Skill 名称（可选 `issue-analysis`、`gmail-web`、`slack-web`），例如 `["issue-analysis"]`，默认为空；名称未知时拒绝加载。可在 **设置 → 平台 Skill** 修改 |
@@ -222,7 +224,7 @@ OSS 的 AI 网关、审批网关、搜索和策略配置与主机设置保存在
 
 AI 网关与审批网关的测试均使用各自的 `runtime_max_output_tokens`，与实际调用共用输出上限，不再配置独立的探针输出 token。
 
-缺段或省略字段使用现有业务默认值；上述段内未知字段和非法值会拒绝加载。配置版本字段 `revision`、`connection_revision`、`profile_revision`、`configuration_revision` 均使用十进制字符串，例如 `revision = "1"`。版本及 `[oss_config_metadata]` 的实例身份、指纹和版本记录由服务维护，无需手工修改。停服编辑业务字段时，启动过程按实际变化更新对应版本；空白和键顺序变化不会更新版本。两套网关的探测记录仍存 SQLite，手工修改网关后需按页面提示重新验证。
+缺段或省略字段使用现有业务默认值；上述段内未知字段和非法值会拒绝加载。配置版本字段 `revision`、`connection_revision`、`profile_revision`、`configuration_revision` 均使用规范化十进制字符串，例如 `revision = "1"`。版本及 `[oss_config_metadata]` 的实例身份、指纹和版本记录由服务维护，无需手工修改。停服编辑业务字段时，启动过程按实际变化更新对应版本，并在当前生效网关与所绑定档案不一致时自动解除 `active_profile_id` 绑定；空白和键顺序变化不会更新版本。两套网关的探测记录仍存 SQLite，手工修改网关后需按页面提示重新验证。
 
 `request_options_json` 是 JSON 对象字符串，可以保存嵌套 `null`。长期目标的每项可选限额可写正整数或字符串 `"disabled"`，省略表示默认限额；设备不可用等待上限始终为合法正整数。
 

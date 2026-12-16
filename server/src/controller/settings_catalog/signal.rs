@@ -158,6 +158,16 @@ pub(super) fn append(config: &GlobalConfig, mut add: impl FnMut(&str, &str, Sett
         "ai_gateway.native_tool_loading",
         fixed(config.ai_gateway.native_tool_loading),
     );
+    add(
+        "gateway",
+        "ai_gateway_profiles.profiles",
+        from_override(!config.ai_gateway_profiles.profiles.is_empty()),
+    );
+    add(
+        "approval",
+        "approval_gateway_profiles.profiles",
+        from_override(!config.approval_gateway_profiles.profiles.is_empty()),
+    );
     for (group, prefix, model, initial) in [
         (
             "gateway",
@@ -300,7 +310,10 @@ mod tests {
         let c = &mut s.global_config;
         c.agent_data_policy.revision += 1;
         c.ai_gateway.connection_revision += 1;
+        c.ai_gateway.configuration_revision += 1;
+        c.ai_gateway_profiles.revision += 1;
         c.approval_gateway.configuration_revision += 1;
+        c.approval_gateway_profiles.revision += 1;
         c.automation_policy.revision += 1;
         c.agent_data_settings.explanation_version += 1;
         assert!(customized(&s).is_empty());
@@ -422,5 +435,72 @@ mod tests {
         );
         settings.global_config.ai_gateway.native_tool_loading = false;
         assert!(customized(&settings).is_empty());
+    }
+
+    #[test]
+    fn saved_gateway_profiles_expose_read_only_presence_without_secrets() {
+        use desk_diagnose_core::model_profile::{OutputLimitField, WireProtocol};
+        use desk_signal::gateway_profiles::{SavedApprovalGatewayProfile, SavedMainGatewayProfile};
+        use desk_utils::settings_catalog::SettingAccess;
+
+        let mut settings = Settings::default();
+        settings
+            .global_config
+            .ai_gateway_profiles
+            .profiles
+            .push(SavedMainGatewayProfile {
+                id: uuid::Uuid::new_v4().to_string(),
+                name: "never-leak-main-name".into(),
+                wire_protocol: WireProtocol::OpenAiChatCompletions,
+                model: "never-leak-main-model".into(),
+                base_url: "https://never-leak-main.example/v1".into(),
+                output_limit_field: OutputLimitField::MaxTokens,
+                max_context_bytes: 131_072,
+                api_key: Some("never-leak-main-profile-key".into()),
+                supports_image_input: false,
+                reasoning_contract: Default::default(),
+                anthropic_prefix_binding: false,
+                profile_schema_version: 2,
+                request_options: json!({}),
+                runtime_max_output_tokens: 4096,
+                response_format: Default::default(),
+            });
+        settings
+            .global_config
+            .approval_gateway_profiles
+            .profiles
+            .push(SavedApprovalGatewayProfile {
+                id: uuid::Uuid::new_v4().to_string(),
+                name: "never-leak-approval-name".into(),
+                wire_protocol: WireProtocol::AnthropicMessages,
+                model: "never-leak-approval-model".into(),
+                base_url: "https://never-leak-approval.example".into(),
+                output_limit_field: OutputLimitField::MaxTokens,
+                max_context_bytes: 131_072,
+                api_key: Some("never-leak-approval-profile-key".into()),
+                reasoning_contract: Default::default(),
+                anthropic_prefix_binding: false,
+                profile_schema_version: 2,
+                request_options: json!({}),
+                runtime_max_output_tokens: 4096,
+            });
+        let catalog = build_catalog(&settings);
+        for key in [
+            "ai_gateway_profiles.profiles",
+            "approval_gateway_profiles.profiles",
+        ] {
+            let entry = catalog
+                .entries
+                .iter()
+                .find(|entry| entry.key == key)
+                .unwrap_or_else(|| panic!("missing {key}"));
+            assert_eq!(entry.access, SettingAccess::ReadOnly);
+            assert_eq!(
+                entry.origin,
+                Some(desk_utils::settings_catalog::SettingOrigin::Overridden)
+            );
+        }
+        let serialized = serde_json::to_string(&catalog).unwrap();
+        assert!(!serialized.contains("never-leak"));
     }
 }

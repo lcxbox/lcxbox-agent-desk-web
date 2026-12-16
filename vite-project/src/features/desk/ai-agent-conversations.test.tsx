@@ -66,7 +66,7 @@ vi.mock('@/services/hooks/connectionController/useListConnections', () => ({
 }));
 const provider = vi.hoisted(() => ({ model: 'configured' as string | null, api_key_set: true }));
 vi.mock('@/services/hooks/modelProviderController/useGetModelProvider', () => ({
-    useGetModelProvider: () => ({ isSuccess: true, data: { data: provider } }),
+    useGetModelProvider: () => ({ isSuccess: true, data: { data: { active: provider, profiles: { revision: '1', active_profile_id: null, profiles: [] } } } }),
 }));
 vi.mock('@/services/hooks/systemController/useQueryServerInfo', () => ({
     useQueryServerInfo: () => ({ data: { data: { ai_agent: {

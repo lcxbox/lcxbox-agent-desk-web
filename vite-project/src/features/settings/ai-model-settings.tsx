@@ -1,13 +1,16 @@
-import { markSaved } from './settings-payload';
+import { changedFields, markSaved } from './settings-payload';
 import { useSettingsDraft } from '@/features/flags/settings-drafts';
 import {
     isProfilePresetSelectable, loadingProfileChanged, modelProtocols as PROVIDERS, outputLimitFields,
     presetContract, presetProfile, presetProtocol, PROFILE_PRESETS, responsePreview, supportsNativeToolLoading,
 } from '@/lib/model-protocol-options';
+import {
+    ACTIVE_GATEWAY_TARGET, type CreateProfileSubmission, endpointMatches, GatewayProfileBar,
+} from '@/components/gateway-profile-bar';
 import { ModelThinkingSettings, NativeToolLoadingSetting } from '@/components/model-thinking-settings';
 import { PromptCacheSettings } from '@/components/prompt-cache-settings';
 import { Textarea } from '@/components/ui/textarea';
-import { useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { useForm, useWatch } from "react-hook-form"
 import { zodResolver } from "@hookform/resolvers/zod"
 import * as z from "zod"
@@ -16,10 +19,18 @@ import { useTranslation } from "react-i18next"
 import { useQueryClient } from "@tanstack/react-query"
 import { Loader2, Save, PlugZap } from "lucide-react"
 
+import { getModelProvider } from "@/services/clients"
 import { getModelProviderQueryKey, useGetModelProvider } from "@/services/hooks/modelProviderController/useGetModelProvider"
 import { useUpdateModelProvider } from "@/services/hooks/modelProviderController/useUpdateModelProvider"
+import { useCreateModelProviderProfile } from "@/services/hooks/modelProviderController/useCreateModelProviderProfile"
+import { useUpdateModelProviderProfile } from "@/services/hooks/modelProviderController/useUpdateModelProviderProfile"
+import { useDeleteModelProviderProfile } from "@/services/hooks/modelProviderController/useDeleteModelProviderProfile"
+import { useActivateModelProviderProfile } from "@/services/hooks/modelProviderController/useActivateModelProviderProfile"
 import { useTestModelProvider } from "@/services/hooks/modelProviderController/useTestModelProvider"
-import type { ModelProviderPublic, ModelProviderUpdate, ProviderTestParams } from "@/services/types"
+import type {
+    ModelGatewaySnapshotPublic, ModelProviderProfilesPublic, ModelProviderPublic, ModelProviderUpdate,
+    ProviderTestParams, ResponseFormatMode, SavedMainGatewayProfilePublic,
+} from "@/services/types"
 
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
@@ -66,8 +77,10 @@ const providerSchema = z.object({
     // hydrated custom-profile semantics instead of blocking an otherwise valid save.
     profile_preset: z.enum(PROFILE_PRESETS).catch("custom"),
     request_options_text: z.string().refine(value => {
-        try { return typeof JSON.parse(value) === "object" && !Array.isArray(JSON.parse(value)) }
-        catch { return false }
+        try {
+            const parsed: unknown = JSON.parse(value)
+            return parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)
+        } catch { return false }
     }),
     output_limit_field: z.string(),
     runtime_max_output_tokens: z.number().int().positive(),
@@ -110,7 +123,7 @@ function modelProviderErrorMessage(error: unknown, t: TFunction, fallback: strin
     if (!(error instanceof RestResponseError)) return errorMessage(error, fallback)
 
     const message = error.message.replace(/^Custom desk error\(-?\d+\):\s*/, "")
-    if (message === "provider configuration revision conflict") {
+    if (message === "provider configuration revision conflict" || message === "provider profiles revision conflict") {
         return t("pages.aiModel.settings.updateRevisionConflictMessage")
     }
     const gatewayFailure = message.match(
@@ -130,8 +143,103 @@ function modelProviderErrorMessage(error: unknown, t: TFunction, fallback: strin
     return message || fallback
 }
 
+function formValuesFromActive(active?: ModelProviderPublic): ProviderFormValues {
+    return {
+        wire_protocol: active?.wire_protocol ?? (active ? "" : "open_ai_chat_completions"),
+        model: active?.model ?? "",
+        base_url: active?.base_url ?? "",
+        api_key: "",
+        clear_api_key: false,
+        supports_image_input: active?.supports_image_input ?? false,
+        max_context_bytes: active?.max_context_bytes ?? 0,
+        reasoning_contract: active?.reasoning_contract ?? "conservative",
+        anthropic_prefix_binding: active?.anthropic_prefix_binding ?? false,
+        native_tool_loading: active?.native_tool_loading ?? false,
+        profile_preset: "custom",
+        request_options_text: JSON.stringify(active?.request_options ?? {}, null, 2),
+        output_limit_field: active?.output_limit_field ?? "max_tokens",
+        runtime_max_output_tokens: active?.runtime_max_output_tokens ?? DEFAULT_MODEL_RUNTIME_OUTPUT_TOKENS,
+        response_format: active && RESPONSE_FORMATS.includes(active.response_format as (typeof RESPONSE_FORMATS)[number])
+            ? active.response_format as (typeof RESPONSE_FORMATS)[number] : "json_object",
+        exec_enabled: active?.exec_enabled ?? true,
+        max_steps_per_turn: active?.max_steps_per_turn ?? MAX_STEPS_DEFAULT,
+        max_same_tool_calls_per_turn:
+            active?.max_same_tool_calls_per_turn ?? SAME_TOOL_LIMIT_DEFAULT,
+        exec_approval_timeout_secs:
+            active?.exec_approval_timeout_secs ?? EXEC_APPROVAL_TIMEOUT_DEFAULT_SECS,
+        application_scope_default_uses:
+            active?.application_scope_default_uses ?? APPLICATION_SCOPE_USES_DEFAULT,
+    }
+}
+
+function formValuesFromProfile(profile: SavedMainGatewayProfilePublic, active?: ModelProviderPublic): ProviderFormValues {
+    return {
+        ...formValuesFromActive(active),
+        wire_protocol: profile.wire_protocol,
+        model: profile.model,
+        base_url: profile.base_url,
+        api_key: "",
+        clear_api_key: false,
+        supports_image_input: profile.supports_image_input,
+        max_context_bytes: profile.max_context_bytes,
+        reasoning_contract: profile.reasoning_contract,
+        anthropic_prefix_binding: profile.anthropic_prefix_binding,
+        request_options_text: JSON.stringify(profile.request_options ?? {}, null, 2),
+        output_limit_field: profile.output_limit_field,
+        runtime_max_output_tokens: profile.runtime_max_output_tokens,
+        response_format: RESPONSE_FORMATS.includes(profile.response_format as (typeof RESPONSE_FORMATS)[number])
+            ? profile.response_format as (typeof RESPONSE_FORMATS)[number] : "json_object",
+    }
+}
+
+function buildActiveDiffPayload(
+    baseline: ProviderFormValues,
+    values: ProviderFormValues,
+    hydrated: ModelProviderPublic,
+    profiles: ModelProviderProfilesPublic,
+): ModelProviderUpdate {
+    const api_key = pendingApiKey(values)
+    const initialEmpty = !hydrated.wire_protocol || !hydrated.model || !hydrated.base_url || hydrated.max_context_bytes == null
+    const diff = changedFields(baseline, values)
+    const payload: ModelProviderUpdate = {
+        expected_connection_revision: hydrated.connection_revision,
+        expected_profile_revision: hydrated.profile_revision,
+        expected_configuration_revision: hydrated.configuration_revision,
+        expected_profiles_revision: profiles.revision,
+    }
+    const include = <K extends keyof ProviderFormValues>(field: K) => initialEmpty || field in diff
+
+    if (include("wire_protocol")) payload.wire_protocol = values.wire_protocol
+    if (include("model")) payload.model = values.model
+    if (include("base_url")) payload.base_url = values.base_url
+    if (include("supports_image_input")) payload.supports_image_input = values.supports_image_input
+    if (include("max_context_bytes")) payload.max_context_bytes = values.max_context_bytes
+    if (include("reasoning_contract")) payload.reasoning_contract = values.reasoning_contract
+    if (include("anthropic_prefix_binding")) payload.anthropic_prefix_binding = values.anthropic_prefix_binding
+    if (include("output_limit_field")) payload.output_limit_field = values.output_limit_field
+    if (include("runtime_max_output_tokens")) payload.runtime_max_output_tokens = values.runtime_max_output_tokens
+    if (include("response_format")) payload.response_format = values.response_format
+    if (include("exec_enabled")) payload.exec_enabled = values.exec_enabled
+    if (include("max_steps_per_turn")) payload.max_steps_per_turn = values.max_steps_per_turn
+    if (include("max_same_tool_calls_per_turn")) payload.max_same_tool_calls_per_turn = values.max_same_tool_calls_per_turn
+    if (include("exec_approval_timeout_secs")) payload.exec_approval_timeout_secs = values.exec_approval_timeout_secs
+    if (include("application_scope_default_uses")) payload.application_scope_default_uses = values.application_scope_default_uses
+
+    const parsedBaselineOptions = (() => { try { return JSON.parse(baseline.request_options_text) } catch { return {} } })()
+    const parsedNextOptions = JSON.parse(values.request_options_text)
+    if (initialEmpty || JSON.stringify(parsedBaselineOptions) !== JSON.stringify(parsedNextOptions)) {
+        payload.request_options = parsedNextOptions
+    }
+    if (api_key !== undefined) payload.api_key = api_key
+    if (!loadingProfileChanged(baseline, values) && values.native_tool_loading !== (hydrated.native_tool_loading ?? false)) {
+        payload.native_tool_loading = values.native_tool_loading
+        payload.expected_native_tool_loading = hydrated.native_tool_loading
+    }
+    return payload
+}
+
 export function AiModelSettings() {
-    const { data: providerResponse, isLoading } = useGetModelProvider()
+    const { data: providerResponse, isLoading, refetch } = useGetModelProvider()
     if (isLoading) {
         return (
             <div className="flex h-full items-center justify-center">
@@ -140,55 +248,106 @@ export function AiModelSettings() {
         )
     }
 
-    return <ProviderEditor initial={providerResponse?.data ?? undefined} />
+    return <ProviderEditor initial={providerResponse?.data ?? undefined} refetchProvider={refetch} />
 }
 
-function ProviderEditor({ initial }: { initial?: ModelProviderPublic }) {
+function ProviderEditor({
+    initial,
+    refetchProvider,
+}: {
+    initial?: ModelGatewaySnapshotPublic
+    refetchProvider?: () => Promise<{ data?: { success?: boolean; data?: ModelGatewaySnapshotPublic | null } }>
+}) {
     const { t } = useTranslation()
     const { toast } = useToast()
     const queryClient = useQueryClient()
-    // Bind edits to the original snapshot even when another tab refreshes the query.
-    const [hydrated, setHydrated] = useState(initial)
-    const observation = initial?.connection_revision === hydrated?.connection_revision && initial?.profile_revision === hydrated?.profile_revision
-        ? initial?.probe_observation : hydrated?.probe_observation
+    const requestSeqRef = useRef(0)
+    const [snapshot, setSnapshot] = useState<ModelGatewaySnapshotPublic | undefined>(initial)
+    const hydrated = snapshot?.active
+    const profiles = snapshot?.profiles ?? { revision: "1", active_profile_id: null, profiles: [] }
+    const [selectedTarget, setSelectedTarget] = useState<string>(
+        initial?.profiles?.active_profile_id ?? ACTIVE_GATEWAY_TARGET,
+    )
+    const selectedProfile = profiles.profiles.find(p => p.id === selectedTarget) ?? null
+    const observationVisible = selectedTarget === ACTIVE_GATEWAY_TARGET
+        || selectedTarget === profiles.active_profile_id
+    const observation = observationVisible
+        ? (initial?.active?.connection_revision === hydrated?.connection_revision
+            && initial?.active?.profile_revision === hydrated?.profile_revision
+            ? (initial?.active?.probe_observation ?? hydrated?.probe_observation)
+            : hydrated?.probe_observation)
+        : undefined
     const { mutateAsync: updateProvider, isPending: isProviderUpdating } = useUpdateModelProvider()
+    const { mutateAsync: createProfile, isPending: isProfileCreating } = useCreateModelProviderProfile()
+    const { mutateAsync: updateProfile, isPending: isProfileUpdating } = useUpdateModelProviderProfile()
+    const { mutateAsync: deleteProfile, isPending: isProfileDeleting } = useDeleteModelProviderProfile()
+    const { mutateAsync: activateProfile, isPending: isProfileActivating } = useActivateModelProviderProfile()
     const { mutateAsync: testProvider, isPending: isTesting } = useTestModelProvider()
+    const isBusy = isProviderUpdating || isProfileCreating || isProfileUpdating || isProfileDeleting || isProfileActivating
 
-    // Whether a key is already stored (the value itself is never returned).
-    const [apiKeySet, setApiKeySet] = useState(initial?.api_key_set ?? false)
+    const apiKeySet = selectedProfile ? selectedProfile.api_key_set : (hydrated?.api_key_set ?? false)
+
+    const initialDefaults = selectedProfile
+        ? formValuesFromProfile(selectedProfile, hydrated)
+        : formValuesFromActive(hydrated)
 
     const form = useForm<ProviderFormValues>({
         resolver: zodResolver(providerSchema),
-        defaultValues: {
-            wire_protocol: initial?.wire_protocol ?? (initial ? "" : "open_ai_chat_completions"),
-            model: initial?.model ?? "",
-            base_url: initial?.base_url ?? "",
-            api_key: "",
-            clear_api_key: false,
-            supports_image_input: initial?.supports_image_input ?? false,
-            max_context_bytes: initial?.max_context_bytes ?? 0,
-            reasoning_contract: initial?.reasoning_contract ?? "conservative",
-            anthropic_prefix_binding: initial?.anthropic_prefix_binding ?? false,
-            native_tool_loading: initial?.native_tool_loading ?? false,
-            profile_preset: "custom",
-            request_options_text: JSON.stringify(initial?.request_options ?? {}, null, 2),
-            output_limit_field: initial?.output_limit_field ?? "max_tokens",
-            runtime_max_output_tokens: initial?.runtime_max_output_tokens ?? DEFAULT_MODEL_RUNTIME_OUTPUT_TOKENS,
-            response_format: initial && RESPONSE_FORMATS.includes(initial.response_format as (typeof RESPONSE_FORMATS)[number])
-                ? initial.response_format as (typeof RESPONSE_FORMATS)[number] : "json_object",
-            exec_enabled: initial?.exec_enabled ?? true,
-            max_steps_per_turn: initial?.max_steps_per_turn ?? MAX_STEPS_DEFAULT,
-            max_same_tool_calls_per_turn:
-                initial?.max_same_tool_calls_per_turn ?? SAME_TOOL_LIMIT_DEFAULT,
-            exec_approval_timeout_secs:
-                initial?.exec_approval_timeout_secs ?? EXEC_APPROVAL_TIMEOUT_DEFAULT_SECS,
-            application_scope_default_uses:
-                initial?.application_scope_default_uses ?? APPLICATION_SCOPE_USES_DEFAULT,
-        },
+        defaultValues: initialDefaults,
     })
 
+    useEffect(() => {
+        if (!initial) return
+        setSnapshot(prev => prev ?? initial)
+    }, [initial])
+
     const draft = useWatch({ control: form.control }) as ProviderFormValues
-    useSettingsDraft(form.formState.isDirty);
+    useSettingsDraft(form.formState.isDirty)
+
+    const applySnapshot = (
+        next: ModelGatewaySnapshotPublic,
+        targetOverride?: string,
+        submittedValues?: ProviderFormValues,
+    ) => {
+        setSnapshot(next)
+        const nextTarget = targetOverride ?? selectedTarget
+        const profile = next.profiles.profiles.find(p => p.id === nextTarget)
+        const resolvedTarget = nextTarget !== ACTIVE_GATEWAY_TARGET && !profile
+            ? ACTIVE_GATEWAY_TARGET
+            : nextTarget
+        if (resolvedTarget !== selectedTarget) setSelectedTarget(resolvedTarget)
+        const normalized = profile
+            ? formValuesFromProfile(profile, next.active)
+            : formValuesFromActive(next.active)
+        if (submittedValues) {
+            markSaved(form, normalized, submittedValues)
+        } else {
+            form.reset(normalized)
+        }
+    }
+
+    const refetchLatestSnapshot = async (seq: number) => {
+        try {
+            const fresh = refetchProvider ? (await refetchProvider())?.data : await getModelProvider()
+            if (seq !== requestSeqRef.current) return
+            if (fresh?.success && fresh.data) {
+                await queryClient.cancelQueries({ queryKey: getModelProviderQueryKey() })
+                queryClient.setQueryData(getModelProviderQueryKey(), fresh)
+                setSnapshot(fresh.data)
+            }
+        } catch {
+            // Keep existing draft when refetch fails.
+        }
+    }
+
+    const handleSelectTarget = (nextTarget: string) => {
+        setSelectedTarget(nextTarget)
+        const profile = profiles.profiles.find(p => p.id === nextTarget)
+        const normalized = profile
+            ? formValuesFromProfile(profile, hydrated)
+            : formValuesFromActive(hydrated)
+        form.reset(normalized)
+    }
 
     const onSubmit = async (values: ProviderFormValues) => {
         if (values.max_steps_per_turn < values.max_same_tool_calls_per_turn) {
@@ -198,58 +357,88 @@ function ProviderEditor({ initial }: { initial?: ModelProviderPublic }) {
             })
             return
         }
-        // api_key is write-only: clearing wins, then a typed value sets it, and
-        // an empty field leaves the stored key unchanged (omit it).
+        const seq = ++requestSeqRef.current
         const api_key = pendingApiKey(values)
 
-        const payload: ModelProviderUpdate = {
-            expected_connection_revision: hydrated?.connection_revision,
-            expected_profile_revision: hydrated?.profile_revision,
-            ...(hydrated && !loadingProfileChanged(form.formState.defaultValues, values) && values.native_tool_loading !== (hydrated.native_tool_loading ?? false) && {
-                native_tool_loading: values.native_tool_loading,
-                expected_native_tool_loading: hydrated.native_tool_loading,
-            }),
-            wire_protocol: values.wire_protocol,
-            model: values.model,
-            base_url: values.base_url,
-            max_context_bytes: values.max_context_bytes,
-            request_options: JSON.parse(values.request_options_text),
-            reasoning_contract: values.reasoning_contract,
-            anthropic_prefix_binding: values.anthropic_prefix_binding,
-            output_limit_field: values.output_limit_field,
-            runtime_max_output_tokens: values.runtime_max_output_tokens,
-            response_format: values.response_format,
-            exec_enabled: values.exec_enabled,
-            max_steps_per_turn: values.max_steps_per_turn,
-            max_same_tool_calls_per_turn: values.max_same_tool_calls_per_turn,
-            exec_approval_timeout_secs: values.exec_approval_timeout_secs,
-            application_scope_default_uses: values.application_scope_default_uses,
-            supports_image_input: values.supports_image_input,
-            api_key,
-        }
-
         try {
-            const response = await updateProvider({ data: payload })
+            let response: { success?: boolean; data?: ModelGatewaySnapshotPublic | null; message?: string | null }
+            if (selectedProfile) {
+                const isActive = profiles.active_profile_id === selectedProfile.id
+                response = await updateProfile({
+                    id: selectedProfile.id,
+                    data: {
+                        expected_profiles_revision: profiles.revision,
+                        ...(isActive && hydrated ? {
+                            expected_connection_revision: hydrated.connection_revision,
+                            expected_profile_revision: hydrated.profile_revision,
+                            expected_configuration_revision: hydrated.configuration_revision,
+                        } : {}),
+                        name: selectedProfile.name,
+                        wire_protocol: values.wire_protocol,
+                        model: values.model,
+                        supports_image_input: values.supports_image_input,
+                        base_url: values.base_url,
+                        ...(api_key !== undefined ? { api_key } : {}),
+                        request_options: JSON.parse(values.request_options_text),
+                        reasoning_contract: values.reasoning_contract,
+                        anthropic_prefix_binding: values.anthropic_prefix_binding,
+                        output_limit_field: values.output_limit_field,
+                        runtime_max_output_tokens: values.runtime_max_output_tokens,
+                        max_context_bytes: values.max_context_bytes,
+                        response_format: values.response_format as ResponseFormatMode,
+                    },
+                })
+            } else {
+                const baseline = (form.formState.defaultValues as ProviderFormValues | undefined) ?? initialDefaults
+                const payload = hydrated
+                    ? buildActiveDiffPayload(baseline, values, hydrated, profiles)
+                    : {
+                        wire_protocol: values.wire_protocol,
+                        model: values.model,
+                        base_url: values.base_url,
+                        max_context_bytes: values.max_context_bytes,
+                        request_options: JSON.parse(values.request_options_text),
+                        reasoning_contract: values.reasoning_contract,
+                        anthropic_prefix_binding: values.anthropic_prefix_binding,
+                        output_limit_field: values.output_limit_field,
+                        runtime_max_output_tokens: values.runtime_max_output_tokens,
+                        response_format: values.response_format as ResponseFormatMode,
+                        exec_enabled: values.exec_enabled,
+                        max_steps_per_turn: values.max_steps_per_turn,
+                        max_same_tool_calls_per_turn: values.max_same_tool_calls_per_turn,
+                        exec_approval_timeout_secs: values.exec_approval_timeout_secs,
+                        application_scope_default_uses: values.application_scope_default_uses,
+                        supports_image_input: values.supports_image_input,
+                        api_key,
+                    }
+                response = await updateProvider({ data: payload })
+            }
             if (!response.success || !response.data) {
                 throw new Error(response.message || t("pages.aiModel.settings.updateFailedMessage"))
             }
-            // Cancel older reads before publishing the saved revisions to the query.
+            if (seq !== requestSeqRef.current) return
             await queryClient.cancelQueries({ queryKey: getModelProviderQueryKey() })
             queryClient.setQueryData(getModelProviderQueryKey(), response)
-            // Reflect the new key state and reset the transient secret inputs.
-            if (values.clear_api_key) setApiKeySet(false)
-            else if (api_key) setApiKeySet(true)
-            if (form.getValues("api_key") === values.api_key) form.setValue("api_key", "")
-            if (form.getValues("clear_api_key") === values.clear_api_key) form.setValue("clear_api_key", false)
-            const native_tool_loading = response.data.native_tool_loading ?? false
-            setHydrated(response.data)
-            if (form.getValues("native_tool_loading") === values.native_tool_loading) form.setValue("native_tool_loading", native_tool_loading)
-            markSaved(form, { ...values, api_key: "", clear_api_key: false, native_tool_loading })
+            setSnapshot(response.data)
+            const nextProfile = selectedProfile
+                ? response.data.profiles.profiles.find(p => p.id === selectedProfile.id)
+                : undefined
+            const nextTarget = selectedProfile && !nextProfile
+                ? ACTIVE_GATEWAY_TARGET
+                : selectedTarget
+            if (nextTarget !== selectedTarget) setSelectedTarget(nextTarget)
+            const normalized = nextProfile
+                ? formValuesFromProfile(nextProfile, response.data.active)
+                : formValuesFromActive(response.data.active)
+            markSaved(form, normalized, values)
             toast({
                 title: t("pages.system.settings.success"),
-                description: t("pages.aiModel.settings.updateSucceedMessage"),
+                description: t(selectedProfile ? "pages.gatewayProfiles.profileUpdated" : "pages.aiModel.settings.updateSucceedMessage"),
             })
         } catch (error) {
+            if (seq === requestSeqRef.current) {
+                void refetchLatestSnapshot(seq)
+            }
             toast({
                 variant: "destructive",
                 title: t("pages.system.settings.error"),
@@ -258,28 +447,163 @@ function ProviderEditor({ initial }: { initial?: ModelProviderPublic }) {
         }
     }
 
-    // Probe the form's current provider fields end-to-end without saving them.
-    // A blank key reuses the stored secret; a typed key is transient. The shared
-    // HTTP client turns a RestResponse business failure into an Error, whose
-    // backend-provided reason remains visible to the operator.
+    const handleCreateProfile = async (submission: CreateProfileSubmission) => {
+        if (!hydrated) return
+        if (!(await form.trigger())) return
+        const values = form.getValues()
+        const seq = ++requestSeqRef.current
+        const needActive = submission.activate || submission.api_key.mode === "copy_from_active"
+        try {
+            const response = await createProfile({
+                data: {
+                    expected_profiles_revision: profiles.revision,
+                    ...(needActive ? {
+                        expected_connection_revision: hydrated.connection_revision,
+                        expected_profile_revision: hydrated.profile_revision,
+                        expected_configuration_revision: hydrated.configuration_revision,
+                    } : {}),
+                    activate: submission.activate,
+                    name: submission.name,
+                    wire_protocol: values.wire_protocol,
+                    model: values.model,
+                    supports_image_input: values.supports_image_input,
+                    base_url: values.base_url,
+                    api_key: submission.api_key,
+                    request_options: JSON.parse(values.request_options_text),
+                    reasoning_contract: values.reasoning_contract,
+                    anthropic_prefix_binding: values.anthropic_prefix_binding,
+                    output_limit_field: values.output_limit_field,
+                    runtime_max_output_tokens: values.runtime_max_output_tokens,
+                    max_context_bytes: values.max_context_bytes,
+                    response_format: values.response_format as ResponseFormatMode,
+                },
+            })
+            if (!response.success || !response.data) {
+                throw new Error(response.message || t("pages.gatewayProfiles.actionFailed"))
+            }
+            if (seq !== requestSeqRef.current) return
+            await queryClient.cancelQueries({ queryKey: getModelProviderQueryKey() })
+            queryClient.setQueryData(getModelProviderQueryKey(), response)
+            const created = response.data.profiles.profiles.find(
+                p => !profiles.profiles.some(old => old.id === p.id),
+            )
+            applySnapshot(response.data, created?.id ?? ACTIVE_GATEWAY_TARGET, values)
+            toast({ title: t("pages.system.settings.success"), description: t("pages.gatewayProfiles.created") })
+        } catch (error) {
+            if (seq === requestSeqRef.current) void refetchLatestSnapshot(seq)
+            toast({
+                variant: "destructive",
+                title: t("pages.system.settings.error"),
+                description: modelProviderErrorMessage(error, t, t("pages.gatewayProfiles.actionFailed")),
+            })
+        }
+    }
+
+    const handleActivateProfile = async (profileId: string) => {
+        if (!hydrated) return
+        const seq = ++requestSeqRef.current
+        try {
+            const response = await activateProfile({
+                id: profileId,
+                data: {
+                    expected_profiles_revision: profiles.revision,
+                    expected_connection_revision: hydrated.connection_revision,
+                    expected_profile_revision: hydrated.profile_revision,
+                    expected_configuration_revision: hydrated.configuration_revision,
+                },
+            })
+            if (!response.success || !response.data) {
+                throw new Error(response.message || t("pages.gatewayProfiles.actionFailed"))
+            }
+            if (seq !== requestSeqRef.current) return
+            await queryClient.cancelQueries({ queryKey: getModelProviderQueryKey() })
+            queryClient.setQueryData(getModelProviderQueryKey(), response)
+            applySnapshot(response.data, profileId)
+            toast({ title: t("pages.system.settings.success"), description: t("pages.gatewayProfiles.activated") })
+        } catch (error) {
+            if (seq === requestSeqRef.current) void refetchLatestSnapshot(seq)
+            toast({
+                variant: "destructive",
+                title: t("pages.system.settings.error"),
+                description: modelProviderErrorMessage(error, t, t("pages.gatewayProfiles.actionFailed")),
+            })
+        }
+    }
+
+    const handleDeleteProfile = async (profileId: string) => {
+        const seq = ++requestSeqRef.current
+        try {
+            const response = await deleteProfile({
+                id: profileId,
+                params: { expected_profiles_revision: profiles.revision },
+            })
+            if (!response.success || !response.data) {
+                throw new Error(response.message || t("pages.gatewayProfiles.actionFailed"))
+            }
+            if (seq !== requestSeqRef.current) return
+            await queryClient.cancelQueries({ queryKey: getModelProviderQueryKey() })
+            queryClient.setQueryData(getModelProviderQueryKey(), response)
+            applySnapshot(response.data, ACTIVE_GATEWAY_TARGET)
+            toast({ title: t("pages.system.settings.success"), description: t("pages.gatewayProfiles.deleted") })
+        } catch (error) {
+            if (seq === requestSeqRef.current) void refetchLatestSnapshot(seq)
+            toast({
+                variant: "destructive",
+                title: t("pages.system.settings.error"),
+                description: modelProviderErrorMessage(error, t, t("pages.gatewayProfiles.actionFailed")),
+            })
+        }
+    }
+
     const onTestConnection = async () => {
+        const seq = ++requestSeqRef.current
         try {
             if (!(await form.trigger())) return
             const values = form.getValues()
-            const payload: ProviderTestParams = {
-                wire_protocol: values.wire_protocol,
-                model: values.model,
-                supports_image_input: values.supports_image_input,
-                base_url: values.base_url,
-                request_options: JSON.parse(values.request_options_text),
-                reasoning_contract: values.reasoning_contract,
-                anthropic_prefix_binding: values.anthropic_prefix_binding,
-                output_limit_field: values.output_limit_field,
-                runtime_max_output_tokens: values.runtime_max_output_tokens,
-                max_context_bytes: values.max_context_bytes,
-                api_key: pendingApiKey(values),
-            }
+            if (values.clear_api_key) return
+            const typedKey = values.api_key.trim() === "" ? undefined : values.api_key
+            const targetProfile = selectedProfile ?? (
+                profiles.active_profile_id
+                    ? profiles.profiles.find(p => p.id === profiles.active_profile_id) ?? null
+                    : null
+            )
+            const canUseSavedProfile = !!targetProfile
+                && targetProfile.api_key_set
+                && !typedKey
+                && endpointMatches(targetProfile.wire_protocol, targetProfile.base_url, values.wire_protocol, values.base_url)
+
+            const payload: ProviderTestParams = canUseSavedProfile
+                ? {
+                    target: "saved_profile",
+                    profile_id: targetProfile.id,
+                    expected_profiles_revision: profiles.revision,
+                    model: values.model,
+                    supports_image_input: values.supports_image_input,
+                    request_options: JSON.parse(values.request_options_text),
+                    reasoning_contract: values.reasoning_contract,
+                    anthropic_prefix_binding: values.anthropic_prefix_binding,
+                    output_limit_field: values.output_limit_field,
+                    runtime_max_output_tokens: values.runtime_max_output_tokens,
+                    max_context_bytes: values.max_context_bytes,
+                    response_format: values.response_format as ResponseFormatMode,
+                }
+                : {
+                    target: "draft",
+                    wire_protocol: values.wire_protocol,
+                    model: values.model,
+                    supports_image_input: values.supports_image_input,
+                    base_url: values.base_url,
+                    request_options: JSON.parse(values.request_options_text),
+                    reasoning_contract: values.reasoning_contract,
+                    anthropic_prefix_binding: values.anthropic_prefix_binding,
+                    output_limit_field: values.output_limit_field,
+                    runtime_max_output_tokens: values.runtime_max_output_tokens,
+                    max_context_bytes: values.max_context_bytes,
+                    response_format: values.response_format as ResponseFormatMode,
+                    ...(typedKey ? { api_key: typedKey } : {}),
+                }
             const res = await testProvider({ data: payload })
+            if (seq !== requestSeqRef.current) return
             if (res?.success === false) {
                 toast({
                     variant: "destructive",
@@ -289,17 +613,35 @@ function ProviderEditor({ initial }: { initial?: ModelProviderPublic }) {
                 return
             }
             const latency = res?.data?.latency_ms
-            const sample = res?.data?.sample
+            const status = res?.data?.observation_status
             const validatedCapabilities = res?.data?.validated_capabilities ?? []
+            if (status === "stale") {
+                void refetchLatestSnapshot(seq)
+                toast({
+                    variant: "destructive",
+                    title: t("pages.aiModel.settings.testSucceed"),
+                    description: t("pages.aiModel.settings.probeStale", { latency }),
+                })
+                return
+            }
+            if (status === "candidate_only") {
+                toast({
+                    title: validatedCapabilities.includes("image_input")
+                        ? t("pages.aiModel.settings.testImageSucceed")
+                        : t("pages.aiModel.settings.testSucceed"),
+                    description: t("pages.aiModel.settings.probeCandidateOnly", { latency }),
+                })
+                return
+            }
+            void refetchLatestSnapshot(seq)
             toast({
                 title: validatedCapabilities.includes("image_input")
                     ? t("pages.aiModel.settings.testImageSucceed")
                     : t("pages.aiModel.settings.testSucceed"),
-                description: sample
-                    ? t("pages.aiModel.settings.testResult", { latency, sample })
-                    : t("pages.aiModel.settings.testResultNoSample", { latency }),
+                description: t("pages.aiModel.settings.testLatency", { latency }),
             })
         } catch (error) {
+            if (seq !== requestSeqRef.current) return
             toast({
                 variant: "destructive",
                 title: t("pages.aiModel.settings.testFailed"),
@@ -313,8 +655,8 @@ function ProviderEditor({ initial }: { initial?: ModelProviderPublic }) {
     }
 
     return (
-        <div className="container mx-auto max-w-4xl py-8">
-            <div className="mb-8">
+        <div className="container mx-auto max-w-4xl space-y-6 py-8">
+            <div>
                 <PageTitle className="text-3xl font-bold tracking-tight">{t("pages.aiModel.settings.title")}</PageTitle>
                 <p className="text-muted-foreground">
                     {t("pages.aiModel.settings.description")}
@@ -338,6 +680,32 @@ function ProviderEditor({ initial }: { initial?: ModelProviderPublic }) {
                 )}
             </div>
 
+            <GatewayProfileBar
+                profiles={profiles.profiles}
+                activeProfileId={profiles.active_profile_id}
+                selectedTarget={selectedTarget}
+                dirty={form.formState.isDirty}
+                busy={isBusy || isTesting}
+                draftProtocol={draft.wire_protocol}
+                draftBaseUrl={draft.base_url}
+                draftApiKey={draft.api_key}
+                activeEndpoint={{
+                    wire_protocol: hydrated?.wire_protocol,
+                    base_url: hydrated?.base_url,
+                    api_key_set: hydrated?.api_key_set ?? false,
+                }}
+                canCreate={
+                    PROVIDERS.includes(draft.wire_protocol as (typeof PROVIDERS)[number])
+                    && !!draft.model.trim()
+                    && !!draft.base_url.trim()
+                    && draft.max_context_bytes >= 4096
+                }
+                onSelectTarget={handleSelectTarget}
+                onCreateProfile={handleCreateProfile}
+                onActivateProfile={handleActivateProfile}
+                onDeleteProfile={handleDeleteProfile}
+            />
+
             <Card>
                 <CardHeader>
                     <CardTitle>{t("pages.aiModel.settings.gateway")}</CardTitle>
@@ -359,13 +727,13 @@ function ProviderEditor({ initial }: { initial?: ModelProviderPublic }) {
                                                 key={field.value || "provider-empty"}
                                                 onValueChange={value => {
                                                     field.onChange(value)
-                                                    form.setValue('reasoning_contract', 'conservative')
-                                                    form.setValue('anthropic_prefix_binding', false)
-                                                    form.setValue('output_limit_field', outputLimitFields(value)[0])
-                                                    form.setValue('request_options_text', '{}')
+                                                    form.setValue('reasoning_contract', 'conservative', { shouldDirty: true })
+                                                    form.setValue('anthropic_prefix_binding', false, { shouldDirty: true })
+                                                    form.setValue('output_limit_field', outputLimitFields(value)[0], { shouldDirty: true })
+                                                    form.setValue('request_options_text', '{}', { shouldDirty: true })
                                                     form.setValue('profile_preset', 'custom')
                                                 }}
-                                                defaultValue={field.value}
+                                                value={field.value}
                                             >
                                                 <FormControl>
                                                     <SelectTrigger>
@@ -515,11 +883,11 @@ function ProviderEditor({ initial }: { initial?: ModelProviderPublic }) {
                                                     field.onChange(value)
                                                     if (value !== "custom") {
                                                         const profile = presetProfile(value)
-                                                        form.setValue("request_options_text", JSON.stringify(profile.requestOptions, null, 2))
-                                                        form.setValue("reasoning_contract", presetContract(value))
-                                                        form.setValue("anthropic_prefix_binding", false)
-                                                        form.setValue("output_limit_field", outputLimitFields(presetProtocol(value))[0])
-                                                        form.setValue("wire_protocol", presetProtocol(value))
+                                                        form.setValue("request_options_text", JSON.stringify(profile.requestOptions, null, 2), { shouldDirty: true })
+                                                        form.setValue("reasoning_contract", presetContract(value), { shouldDirty: true })
+                                                        form.setValue("anthropic_prefix_binding", false, { shouldDirty: true })
+                                                        form.setValue("output_limit_field", outputLimitFields(presetProtocol(value))[0], { shouldDirty: true })
+                                                        form.setValue("wire_protocol", presetProtocol(value), { shouldDirty: true })
                                                     }
                                                 }}
                                             >
@@ -626,7 +994,7 @@ function ProviderEditor({ initial }: { initial?: ModelProviderPublic }) {
                                             <Select
                                                 key={field.value || "response-format-empty"}
                                                 onValueChange={field.onChange}
-                                                defaultValue={field.value}
+                                                value={field.value}
                                             >
                                                 <FormControl>
                                                     <SelectTrigger>
@@ -837,16 +1205,57 @@ function ProviderEditor({ initial }: { initial?: ModelProviderPublic }) {
                                 )}
                             />
 
-                            <div className="flex justify-end gap-2">
-                                <Button type="button" variant="outline" onClick={onTestConnection} disabled={isTesting || isProviderUpdating || form.formState.isSubmitting || !PROVIDERS.includes(draft.wire_protocol as (typeof PROVIDERS)[number])}>
-                                    {isTesting ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <PlugZap className="mr-2 h-4 w-4" />}
-                                    {t("pages.aiModel.settings.testConnection")}
-                                </Button>
-                                <Button type="submit" disabled={isProviderUpdating || form.formState.isSubmitting || !PROVIDERS.includes(draft.wire_protocol as (typeof PROVIDERS)[number])}>
-                                    {isProviderUpdating || form.formState.isSubmitting ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Save className="mr-2 h-4 w-4" />}
-                                    {t("pages.system.settings.save")}
-                                </Button>
-                            </div>
+                            {(() => {
+                                const supportedProtocol = PROVIDERS.includes(draft.wire_protocol as (typeof PROVIDERS)[number])
+                                const hasTypedKey = (draft.api_key ?? "").trim().length > 0
+                                const endpointForKeyCheck = selectedProfile
+                                    ? { wire_protocol: selectedProfile.wire_protocol, base_url: selectedProfile.base_url }
+                                    : (hydrated?.wire_protocol && hydrated?.base_url
+                                        ? { wire_protocol: hydrated.wire_protocol, base_url: hydrated.base_url }
+                                        : null)
+                                const canReuseStoredKeyForProbe = apiKeySet
+                                    && !draft.clear_api_key
+                                    && !!endpointForKeyCheck
+                                    && endpointMatches(
+                                        endpointForKeyCheck.wire_protocol,
+                                        endpointForKeyCheck.base_url,
+                                        draft.wire_protocol ?? "",
+                                        draft.base_url ?? "",
+                                    )
+                                const probeMissingKey = !hasTypedKey && !canReuseStoredKeyForProbe
+                                const showMissingKeyHint = supportedProtocol && !draft.clear_api_key && probeMissingKey
+                                const canTestConnection = !isTesting
+                                    && !isBusy
+                                    && !form.formState.isSubmitting
+                                    && !draft.clear_api_key
+                                    && supportedProtocol
+                                    && !probeMissingKey
+                                return (
+                                    <div className="space-y-2">
+                                        {showMissingKeyHint && (
+                                            <p id="model-test-key-hint" className="text-right text-sm text-muted-foreground">
+                                                {t("pages.aiModel.settings.testNeedsApiKey")}
+                                            </p>
+                                        )}
+                                        <div className="flex justify-end gap-2">
+                                            <Button
+                                                type="button"
+                                                variant="outline"
+                                                onClick={onTestConnection}
+                                                disabled={!canTestConnection}
+                                                aria-describedby={showMissingKeyHint ? "model-test-key-hint" : undefined}
+                                            >
+                                                {isTesting ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <PlugZap className="mr-2 h-4 w-4" />}
+                                                {t("pages.aiModel.settings.testConnection")}
+                                            </Button>
+                                            <Button type="submit" disabled={isBusy || form.formState.isSubmitting || !supportedProtocol}>
+                                                {isBusy || form.formState.isSubmitting ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Save className="mr-2 h-4 w-4" />}
+                                                {t("pages.system.settings.save")}
+                                            </Button>
+                                        </div>
+                                    </div>
+                                )
+                            })()}
                         </form>
                     </Form>
                 </CardContent>

@@ -27,7 +27,7 @@ export function getModelProviderQueryOptions(config: Partial<RequestConfig> & { 
 }
 
 /**
- * @summary Query the masked model-provider configuration
+ * @summary Query the masked model-provider configuration and saved profiles
  * {@link /api/model/provider}
  */
 export function useGetModelProvider<TData = GetModelProviderQueryResponse, TQueryData = GetModelProviderQueryResponse, TQueryKey extends QueryKey = GetModelProviderQueryKey>(options: 

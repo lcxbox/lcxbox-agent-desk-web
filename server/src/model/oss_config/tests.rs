@@ -120,13 +120,22 @@ async fn reused_approval_credentials_survive_reload_and_runtime_database_rebuild
     )
     .await
     .unwrap();
-    let current = approval_model_provider::load(&db).await.unwrap();
+    db.execute(
+        &schema.create_table_from_entity(desk_signal::entity::model_probe_observation::Entity),
+    )
+    .await
+    .unwrap();
+    let (current, current_profiles) = approval_model_provider::load_snapshot(&db).await.unwrap();
+    let main_gateway = desk_signal::model_provider::load(&db).await.unwrap();
     approval_model_provider::reuse_ai_gateway(
         &db,
         &ApprovalModelReuseParams {
-            expected_configuration_revision: current.configuration_revision,
-            expected_connection_revision: current.gateway.connection_revision,
-            expected_profile_revision: current.gateway.profile_revision,
+            expected_configuration_revision: current.configuration_revision.to_string(),
+            expected_connection_revision: current.gateway.connection_revision.to_string(),
+            expected_profile_revision: current.gateway.profile_revision.to_string(),
+            expected_profiles_revision: current_profiles.revision.to_string(),
+            expected_source_connection_revision: main_gateway.connection_revision.to_string(),
+            expected_source_profile_revision: main_gateway.profile_revision.to_string(),
         },
     )
     .await
@@ -214,14 +223,20 @@ async fn file_updates_and_host_updates_preserve_the_complete_profile_across_data
     configuration
         .update::<_, DbErr, _>(|config| {
             config.ai_gateway.model = Some("main-model".into());
+            config.ai_gateway.base_url = Some("https://main.example/v1".into());
             config.ai_gateway.api_key = Some("synthetic-main-secret".into());
             config.ai_gateway.wire_protocol =
                 Some(desk_diagnose_core::model_profile::WireProtocol::AnthropicMessages);
+            config.ai_gateway.max_context_bytes = Some(131_072);
             config.ai_gateway.request_options =
                 serde_json::json!({"thinking": {"type": "adaptive", "display": null}});
             config.approval_gateway.enabled = true;
+            config.approval_gateway.gateway.wire_protocol =
+                Some(desk_diagnose_core::model_profile::WireProtocol::OpenAiChatCompletions);
             config.approval_gateway.gateway.model = Some("approval-model".into());
+            config.approval_gateway.gateway.base_url = Some("https://approval.example/v1".into());
             config.approval_gateway.gateway.api_key = Some("synthetic-approval-secret".into());
+            config.approval_gateway.gateway.max_context_bytes = Some(131_072);
             config.web_search = config
                 .web_search
                 .candidate(&desk_signal_facade::web_search::SearchConfigUpdate {
@@ -377,4 +392,181 @@ async fn dropping_a_write_while_host_is_busy_keeps_both_snapshots_in_sync() {
     assert_eq!(live.global_config.usage_retention.turn_days, 17);
     let disk = Settings::load_readonly(&live.args).unwrap();
     assert_eq!(disk.global_config.usage_retention.turn_days, 17);
+}
+
+#[tokio::test]
+async fn multiple_gateway_profiles_persist_across_reload_and_failed_file_write_keeps_memory_intact()
+{
+    use desk_diagnose_core::model_profile::{OutputLimitField, WireProtocol};
+    use desk_signal::config::connection::DatabaseConnection;
+    use desk_signal::gateway_profiles::{SavedApprovalGatewayProfile, SavedMainGatewayProfile};
+    use sea_orm::ConnectionTrait;
+
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("profiles-multi.toml");
+    let mut initial = Settings::for_test_config(&path);
+    initial.global_config.initialize_metadata().unwrap();
+    initial.save().unwrap();
+    let settings = Arc::new(SharedSettings::from(initial));
+    let ctx = context(settings.clone()).await.unwrap();
+
+    let main_id_1 = uuid::Uuid::new_v4().to_string();
+    let main_id_2 = uuid::Uuid::new_v4().to_string();
+    let app_id_1 = uuid::Uuid::new_v4().to_string();
+    ctx.update::<_, DbErr, _>(|cfg| {
+        cfg.ai_gateway.wire_protocol = Some(WireProtocol::OpenAiResponses);
+        cfg.ai_gateway.model = Some("m-resp".into());
+        cfg.ai_gateway.supports_image_input = true;
+        cfg.ai_gateway.base_url = Some("https://resp.example/v1".into());
+        cfg.ai_gateway.api_key = Some("sk-resp".into());
+        cfg.ai_gateway.reasoning_contract =
+            desk_diagnose_core::model_profile::ReasoningContract::OpenaiResponses;
+        cfg.ai_gateway.request_options = serde_json::json!({"reasoning": {"effort": "high"}});
+        cfg.ai_gateway.output_limit_field = OutputLimitField::MaxOutputTokens;
+        cfg.ai_gateway.runtime_max_output_tokens = 8192;
+        cfg.ai_gateway.response_format =
+            desk_signal::model_provider::ResponseFormatMode::JsonSchema;
+        cfg.ai_gateway.max_context_bytes = Some(131_072);
+        cfg.ai_gateway_profiles.active_profile_id = Some(main_id_2.clone());
+        cfg.ai_gateway_profiles.revision = 2;
+        cfg.ai_gateway_profiles.profiles = vec![
+            SavedMainGatewayProfile {
+                id: main_id_1.clone(),
+                name: "Chat Backup".into(),
+                wire_protocol: WireProtocol::OpenAiChatCompletions,
+                model: "m-chat".into(),
+                supports_image_input: false,
+                base_url: "https://chat.example/v1".into(),
+                api_key: Some("sk-chat".into()),
+                reasoning_contract: Default::default(),
+                anthropic_prefix_binding: false,
+                profile_schema_version:
+                    desk_diagnose_core::model_profile::MODEL_PROFILE_SCHEMA_VERSION,
+                request_options: serde_json::json!({}),
+                output_limit_field: OutputLimitField::MaxTokens,
+                runtime_max_output_tokens: 4096,
+                max_context_bytes: 131_072,
+                response_format: desk_signal::model_provider::ResponseFormatMode::JsonObject,
+            },
+            SavedMainGatewayProfile {
+                id: main_id_2.clone(),
+                name: "Responses Primary".into(),
+                wire_protocol: WireProtocol::OpenAiResponses,
+                model: "m-resp".into(),
+                supports_image_input: true,
+                base_url: "https://resp.example/v1".into(),
+                api_key: Some("sk-resp".into()),
+                reasoning_contract:
+                    desk_diagnose_core::model_profile::ReasoningContract::OpenaiResponses,
+                anthropic_prefix_binding: false,
+                profile_schema_version:
+                    desk_diagnose_core::model_profile::MODEL_PROFILE_SCHEMA_VERSION,
+                request_options: serde_json::json!({"reasoning": {"effort": "high"}}),
+                output_limit_field: OutputLimitField::MaxOutputTokens,
+                runtime_max_output_tokens: 8192,
+                max_context_bytes: 131_072,
+                response_format: desk_signal::model_provider::ResponseFormatMode::JsonSchema,
+            },
+        ];
+        cfg.approval_gateway.gateway.wire_protocol = Some(WireProtocol::AnthropicMessages);
+        cfg.approval_gateway.gateway.model = Some("claude-rev".into());
+        cfg.approval_gateway.gateway.base_url = Some("https://anthropic.example/v1".into());
+        cfg.approval_gateway.gateway.api_key = Some("sk-anth".into());
+        cfg.approval_gateway.gateway.max_context_bytes = Some(131_072);
+        cfg.approval_gateway_profiles.active_profile_id = Some(app_id_1.clone());
+        cfg.approval_gateway_profiles.revision = 1;
+        cfg.approval_gateway_profiles.profiles = vec![SavedApprovalGatewayProfile {
+            id: app_id_1.clone(),
+            name: "Anthropic Reviewer".into(),
+            wire_protocol: WireProtocol::AnthropicMessages,
+            model: "claude-rev".into(),
+            base_url: "https://anthropic.example/v1".into(),
+            api_key: Some("sk-anth".into()),
+            reasoning_contract: Default::default(),
+            anthropic_prefix_binding: false,
+            profile_schema_version: desk_diagnose_core::model_profile::MODEL_PROFILE_SCHEMA_VERSION,
+            request_options: serde_json::json!({}),
+            output_limit_field: OutputLimitField::MaxTokens,
+            runtime_max_output_tokens: 4096,
+            max_context_bytes: 131_072,
+        }];
+        Ok(Some(()))
+    })
+    .await
+    .unwrap();
+
+    // Point SettingsStore at a path whose parent is a regular file so persist fails cleanly before publishing.
+    {
+        let mut guard = settings.write().await;
+        let saved_global = guard.global_config.clone();
+        let mut broken = Settings::for_test_config(&path.join("impossible.toml"));
+        broken.global_config = saved_global;
+        *guard = broken;
+    }
+    let failed = ctx
+        .update::<_, DbErr, _>(|cfg| {
+            cfg.ai_gateway_profiles.active_profile_id = Some(main_id_1.clone());
+            Ok(Some(()))
+        })
+        .await;
+    assert!(failed.is_err());
+    // In-memory state must remain untouched when file write fails before swap.
+    assert_eq!(
+        ctx.read()
+            .await
+            .ai_gateway_profiles
+            .active_profile_id
+            .as_deref(),
+        Some(main_id_2.as_str())
+    );
+
+    // Restore valid path and verify full restart + SQLite rebuild preserves both profile lists and active bindings.
+    {
+        let mut guard = settings.write().await;
+        let saved_global = guard.global_config.clone();
+        let mut restored = Settings::for_test_config(&path);
+        restored.global_config = saved_global;
+        *guard = restored;
+    }
+    let reloaded = Settings::new(&Args {
+        config_file_path: Some(path),
+        ..Default::default()
+    })
+    .unwrap();
+    assert_eq!(reloaded.global_config.ai_gateway_profiles.profiles.len(), 2);
+    assert_eq!(
+        reloaded
+            .global_config
+            .ai_gateway_profiles
+            .active_profile_id
+            .as_deref(),
+        Some(main_id_2.as_str())
+    );
+    assert_eq!(
+        reloaded
+            .global_config
+            .approval_gateway_profiles
+            .profiles
+            .len(),
+        1
+    );
+    let rebuilt_ctx = context(Arc::new(SharedSettings::from(reloaded)))
+        .await
+        .unwrap();
+    let db = DatabaseConnection::new(
+        sea_orm::Database::connect("sqlite::memory:").await.unwrap(),
+        rebuilt_ctx,
+    );
+    let schema = sea_orm::Schema::new(db.get_database_backend());
+    db.execute(
+        &schema.create_table_from_entity(desk_signal::entity::model_probe_observation::Entity),
+    )
+    .await
+    .unwrap();
+    let (active, profiles) = desk_signal::model_provider::load_snapshot(&db)
+        .await
+        .unwrap();
+    assert_eq!(active.model.as_deref(), Some("m-resp"));
+    assert_eq!(profiles.profiles.len(), 2);
+    assert_eq!(profiles.revision, 2);
 }

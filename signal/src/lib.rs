@@ -43,6 +43,7 @@ pub mod device_code_store;
 pub mod entity;
 pub mod error;
 pub mod exec_pty_carrier;
+pub mod gateway_profiles;
 pub mod goal_budget_policy;
 pub(crate) mod goal_work;
 pub mod issue_connections;

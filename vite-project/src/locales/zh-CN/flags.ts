@@ -12,6 +12,8 @@ export default {
   'flags.module.collection_policy': "数据采集策略",
   'flags.module.computer_use': "桌面与应用操作",
   'flags.module.approval_gateway': "审批模型",
+  'flags.module.ai_gateway_profiles': "已保存的主 AI 网关档案",
+  'flags.module.approval_gateway_profiles': "已保存的审批网关档案",
   'flags.module.approval_trace': "审批追踪",
   'flags.module.approval_runtime': "审批运行参数",
   'flags.module.agent_user_instructions': "个人指令",
@@ -273,4 +275,7 @@ export default {
   'flags.key.billing.rating.enabled': '为用量定价',
   'flags.key.billing.settlement.enabled': '执行结算',
   'flags.key.billing.spillover_default': '套餐用尽后默认继续扣费',
+  'flags.key.ai_gateway_profiles.profiles': '已保存的主 AI 网关档案',
+  'flags.key.approval_gateway_profiles.profiles': '已保存的审批网关档案',
+  'flags.hint.gatewayManagedInSettings': '连接端点、密钥及初始配置请在「{{page}}」页面中管理。',
 };

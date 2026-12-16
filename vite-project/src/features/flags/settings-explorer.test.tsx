@@ -480,3 +480,36 @@ it('steps list numbers independently and disables both arrows on a read-only col
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(save).toHaveBeenCalledWith([{ amount: 0.999, limit: 5 }], expect.any(Function)));
 });
+
+it('invalidates a flat gateway draft after a same-content profile switch changes active_profile_id', async () => {
+    let activeProfileId = 'profile-a';
+    let profilesRevision = '1';
+    const save = vi.fn();
+    const { client } = mount(
+        [
+            { group: 'gateway', key: 'ai_gateway.model', access: 'editable', origin: 'overridden' },
+            { group: 'gateway', key: 'ai_gateway_profiles.profiles', access: 'read_only', origin: 'overridden' },
+        ],
+        () => ({
+            id: 'ai_gateway',
+            load: async () => ({
+                'ai_gateway.model': {
+                    kind: 'text',
+                    value: 'same-model',
+                    draftScope: ['4', '5', '6', profilesRevision, activeProfileId].join(':'),
+                    save,
+                },
+            }),
+        }),
+    );
+    expect(await screen.findByText('Saved main AI gateway profiles')).toBeInTheDocument();
+    const input = await screen.findByDisplayValue('same-model');
+    fireEvent.change(input, { target: { value: 'stale-draft-model' } });
+
+    activeProfileId = 'profile-b';
+    profilesRevision = '2';
+    await client.invalidateQueries({ queryKey: ['flat-settings'] });
+    expect(await screen.findByRole('alert')).toHaveTextContent('Discard your draft');
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(save).not.toHaveBeenCalled();
+});

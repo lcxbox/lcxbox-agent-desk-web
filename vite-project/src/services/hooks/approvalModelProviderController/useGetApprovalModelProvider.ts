@@ -27,7 +27,7 @@ export function getApprovalModelProviderQueryOptions(config: Partial<RequestConf
 }
 
 /**
- * @summary Query masked independent approval model configuration
+ * @summary Query masked independent approval model configuration and saved profiles
  * {@link /api/model/approval-provider}
  */
 export function useGetApprovalModelProvider<TData = GetApprovalModelProviderQueryResponse, TQueryData = GetApprovalModelProviderQueryResponse, TQueryKey extends QueryKey = GetApprovalModelProviderQueryKey>(options: 

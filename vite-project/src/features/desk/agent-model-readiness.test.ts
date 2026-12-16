@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { agentModelMissing } from './agent-model-readiness';
 
 const answered = (config: { api_key_set?: boolean; model?: string | null }) => ({
-    isPending: false, isSuccess: true, data: { data: config },
+    isPending: false, isSuccess: true, data: { data: { active: config } },
 });
 
 describe('agentModelMissing', () => {

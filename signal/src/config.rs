@@ -28,9 +28,11 @@ use crate::{
     usage_retention::UsageRetentionConfig,
 };
 
-pub const SECTION_NAMES: [&str; 24] = [
+pub const SECTION_NAMES: [&str; 26] = [
     "ai_gateway",
+    "ai_gateway_profiles",
     "approval_gateway",
+    "approval_gateway_profiles",
     "approval_trace",
     "approval_runtime",
     "web_search",
@@ -125,7 +127,9 @@ pub struct GlobalConfig {
         desk_signal_facade::access_code_protection::AccessCodeProtectionSettings,
     pub device_codes: desk_signal_facade::device_code::DeviceCodeSettings,
     pub ai_gateway: ModelProviderConfig,
+    pub ai_gateway_profiles: crate::gateway_profiles::MainGatewayProfilesConfig,
     pub approval_gateway: ApprovalModelConfig,
+    pub approval_gateway_profiles: crate::gateway_profiles::ApprovalGatewayProfilesConfig,
     pub approval_trace: desk_signal_facade::model::approval_trace::ApprovalTraceSettings,
     pub approval_runtime: desk_signal_facade::model::approval_runtime::ApprovalRuntimeSettings,
     pub web_search: SearchConfig,
@@ -161,7 +165,9 @@ impl Default for GlobalConfig {
             device_codes: Default::default(),
             access_code_protection: Default::default(),
             ai_gateway: ModelProviderConfig::default(),
+            ai_gateway_profiles: Default::default(),
             approval_gateway: ApprovalModelConfig::default(),
+            approval_gateway_profiles: Default::default(),
             approval_trace:
                 desk_signal_facade::model::approval_trace::ApprovalTraceSettings::defaults(false),
             approval_runtime: Default::default(),
@@ -212,11 +218,17 @@ impl GlobalConfig {
         self.approval_trace
             .validate()
             .map_err(|_| invalid("approval_trace"))?;
-        file_codec::validate_gateway(&self.ai_gateway)?;
-        file_codec::validate_gateway(&self.approval_gateway.gateway)?;
+        file_codec::validate_gateway(
+            &self.ai_gateway,
+            Some(self.terminal_completion.max_output_tokens),
+            false,
+        )?;
+        self.ai_gateway_profiles.validate()?;
+        file_codec::validate_gateway(&self.approval_gateway.gateway, None, true)?;
         if self.approval_gateway.configuration_revision < 1 {
             return Err(invalid("approval_gateway"));
         }
+        self.approval_gateway_profiles.validate()?;
         self.web_search
             .validate()
             .map_err(|_| invalid("web_search"))?;
@@ -304,6 +316,8 @@ impl GlobalConfig {
             return Err(invalid("oss_config_metadata.instance"));
         }
         self.reconcile_fingerprints(true)?;
+        crate::gateway_profiles::reconcile_gateway_profile_bindings(self)?;
+        self.reconcile_fingerprints(false)?;
         // The first start generates the owner-secret key; the caller saves it
         // with the metadata.
         let key_generated = self.secret_store.key.is_empty();
@@ -324,6 +338,7 @@ impl GlobalConfig {
     pub fn reconcile_fingerprints(&mut self, manual_edit: bool) -> Result<(), DbErr> {
         // Preserve the gateway's existing prompt-cache reset rules for file edits.
         let previous_values = file_codec::business_values(self)?;
+        let mut clear_main_native_loading = false;
         for (name, gateway) in [
             ("ai_gateway", &mut self.ai_gateway),
             ("approval_gateway", &mut self.approval_gateway.gateway),
@@ -338,23 +353,49 @@ impl GlobalConfig {
                     });
             let history_key = format!("{name}.history_binding");
             let history = serde_json::json!({"model": gateway.model, "options": desk_diagnose_core::prompt_cache::without_cache(&gateway.request_options)});
+            let history_changed = !connection_changed
+                && self
+                    .metadata
+                    .fingerprints
+                    .get(&history_key)
+                    .is_some_and(|previous| *previous != fingerprint(history.clone()));
             if manual_edit {
                 if connection_changed {
                     desk_diagnose_core::prompt_cache::reset_connection(
                         &mut gateway.request_options,
                     );
-                } else if self
-                    .metadata
-                    .fingerprints
-                    .get(&history_key)
-                    .is_some_and(|previous| *previous != fingerprint(history.clone()))
-                {
+                } else if history_changed {
                     desk_diagnose_core::prompt_cache::reset_history(&mut gateway.request_options);
+                }
+                if name == "ai_gateway" {
+                    let profile_key = "ai_gateway.profile";
+                    let profile_changed =
+                        self.metadata
+                            .fingerprints
+                            .get(profile_key)
+                            .is_some_and(|previous| {
+                                *previous != fingerprint(previous_values[profile_key].clone())
+                            });
+                    let revision_bumped = self
+                        .metadata
+                        .revisions
+                        .get(&connection_key)
+                        .is_some_and(|old| old != &gateway.connection_revision.to_string())
+                        || self
+                            .metadata
+                            .revisions
+                            .get(profile_key)
+                            .is_some_and(|old| old != &gateway.profile_revision.to_string());
+                    clear_main_native_loading =
+                        connection_changed || history_changed || profile_changed || revision_bumped;
                 }
             }
             self.metadata
                 .fingerprints
                 .insert(history_key, fingerprint(history));
+        }
+        if clear_main_native_loading {
+            self.ai_gateway.native_tool_loading = false;
         }
         let values = file_codec::business_values(self)?;
         for (key, value) in values {
@@ -375,16 +416,6 @@ impl GlobalConfig {
                 file_codec::advance_revision(self, &key, &previous)?;
             }
             let revision = file_codec::revision(self, &key);
-            if manual_edit
-                && matches!(key.as_str(), "ai_gateway.connection" | "ai_gateway.profile")
-                && self
-                    .metadata
-                    .revisions
-                    .get(&key)
-                    .is_some_and(|old| old != &revision)
-            {
-                self.ai_gateway.native_tool_loading = false;
-            }
             self.metadata.revisions.insert(key.clone(), revision);
             self.metadata.fingerprints.insert(key, fingerprint);
         }

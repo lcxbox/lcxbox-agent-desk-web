@@ -88,6 +88,7 @@ pub(crate) async fn reject_completion(
 }
 
 async fn dial_configured_request(
+    db: &DatabaseConnection,
     config: &model_provider::ModelProviderConfig,
     mut request: ModelRequest,
 ) -> Result<
@@ -98,7 +99,7 @@ async fn dial_configured_request(
     ),
     AgentError,
 > {
-    let seam = SignalModelSeam::from_config(config)?;
+    let seam = SignalModelSeam::from_config(config)?.with_context_db(db.clone());
     request.observation = seam.observation_context(
         request.use_case,
         desk_diagnose_core::model_observability::Origin::User,
@@ -141,13 +142,18 @@ async fn run_completion_turn(
 
     let default_shell = ask.context.shell.clone();
     let prefix = ask.prefix.clone();
-    use crate::config::ConfigConnection;
-    let config = db.config_read().await;
-    let request =
-        build_completion_model_request(&ask, config.terminal_completion.max_output_tokens);
+    let (gateway, max_output_tokens) = {
+        use crate::config::ConfigConnection;
+        let snapshot = db.config_read().await;
+        (
+            model_provider::project_from_snapshot(&snapshot),
+            snapshot.terminal_completion.max_output_tokens,
+        )
+    };
+    let request = build_completion_model_request(&ask, max_output_tokens);
     // Completion has no progressive UI: the candidates render together, so the
     // model text is not streamed.
-    match dial_configured_request(&config.ai_gateway, request).await {
+    match dial_configured_request(db, &gateway, request).await {
         Ok((turn, model, observation)) => {
             let completions = parse_completions_observed(
                 &turn,
@@ -374,5 +380,116 @@ mod tests {
             prov.marking_scheme.as_deref(),
             Some(desk_agent_protocol::provenance::AI_MARKING_SCHEME_V1)
         );
+    }
+
+    #[actix_web::test]
+    async fn completion_keeps_config_instance_across_restart_and_allows_nonblocking_config_save_while_dialing()
+     {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let db = provider_db().await;
+        model_provider::save(
+            &db,
+            model_provider::ModelProviderConfig {
+                wire_protocol: Some(
+                    desk_diagnose_core::model_profile::WireProtocol::OpenAiChatCompletions,
+                ),
+                base_url: Some(format!("http://{}", listener.local_addr().unwrap())),
+                model: Some("completion-test".into()),
+                api_key: Some("synthetic-key".into()),
+                runtime_max_output_tokens: 4096,
+                max_context_bytes: Some(131072),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+
+        let (entered_dial, mut dial_started) = tokio::sync::mpsc::channel::<()>(1);
+        let release_dial = std::sync::Arc::new(tokio::sync::Notify::new());
+        let release_clone = release_dial.clone();
+        let server_task = actix_web::rt::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = [0_u8; 4096];
+            let _ = sock.read(&mut buf).await.unwrap();
+            let _ = entered_dial.send(()).await;
+            release_clone.notified().await;
+            let answer = serde_json::json!({"choices":[{"delta":{"content":"{\"completions\":[{\"command\":\"ls\",\"note\":\"list\"}]}"},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":5}});
+            let body = format!("data: {answer}\n\ndata: [DONE]\n\n");
+            sock.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
+        });
+
+        let db_for_call = db.clone();
+        let call_fut = actix_web::rt::spawn(async move {
+            run_completion_turn(&db_for_call, "nonblock", complete_ask("l", "")).await
+        });
+        dial_started.recv().await.unwrap();
+
+        // Mutate an unrelated gateway setting while dial is in flight: must complete without waiting on HTTP.
+        use crate::config::ConfigConnection;
+        let update_res = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            db.config_context().update::<_, sea_orm::DbErr, _>(|cfg| {
+                cfg.ai_gateway.exec_enabled = !cfg.ai_gateway.exec_enabled;
+                Ok(Some(()))
+            }),
+        )
+        .await
+        .expect("config update must not be blocked by in-flight completion HTTP call");
+        update_res.unwrap();
+
+        release_dial.notify_one();
+        let result = call_fut.await.unwrap();
+        assert_eq!(result.completions.len(), 1, "{result:?}");
+        server_task.await.unwrap();
+    }
+
+    #[actix_web::test]
+    async fn profile_switch_during_queue_fails_closed_with_zero_upstream_requests() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let hits = std::sync::Arc::new(AtomicUsize::new(0));
+        let hits_clone = hits.clone();
+        let server = actix_web::rt::spawn(async move {
+            while listener.accept().await.is_ok() {
+                hits_clone.fetch_add(1, Ordering::SeqCst);
+            }
+        });
+        let db = provider_db().await;
+        model_provider::save(
+            &db,
+            model_provider::ModelProviderConfig {
+                wire_protocol: Some(
+                    desk_diagnose_core::model_profile::WireProtocol::OpenAiChatCompletions,
+                ),
+                base_url: Some(url.clone()),
+                model: Some("before-switch".into()),
+                api_key: Some("sk-before".into()),
+                max_context_bytes: Some(131_072),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let before = model_provider::load(&db).await.unwrap();
+        let seam = SignalModelSeam::from_config(&before)
+            .unwrap()
+            .with_context_db(db.clone());
+        // Simulate another request switching the active profile while this completion was queued.
+        use crate::config::ConfigConnection;
+        db.config_context()
+            .update::<_, sea_orm::DbErr, _>(|cfg| {
+                cfg.ai_gateway.model = Some("after-switch".into());
+                cfg.ai_gateway.connection_revision += 1;
+                Ok(Some(()))
+            })
+            .await
+            .unwrap();
+        let req = build_completion_model_request(&complete_ask("git ", ""), 256);
+        let err = seam.call(req, &mut NullTurnSink).await.unwrap_err();
+        assert!(!err.message.is_empty());
+        assert_eq!(hits.load(Ordering::SeqCst), 0);
+        server.abort();
     }
 }

@@ -19,6 +19,8 @@
 
 API Key 输入框留空时复用已保存的密钥；新输入的密钥只用于本次测试，直到点击保存才会持久化。API Key 全程留在服务端。
 
+模型设置页顶部支持保存最多 32 个命名**网关档案**并一键切换。存为新档案时，可输入新密钥、留空存为草稿，或从协议与规范化 `base_url` 一致的当前生效网关或已有档案安全复制密钥。对未激活档案或未保存修改发起测试只执行候选探测，不会污染当前生效网关的观测记录；激活完整档案后，后续请求即切换到目标配置。清空当前生效网关密钥会保留其余端点与模型参数并暂停调度，直到重新填入密钥或激活其他完整档案。在平铺页 **设置 → 设置总览** 中，端点字段（`wire_protocol`、`base_url`、`api_key`）和未配置状态的初始引导保持只读，并提示前往模型设置页完成操作。
+
 按服务商提供的接口选择 `open_ai_chat_completions`、`open_ai_responses` 或 `anthropic_messages`。地址或模型名称不会自动改变协议。切换前请核对已有模型与新协议的兼容性。
 
 **Responses 连接**使用 API 根地址，例如 `https://api.openai.com/v1` 或 `https://api.deepseek.com`。应用只追加 `/responses`。网关须支持流式事件（SSE）和 `max_output_tokens`。使用 OpenAI Responses 预设时，应用请求加密的推理项用于后续工具调用。DeepSeek Responses 使用明文推理回传，预设将 `reasoning.effort` 设为 `none` 关闭思考。仅在确认服务商支持相应回传格式时启用思考。无需思考的兼容端点可选保守契约。Responses 不接受 Chat 的 `reasoning_effort`、Anthropic 缓存断点或签名绑定选项。
