@@ -320,9 +320,15 @@ impl SignalCapabilityGrantStore {
         &self,
         session: &mut PersistedAgentSession,
         now: &str,
-    ) -> Result<bool, DbErr> {
+    ) -> Result<
+        (
+            bool,
+            desk_diagnose_core::model_observability::permission::PendingWaitEnds,
+        ),
+        DbErr,
+    > {
         if session.surface != AgentSessionSurface::AiAgent {
-            return Ok(false);
+            return Ok((false, Default::default()));
         }
         let txn = crate::db::begin_write(&self.db, crate::entity::agent_session::Entity).await?;
         let result = Self::recover_computer_session_on(&txn, session, now).await;
@@ -334,7 +340,13 @@ impl SignalCapabilityGrantStore {
         txn: &impl crate::config::ConfigConnection,
         session: &mut PersistedAgentSession,
         now: &str,
-    ) -> Result<bool, DbErr> {
+    ) -> Result<
+        (
+            bool,
+            desk_diagnose_core::model_observability::permission::PendingWaitEnds,
+        ),
+        DbErr,
+    > {
         let rows = agent_action_item::Entity::find()
             .filter(agent_action_item::Column::ConversationId.eq(&session.conversation_id))
             .filter(agent_action_item::Column::Kind.eq(CAPABILITY_WORK_KIND))
@@ -395,7 +407,7 @@ impl SignalCapabilityGrantStore {
                     .await?
                     .is_some()
             {
-                return Ok(false);
+                return Ok((false, Default::default()));
             }
             if row.target_device_id != session.device_id {
                 return Err(invalid());
@@ -412,8 +424,26 @@ impl SignalCapabilityGrantStore {
                 continue;
             }
             if outbox.computer_binding_json.is_none() {
+                let pre_wait_ends =
+                    desk_diagnose_core::model_observability::permission::PendingWaitEnds::collect_for_closed_ids(
+                        session,
+                        &unclosed,
+                    );
+                let closed_released = session
+                    .close_released_unstarted(
+                        desk_diagnose_core::session::RELEASED_TURN_ENDED,
+                        desk_diagnose_core::session::RELEASED_TURN_ENDED,
+                    )
+                    .map_err(|_| invalid())?;
                 session.recover_session(RecoveryVerdict::InterruptedUnknown, now);
-                return Ok(true);
+                let open_after = session.unclosed_tool_call_ids();
+                let mut newly_closed = closed_released;
+                for call_id in &unclosed {
+                    if !open_after.contains(call_id) && !newly_closed.contains(call_id) {
+                        newly_closed.push(call_id.clone());
+                    }
+                }
+                return Ok((true, pre_wait_ends.retain_closed(&newly_closed)));
             }
             let computer_original = original_on(txn, &outbox.dispatch_id).await?;
             let (outbox, work, payload) = computer_original.as_ref();
@@ -427,6 +457,17 @@ impl SignalCapabilityGrantStore {
             if matches_current && !session.execution_state.contains(&action) {
                 return Err(invalid());
             }
+            let pre_wait_ends =
+                desk_diagnose_core::model_observability::permission::PendingWaitEnds::collect_for_closed_ids(
+                    session,
+                    &unclosed,
+                );
+            let closed_released = session
+                .close_released_unstarted(
+                    desk_diagnose_core::session::RELEASED_TURN_ENDED,
+                    desk_diagnose_core::session::RELEASED_TURN_ENDED,
+                )
+                .map_err(|_| invalid())?;
             if matches_open {
                 session.recover_session(
                     RecoveryVerdict::OutcomeUnknown {
@@ -451,11 +492,18 @@ impl SignalCapabilityGrantStore {
             if !matches_open {
                 refresh_control_label(session, &binding.origin.tool_call_id)?;
             }
+            let open_after = session.unclosed_tool_call_ids();
+            let mut newly_closed = closed_released;
+            for call_id in &unclosed {
+                if !open_after.contains(call_id) && !newly_closed.contains(call_id) {
+                    newly_closed.push(call_id.clone());
+                }
+            }
             // Recovery records uncertainty only. Original completion delivery
             // validates and applies the native receipt in its own transaction.
-            return Ok(true);
+            return Ok((true, pre_wait_ends.retain_closed(&newly_closed)));
         }
-        Ok(false)
+        Ok((false, Default::default()))
     }
 
     pub(crate) async fn publish_computer_results_once(&self) -> Result<(), DbErr> {

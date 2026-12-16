@@ -785,8 +785,9 @@ async fn drive_claimed_inner(
     {
         session.response_locale = Some(locale.to_owned());
     }
+    let mut pending_wait_ends = crate::model_observability::permission::PendingWaitEnds::default();
     if let Err(error) = deps.session_seam.save(&mut session).await {
-        return match settle_if_superseded(deps, &session, sink).await? {
+        return match settle_if_superseded(deps, &session, sink, &mut pending_wait_ends).await? {
             Some(outcome) => Ok(outcome),
             None => Err(error),
         };
@@ -807,9 +808,11 @@ async fn drive_claimed_inner(
             current_input_revision: session.input_revision,
         })
     } else {
-        run_inner(deps, &mut session, &turn_id, sink).await
+        run_inner(deps, &mut session, &turn_id, sink, &mut pending_wait_ends).await
     };
-    if let Some(outcome) = settle_if_superseded(deps, &session, sink).await? {
+    if let Some(outcome) =
+        settle_if_superseded(deps, &session, sink, &mut pending_wait_ends).await?
+    {
         return Ok(outcome);
     }
     // A released step still set here ended before all its calls ran: each
@@ -817,7 +820,14 @@ async fn drive_claimed_inner(
     // so no later provider request carries an unanswered call. The call being
     // dispatched is left to its origin's recovery. The turn's own error is
     // kept; settling must not be skipped for a second one.
-    let _ = released_dispatch::close_unstarted(&mut session, sink);
+    if let Ok(closed_ids) = released_dispatch::close_unstarted(&mut session, sink) {
+        pending_wait_ends.extend(
+            crate::model_observability::permission::PendingWaitEnds::collect_for_closed_ids(
+                &session,
+                &closed_ids,
+            ),
+        );
+    }
     if result.is_err() && deps.content_safety.is_enforced() {
         // The provider/session error is intentionally not copied into a retraction
         // frame. The closed `Incomplete` reason selects local UI text without
@@ -893,16 +903,27 @@ async fn drive_claimed_inner(
     // state and terminal error are settled below.
     if (terminal == TurnState::Failed || result.is_err()) && recovers_failed_turn(&session) {
         let dangling = session.unclosed_tool_call_ids();
-        if !dangling.is_empty()
-            && deps
+        if !dangling.is_empty() {
+            let pre_recovery =
+                crate::model_observability::permission::PendingWaitEnds::collect_for_closed_ids(
+                    &session, &dangling,
+                );
+            if deps
                 .session_seam
                 .recover_failed_turn(&mut session, &settled_at)
                 .await
                 .is_ok()
-        {
-            let open = session.unclosed_tool_call_ids();
-            for call_id in dangling.iter().filter(|call_id| !open.contains(call_id)) {
-                finish_tool(&mut session, call_id, false, sink);
+            {
+                let open = session.unclosed_tool_call_ids();
+                let closed_dangling: Vec<String> = dangling
+                    .iter()
+                    .filter(|call_id| !open.contains(call_id))
+                    .cloned()
+                    .collect();
+                pending_wait_ends.extend(pre_recovery.retain_closed(&closed_dangling));
+                for call_id in &closed_dangling {
+                    finish_tool(&mut session, call_id, false, sink);
+                }
             }
         }
     }
@@ -1011,8 +1032,12 @@ async fn drive_claimed_inner(
     } else {
         deps.session_seam.save(&mut session).await
     };
+    if save.is_ok() {
+        flush_pending_wait_ends(deps, &session, &mut pending_wait_ends);
+    }
     if save.is_err()
-        && let Some(outcome) = settle_if_superseded(deps, &session, sink).await?
+        && let Some(outcome) =
+            settle_if_superseded(deps, &session, sink, &mut pending_wait_ends).await?
     {
         return Ok(outcome);
     }
@@ -2352,8 +2377,15 @@ fn run_inner<'a, 'd: 'a>(
     session: &'a mut PersistedAgentSession,
     turn_id: &'a str,
     sink: &'a mut dyn TurnSink,
+    pending_wait_ends: &'a mut crate::model_observability::permission::PendingWaitEnds,
 ) -> std::pin::Pin<Box<impl std::future::Future<Output = Result<LoopOutcome, AgentError>> + 'a>> {
-    Box::pin(run_inner_impl(deps, session, turn_id, sink))
+    Box::pin(run_inner_impl(
+        deps,
+        session,
+        turn_id,
+        sink,
+        pending_wait_ends,
+    ))
 }
 
 async fn run_inner_impl(
@@ -2361,6 +2393,7 @@ async fn run_inner_impl(
     session: &mut crate::session::PersistedAgentSession,
     turn_id: &str,
     sink: &mut dyn TurnSink,
+    pending_wait_ends: &mut crate::model_observability::permission::PendingWaitEnds,
 ) -> Result<LoopOutcome, AgentError> {
     crate::conversation_attachment::delivery::resolve_session(deps.session_seam, session).await?;
     crate::conversation_attachment::model_read::validate_pending_reads(deps.session_seam, session)
@@ -2399,12 +2432,26 @@ async fn run_inner_impl(
         physical_model_attempt,
         exact_mismatch_hinted: HashSet::new(),
         deferred_acks: Vec::new(),
+        pending_wait_ends: crate::model_observability::permission::PendingWaitEnds::default(),
     });
     loop {
-        let outcome = phases::run_iteration(deps, session, turn_id, sink, &mut state).await?;
-        if let Some(outcome) = outcome {
+        let outcome = phases::run_iteration(deps, session, turn_id, sink, &mut state).await;
+        pending_wait_ends.extend(std::mem::take(&mut state.pending_wait_ends));
+        if let Some(outcome) = outcome? {
             return Ok(outcome);
         }
+    }
+}
+
+pub(super) fn flush_pending_wait_ends(
+    deps: &LoopDeps<'_>,
+    session: &crate::session::PersistedAgentSession,
+    pending: &mut crate::model_observability::permission::PendingWaitEnds,
+) {
+    if !pending.is_empty() {
+        std::mem::take(pending).submit(crate::model_observability::tool::now_ms(), |event| {
+            deps.model.submit_deferred_observation(session, event)
+        });
     }
 }
 
@@ -2426,6 +2473,7 @@ async fn settle_if_superseded(
     deps: &LoopDeps<'_>,
     session: &crate::session::PersistedAgentSession,
     sink: &mut dyn TurnSink,
+    pending_wait_ends: &mut crate::model_observability::permission::PendingWaitEnds,
 ) -> Result<Option<LoopOutcome>, AgentError> {
     let Some(current_input_revision) = input_revision_advanced(deps, session).await? else {
         return Ok(None);
@@ -2444,6 +2492,7 @@ async fn settle_if_superseded(
             error_code: None,
         });
     }
+    flush_pending_wait_ends(deps, session, pending_wait_ends);
     Ok(Some(LoopOutcome::Superseded {
         previous_input_revision: session.input_revision,
         current_input_revision,
@@ -3872,6 +3921,123 @@ pub(crate) struct GrantRequired {
 /// [`TurnState::AwaitingApproval`] so other instances / the UI can observe it; it
 /// is restored to `Running` afterward for any read-only follow-up. On a non-success
 /// outcome `halted` is set so the rest of the turn's calls are not executed.
+pub(super) const DEPENDENT_WAIT_SKIPPED: &str = "not executed: prior UI write on this device did not confirm execution before waiting. Read the current UI before retrying.";
+
+pub(super) fn is_ui_write_tool(name: &str) -> bool {
+    matches!(name, "execute_ui_actions" | "send_background_input")
+}
+
+pub(super) fn is_conditional_ui_wait(call: &crate::chat::ToolCall) -> bool {
+    call.name == crate::tool_names::INSPECT_DESKTOP_UI
+        && serde_json::from_str::<serde_json::Value>(&call.arguments_json)
+            .ok()
+            .and_then(|value| value.get("wait").cloned())
+            .is_some_and(|wait| !wait.is_null())
+}
+
+pub(super) fn resolve_ui_write_target(
+    session: &crate::session::PersistedAgentSession,
+    resolved_call: &crate::chat::ToolCall,
+) -> crate::session::PriorUiWriteTarget {
+    if session.uses_request_device_tools() {
+        match crate::request_devices::selected_action_device(session, resolved_call) {
+            Ok(Some(device_id)) if !device_id.is_empty() => {
+                crate::session::PriorUiWriteTarget::Resolved(device_id)
+            }
+            _ => crate::session::PriorUiWriteTarget::Unknown,
+        }
+    } else if !session.device_id.is_empty() {
+        crate::session::PriorUiWriteTarget::Resolved(session.device_id.clone())
+    } else {
+        crate::session::PriorUiWriteTarget::Unknown
+    }
+}
+
+pub(crate) fn resolve_ui_read_device(
+    session: &crate::session::PersistedAgentSession,
+    resolved_call: &crate::chat::ToolCall,
+) -> Option<String> {
+    if session.uses_request_device_tools() {
+        crate::request_devices::selected_read(resolved_call)
+            .ok()
+            .and_then(|(reference, _)| session.agent_request_device(&reference))
+            .map(|device| device.device_id.clone())
+    } else {
+        (!session.device_id.is_empty()).then(|| session.device_id.clone())
+    }
+}
+
+/// Shared 5-step conditional UI wait gate used by both ordinary and resumed dispatch.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn should_skip_dependent_ui_wait<F: FnMut() -> String>(
+    session: &mut crate::session::PersistedAgentSession,
+    calls: &[crate::chat::ToolCall],
+    call_index: usize,
+    resolved_read: &crate::chat::ToolCall,
+    prior_ui_writes: &[crate::session::PriorUiWriteState],
+    parent_envelope: Option<&desk_agent_protocol::data_lineage::DataEnvelope>,
+    mint: &mut F,
+    pending_wait_ends: Option<&mut crate::model_observability::permission::PendingWaitEnds>,
+    sink: &mut dyn TurnSink,
+) -> Result<bool, AgentError> {
+    if !is_conditional_ui_wait(resolved_read) {
+        return Ok(false);
+    }
+    let Some(prev) = call_index.checked_sub(1).and_then(|idx| calls.get(idx)) else {
+        return Ok(false);
+    };
+    if !is_ui_write_tool(&prev.name) {
+        return Ok(false);
+    }
+    let entry = prior_ui_writes
+        .iter()
+        .find(|entry| entry.call_id == prev.id);
+    if let Some(entry) = entry
+        && let crate::session::PriorUiWriteTarget::Resolved(ref write_dev) = entry.target
+        && let Some(read_dev) = resolve_ui_read_device(session, resolved_read)
+        && write_dev != &read_dev
+    {
+        return Ok(false);
+    }
+    if entry.is_some_and(|entry| entry.executed) {
+        return Ok(false);
+    }
+    let read_paused = session
+        .released_permission_call
+        .as_ref()
+        .is_some_and(|marker| {
+            marker.tool_call_id == resolved_read.id
+                || marker.pre_requested_for(&resolved_read.id).is_some()
+        });
+    if let Some(pending) = pending_wait_ends
+        && let Some((alias, wait)) = crate::model_observability::permission::classify_ui_wait_call(
+            session,
+            &resolved_read.id,
+            prior_ui_writes,
+            read_paused,
+            crate::model_observability::UiWaitOutcomeKind::SkippedByDependency,
+        )
+    {
+        pending.push(resolved_read.id.clone(), alias, wait);
+    }
+    append_internal_tool_result(
+        session,
+        parent_envelope,
+        mint(),
+        &resolved_read.id,
+        &crate::model_content::ModelContent::constant(DEPENDENT_WAIT_SKIPPED),
+        crate::model_message_labels::ServerResultSource::HaltedToolCall,
+    )?;
+    finish_tool_as(session, &resolved_read.id, false, sink, ToolStatus::Skipped);
+    Ok(true)
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct MutatingRunResult {
+    pub loop_outcome: Option<LoopOutcome>,
+    pub executed: bool,
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn run_mutating<F: FnMut() -> String>(
     deps: &LoopDeps<'_>,
@@ -3884,7 +4050,12 @@ async fn run_mutating<F: FnMut() -> String>(
     grant_required: &mut Option<GrantRequired>,
     sink: &mut dyn TurnSink,
     observation: &crate::model_observability::tool::ToolObservation,
-) -> Result<Option<LoopOutcome>, AgentError> {
+    prior_ui_writes: &[crate::session::PriorUiWriteState],
+) -> Result<MutatingRunResult, AgentError> {
+    let not_executed = || MutatingRunResult {
+        loop_outcome: None,
+        executed: false,
+    };
     // Repeated reviewer refusals of one tool need the owner, not another attempt.
     // Other tools stay available, so the agent may pursue a different method.
     if session.review_denials.get(&call.name).copied().unwrap_or(0) >= MAX_REVIEW_DENIALS_PER_TOOL {
@@ -3906,7 +4077,7 @@ async fn run_mutating<F: FnMut() -> String>(
         *halted = Some(crate::model_content::ModelContent::constant(
             crate::exec_tools::PRIOR_COMMAND_NOT_RUN,
         ));
-        return Ok(None);
+        return Ok(not_executed());
     }
     // Defence in depth behind the exposure gate: a mutating tool is never
     // advertised to an automation turn ([`lookup_exposed`] would already reject
@@ -3928,7 +4099,7 @@ async fn run_mutating<F: FnMut() -> String>(
         *halted = Some(crate::model_content::ModelContent::constant(
             "not executed: an automation turn cannot start a new command",
         ));
-        return Ok(None);
+        return Ok(not_executed());
     }
     // A scheduled run settles only after every action of its turn ended, so
     // it never starts a resident service; refused before any authorization.
@@ -3948,7 +4119,7 @@ async fn run_mutating<F: FnMut() -> String>(
         *halted = Some(crate::model_content::ModelContent::constant(
             crate::exec_tools::PRIOR_COMMAND_NOT_RUN,
         ));
-        return Ok(None);
+        return Ok(not_executed());
     }
 
     let selected = if call.name == crate::command_confirmation::COMMAND_TOOL
@@ -3970,7 +4141,7 @@ async fn run_mutating<F: FnMut() -> String>(
                     input_mismatch: false,
                     command_policy: unresolved.policy.map(Box::new),
                 });
-                return Ok(None);
+                return Ok(not_executed());
             }
             Err(unresolved) => {
                 observation
@@ -3991,7 +4162,7 @@ async fn run_mutating<F: FnMut() -> String>(
                 *halted = Some(crate::model_content::ModelContent::constant(
                     "not executed: the approved command target or input changed",
                 ));
-                return Ok(None);
+                return Ok(not_executed());
             }
         }
     } else {
@@ -4075,6 +4246,7 @@ async fn run_mutating<F: FnMut() -> String>(
         advance.apply(session, version.as_ref())?;
     }
     let outcome = completion.outcome;
+    let completion_started = std::time::Instant::now();
     session.turn_state = TurnState::Running;
 
     // A stable delivery id the foreground path must ack (consume) after its save, so
@@ -4083,6 +4255,7 @@ async fn run_mutating<F: FnMut() -> String>(
     // Dispatched outcome deliberately leaves the delivery pending for the publisher.
     let mut ack_event_id: Option<String> = None;
     let mut terminal_outcome: Option<LoopOutcome> = None;
+    let mut executed = false;
     let failed = matches!(&outcome, Ok(ExecOutcome::Failed { .. }));
     match outcome {
         Ok(ExecOutcome::Executed {
@@ -4166,6 +4339,7 @@ async fn run_mutating<F: FnMut() -> String>(
                     outcome = ToolStatus::CreatedWithoutAccess;
                 }
                 finish_tool_as(session, &call.id, !failed, sink, outcome);
+                executed = !failed;
                 if failed {
                     *halted = Some(crate::model_content::ModelContent::server_text(format!(
                         // A dispatched call names a registry tool.
@@ -4194,6 +4368,7 @@ async fn run_mutating<F: FnMut() -> String>(
                     mint,
                     sink,
                     observation,
+                    prior_ui_writes,
                 )
                 .await?,
             );
@@ -4376,7 +4551,24 @@ async fn run_mutating<F: FnMut() -> String>(
     // crash can never leave the durable execution record ahead of the session (which
     // would strand the tool call and force a conservative unknown-outcome recovery).
     if terminal_outcome.is_none() {
+        if is_ui_write_tool(&call.name) && session.released_permission_call.is_some() {
+            let target = resolve_ui_write_target(session, call);
+            if let Some(released) = session.released_permission_call.as_mut() {
+                let paused = released.tool_call_id == call.id
+                    || released.pre_requested_for(&call.id).is_some();
+                crate::session::upsert_prior_ui_write(
+                    &mut released.prior_ui_writes,
+                    &call.id,
+                    target,
+                    executed,
+                    paused,
+                );
+            }
+        }
         deps.session_seam.save(session).await?;
+        let completion_ms =
+            u64::try_from(completion_started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        observation.record_completion_ms(completion_ms);
     }
 
     // Post-save ack: the result is safely stored, so tell the seam the foreground
@@ -4387,7 +4579,10 @@ async fn run_mutating<F: FnMut() -> String>(
         let _ = deps.tools.ack_delivery(&event_id).await;
     }
 
-    Ok(terminal_outcome)
+    Ok(MutatingRunResult {
+        loop_outcome: terminal_outcome,
+        executed,
+    })
 }
 
 /// Run a `wait_for_task` call: the model actively waits on the background task it

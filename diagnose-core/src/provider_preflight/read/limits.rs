@@ -265,6 +265,59 @@ pub fn validate_output(
     Ok(())
 }
 
+/// Extract the verified `UiWaitStatus` from a validated `inspect_desktop_ui(wait=...)`
+/// tool output before model-view projection rewrites the content.
+pub fn verified_ui_wait_status(
+    call: &ToolCall,
+    output: &ToolRunOutput,
+) -> Option<desk_agent_protocol::computer_use::UiWaitStatus> {
+    if call.name != crate::tool_names::INSPECT_DESKTOP_UI || output.image_data_url.is_some() {
+        return None;
+    }
+    let OperationOutput::ReadContext(typed) =
+        crate::ui_model_output::deserialize(&output.content).ok()?
+    else {
+        return None;
+    };
+    let (_, OperationInput::ReadContext(expected)) = build_read_operation(call).ok()? else {
+        return None;
+    };
+    let ContextKind::DesktopUiInspect(params) = expected.kind else {
+        return None;
+    };
+    let wait = params.wait.as_ref()?;
+    match typed {
+        ReadContextOutput::DesktopUiInspect(p) => {
+            let report = p.wait.as_ref()?;
+            if report.status != desk_agent_protocol::computer_use::UiWaitStatus::Matched
+                || report.samples > wait.timeout_ms.div_ceil(250).min(9)
+                || report.visited_nodes > params.max_nodes
+                || report.read_bytes > params.max_bytes
+                || report.samples == 0
+                || report.visited_nodes == 0
+                || p.truncated
+                || p.nodes.len() != 1
+                || p.nodes[0].is_protected
+                || !matches_wait_target(&params, &p.nodes[0])
+            {
+                return None;
+            }
+            Some(desk_agent_protocol::computer_use::UiWaitStatus::Matched)
+        }
+        ReadContextOutput::DesktopUiWaitUnmatched(report) => {
+            if report.status == desk_agent_protocol::computer_use::UiWaitStatus::Matched
+                || report.samples > wait.timeout_ms.div_ceil(250).min(9)
+                || report.visited_nodes > params.max_nodes
+                || report.read_bytes > params.max_bytes
+            {
+                return None;
+            }
+            Some(report.status)
+        }
+        _ => None,
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct FetchOutput {

@@ -982,3 +982,151 @@ async fn an_orphaned_turn_closes_its_task_tools_from_the_original_task_row() {
         );
     }
 }
+
+#[tokio::test]
+async fn lapsed_and_claim_takeover_preserve_or_interrupt_awaiting_and_close_released_unstarted() {
+    use desk_agent_protocol::agent_event::ToolStatus;
+
+    // 32a: pure expiry preserves valid awaiting_permission (requested before outer Idle save).
+    let store = store().await;
+    let mut waiting = personal();
+    waiting.turn_state = TurnState::AwaitingApproval;
+    waiting.current_turn_id = Some("turn-a".into());
+    waiting.conversation.push(ChatMessage::agent_tool_calls(
+        "assistant-wait",
+        "",
+        vec![ToolCallRef {
+            id: "wait-call".into(),
+            name: "inspect_desktop_ui".into(),
+            arguments_json: "{}".into(),
+        }],
+    ));
+    waiting.pause_for_permission(AwaitingPermission {
+        tool_call_id: "wait-call".into(),
+        request_id: "req-wait".into(),
+        issuing_message_id: "assistant-wait".into(),
+        ..Default::default()
+    });
+    insert(&store, &waiting, false).await;
+    let lapsed = find(&store.db, RUN).await.unwrap().unwrap();
+    assert!(
+        store
+            .settle_lapsed_session(&lapsed, desk_agent_data_store::datetime::utc_now())
+            .await
+            .unwrap()
+    );
+    let after_expiry = stored(&store).await;
+    assert!(after_expiry.awaiting_permission.is_some());
+    assert!(
+        !after_expiry
+            .conversation
+            .iter()
+            .any(|m| m.tool_call_id.as_deref() == Some("wait-call"))
+    );
+
+    // 32b: ordinary claim keeps awaiting_permission across recovery step, then begin_turn closes it.
+    insert(&store, &waiting, false).await;
+    let ai_store = SignalAgentSessionStore::new(store.db.clone())
+        .with_client_metadata(None, AgentSessionSurface::AiAgent)
+        .with_expected_input_revision(1);
+    let row = find(&store.db, RUN).await.unwrap().unwrap();
+    let claimed = ai_store
+        .claim_existing(
+            row,
+            &ClaimTurnParams {
+                conversation_id: RUN.into(),
+                actor_id: "1".into(),
+                device_id: String::new(),
+                turn_id: "turn-new".into(),
+                request_id: None,
+                connection_id: None,
+                policy_revision: desk_diagnose_core::agent_policy::PERSONAL_AGENT_POLICY_REVISION,
+                current_pdp_scope: waiting.scope_snapshot.clone(),
+                now: "2026-12-01T00:05:00Z".into(),
+                trigger_origin: desk_diagnose_core::session::TriggerOrigin::User,
+            },
+            desk_agent_data_store::datetime::utc_now(),
+        )
+        .await
+        .unwrap()
+        .expect("claim succeeds on expired lease");
+    assert!(claimed.awaiting_permission.is_none());
+    let closed_wait = claimed
+        .conversation
+        .iter()
+        .find(|m| m.tool_call_id.as_deref() == Some("wait-call"))
+        .unwrap();
+    assert_eq!(closed_wait.tool_status, None);
+    assert!(closed_wait.text.contains("not executed"));
+
+    // 32d: both expiry and claim close unstarted released calls before recover_session while excluding dispatching & answered.
+    let mut released_session = personal();
+    released_session.turn_state = TurnState::Running;
+    released_session.current_turn_id = Some("turn-r".into());
+    released_session
+        .conversation
+        .push(ChatMessage::agent_tool_calls(
+            "assistant-rel",
+            "",
+            vec![
+                ToolCallRef {
+                    id: "w1".into(),
+                    name: "execute_ui_actions".into(),
+                    arguments_json: "{}".into(),
+                },
+                ToolCallRef {
+                    id: "mid".into(),
+                    name: "execute_ui_actions".into(),
+                    arguments_json: "{}".into(),
+                },
+                ToolCallRef {
+                    id: "wait-unstarted".into(),
+                    name: "inspect_desktop_ui".into(),
+                    arguments_json: r#"{"wait":{"kind":"unique_match"}}"#.into(),
+                },
+            ],
+        ));
+    released_session
+        .conversation
+        .push(ChatMessage::tool_result("w1-res", "w1", "executed"));
+    released_session.released_permission_call = Some(Box::new(AwaitingPermission {
+        tool_call_id: "w1".into(),
+        request_id: "req-r".into(),
+        issuing_message_id: "assistant-rel".into(),
+        pending_call_ids: vec!["mid".into(), "wait-unstarted".into()],
+        dispatching: Some("mid".into()),
+        ..Default::default()
+    }));
+
+    insert(&store, &released_session, false).await;
+    let lapsed_rel = find(&store.db, RUN).await.unwrap().unwrap();
+    assert!(
+        store
+            .settle_lapsed_session(&lapsed_rel, desk_agent_data_store::datetime::utc_now())
+            .await
+            .unwrap()
+    );
+    let after_rel_expiry = stored(&store).await;
+    assert_eq!(
+        after_rel_expiry
+            .conversation
+            .iter()
+            .find(|m| m.tool_call_id.as_deref() == Some("w1"))
+            .unwrap()
+            .text,
+        "executed"
+    );
+    let unstarted_msg = after_rel_expiry
+        .conversation
+        .iter()
+        .find(|m| m.tool_call_id.as_deref() == Some("wait-unstarted"))
+        .unwrap();
+    assert_eq!(unstarted_msg.tool_status, Some(ToolStatus::Skipped));
+    assert!(unstarted_msg.text.contains("not executed"));
+    let mid_msg = after_rel_expiry
+        .conversation
+        .iter()
+        .find(|m| m.tool_call_id.as_deref() == Some("mid"))
+        .unwrap();
+    assert_eq!(mid_msg.tool_status, Some(ToolStatus::NotExecuted));
+}

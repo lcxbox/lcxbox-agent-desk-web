@@ -189,7 +189,28 @@ impl Store {
                     return Ok(Resolution::Conflict);
                 };
                 for (stage, outcome) in &patch.stages {
-                    tool.stages.insert(*stage, *outcome);
+                    let previous = tool
+                        .stages
+                        .get(stage)
+                        .copied()
+                        .unwrap_or(StageOutcome::NotReached);
+                    if matches!(previous, StageOutcome::Passed | StageOutcome::Failed)
+                        && !matches!(*stage, Stage::Permission | Stage::Dispatch)
+                        && previous != *outcome
+                        && matches!(outcome, StageOutcome::Passed | StageOutcome::Failed)
+                    {
+                        return Ok(Resolution::Conflict);
+                    }
+                    if *outcome != StageOutcome::NotReached
+                        && !(matches!(
+                            previous,
+                            StageOutcome::Passed
+                                | StageOutcome::Failed
+                                | StageOutcome::NotApplicable
+                        ) && *outcome == StageOutcome::Attempted)
+                    {
+                        tool.stages.insert(*stage, *outcome);
+                    }
                 }
                 if patch.conclusion != InputConclusion::Unknown {
                     tool.conclusion = patch.conclusion;
@@ -197,6 +218,15 @@ impl Store {
                 }
                 if patch.permission != PermissionOutcome::NotReached {
                     tool.permission = patch.permission;
+                }
+                if desk_diagnose_core::model_observability::aggregate::merge_tool_extensions(
+                    &mut tool.stage_timings,
+                    &mut tool.ui_wait,
+                    &patch.stage_timings,
+                    &patch.ui_wait,
+                ) == desk_diagnose_core::model_observability::aggregate::ToolExtensionMerge::Conflict
+                {
+                    return Ok(Resolution::Conflict);
                 }
                 event.object_id = base.object_id;
                 event.started_at_ms = base.started_at_ms;

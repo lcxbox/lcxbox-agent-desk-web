@@ -95,13 +95,24 @@ pub(crate) async fn close_root_on(
             .await
         })
         .await?;
-        return Ok(Default::default());
+        let mut ends = desk_diagnose_core::model_observability::permission::PendingEnds::default();
+        ends.extend_wait_ends(
+            desk_diagnose_core::model_observability::permission::PendingWaitEnds::collect_for_physical_delete(
+                parent,
+            ),
+        );
+        return Ok(ends);
     }
     let mut permission_ends =
         desk_diagnose_core::model_observability::permission::PendingEnds::waiting(
             parent,
             desk_diagnose_core::model_observability::PermissionOutcome::Cancelled,
         );
+    permission_ends.extend_wait_ends(
+        desk_diagnose_core::model_observability::permission::PendingWaitEnds::collect_for_physical_delete(
+            parent,
+        ),
+    );
     permission_ends.extend(
         close_root_for_subject_on(
             db,
@@ -156,6 +167,8 @@ pub(crate) async fn close_root_for_subject_on(
             .await?;
         }
     }
+    let mut permission_ends =
+        desk_diagnose_core::model_observability::permission::PendingEnds::default();
     // The conversation's subagents end with it: their work stops, their
     // tasks are cancelled and their conversations are removed too.
     let now = sea_orm::prelude::DateTimeUtc::from_timestamp_millis(now_ms).ok_or_else(invalid)?;
@@ -167,7 +180,7 @@ pub(crate) async fn close_root_for_subject_on(
             return Err(invalid());
         }
         if row.deleted_at_ms.is_none() {
-            desk_diagnose_core::future::boxed(|| {
+            let (_, wait_ends) = desk_diagnose_core::future::boxed(|| {
                 super::deletion::stop_subagent_on(
                     db,
                     &row,
@@ -178,6 +191,7 @@ pub(crate) async fn close_root_for_subject_on(
                 )
             })
             .await?;
+            permission_ends.extend_wait_ends(wait_ends);
             let current = subagent_store::find_on(db, conversation, actor, &row.subagent_id)
                 .await
                 .map_err(store_error)?;
@@ -203,7 +217,7 @@ pub(crate) async fn close_root_for_subject_on(
         .await
     })
     .await?;
-    Ok(Default::default())
+    Ok(permission_ends)
 }
 
 /// Filter before LIMIT and recheck under control locks. A parent's idle state
@@ -587,12 +601,14 @@ pub(crate) async fn redact_deleted_content(
         let group = decode_group(&row)?;
         // Task text, results and messages go with the subagents; a child
         // conversation still kept for its unresolved actions is emptied.
+        let mut child_wait_ends =
+            desk_diagnose_core::model_observability::permission::PendingWaitEnds::default();
         for subagent in
             subagent_store::of_roots_on(&txn, std::slice::from_ref(&row.root_conversation_id))
                 .await
                 .map_err(store_error)?
         {
-            redact_child_on(&txn, &subagent).await?;
+            child_wait_ends.extend(redact_child_on(&txn, &subagent).await?);
             subagent_store::purge_on(&txn, &subagent.subagent_id)
                 .await
                 .map_err(store_error)?;
@@ -619,6 +635,12 @@ pub(crate) async fn redact_deleted_content(
             return Err(invalid());
         }
         txn.commit().await?;
+        if !child_wait_ends.is_empty() {
+            child_wait_ends.submit(
+                desk_diagnose_core::model_observability::tool::now_ms(),
+                crate::model_metrics::runtime::submit,
+            );
+        }
         redacted += 1;
     }
     Ok(redacted)
@@ -663,7 +685,7 @@ async fn purge_subagents(db: &DatabaseConnection) -> Result<u64, DbErr> {
 async fn redact_child_on(
     txn: &DatabaseTransaction,
     row: &subagent_row::Model,
-) -> Result<(), DbErr> {
+) -> Result<desk_diagnose_core::model_observability::permission::PendingWaitEnds, DbErr> {
     let Some(child) = session_row::Entity::find()
         .filter(session_row::Column::ConversationId.eq(&row.child_conversation_id))
         .filter(session_row::Column::ActorId.eq(&row.actor_id))
@@ -671,13 +693,17 @@ async fn redact_child_on(
         .one(txn)
         .await?
     else {
-        return Ok(());
+        return Ok(Default::default());
     };
     let mut session = PersistedAgentSession::decode_json(&child.state_json)
         .map_err(|error| DbErr::Custom(format!("invalid current child snapshot: {error}")))?;
     if session.turn_state.is_active() || session.agent_role.subagent().is_none() {
         return Err(invalid());
     }
+    let wait_ends =
+        desk_diagnose_core::model_observability::permission::PendingWaitEnds::collect_for_physical_delete(
+            &session,
+        );
     session.conversation.clear();
     session.ui_references = Default::default();
     session.thinking_prefix = Default::default();
@@ -710,5 +736,5 @@ async fn redact_child_on(
     if updated.rows_affected != 1 {
         return Err(invalid());
     }
-    Ok(())
+    Ok(wait_ends)
 }

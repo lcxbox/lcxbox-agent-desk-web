@@ -9498,6 +9498,7 @@ async fn exercise_scheduled_permission_pause() {
                 &mut mint,
                 &mut NullTurnSink,
                 &observation,
+                &[],
             )
             .await
             .is_err()
@@ -9522,7 +9523,8 @@ async fn exercise_scheduled_permission_pause() {
             request.clone(),
             &mut mint,
             &mut NullTurnSink,
-            &observation
+            &observation,
+            &[],
         )
         .await
         .is_err()
@@ -9539,6 +9541,7 @@ async fn exercise_scheduled_permission_pause() {
         &mut mint,
         &mut NullTurnSink,
         &observation,
+        &[],
     )
     .await
     .unwrap();

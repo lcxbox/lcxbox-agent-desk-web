@@ -45,6 +45,8 @@ fn sample(index:usize,base:i64,manager:bool) -> ObservationEvent {
             issue:if schema_rejected { InputIssue::Type } else if rejected { InputIssue::InvalidJson } else { InputIssue::None },schema_path:schema_rejected.then(|| "$.items[].count".into()),
             permission:PermissionOutcome::NotReached,correction_of:None,correction_status:CorrectionStatus::Uncorrelated,
             correction_input:None,argument_bytes:32,stage_duration_ms:Some(1),
+            stage_timings:desk_diagnose_core::model_observability::ToolStageTimings::default(),
+            ui_wait:None,
         }) } else { ObservationPayload::Call(CallSnapshot {
             outcome:if call_index.is_multiple_of(20) { RequestOutcome::HttpError } else { RequestOutcome::Returned },
             output:if call_index.is_multiple_of(20) { OutputOutcome::NotEvaluated } else { OutputOutcome::Accepted },

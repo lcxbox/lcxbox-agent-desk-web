@@ -15,6 +15,25 @@ where
     Box::pin(create())
 }
 
+/// Construct and pin a child state outside its caller's stack frame, asserting
+/// that its un-erased size stays within the 16 KiB phase budget when
+/// stack-budget checks are enabled.
+#[inline(never)]
+#[track_caller]
+pub fn checked_boxed<F, T>(create: F) -> Pin<Box<T>>
+where
+    F: FnOnce() -> T,
+    T: Future,
+{
+    #[cfg(any(test, feature = "stack-budget"))]
+    assert!(
+        std::mem::size_of::<T>() <= 16 * 1024,
+        "boxed future grew to {} bytes before boxing",
+        std::mem::size_of::<T>()
+    );
+    Box::pin(create())
+}
+
 /// Construct a type-erased execution phase without adding a runtime task.
 #[inline(never)]
 #[track_caller]

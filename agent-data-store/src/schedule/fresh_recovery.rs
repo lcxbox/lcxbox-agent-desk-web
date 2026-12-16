@@ -13,6 +13,7 @@ use super::{
     settlement::{Settlement, open_settlement_scope, settle_on},
 };
 use crate::entity::{agent_schedule as entity, agent_schedule_run as run};
+use desk_diagnose_core::model_observability::permission::PendingWaitEnds;
 use desk_diagnose_core::session::{
     ExecutionState, PersistedAgentSession, TriggerOrigin, TurnState,
 };
@@ -32,7 +33,7 @@ pub async fn recover_action_free_fresh_task_on<C: ConnectionTrait, H: ScheduleHo
     host: &H,
     txn: &C,
     run_id: &str,
-) -> Result<Finish<bool>, ScheduleStoreError> {
+) -> Result<Finish<(bool, PendingWaitEnds)>, ScheduleStoreError> {
     let history = open_settlement_scope(host, txn, run_id).await?;
     let initial = run::Entity::find()
         .filter(run::Column::RunId.eq(run_id))
@@ -46,7 +47,7 @@ pub async fn recover_action_free_fresh_task_on<C: ConnectionTrait, H: ScheduleHo
         .await?
         .ok_or(ScheduleStoreError::NotFound)?;
     if task.kind != "fresh_task" || task.active_run_id.as_deref() != Some(run_id) {
-        return Ok(Finish::Rollback(false));
+        return Ok(Finish::Rollback((false, PendingWaitEnds::default())));
     }
     let locked = entity::Entity::update_many()
         .col_expr(
@@ -80,7 +81,7 @@ pub async fn recover_action_free_fresh_task_on<C: ConnectionTrait, H: ScheduleHo
                 && !reference.starts_with("delegated-effects:")
         })
     {
-        return Ok(Finish::Rollback(false));
+        return Ok(Finish::Rollback((false, PendingWaitEnds::default())));
     }
     let row = host
         .find_session(
@@ -181,7 +182,7 @@ async fn reconcile_expired_fresh_task<C: ConnectionTrait, H: ScheduleHostStores<
     history: Option<&H::NativeScope>,
     original: Box<ExpiredFreshTask<H::Row>>,
     run_id: &str,
-) -> Result<Finish<bool>, ScheduleStoreError> {
+) -> Result<Finish<(bool, PendingWaitEnds)>, ScheduleStoreError> {
     let ExpiredFreshTask {
         work,
         row,
@@ -200,7 +201,7 @@ async fn reconcile_expired_fresh_task<C: ConnectionTrait, H: ScheduleHostStores<
         TurnState::Running | TurnState::AwaitingApproval if session.terminal_error.is_none() => {
             false
         }
-        _ => return Ok(Finish::Rollback(false)),
+        _ => return Ok(Finish::Rollback((false, PendingWaitEnds::default()))),
     };
     // A saved terminal result is authoritative even if the execution process
     // disappeared before schedule settlement. Never replace its original error.
@@ -218,27 +219,29 @@ async fn reconcile_expired_fresh_task<C: ConnectionTrait, H: ScheduleHostStores<
         })
         || !session.pending_auto_triggers.is_empty()
     {
-        return Ok(Finish::Rollback(false));
+        return Ok(Finish::Rollback((false, PendingWaitEnds::default())));
     }
     // The unstarted calls of a released step get their result first; only the
     // call being dispatched is left for the restore below.
-    session
+    let pre_wait_ends = PendingWaitEnds::snapshot_from_markers(&session);
+    let closed_released = session
         .close_released_unstarted(
             desk_diagnose_core::session::RELEASED_TURN_ENDED,
             desk_diagnose_core::session::RELEASED_TURN_ENDED,
         )
         .map_err(|_| ScheduleStoreError::Conflict)?;
+    let wait_ends = pre_wait_ends.retain_closed(&closed_released);
     if !session.unclosed_tool_call_ids().is_empty()
         || session.execution_state != ExecutionState::None
     {
         if session.turn_state == TurnState::Idle {
-            return Ok(Finish::Rollback(false));
+            return Ok(Finish::Rollback((false, PendingWaitEnds::default())));
         }
         if !host
             .restore_completed_calls(txn, &work, &mut session, now)
             .await?
         {
-            return Ok(Finish::Rollback(false));
+            return Ok(Finish::Rollback((false, PendingWaitEnds::default())));
         }
     }
     let actions = host
@@ -255,7 +258,7 @@ async fn reconcile_expired_fresh_task<C: ConnectionTrait, H: ScheduleHostStores<
             true,
             action.is_side_effecting && action.dispatch_intent_at_ms.is_some(),
         ) else {
-            return Ok(Finish::Rollback(false));
+            return Ok(Finish::Rollback((false, PendingWaitEnds::default())));
         };
         action_failure = true;
         unknown_effect |= unknown;
@@ -274,11 +277,13 @@ async fn reconcile_expired_fresh_task<C: ConnectionTrait, H: ScheduleHostStores<
             committed,
             action_failure,
             unknown_effect,
+            wait_ends,
         )
     })
     .await
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn settle_expired_fresh_task<C: ConnectionTrait, H: ScheduleHostStores<C>>(
     host: &H,
     txn: &C,
@@ -287,7 +292,8 @@ async fn settle_expired_fresh_task<C: ConnectionTrait, H: ScheduleHostStores<C>>
     committed: bool,
     action_failure: bool,
     unknown_effect: bool,
-) -> Result<Finish<bool>, ScheduleStoreError> {
+    wait_ends: PendingWaitEnds,
+) -> Result<Finish<(bool, PendingWaitEnds)>, ScheduleStoreError> {
     let ExpiredFreshTask {
         work,
         row,
@@ -483,7 +489,7 @@ async fn settle_expired_fresh_task<C: ConnectionTrait, H: ScheduleHostStores<C>>
         },
     )
     .await?;
-    Ok(Finish::Commit(true))
+    Ok(Finish::Commit((true, wait_ends)))
 }
 
 #[cfg(test)]
@@ -525,7 +531,7 @@ mod tests {
                 host.personal = personal;
                 recover_action_free_fresh_task_on(&host, &db, "run")
                     .await
-                    .map(Finish::into_inner)
+                    .map(|decision| decision.into_inner().0)
             }
         };
         // A personal session reaches the turn check; its live turn without a
@@ -593,7 +599,10 @@ mod tests {
         };
         // Successful earlier work does not hold the pause back.
         let (result, calls, work) = recover(vec![ActionClass::Succeeded]).await;
-        assert!(matches!(result, Ok(Finish::Commit(true))), "{result:?}");
+        assert!(
+            matches!(result, Ok(Finish::Commit((true, _)))),
+            "{result:?}"
+        );
         assert_eq!(
             (work.status.as_str(), work.result_ref.as_deref()),
             ("awaiting_permission", Some("permission:wait"))
@@ -603,7 +612,10 @@ mod tests {
         };
         assert_eq!(patch.turn_state.as_deref(), Some("idle"));
         let (result, calls, _) = recover(vec![ActionClass::Failed]).await;
-        assert!(matches!(result, Ok(Finish::Rollback(false))), "{result:?}");
+        assert!(
+            matches!(result, Ok(Finish::Rollback((false, _)))),
+            "{result:?}"
+        );
         assert!(!calls.iter().any(|call| matches!(call, Call::Write(..))));
     }
 }

@@ -56,6 +56,16 @@ pub fn decision_outcome(event: &PermissionDecidedEvent) -> PermissionOutcome {
 pub fn decided(
     event: &PermissionDecidedEvent,
     occurred_at_ms: i64,
+    submit: impl FnMut(ObservationEvent),
+) {
+    decided_with_requested_at(event, None, occurred_at_ms, submit);
+}
+
+/// Record permission decision with optional wall-clock request creation timestamp.
+pub fn decided_with_requested_at(
+    event: &PermissionDecidedEvent,
+    requested_at_ms: Option<i64>,
+    occurred_at_ms: i64,
     mut submit: impl FnMut(ObservationEvent),
 ) {
     let Some(alias) = ObservationAlias::permission_request(&event.event.run_id, &event.request_id)
@@ -63,7 +73,19 @@ pub fn decided(
         return;
     };
     let outcome = decision_outcome(event);
-    submit_outcome(alias, outcome, 0, occurred_at_ms, &mut submit);
+    let approval_wait_ms =
+        requested_at_ms.and_then(|req| u64::try_from(occurred_at_ms.checked_sub(req)?).ok());
+    submit_outcome(
+        alias,
+        outcome,
+        0,
+        occurred_at_ms,
+        ToolStageTimings {
+            approval_wait_ms,
+            ..Default::default()
+        },
+        &mut submit,
+    );
 }
 
 fn submit_outcome(
@@ -71,6 +93,7 @@ fn submit_outcome(
     outcome: PermissionOutcome,
     sequence: u32,
     occurred_at_ms: i64,
+    stage_timings: ToolStageTimings,
     mut submit: impl FnMut(ObservationEvent),
 ) {
     let stage = match outcome {
@@ -95,8 +118,288 @@ fn submit_outcome(
         outcome,
         None,
         InputIssue::None,
+    )
+    .with_tool_extensions(stage_timings, None);
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| submit(observation)));
+}
+
+/// Shared classifier for conditional `inspect_desktop_ui(wait=...)` calls across
+/// ordinary execution, resumed execution, and post-close `PendingWaitEnds`.
+pub fn classify_ui_wait_call(
+    session: &crate::session::PersistedAgentSession,
+    call_id: &str,
+    prior_ui_writes: &[crate::session::PriorUiWriteState],
+    read_paused: bool,
+    outcome: UiWaitOutcomeKind,
+) -> Option<(ObservationAlias, UiWaitMetrics)> {
+    let alias = relation::original_tool_alias(session, call_id)?;
+    let calls = session.conversation.iter().find_map(|msg| {
+        (msg.role == crate::chat::ChatRole::Assistant
+            && msg.tool_calls.iter().any(|c| c.id == call_id))
+        .then_some(&msg.tool_calls)
+    })?;
+    let call_index = calls.iter().position(|c| c.id == call_id)?;
+    let call_ref = &calls[call_index];
+    if call_ref.name != crate::tool_names::INSPECT_DESKTOP_UI {
+        return None;
+    }
+    let params: desk_agent_protocol::computer_use::UiInspectParams =
+        serde_json::from_str(&call_ref.arguments_json).ok()?;
+    let wait = params.wait?;
+    let condition = UiWaitConditionKind::from(wait.condition);
+
+    let prev = call_index.checked_sub(1).and_then(|idx| calls.get(idx));
+    let is_prior_write = prev.is_some_and(|p| crate::agent_loop::is_ui_write_tool(&p.name));
+    let prior_entry = prev.and_then(|p| prior_ui_writes.iter().find(|entry| entry.call_id == p.id));
+    let call = crate::chat::ToolCall {
+        id: call_ref.id.clone(),
+        name: call_ref.name.clone(),
+        arguments_json: call_ref.arguments_json.clone(),
+    };
+    let mut same_turn_after_ui_write = is_prior_write;
+    let mut write_paused = false;
+    if is_prior_write {
+        if let Some(entry) = prior_entry
+            && let crate::session::PriorUiWriteTarget::Resolved(ref write_dev) = entry.target
+            && let Some(read_dev) = crate::agent_loop::resolve_ui_read_device(session, &call)
+            && write_dev != &read_dev
+        {
+            same_turn_after_ui_write = false;
+        } else if let Some(entry) = prior_entry {
+            write_paused = entry.paused_for_permission;
+        } else if let Some(prev_call) = prev {
+            write_paused = session.awaiting_permission.as_ref().is_some_and(|m| {
+                m.tool_call_id == prev_call.id || m.pre_requested_for(&prev_call.id).is_some()
+            }) || session.released_permission_call.as_ref().is_some_and(|m| {
+                m.tool_call_id == prev_call.id || m.pre_requested_for(&prev_call.id).is_some()
+            });
+        }
+    }
+
+    Some((
+        alias,
+        UiWaitMetrics {
+            condition,
+            same_turn_after_ui_write,
+            write_paused,
+            read_paused,
+            outcome,
+        },
+    ))
+}
+
+pub fn submit_ui_wait_patch(
+    alias: ObservationAlias,
+    wait: UiWaitMetrics,
+    occurred_at_ms: i64,
+    mut submit: impl FnMut(ObservationEvent),
+) {
+    let phase = if wait.outcome.is_terminal() {
+        ObservationPhase::Completed
+    } else {
+        ObservationPhase::Stage
+    };
+    let observation = ObservationEvent::deferred_tool(
+        alias,
+        phase,
+        1,
+        occurred_at_ms,
+        BTreeMap::new(),
+        PermissionOutcome::NotReached,
+        None,
+        InputIssue::None,
+    )
+    .with_tool_extensions(ToolStageTimings::default(), Some(wait));
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| submit(observation)));
+}
+
+pub fn submit_completion_patch(
+    alias: ObservationAlias,
+    completion_ms: u64,
+    wait: Option<UiWaitMetrics>,
+    occurred_at_ms: i64,
+    mut submit: impl FnMut(ObservationEvent),
+) {
+    let observation = ObservationEvent::deferred_tool(
+        alias,
+        ObservationPhase::Completed,
+        1,
+        occurred_at_ms,
+        BTreeMap::new(),
+        PermissionOutcome::NotReached,
+        None,
+        InputIssue::None,
+    )
+    .with_tool_extensions(
+        ToolStageTimings {
+            completion_ms: Some(completion_ms),
+            ..Default::default()
+        },
+        wait,
     );
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| submit(observation)));
+}
+
+pub fn link_permission_request(
+    session: &crate::session::PersistedAgentSession,
+    call_id: &str,
+    request_id: &str,
+    occurred_at_ms: i64,
+    mut submit: impl FnMut(ObservationEvent),
+) {
+    let Some(source) = relation::original_tool_alias(session, call_id) else {
+        return;
+    };
+    let Some(target) = ObservationAlias::permission_request(&session.conversation_id, request_id)
+    else {
+        return;
+    };
+    let link = ObservationEvent::link_alias(source, target, occurred_at_ms);
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| submit(link)));
+}
+
+/// Deferred UI wait outcome facts collected prior to session mutation or physical deletion
+/// and submitted strictly after the owning database transaction commits.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PendingWaitEnds {
+    entries: Vec<(String, ObservationAlias, UiWaitMetrics)>,
+}
+
+impl PendingWaitEnds {
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn push(&mut self, call_id: String, alias: ObservationAlias, wait: UiWaitMetrics) {
+        self.entries.push((call_id, alias, wait));
+    }
+
+    pub fn extend(&mut self, other: Self) {
+        self.entries.extend(other.entries);
+    }
+
+    pub fn retain_closed(mut self, closed_ids: &[String]) -> Self {
+        if closed_ids.is_empty() {
+            return Self::default();
+        }
+        self.entries
+            .retain(|(call_id, _, _)| closed_ids.iter().any(|id| id == call_id));
+        self
+    }
+
+    pub fn exclude_call_ids(&mut self, exclude: &[String]) {
+        self.entries
+            .retain(|(call_id, _, _)| !exclude.iter().any(|id| id == call_id));
+    }
+
+    pub fn collect_for_closed_ids(
+        session: &crate::session::PersistedAgentSession,
+        closed_ids: &[String],
+    ) -> Self {
+        if closed_ids.is_empty() {
+            return Self::default();
+        }
+        let prior_ui_writes: Vec<_> = session
+            .released_permission_call
+            .iter()
+            .chain(session.awaiting_permission.iter())
+            .flat_map(|marker| marker.prior_ui_writes.iter().cloned())
+            .collect();
+        let mut collected = Self::default();
+        for call_id in closed_ids {
+            let read_paused = session.awaiting_permission.as_ref().is_some_and(|m| {
+                m.tool_call_id == *call_id || m.pre_requested_for(call_id).is_some()
+            }) || session.released_permission_call.as_ref().is_some_and(|m| {
+                m.tool_call_id == *call_id || m.pre_requested_for(call_id).is_some()
+            });
+            if let Some((alias, wait)) = classify_ui_wait_call(
+                session,
+                call_id,
+                &prior_ui_writes,
+                read_paused,
+                UiWaitOutcomeKind::NotExecutedOther,
+            ) {
+                collected.push(call_id.clone(), alias, wait);
+            }
+        }
+        collected
+    }
+
+    /// Collect candidate conditional UI wait entries from active `awaiting_permission` and
+    /// `released_permission_call` markers BEFORE mutating or closing them (so `retain_closed`
+    /// afterward preserves exact pre-mutation `prior_ui_writes` and target bindings).
+    pub fn snapshot_from_markers(session: &crate::session::PersistedAgentSession) -> Self {
+        let mut candidate_ids: Vec<String> = Vec::new();
+        let mut push_unique = |id: &str| {
+            if !candidate_ids.iter().any(|existing| existing == id) {
+                candidate_ids.push(id.to_owned());
+            }
+        };
+        if let Some(awaiting) = &session.awaiting_permission {
+            push_unique(&awaiting.tool_call_id);
+            for pending in &awaiting.pending_call_ids {
+                push_unique(pending);
+            }
+        }
+        if let Some(released) = &session.released_permission_call {
+            push_unique(&released.tool_call_id);
+            for pending in &released.pending_call_ids {
+                push_unique(pending);
+            }
+        }
+        Self::collect_for_closed_ids(session, &candidate_ids)
+    }
+
+    /// Collect unanswered conditional UI wait calls during physical session deletion or
+    /// retention cleanup, strictly excluding answered calls, `dispatching`, and
+    /// `OwnerStopResultUnavailable`.
+    pub fn collect_for_physical_delete(session: &crate::session::PersistedAgentSession) -> Self {
+        let mut candidate_ids: Vec<String> = Vec::new();
+        let mut push_unique = |id: &str| {
+            if !candidate_ids.iter().any(|existing| existing == id) {
+                candidate_ids.push(id.to_owned());
+            }
+        };
+        if let Some(awaiting) = &session.awaiting_permission {
+            push_unique(&awaiting.tool_call_id);
+            for pending in &awaiting.pending_call_ids {
+                push_unique(pending);
+            }
+        }
+        if let Some(released) = &session.released_permission_call {
+            if released.dispatching.as_deref() != Some(released.tool_call_id.as_str()) {
+                push_unique(&released.tool_call_id);
+            }
+            for pending in &released.pending_call_ids {
+                if released.dispatching.as_deref() != Some(pending.as_str()) {
+                    push_unique(pending);
+                }
+            }
+        }
+        let unanswered_ids: Vec<String> = candidate_ids
+            .into_iter()
+            .filter(|call_id| {
+                let Some(issuing) = session.conversation.iter().rposition(|message| {
+                    message.role == crate::chat::ChatRole::Assistant
+                        && message.tool_calls.iter().any(|call| call.id == *call_id)
+                }) else {
+                    return false;
+                };
+                !session.answered_after(issuing, call_id)
+            })
+            .collect();
+        Self::collect_for_closed_ids(session, &unanswered_ids)
+    }
+
+    pub fn submit(self, occurred_at_ms: i64, mut submit: impl FnMut(ObservationEvent)) {
+        for (_, alias, wait) in self.entries {
+            submit_ui_wait_patch(alias, wait, occurred_at_ms, &mut submit);
+        }
+    }
 }
 
 /// These states come from the committed goal request, not a model answer or an
@@ -119,7 +422,14 @@ pub fn goal_open_closed(
     else {
         return;
     };
-    submit_outcome(alias, outcome, 0, occurred_at_ms, &mut submit);
+    submit_outcome(
+        alias,
+        outcome,
+        0,
+        occurred_at_ms,
+        ToolStageTimings::default(),
+        &mut submit,
+    );
 }
 
 /// A directory decision retains only the original model-created request alias.
@@ -185,7 +495,14 @@ impl PendingDirectoryUpdate {
             FileScopeMutation::Revoke { .. } => (PermissionOutcome::Revoked, 1),
             FileScopeMutation::Propose { .. } | FileScopeMutation::Select { .. } => return,
         };
-        submit_outcome(alias, outcome, sequence, occurred_at_ms, &mut submit);
+        submit_outcome(
+            alias,
+            outcome,
+            sequence,
+            occurred_at_ms,
+            ToolStageTimings::default(),
+            &mut submit,
+        );
     }
 }
 
@@ -213,6 +530,7 @@ pub fn waiting_aliases(session: &crate::session::PersistedAgentSession) -> Vec<O
 #[derive(Debug, Default)]
 pub struct PendingEnds {
     updates: Vec<(ObservationAlias, PermissionOutcome)>,
+    wait_ends: PendingWaitEnds,
 }
 
 impl PendingEnds {
@@ -234,7 +552,12 @@ impl PendingEnds {
                 .into_iter()
                 .map(|alias| (alias, outcome))
                 .collect(),
+            wait_ends: PendingWaitEnds::default(),
         }
+    }
+
+    pub fn extend_wait_ends(&mut self, wait_ends: PendingWaitEnds) {
+        self.wait_ends.extend(wait_ends);
     }
 
     pub fn extend(&mut self, other: Self) {
@@ -243,12 +566,16 @@ impl PendingEnds {
         let remaining = limit.saturating_sub(self.updates.len());
         self.updates
             .extend(other.updates.into_iter().take(remaining));
+        self.wait_ends.extend(other.wait_ends);
     }
 
     /// The transaction owner calls this only after the business commit succeeds.
     pub fn submit(self, occurred_at_ms: i64, mut submit: impl FnMut(ObservationEvent)) {
         for (alias, outcome) in self.updates {
             ended(alias, outcome, occurred_at_ms, &mut submit);
+        }
+        if !self.wait_ends.is_empty() {
+            self.wait_ends.submit(occurred_at_ms, submit);
         }
     }
 }
@@ -901,5 +1228,168 @@ mod tests {
         session.permission_requests.push(request("one-too-many"));
         PendingEnds::waiting(&session, PermissionOutcome::Cancelled)
             .submit(1, |_| panic!("oversized metadata must be ignored"));
+    }
+
+    #[test]
+    fn physical_delete_excludes_answered_and_dispatching_and_waiting_keeps_wait_ends_empty() {
+        use crate::chat::{ChatMessage, ToolCallRef};
+        use crate::session::{
+            AwaitingPermission, PersistedAgentSession, PriorUiWriteState, PriorUiWriteTarget,
+        };
+
+        let mut session = PersistedAgentSession::new(
+            "server-run",
+            "owner",
+            "device",
+            1,
+            desk_agent_protocol::AgentScope {
+                granted: vec![],
+                expires_at: None,
+                policy_name: None,
+            },
+            "1970-01-01T00:00:00Z",
+        );
+        session.input_revision = 1;
+        let wait_args = serde_json::json!({
+            "wait": {
+                "condition": "appeared",
+                "timeout_ms": 2000
+            },
+            "root": {
+                "token": "t",
+                "snapshot_id": "s",
+                "object_kind": "ui_element",
+                "expires_at": "2026-12-16T00:00:00Z"
+            },
+            "max_depth": 2,
+            "max_nodes": 64,
+            "max_bytes": 16384
+        })
+        .to_string();
+        session.conversation.push(ChatMessage::agent_tool_calls(
+            "msg-assistant",
+            "",
+            vec![
+                ToolCallRef {
+                    id: "prior-write".into(),
+                    name: crate::ai_agent::EXECUTE_CONFIRMED_UI_ACTION_TOOL.into(),
+                    arguments_json: "{}".into(),
+                },
+                ToolCallRef {
+                    id: "answered-call".into(),
+                    name: "inspect_desktop_ui".into(),
+                    arguments_json: wait_args.clone(),
+                },
+                ToolCallRef {
+                    id: "dispatching-call".into(),
+                    name: "inspect_desktop_ui".into(),
+                    arguments_json: wait_args.clone(),
+                },
+                ToolCallRef {
+                    id: "pending-unstarted".into(),
+                    name: "inspect_desktop_ui".into(),
+                    arguments_json: wait_args.clone(),
+                },
+                ToolCallRef {
+                    id: "prior-write-2".into(),
+                    name: crate::ai_agent::EXECUTE_CONFIRMED_UI_ACTION_TOOL.into(),
+                    arguments_json: "{}".into(),
+                },
+                ToolCallRef {
+                    id: "awaiting-read".into(),
+                    name: "inspect_desktop_ui".into(),
+                    arguments_json: wait_args,
+                },
+            ],
+        ));
+        session.conversation.push(ChatMessage::tool_result(
+            "msg-result-write",
+            "prior-write",
+            "ok",
+        ));
+        session.conversation.push(ChatMessage::tool_result(
+            "msg-result-write-2",
+            "prior-write-2",
+            "ok",
+        ));
+        session.conversation.push(ChatMessage::tool_result(
+            "msg-result",
+            "answered-call",
+            "ok",
+        ));
+        let prior = vec![
+            PriorUiWriteState {
+                call_id: "prior-write".into(),
+                target: PriorUiWriteTarget::Resolved("device".into()),
+                executed: true,
+                paused_for_permission: true,
+            },
+            PriorUiWriteState {
+                call_id: "prior-write-2".into(),
+                target: PriorUiWriteTarget::Resolved("device".into()),
+                executed: true,
+                paused_for_permission: true,
+            },
+        ];
+        session.released_permission_call = Some(Box::new(AwaitingPermission {
+            tool_call_id: "answered-call".into(),
+            request_id: "req-released".into(),
+            issuing_message_id: "msg-assistant".into(),
+            pending_call_ids: vec!["dispatching-call".into(), "pending-unstarted".into()],
+            dispatching: Some("dispatching-call".into()),
+            group_id: None,
+            pre_requested: vec![],
+            prior_ui_writes: prior.clone(),
+        }));
+        session.awaiting_permission = Some(Box::new(AwaitingPermission {
+            tool_call_id: "awaiting-read".into(),
+            request_id: "pending".into(),
+            issuing_message_id: "msg-assistant".into(),
+            pending_call_ids: vec![],
+            dispatching: None,
+            group_id: None,
+            pre_requested: vec![],
+            prior_ui_writes: prior,
+        }));
+        session.permission_requests.push(request("pending"));
+
+        // Mode-2 physical deletion excludes answered calls and `dispatching`.
+        let physical = PendingWaitEnds::collect_for_physical_delete(&session);
+        assert_eq!(physical.len(), 2);
+        let mut wait_events = Vec::new();
+        physical.submit(10, |event| wait_events.push(event));
+        assert_eq!(wait_events.len(), 2);
+        assert_eq!(
+            wait_events[0].relation,
+            Some(ObservationRelation::ResolveTool(
+                ObservationAlias::source_message("msg-assistant", 5).unwrap()
+            ))
+        );
+        assert_eq!(
+            wait_events[1].relation,
+            Some(ObservationRelation::ResolveTool(
+                ObservationAlias::source_message("msg-assistant", 3).unwrap()
+            ))
+        );
+        for (idx, event) in wait_events.iter().enumerate() {
+            let ObservationPayload::Tool(tool) = &event.payload else {
+                panic!("expected tool wait patch");
+            };
+            let wait = tool.ui_wait.as_ref().unwrap();
+            assert_eq!(wait.condition, UiWaitConditionKind::Appeared);
+            assert_eq!(wait.same_turn_after_ui_write, idx == 0);
+            assert_eq!(wait.write_paused, idx == 0);
+            assert_eq!(wait.outcome, UiWaitOutcomeKind::NotExecutedOther);
+        }
+
+        // Permission-only PendingEnds::waiting does not piggyback UI wait ends.
+        let mut waiting_events = Vec::new();
+        PendingEnds::waiting(&session, PermissionOutcome::Cancelled)
+            .submit(10, |event| waiting_events.push(event));
+        assert_eq!(waiting_events.len(), 1);
+        let ObservationPayload::Tool(tool) = &waiting_events[0].payload else {
+            panic!("expected tool permission event");
+        };
+        assert!(tool.ui_wait.is_none());
     }
 }

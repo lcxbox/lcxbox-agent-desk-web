@@ -30,6 +30,8 @@ pub(super) struct StepCalls<'s, 'a> {
     pub tool_batch: &'s crate::model_observability::tool::ToolBatch,
     /// The calls continue a step paused for an approval decision.
     pub continuation: bool,
+    /// Authoritative UI write states tracked across the issuing step.
+    pub prior_ui_writes: &'s mut Vec<crate::session::PriorUiWriteState>,
 }
 
 /// Process `step.calls[start..]` in order. Returns an outcome that ends the
@@ -67,6 +69,7 @@ pub(super) async fn run<M: FnMut() -> String>(
         planning_goal,
         tool_batch,
         continuation,
+        prior_ui_writes,
     } = step;
     // Mutating tools in one step run serially; once one fails, times out, or
     // goes to an unknown outcome at execution, the rest of the step's calls
@@ -82,7 +85,17 @@ pub(super) async fn run<M: FnMut() -> String>(
         disclosure_enabled,
         tool_batch,
     };
+    struct QueueCursorReset<'a>(&'a mut std::time::Instant);
+    impl Drop for QueueCursorReset<'_> {
+        fn drop(&mut self) {
+            *self.0 = std::time::Instant::now();
+        }
+    }
+    let mut queue_cursor = std::time::Instant::now();
     for (call_index, call) in calls.iter().enumerate().skip(start) {
+        let elapsed_queue_ms =
+            u64::try_from(queue_cursor.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let _queue_reset = QueueCursorReset(&mut queue_cursor);
         // A continued call runs only while it is still pending; a call
         // with a result is never run again.
         if continuation && !continuation_pending(session, &call.id) {
@@ -127,7 +140,14 @@ pub(super) async fn run<M: FnMut() -> String>(
                 )?;
             }
             deps.session_seam.save(session).await?;
+            flush_pending_wait_ends(deps, session, &mut state.pending_wait_ends);
             return Err(error);
+        }
+
+        if !continuation {
+            tool_batch
+                .input(call_index)
+                .record_queue_ms(elapsed_queue_ms);
         }
 
         // The issuing message already persisted the first tool's phase.
@@ -148,7 +168,12 @@ pub(super) async fn run<M: FnMut() -> String>(
         {
             released_dispatch::set_dispatching(session, Some(&call.id));
             deps.session_seam.save(session).await?;
-            let (outcome, halt) = crate::future::boxed(|| {
+            flush_pending_wait_ends(deps, session, &mut state.pending_wait_ends);
+            let released_dispatch::DispatchResult {
+                loop_outcome: outcome,
+                halted: halt,
+                ..
+            } = crate::future::checked_boxed(|| {
                 released_dispatch::dispatch(
                     deps,
                     session,
@@ -156,6 +181,7 @@ pub(super) async fn run<M: FnMut() -> String>(
                     exposed,
                     &request_id,
                     call,
+                    calls,
                     permission_proposal::ProposalContext {
                         authority: authority.as_ref(),
                         request_devices,
@@ -167,9 +193,12 @@ pub(super) async fn run<M: FnMut() -> String>(
                         issuing_message_id: response_message_id,
                         planning: None,
                         command_policy: None,
+                        prior_ui_writes: &[],
                     },
+                    prior_ui_writes,
                     &mut state.mint,
                     &mut state.exact_mismatch_hinted,
+                    &mut state.pending_wait_ends,
                     sink,
                 )
             })
@@ -216,7 +245,16 @@ pub(super) async fn run<M: FnMut() -> String>(
                 tool_batch.block_repeat(index);
                 skipped_ids.push(&skipped.id);
             }
+            let skipped_wait_ids: Vec<String> =
+                skipped_ids.iter().map(|id| (*id).to_owned()).collect();
+            state.pending_wait_ends.extend(
+                crate::model_observability::permission::PendingWaitEnds::collect_for_closed_ids(
+                    session,
+                    &skipped_wait_ids,
+                ),
+            );
             deps.session_seam.save(session).await?;
+            flush_pending_wait_ends(deps, session, &mut state.pending_wait_ends);
             for id in skipped_ids {
                 notify_tool_completion(session, id, false, sink);
             }
@@ -361,6 +399,7 @@ pub(super) async fn run<M: FnMut() -> String>(
             crate::model_observability::Stage::Exposure,
             crate::model_observability::StageOutcome::Passed,
         );
+        let sync_preflight_started = std::time::Instant::now();
         if session.surface == AgentSessionSurface::AiAgent {
             let validation = model_tool_definitions.get(&call.name).map(|spec| {
                 serde_json::from_str::<serde_json::Value>(&call.arguments_json)
@@ -399,6 +438,9 @@ pub(super) async fn run<M: FnMut() -> String>(
                     error.issue,
                     error.schema_path.as_deref(),
                 );
+                let ms =
+                    u64::try_from(sync_preflight_started.elapsed().as_millis()).unwrap_or(u64::MAX);
+                tool_batch.input(call_index).record_preflight_ms(ms);
                 let now_ms = current_unix_ms(deps.clock).unwrap_or(0);
                 let message = crate::result_candidates::enrich_schema_error(
                     session,
@@ -444,6 +486,9 @@ pub(super) async fn run<M: FnMut() -> String>(
                 crate::model_observability::InputIssue::Semantic,
                 None,
             );
+            let ms =
+                u64::try_from(sync_preflight_started.elapsed().as_millis()).unwrap_or(u64::MAX);
+            tool_batch.input(call_index).record_preflight_ms(ms);
             append_internal_tool_result(
                 session,
                 parent_envelope,
@@ -460,6 +505,15 @@ pub(super) async fn run<M: FnMut() -> String>(
         session
             .capability_disclosure
             .record_use(std::slice::from_ref(&call.name));
+        if is_ui_write_tool(&call.name) {
+            crate::session::upsert_prior_ui_write(
+                prior_ui_writes,
+                &call.id,
+                crate::session::PriorUiWriteTarget::Unknown,
+                false,
+                false,
+            );
+        }
         let resolved_call = match crate::ui_model_ids::resolve_session_call_with_context(
             call,
             session,
@@ -478,6 +532,9 @@ pub(super) async fn run<M: FnMut() -> String>(
                     crate::model_observability::InputIssue::ReferenceUnavailable,
                     None,
                 );
+                let ms =
+                    u64::try_from(sync_preflight_started.elapsed().as_millis()).unwrap_or(u64::MAX);
+                tool_batch.input(call_index).record_preflight_ms(ms);
                 append_internal_tool_result(
                     session,
                     parent_envelope,
@@ -502,6 +559,28 @@ pub(super) async fn run<M: FnMut() -> String>(
         }
         crate::file_handles::remember_call(session, call, &resolved_call);
         let call = &resolved_call;
+        if is_ui_write_tool(&call.name) {
+            crate::session::upsert_prior_ui_write(
+                prior_ui_writes,
+                &call.id,
+                resolve_ui_write_target(session, call),
+                false,
+                false,
+            );
+        }
+        if should_skip_dependent_ui_wait(
+            session,
+            calls,
+            call_index,
+            call,
+            prior_ui_writes,
+            parent_envelope,
+            &mut state.mint,
+            Some(&mut state.pending_wait_ends),
+            sink,
+        )? {
+            continue;
+        }
         if call.name == crate::work_directory::TOOL {
             let now = current_unix_ms(deps.clock)?;
             let prepared = if calls.len() != 1 {
@@ -616,6 +695,7 @@ pub(super) async fn run<M: FnMut() -> String>(
                             issuing_message_id: response_message_id,
                             planning: Some(&planning),
                             command_policy: None,
+                            prior_ui_writes: prior_ui_writes.as_slice(),
                         },
                         &mut state.mint,
                         &tool_batch.input(call_index),
@@ -624,6 +704,7 @@ pub(super) async fn run<M: FnMut() -> String>(
                     .await
                 });
                 if let Some(outcome) = proposal.await? {
+                    flush_pending_wait_ends(deps, session, &mut state.pending_wait_ends);
                     return Ok(Some(outcome));
                 }
                 continue;
@@ -697,6 +778,7 @@ pub(super) async fn run<M: FnMut() -> String>(
         if continuation {
             released_dispatch::set_dispatching(session, Some(&call.id));
             deps.session_seam.save(session).await?;
+            flush_pending_wait_ends(deps, session, &mut state.pending_wait_ends);
         }
         let action: ToolPhase<'_> = match tool.effect {
             ToolEffect::ExternalWrite => {
@@ -912,10 +994,12 @@ pub(super) async fn run<M: FnMut() -> String>(
                             issuing_message_id: response_message_id,
                             planning: Some(&planning),
                             command_policy: None,
+                            prior_ui_writes: prior_ui_writes.as_slice(),
                         },
                         &mut state.mint,
                         &mut state.exact_mismatch_hinted,
                         &tool_observation,
+                        &mut state.pending_wait_ends,
                         sink,
                     )
                     .await
@@ -923,7 +1007,10 @@ pub(super) async fn run<M: FnMut() -> String>(
             }
             ToolEffect::Mutating => crate::future::phase(|| async {
                 let mut grant_required = None;
-                if let Some(outcome) = crate::future::boxed(|| {
+                let MutatingRunResult {
+                    loop_outcome,
+                    executed,
+                } = crate::future::checked_boxed(|| {
                     run_mutating(
                         deps,
                         session,
@@ -935,10 +1022,20 @@ pub(super) async fn run<M: FnMut() -> String>(
                         &mut grant_required,
                         sink,
                         &tool_observation,
+                        prior_ui_writes.as_slice(),
                     )
                 })
-                .await?
-                {
+                .await?;
+                if is_ui_write_tool(&call.name) {
+                    crate::session::upsert_prior_ui_write(
+                        prior_ui_writes,
+                        &call.id,
+                        resolve_ui_write_target(session, call),
+                        executed,
+                        false,
+                    );
+                }
+                if let Some(outcome) = loop_outcome {
                     return Ok(Some(outcome));
                 }
                 if let Some(required) = grant_required {
@@ -959,6 +1056,7 @@ pub(super) async fn run<M: FnMut() -> String>(
                             issuing_message_id: response_message_id,
                             planning: Some(&planning),
                             command_policy: required.command_policy.as_deref(),
+                            prior_ui_writes: prior_ui_writes.as_slice(),
                         },
                         &mut state.mint,
                         &tool_observation,
@@ -1842,6 +1940,7 @@ pub(super) async fn run<M: FnMut() -> String>(
                     }
                     record_tool_completion(session, &call.id, ok);
                     deps.session_seam.save(session).await?;
+                    flush_pending_wait_ends(deps, session, &mut state.pending_wait_ends);
                     std::mem::swap(live, session);
                     notify_tool_completion(live, &call.id, ok, sink);
 
@@ -1872,6 +1971,7 @@ pub(super) async fn run<M: FnMut() -> String>(
                 }
                 record_tool_completion(session, &call.id, ok);
                 deps.session_seam.save(session).await?;
+                flush_pending_wait_ends(deps, session, &mut state.pending_wait_ends);
                 notify_tool_completion(session, &call.id, ok, sink);
                 Ok(None)
             }),
@@ -1904,6 +2004,7 @@ pub(super) async fn run<M: FnMut() -> String>(
             session.conversation.push(event);
         }
         deps.session_seam.save(session).await?;
+        flush_pending_wait_ends(deps, session, &mut state.pending_wait_ends);
     }
     // Every call of the group has its saved result: a delivery a call settled
     // is now consumed. A lost ack only lets the publisher redeliver, which

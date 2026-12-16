@@ -1120,7 +1120,7 @@ async fn decided_direct_call(approved: bool) {
                     reason_code: None,
                 }],
             });
-        assert!(stored.release_awaiting_permission(&request_id).unwrap());
+        assert!(stored.release_awaiting_permission(&request_id).unwrap().0);
     }
     tools.snapshot.borrow_mut().grants[0].remaining_uses = 1;
     resume_agent_turn(
@@ -1311,7 +1311,7 @@ async fn stop_beside_a_decided_call(approved: bool) {
                     reason_code: None,
                 }],
             });
-        assert!(stored.release_awaiting_permission(&request_id).unwrap());
+        assert!(stored.release_awaiting_permission(&request_id).unwrap().0);
     }
     tools.grants.snapshot.borrow_mut().grants[0].remaining_uses = 1;
     resume_agent_turn(
@@ -1428,7 +1428,7 @@ async fn a_released_read_that_fails_after_running_answers_its_call_and_frees_the
                     reason_code: None,
                 }],
             });
-        assert!(stored.release_awaiting_permission(&request_id).unwrap());
+        assert!(stored.release_awaiting_permission(&request_id).unwrap().0);
     }
     tools.0.snapshot.borrow_mut().grants[0].remaining_uses = 1;
     let resumed = resume_agent_turn(
@@ -1957,7 +1957,7 @@ async fn two_determinable_calls_get_one_group_and_both_run() {
         );
         decide(stored, &member, "b", true);
         // Any member's resume releases the step.
-        assert!(stored.release_awaiting_permission(&member).unwrap());
+        assert!(stored.release_awaiting_permission(&member).unwrap().0);
         member
     };
     let _ = member;
@@ -2022,7 +2022,7 @@ async fn a_released_call_is_admitted_again_before_it_runs() {
         let member = stored.permission_requests[1].request_id.clone();
         decide(stored, &held, "a", true);
         decide(stored, &member, "b", true);
-        assert!(stored.release_awaiting_permission(&member).unwrap());
+        assert!(stored.release_awaiting_permission(&member).unwrap().0);
         // The frozen call now names a secret in a field that never takes one.
         let issuing = stored
             .conversation
@@ -2071,7 +2071,7 @@ async fn approve_one_deny_other() {
         let member = stored.permission_requests[1].request_id.clone();
         decide(stored, &held, "a", true);
         decide(stored, &member, "b", false);
-        assert!(stored.release_awaiting_permission(&held).unwrap());
+        assert!(stored.release_awaiting_permission(&held).unwrap().0);
     }
     tools.snapshot.borrow_mut().grants[0].remaining_uses = 1;
     let outcome = resume(&deps, &resume_scope).await;
@@ -2153,7 +2153,7 @@ async fn a_continuation_repause_forms_a_new_card_for_a_deferred_call() {
         let mut stored = session.inner.borrow_mut();
         let stored = stored.as_mut().unwrap();
         decide(stored, &held, "a", true);
-        assert!(stored.release_awaiting_permission(&held).unwrap());
+        assert!(stored.release_awaiting_permission(&held).unwrap().0);
     }
     tools.snapshot.borrow_mut().grants[0].remaining_uses = 1;
     let LoopOutcome::PermissionRequested { request_id } = resume(&deps, &resume_scope).await else {
@@ -2235,7 +2235,7 @@ async fn a_replayed_release_does_not_run_a_call_twice() {
         let member = stored.permission_requests[1].request_id.clone();
         decide(stored, &held, "a", true);
         decide(stored, &member, "b", true);
-        assert!(stored.release_awaiting_permission(&held).unwrap());
+        assert!(stored.release_awaiting_permission(&held).unwrap().0);
         stored.released_permission_call.clone()
     };
     tools.snapshot.borrow_mut().grants[0].remaining_uses = 1;
@@ -2406,7 +2406,7 @@ async fn an_equivalent_call_waits_on_an_unsettled_group_and_runs_once_it_settles
         assert_eq!(stored.permission_requests.len(), 2, "no new card");
         // Deciding the last member settles the group and releases the call.
         decide(stored, &held, "a", false);
-        assert!(stored.release_awaiting_permission(&held).unwrap());
+        assert!(stored.release_awaiting_permission(&held).unwrap().0);
     }
     tools.snapshot.borrow_mut().grants[0].remaining_uses = 1;
     resume(&deps, &resume_scope).await;
@@ -2523,7 +2523,7 @@ async fn scheduled_continuation_continues_through_a_second_pause() {
             ["b", "c"]
         );
         decide(stored, &first, "a", true);
-        assert!(stored.release_awaiting_permission(&first).unwrap());
+        assert!(stored.release_awaiting_permission(&first).unwrap().0);
     }
     let outcome = resume_agent_turn(&deps, continuation(&scope), &mut NullTurnSink)
         .await
@@ -2539,7 +2539,7 @@ async fn scheduled_continuation_continues_through_a_second_pause() {
         assert_eq!(waiting.tool_call_id, "b");
         assert_eq!(waiting.pending_call_ids, ["c"]);
         decide(stored, &second, "b", true);
-        assert!(stored.release_awaiting_permission(&second).unwrap());
+        assert!(stored.release_awaiting_permission(&second).unwrap().0);
     }
     let outcome = resume_agent_turn(&deps, continuation(&scope), &mut NullTurnSink)
         .await
@@ -2583,7 +2583,7 @@ async fn an_expired_issuing_envelope_closes_the_step() {
         let mut expired = permission_bridge("expired").data_envelope.unwrap();
         expired.retention.expires_at_unix_ms = Some(1);
         stored.conversation[issuing].data_envelope = Some(expired);
-        assert!(stored.release_awaiting_permission(&held).unwrap());
+        assert!(stored.release_awaiting_permission(&held).unwrap().0);
     }
     resume(&deps, &resume_scope).await;
     assert_eq!(tools.reads.get(), 0, "nothing of the expired step ran");
@@ -2648,7 +2648,7 @@ async fn a_dependent_call_gets_its_card_during_the_continuation() {
         };
         assert!(request.group.is_none());
         decide(stored, &request_id, "b", true);
-        assert!(stored.release_awaiting_permission(&request_id).unwrap());
+        assert!(stored.release_awaiting_permission(&request_id).unwrap().0);
     }
     tools.snapshot.borrow_mut().grants[0].remaining_uses = 1;
     let outcome = resume(&deps, &resume_scope).await;
@@ -2987,6 +2987,7 @@ async fn plan_screen_then_command(
             issuing_message_id: "step",
             planning: Some(&planning),
             command_policy: None,
+            prior_ui_writes: &[],
         },
         &planning,
         "2026-11-06T00:00:00Z",
@@ -3124,7 +3125,7 @@ async fn a_scheduled_continuation_refuses_an_approved_background_command() {
         held.arguments_json =
             r#"{"shell":"bash","command":"npm run dev","run_in_background":true}"#.into();
         decide(stored, &request_id, "a", true);
-        assert!(stored.release_awaiting_permission(&request_id).unwrap());
+        assert!(stored.release_awaiting_permission(&request_id).unwrap().0);
     }
     let outcome = resume_agent_turn(&deps, continuation(&scope), &mut NullTurnSink)
         .await
@@ -3250,7 +3251,7 @@ async fn a_scheduled_service_is_never_put_on_an_approval_card() {
                         .all(|item| item.tool_name == "read_current_screen")
                 );
                 decide(stored, &request_id, "a", true);
-                assert!(stored.release_awaiting_permission(&request_id).unwrap());
+                assert!(stored.release_awaiting_permission(&request_id).unwrap().0);
             }
             outcome = resume_agent_turn(&deps, continuation(&scope), &mut NullTurnSink)
                 .await
@@ -3331,7 +3332,7 @@ async fn pending_unadvertised_call_is_not_promoted_by_a_load_before_approval_res
         decide(stored, &held, "a", true);
         *stored =
             PersistedAgentSession::decode_json(&stored.encode_json_for_storage().unwrap()).unwrap();
-        assert!(stored.release_awaiting_permission(&held).unwrap());
+        assert!(stored.release_awaiting_permission(&held).unwrap().0);
     }
     tools.snapshot.borrow_mut().grants[0].remaining_uses = 1;
     assert!(matches!(

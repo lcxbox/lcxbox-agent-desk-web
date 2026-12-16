@@ -78,7 +78,7 @@ pub fn expire(
     session: &mut PersistedAgentSession,
     stored_reference: &str,
     now: &str,
-) -> Option<()> {
+) -> Option<Vec<String>> {
     close(
         session,
         stored_reference,
@@ -93,7 +93,7 @@ pub fn cancel(
     session: &mut PersistedAgentSession,
     stored_reference: &str,
     now: &str,
-) -> Option<()> {
+) -> Option<Vec<String>> {
     close(
         session,
         stored_reference,
@@ -108,7 +108,7 @@ pub fn cancel_continuation(
     session: &mut PersistedAgentSession,
     stored_reference: &str,
     now: &str,
-) -> Option<()> {
+) -> Option<Vec<String>> {
     close(
         session,
         stored_reference,
@@ -124,7 +124,7 @@ fn close(
     now: &str,
     cancelled: bool,
     origin: crate::session::TriggerOrigin,
-) -> Option<()> {
+) -> Option<Vec<String>> {
     use crate::session::TurnState;
     let (_, id) = stored_reference.split_once(':')?;
     if session.trigger_origin != origin
@@ -178,14 +178,15 @@ fn close(
         }
     }
     // A held call ends with the run: it never ran.
-    next.close_awaiting_permission(if cancelled {
-        "not executed: the scheduled task was cancelled before approval"
-    } else if rejected(session, stored_reference) {
-        "not executed: the owner denied this call"
-    } else {
-        "not executed: approval expired before this call ran"
-    })
-    .ok()?;
+    let closed_wait_ids = next
+        .close_awaiting_permission(if cancelled {
+            "not executed: the scheduled task was cancelled before approval"
+        } else if rejected(session, stored_reference) {
+            "not executed: the owner denied this call"
+        } else {
+            "not executed: approval expired before this call ran"
+        })
+        .ok()?;
     next.version = next.version.checked_add(1)?;
     next.finish_turn(
         if cancelled {
@@ -214,7 +215,7 @@ fn close(
         error_code: None,
     });
     *session = next;
-    Some(())
+    Some(closed_wait_ids)
 }
 
 /// Recognize the exact pause checkpoint saved atomically with a permission event,
@@ -597,7 +598,7 @@ mod held_call_tests {
     fn a_released_held_call_survives_the_new_turn_that_runs_it() {
         let mut session = waiting();
         session.permission_requests[0].state = PermissionRequestState::Approved;
-        assert!(session.release_awaiting_permission("request").unwrap());
+        assert!(session.release_awaiting_permission("request").unwrap().0);
         session
             .begin_turn(
                 "turn",

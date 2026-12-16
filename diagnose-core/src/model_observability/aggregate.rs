@@ -86,6 +86,14 @@ closed_enum!(Count {
     OperationsFailed,
     OperationsUnknown,
     OperationsCancelled,
+    UiWaitMatched,
+    UiWaitExecuted,
+    SameTurnDirectWaitMatched,
+    SameTurnDirectWaitExecuted,
+    SameTurnResumedWaitMatched,
+    SameTurnResumedWaitExecuted,
+    SameTurnWaitDependencySkipped,
+    SameTurnWaitSettled,
     UsageComplete,
     UsagePartial,
     CachePairedRead,
@@ -122,7 +130,11 @@ closed_enum!(Rate {
     BasicUsageCoverage,
     CacheReadShare,
     CorrectionLinkCoverage,
-    CorrectionConclusionCoverage
+    CorrectionConclusionCoverage,
+    SameTurnDirectWaitMatch,
+    SameTurnResumedWaitMatch,
+    SameTurnWaitDependencySkip,
+    UiWaitMatch
 });
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -135,6 +147,8 @@ pub struct Contribution {
     pub first_content_ms: Option<u64>,
     pub schema_error_path: Option<String>,
     pub stages: BTreeMap<Stage, StageOutcome>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub stage_timings: BTreeMap<ToolTimingStage, u64>,
 }
 
 pub const MAX_SCHEMA_PATHS: usize = 64;
@@ -229,12 +243,25 @@ impl Contribution {
                 get(Count::CorrectionAccepted).checked_add(get(Count::CorrectionRejected))?,
                 get(Count::CorrectionLinked),
             ),
+            Rate::SameTurnDirectWaitMatch => (
+                get(Count::SameTurnDirectWaitMatched),
+                get(Count::SameTurnDirectWaitExecuted),
+            ),
+            Rate::SameTurnResumedWaitMatch => (
+                get(Count::SameTurnResumedWaitMatched),
+                get(Count::SameTurnResumedWaitExecuted),
+            ),
+            Rate::SameTurnWaitDependencySkip => (
+                get(Count::SameTurnWaitDependencySkipped),
+                get(Count::SameTurnWaitSettled),
+            ),
+            Rate::UiWaitMatch => (get(Count::UiWaitMatched), get(Count::UiWaitExecuted)),
         };
         Some(pair)
     }
 }
 
-pub const RATES: [Rate; 12] = [
+pub const RATES: [Rate; 16] = [
     Rate::RequestFailure,
     Rate::AttemptFailure,
     Rate::OutputRejection,
@@ -247,6 +274,10 @@ pub const RATES: [Rate; 12] = [
     Rate::CacheReadShare,
     Rate::CorrectionLinkCoverage,
     Rate::CorrectionConclusionCoverage,
+    Rate::SameTurnDirectWaitMatch,
+    Rate::SameTurnResumedWaitMatch,
+    Rate::SameTurnWaitDependencySkip,
+    Rate::UiWaitMatch,
 ];
 
 pub fn known_request_error(outcome: RequestOutcome) -> bool {
@@ -453,6 +484,42 @@ pub fn contribution(payload: &ObservationPayload, include_token_totals: bool) ->
                     _ => {}
                 }
             }
+            for (stage, value) in tool.stage_timings.iter() {
+                c.stage_timings.insert(stage, value);
+            }
+            if let Some(wait) = &tool.ui_wait {
+                let executed = wait.outcome.is_executed();
+                let paused = wait.write_paused || wait.read_paused;
+                let same_turn = wait.same_turn_after_ui_write;
+                if wait.outcome == UiWaitOutcomeKind::Matched {
+                    c.add(Count::UiWaitMatched, 1);
+                }
+                if executed {
+                    c.add(Count::UiWaitExecuted, 1);
+                }
+                if same_turn && !paused {
+                    if wait.outcome == UiWaitOutcomeKind::Matched {
+                        c.add(Count::SameTurnDirectWaitMatched, 1);
+                    }
+                    if executed {
+                        c.add(Count::SameTurnDirectWaitExecuted, 1);
+                    }
+                }
+                if same_turn && paused {
+                    if wait.outcome == UiWaitOutcomeKind::Matched {
+                        c.add(Count::SameTurnResumedWaitMatched, 1);
+                    }
+                    if executed {
+                        c.add(Count::SameTurnResumedWaitExecuted, 1);
+                    }
+                }
+                if same_turn && wait.outcome.is_terminal() {
+                    c.add(Count::SameTurnWaitSettled, 1);
+                    if wait.outcome == UiWaitOutcomeKind::SkippedByDependency {
+                        c.add(Count::SameTurnWaitDependencySkipped, 1);
+                    }
+                }
+            }
         }
         ObservationPayload::Operation(op) if op.dispatched == Some(true) => {
             c.add(Count::OperationsDispatched, 1);
@@ -538,6 +605,8 @@ pub struct Totals {
     pub schema_errors: BTreeMap<String, u64>,
     pub schema_errors_other: u64,
     pub stage_counts: BTreeMap<Stage, BTreeMap<StageOutcome, u64>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub stage_timings: BTreeMap<ToolTimingStage, Histogram>,
 }
 
 impl Totals {
@@ -627,6 +696,17 @@ impl Totals {
                 .or_default()
                 .change(old.first_content_ms, new.first_content_ms)?;
         }
+        for stage in old
+            .stage_timings
+            .keys()
+            .chain(new.stage_timings.keys())
+            .copied()
+        {
+            next.stage_timings.entry(stage).or_default().change(
+                old.stage_timings.get(&stage).copied(),
+                new.stage_timings.get(&stage).copied(),
+            )?;
+        }
         *self = next;
         Some(())
     }
@@ -680,6 +760,12 @@ impl Totals {
                 .or_default()
                 .sum(histogram)?;
         }
+        for (stage, histogram) in &other.stage_timings {
+            next.stage_timings
+                .entry(*stage)
+                .or_default()
+                .sum(histogram)?;
+        }
         *self = next;
         Some(())
     }
@@ -694,6 +780,7 @@ impl Totals {
             first_content_ms: None,
             schema_error_path: None,
             stages: BTreeMap::new(),
+            stage_timings: BTreeMap::new(),
         }
     }
 
@@ -802,6 +889,119 @@ pub enum MergeResult {
     Conflict,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolExtensionMerge {
+    Unchanged,
+    Updated,
+    Conflict,
+}
+
+/// Explicit business lifecycle order for tool snapshots.
+/// Never use `ObservationPhase`'s derived `Ord`, because `Progress` precedes
+/// `Emitted`, `Stage`, and `Dispatched` in enum declaration order.
+pub const fn tool_phase_rank(phase: ObservationPhase) -> Option<u8> {
+    match phase {
+        ObservationPhase::Emitted => Some(0),
+        ObservationPhase::Stage => Some(1),
+        ObservationPhase::Dispatched => Some(2),
+        ObservationPhase::Progress => Some(3),
+        ObservationPhase::Completed => Some(4),
+        _ => None,
+    }
+}
+
+pub const fn max_tool_phase(a: ObservationPhase, b: ObservationPhase) -> ObservationPhase {
+    match (tool_phase_rank(a), tool_phase_rank(b)) {
+        (Some(ra), Some(rb)) if rb > ra => b,
+        _ => a,
+    }
+}
+
+/// Merge immutable per-stage durations and monotonic `ui_wait` state without
+/// regressing terminal outcomes or losing late pause bits.
+pub fn merge_tool_extensions(
+    old_timings: &mut ToolStageTimings,
+    old_wait: &mut Option<UiWaitMetrics>,
+    new_timings: &ToolStageTimings,
+    new_wait: &Option<UiWaitMetrics>,
+) -> ToolExtensionMerge {
+    let timing_conflict = [
+        (old_timings.queue_ms, new_timings.queue_ms),
+        (old_timings.preflight_ms, new_timings.preflight_ms),
+        (old_timings.ai_review_ms, new_timings.ai_review_ms),
+        (old_timings.approval_wait_ms, new_timings.approval_wait_ms),
+        (
+            old_timings.dispatch_to_receipt_ms,
+            new_timings.dispatch_to_receipt_ms,
+        ),
+        (old_timings.completion_ms, new_timings.completion_ms),
+    ]
+    .into_iter()
+    .any(|(old, new)| old.zip(new).is_some_and(|(a, b)| a != b));
+    if timing_conflict {
+        return ToolExtensionMerge::Conflict;
+    }
+    if let (Some(cur), Some(inc)) = (old_wait.as_ref(), new_wait.as_ref())
+        && (cur.condition != inc.condition
+            || cur.same_turn_after_ui_write != inc.same_turn_after_ui_write
+            || (cur.outcome.is_terminal()
+                && inc.outcome.is_terminal()
+                && cur.outcome != inc.outcome))
+    {
+        return ToolExtensionMerge::Conflict;
+    }
+
+    let mut changed = false;
+    for (dst, src) in [
+        (&mut old_timings.queue_ms, new_timings.queue_ms),
+        (&mut old_timings.preflight_ms, new_timings.preflight_ms),
+        (&mut old_timings.ai_review_ms, new_timings.ai_review_ms),
+        (
+            &mut old_timings.approval_wait_ms,
+            new_timings.approval_wait_ms,
+        ),
+        (
+            &mut old_timings.dispatch_to_receipt_ms,
+            new_timings.dispatch_to_receipt_ms,
+        ),
+        (&mut old_timings.completion_ms, new_timings.completion_ms),
+    ] {
+        if dst.is_none() && src.is_some() {
+            *dst = src;
+            changed = true;
+        }
+    }
+
+    match (old_wait, new_wait) {
+        (slot @ None, Some(inc)) => {
+            *slot = Some(inc.clone());
+            changed = true;
+        }
+        (Some(cur), Some(inc)) => {
+            let paused_changed =
+                (!cur.write_paused && inc.write_paused) || (!cur.read_paused && inc.read_paused);
+            cur.write_paused |= inc.write_paused;
+            cur.read_paused |= inc.read_paused;
+            let outcome_changed = if !cur.outcome.is_terminal() && inc.outcome.is_terminal() {
+                cur.outcome = inc.outcome;
+                true
+            } else {
+                false
+            };
+            if paused_changed || outcome_changed {
+                changed = true;
+            }
+        }
+        _ => {}
+    }
+
+    if changed {
+        ToolExtensionMerge::Updated
+    } else {
+        ToolExtensionMerge::Unchanged
+    }
+}
+
 /// Merge independent lifecycle axes without letting late start events undo facts.
 pub fn merge(current: &mut ObservationEvent, incoming: &ObservationEvent) -> MergeResult {
     let mut candidate = current.clone();
@@ -886,6 +1086,15 @@ fn merge_candidate(current: &mut ObservationEvent, incoming: &ObservationEvent) 
         return MergeResult::Conflict;
     }
     if current.payload == incoming.payload {
+        if matches!(current.payload, ObservationPayload::Tool(_)) {
+            let next_phase = max_tool_phase(current.phase, incoming.phase);
+            if next_phase != current.phase {
+                current.phase = next_phase;
+                current.occurred_at_ms = current.occurred_at_ms.max(incoming.occurred_at_ms);
+                current.sequence = current.sequence.max(incoming.sequence);
+                return MergeResult::Applied;
+            }
+        }
         return MergeResult::Duplicate;
     }
     if incoming.phase == ObservationPhase::Started {
@@ -962,13 +1171,12 @@ fn merge_candidate(current: &mut ObservationEvent, incoming: &ObservationEvent) 
             if old.ordinal != new.ordinal || old.tool_key != new.tool_key {
                 return MergeResult::Conflict;
             }
-            if incoming.sequence < current.sequence {
-                return MergeResult::Duplicate;
-            }
+            let out_of_order = incoming.sequence < current.sequence;
+            let mut next_old = old.clone();
             // Ordinary progress snapshots may still carry an earlier approval.
             // A denied or narrowed original input cannot be widened by replay.
             let replayed_approval = matches!(
-                old.permission,
+                next_old.permission,
                 PermissionOutcome::Denied
                     | PermissionOutcome::Revoked
                     | PermissionOutcome::PolicyRejected
@@ -978,19 +1186,22 @@ fn merge_candidate(current: &mut ObservationEvent, incoming: &ObservationEvent) 
             ) && matches!(
                 new.permission,
                 PermissionOutcome::Approved | PermissionOutcome::Narrowed | PermissionOutcome::Exempt
-            ) || old.permission == PermissionOutcome::Narrowed
+            ) || next_old.permission == PermissionOutcome::Narrowed
                 && new.permission == PermissionOutcome::Approved
                 // An exempt call has no decision; a generic approval report
                 // never replaces its source.
-                || old.permission == PermissionOutcome::Exempt
+                || next_old.permission == PermissionOutcome::Exempt
                     && new.permission == PermissionOutcome::Approved;
             for (stage, result) in &new.stages {
-                if let Some(previous) = old.stages.get(stage)
+                if let Some(previous) = next_old.stages.get(stage)
                     && matches!(previous, StageOutcome::Passed | StageOutcome::Failed)
-                    && !matches!(*stage, Stage::Permission | Stage::Dispatch)
+                    && (!matches!(*stage, Stage::Permission | Stage::Dispatch) || out_of_order)
                     && previous != result
                     && matches!(result, StageOutcome::Passed | StageOutcome::Failed)
                 {
+                    if out_of_order {
+                        continue;
+                    }
                     return MergeResult::Conflict;
                 }
             }
@@ -998,7 +1209,7 @@ fn merge_candidate(current: &mut ObservationEvent, incoming: &ObservationEvent) 
                 if replayed_approval && *stage == Stage::Permission {
                     continue;
                 }
-                let previous = old
+                let previous = next_old
                     .stages
                     .get(stage)
                     .copied()
@@ -1008,30 +1219,39 @@ fn merge_candidate(current: &mut ObservationEvent, incoming: &ObservationEvent) 
                         previous,
                         StageOutcome::Passed | StageOutcome::Failed | StageOutcome::NotApplicable
                     ) && *result == StageOutcome::Attempted)
+                    && !(out_of_order
+                        && matches!(
+                            previous,
+                            StageOutcome::Passed
+                                | StageOutcome::Failed
+                                | StageOutcome::NotApplicable
+                        ))
                 {
-                    old.stages.insert(*stage, *result);
+                    next_old.stages.insert(*stage, *result);
                 }
             }
             if new.conclusion != InputConclusion::Unknown {
-                if old.conclusion != InputConclusion::Unknown && old.conclusion != new.conclusion {
+                if next_old.conclusion != InputConclusion::Unknown
+                    && next_old.conclusion != new.conclusion
+                {
                     return MergeResult::Conflict;
                 }
-                old.conclusion = new.conclusion;
-                old.issue = new.issue;
-                old.schema_path = new.schema_path.clone();
+                next_old.conclusion = new.conclusion;
+                next_old.issue = new.issue;
+                next_old.schema_path = new.schema_path.clone();
             }
             if matches!(
                 new.issue,
                 InputIssue::SchemaUnavailable | InputIssue::RepeatLimit
-            ) && old.issue == InputIssue::None
+            ) && next_old.issue == InputIssue::None
             {
-                old.issue = new.issue;
-                old.schema_path = new.schema_path.clone();
+                next_old.issue = new.issue;
+                next_old.schema_path = new.schema_path.clone();
             }
             if !replayed_approval
                 && new.permission != PermissionOutcome::NotReached
                 && !(matches!(
-                    old.permission,
+                    next_old.permission,
                     PermissionOutcome::Approved
                         | PermissionOutcome::Exempt
                         | PermissionOutcome::Narrowed
@@ -1041,14 +1261,14 @@ fn merge_candidate(current: &mut ObservationEvent, incoming: &ObservationEvent) 
                         | PermissionOutcome::Unavailable
                         | PermissionOutcome::Expired
                         | PermissionOutcome::Cancelled
-                ) && new.permission == PermissionOutcome::Waiting)
+                ) && (new.permission == PermissionOutcome::Waiting || out_of_order))
             {
-                old.permission = new.permission;
+                next_old.permission = new.permission;
             }
             if new.correction_status != CorrectionStatus::Uncorrelated {
-                match (old.correction_status, new.correction_status) {
+                match (next_old.correction_status, new.correction_status) {
                     (CorrectionStatus::Uncorrelated | CorrectionStatus::AwaitingResponse, _) => {
-                        old.correction_status = new.correction_status
+                        next_old.correction_status = new.correction_status
                     }
                     (_, CorrectionStatus::AwaitingResponse) => {}
                     (previous, incoming) if previous == incoming => {}
@@ -1056,26 +1276,48 @@ fn merge_candidate(current: &mut ObservationEvent, incoming: &ObservationEvent) 
                 }
             }
             if let Some(conclusion) = new.correction_input {
-                if old.correction_input.is_some_and(|previous| {
+                if next_old.correction_input.is_some_and(|previous| {
                     previous != InputConclusion::Unknown && previous != conclusion
                 }) {
                     return MergeResult::Conflict;
                 }
                 if conclusion != InputConclusion::Unknown {
-                    old.correction_input = Some(conclusion);
+                    next_old.correction_input = Some(conclusion);
                 }
             }
             if let Some(parent) = &new.correction_of {
-                if old
+                if next_old
                     .correction_of
                     .as_ref()
                     .is_some_and(|previous| previous != parent)
                 {
                     return MergeResult::Conflict;
                 }
-                old.correction_of = Some(parent.clone());
+                next_old.correction_of = Some(parent.clone());
             }
-            old.stage_duration_ms = new.stage_duration_ms.or(old.stage_duration_ms);
+            next_old.stage_duration_ms = if out_of_order {
+                next_old.stage_duration_ms.or(new.stage_duration_ms)
+            } else {
+                new.stage_duration_ms.or(next_old.stage_duration_ms)
+            };
+            if merge_tool_extensions(
+                &mut next_old.stage_timings,
+                &mut next_old.ui_wait,
+                &new.stage_timings,
+                &new.ui_wait,
+            ) == ToolExtensionMerge::Conflict
+            {
+                return MergeResult::Conflict;
+            }
+            let next_phase = max_tool_phase(current.phase, incoming.phase);
+            if *old == next_old && next_phase == current.phase {
+                return MergeResult::Duplicate;
+            }
+            *old = next_old;
+            current.occurred_at_ms = current.occurred_at_ms.max(incoming.occurred_at_ms);
+            current.sequence = current.sequence.max(incoming.sequence);
+            current.phase = next_phase;
+            return MergeResult::Applied;
         }
         (ObservationPayload::Operation(old), ObservationPayload::Operation(new)) => {
             if old.ordinal != new.ordinal
@@ -1257,6 +1499,8 @@ mod tests {
                 correction_input: input,
                 argument_bytes: 1,
                 stage_duration_ms: None,
+                stage_timings: ToolStageTimings::default(),
+                ui_wait: None,
             }),
         }
     }
@@ -1468,6 +1712,8 @@ mod tests {
                 correction_input: None,
                 argument_bytes: 0,
                 stage_duration_ms: None,
+                stage_timings: ToolStageTimings::default(),
+                ui_wait: None,
             }),
             false,
         );
@@ -1603,5 +1849,135 @@ mod tests {
             assert_eq!(observed.get(Count::InputAccepted), 1);
             assert_eq!(observed.get(Count::InputRejected), 0);
         }
+    }
+
+    #[test]
+    fn tool_phase_rank_orders_progress_between_dispatched_and_completed() {
+        let ordered = [
+            ObservationPhase::Emitted,
+            ObservationPhase::Stage,
+            ObservationPhase::Dispatched,
+            ObservationPhase::Progress,
+            ObservationPhase::Completed,
+        ];
+        for pair in ordered.windows(2) {
+            assert!(tool_phase_rank(pair[0]) < tool_phase_rank(pair[1]));
+            assert_eq!(max_tool_phase(pair[0], pair[1]), pair[1]);
+            assert_eq!(max_tool_phase(pair[1], pair[0]), pair[1]);
+        }
+        let mut current = correction_event(CorrectionStatus::Uncorrelated, None);
+        current.phase = ObservationPhase::Progress;
+        let mut next = current.clone();
+        next.sequence += 1;
+        next.phase = ObservationPhase::Completed;
+        assert_eq!(merge(&mut current, &next), MergeResult::Applied);
+        assert_eq!(current.phase, ObservationPhase::Completed);
+    }
+
+    #[test]
+    fn ui_wait_merges_late_pending_and_reversibly_reclassifies_direct_to_resumed() {
+        let make_wait = |seq, phase, read_paused, outcome| {
+            let mut event = correction_event(CorrectionStatus::Uncorrelated, None);
+            event.sequence = seq;
+            event.phase = phase;
+            let ObservationPayload::Tool(tool) = &mut event.payload else {
+                unreachable!();
+            };
+            tool.conclusion = InputConclusion::Accepted;
+            tool.issue = InputIssue::None;
+            tool.stage_timings = ToolStageTimings {
+                queue_ms: (seq == 2).then_some(5),
+                completion_ms: (phase == ObservationPhase::Completed).then_some(15),
+                ..Default::default()
+            };
+            tool.ui_wait = Some(UiWaitMetrics {
+                condition: UiWaitConditionKind::Appeared,
+                same_turn_after_ui_write: true,
+                write_paused: false,
+                read_paused,
+                outcome,
+            });
+            event
+        };
+
+        // Out-of-order terminal arrived at higher sequence before initial Pending { read_paused: true }.
+        let mut current = make_wait(
+            5,
+            ObservationPhase::Completed,
+            false,
+            UiWaitOutcomeKind::Matched,
+        );
+        let mut totals = Totals::default();
+        let before = contribution(&current.payload, false);
+        totals.change(&Contribution::default(), &before).unwrap();
+        assert_eq!(before.get(Count::SameTurnDirectWaitExecuted), 1);
+        assert_eq!(before.get(Count::SameTurnDirectWaitMatched), 1);
+        assert_eq!(before.get(Count::SameTurnResumedWaitExecuted), 0);
+        assert_eq!(before.get(Count::UiWaitExecuted), 1);
+        assert_eq!(before.get(Count::UiWaitMatched), 1);
+        assert_eq!(before.get(Count::SameTurnWaitSettled), 1);
+
+        let late_pending = make_wait(2, ObservationPhase::Stage, true, UiWaitOutcomeKind::Pending);
+        let merged = merge(&mut current, &late_pending);
+        assert!(matches!(
+            merged,
+            MergeResult::Applied | MergeResult::Duplicate
+        ));
+        let ObservationPayload::Tool(tool) = &current.payload else {
+            unreachable!();
+        };
+        assert_eq!(current.phase, ObservationPhase::Completed);
+        assert!(tool.ui_wait.as_ref().unwrap().read_paused);
+        assert_eq!(
+            tool.ui_wait.as_ref().unwrap().outcome,
+            UiWaitOutcomeKind::Matched
+        );
+        assert_eq!(tool.stage_timings.queue_ms, Some(5));
+        assert_eq!(tool.stage_timings.completion_ms, Some(15));
+
+        let after = contribution(&current.payload, false);
+        totals.change(&before, &after).unwrap();
+        let aggregated = totals.contribution();
+        assert_eq!(aggregated.get(Count::SameTurnDirectWaitExecuted), 0);
+        assert_eq!(aggregated.get(Count::SameTurnDirectWaitMatched), 0);
+        assert_eq!(aggregated.get(Count::SameTurnResumedWaitExecuted), 1);
+        assert_eq!(aggregated.get(Count::SameTurnResumedWaitMatched), 1);
+        assert_eq!(aggregated.get(Count::UiWaitMatched), 1);
+        assert_eq!(aggregated.rate(Rate::SameTurnDirectWaitMatch), Some((0, 0)));
+        assert_eq!(
+            aggregated.rate(Rate::SameTurnResumedWaitMatch),
+            Some((1, 1))
+        );
+        assert_eq!(
+            aggregated.rate(Rate::SameTurnWaitDependencySkip),
+            Some((0, 1))
+        );
+        assert_eq!(aggregated.rate(Rate::UiWaitMatch), Some((1, 1)));
+        assert_eq!(totals.stage_timings[&ToolTimingStage::Queue].sum_ms, 5);
+        assert_eq!(
+            totals.stage_timings[&ToolTimingStage::Completion].sum_ms,
+            15
+        );
+    }
+
+    #[test]
+    fn conflicting_stage_timing_returns_conflict_without_mutating_snapshot() {
+        let mut current = correction_event(CorrectionStatus::Uncorrelated, None);
+        let ObservationPayload::Tool(tool) = &mut current.payload else {
+            unreachable!();
+        };
+        tool.stage_timings.preflight_ms = Some(10);
+        let expected_before = current.clone();
+
+        let mut conflicting = current.clone();
+        conflicting.sequence += 1;
+        conflicting.phase = ObservationPhase::Completed;
+        let ObservationPayload::Tool(tool) = &mut conflicting.payload else {
+            unreachable!();
+        };
+        tool.stage_timings.preflight_ms = Some(99);
+        tool.stage_timings.completion_ms = Some(42);
+        assert_eq!(merge(&mut current, &conflicting), MergeResult::Conflict);
+        assert_eq!(current, expected_before);
     }
 }

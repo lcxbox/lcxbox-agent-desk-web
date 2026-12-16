@@ -154,6 +154,7 @@ pub(super) async fn prepare<M: FnMut() -> String>(
             issuing_message_id: &message_id,
             planning: None,
             command_policy: None,
+            prior_ui_writes: &[],
         };
         let observation = crate::model_observability::tool::ToolObservation::default();
         let outcome = if callable {
@@ -175,6 +176,7 @@ pub(super) async fn prepare<M: FnMut() -> String>(
                     &mut state.mint,
                     &mut state.exact_mismatch_hinted,
                     &observation,
+                    &mut state.pending_wait_ends,
                     sink,
                 )
             })

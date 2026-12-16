@@ -32,7 +32,12 @@ impl SignalAiAgentTools {
             .provider_registry
             .provider_for_capability(&capability.wire.capability_id)
             .expect("registered capability has a Provider");
+        let mut preflight_ms: u64 = 0;
+        let preflight_start = std::time::Instant::now();
         self.preflight_selected_context(call, capability.required_capability)?;
+        preflight_ms = preflight_ms.saturating_add(
+            u64::try_from(preflight_start.elapsed().as_millis()).unwrap_or(u64::MAX),
+        );
         desk_diagnose_core::future::boxed(|| async {
             self.verify_current_readiness(capability).await
         })
@@ -41,6 +46,7 @@ impl SignalAiAgentTools {
         let session =
             desk_diagnose_core::future::boxed(|| async { self.authoritative_session().await })
                 .await?;
+        let sync_start = std::time::Instant::now();
         let (canonical_input_json, canonical_input_digest_sha256) =
             Self::canonical_call_input_for(call, self.selected_device_fence.is_some())?;
         let server_call_id = desk_diagnose_core::native_ids::background_action(
@@ -52,8 +58,11 @@ impl SignalAiAgentTools {
             &capability.wire.authorization_hint.resources,
             capability.wire.effect,
         );
+        preflight_ms = preflight_ms
+            .saturating_add(u64::try_from(sync_start.elapsed().as_millis()).unwrap_or(u64::MAX));
         let read_preflight = if targetless {
             desk_diagnose_core::future::boxed(|| self.validate_original_objects()).await?;
+            let preflight_sync = std::time::Instant::now();
             session.authorization_requirement().ok_or_else(|| {
                 error(
                     AgentErrorKind::PermissionDenied,
@@ -62,25 +71,34 @@ impl SignalAiAgentTools {
                     true,
                 )
             })?;
-            Some(
+            let built =
                 desk_diagnose_core::provider_preflight::read::ReadCallPreflight::build_central_web(
                     &self.provider_registry,
                     ProductSurface::OssPersonalOwner,
                     call,
                     &self.object_binding()?,
-                )?,
-            )
+                )?;
+            preflight_ms = preflight_ms.saturating_add(
+                u64::try_from(preflight_sync.elapsed().as_millis()).unwrap_or(u64::MAX),
+            );
+            Some(built)
         } else if self.selected_device_fence.is_some()
             && !desk_diagnose_core::provider_preflight::text_file::uses_session_file_read(call)?
         {
             desk_diagnose_core::future::boxed(|| self.validate_original_objects()).await?;
-            Some(desk_diagnose_core::provider_preflight::read::ReadCallPreflight::build_selected_device(
+            let preflight_sync = std::time::Instant::now();
+            let built = desk_diagnose_core::provider_preflight::read::ReadCallPreflight::build_selected_device(
                 &self.provider_registry, ProductSurface::OssPersonalOwner, call, &self.object_binding()?,
-            )?)
+            )?;
+            preflight_ms = preflight_ms.saturating_add(
+                u64::try_from(preflight_sync.elapsed().as_millis()).unwrap_or(u64::MAX),
+            );
+            Some(built)
         } else if desk_diagnose_core::provider_preflight::text_file::uses_session_file_read(call)? {
             desk_diagnose_core::future::boxed(|| async { self.validate_original_objects().await })
                 .await?;
-            Some(
+            let preflight_sync = std::time::Instant::now();
+            let built =
                 desk_diagnose_core::provider_preflight::read::ReadCallPreflight::build_file_result(
                     &self.provider_registry,
                     ProductSurface::OssPersonalOwner,
@@ -90,22 +108,28 @@ impl SignalAiAgentTools {
                 )
                 .inspect_err(|error| {
                     self.observed(call).input_error(error);
-                })?,
-            )
+                })?;
+            preflight_ms = preflight_ms.saturating_add(
+                u64::try_from(preflight_sync.elapsed().as_millis()).unwrap_or(u64::MAX),
+            );
+            Some(built)
         } else if capability.wire.execution_locality == ExecutionLocality::Edge {
             desk_diagnose_core::future::boxed(|| async { self.validate_original_objects().await })
                 .await?;
-            Some(
-                desk_diagnose_core::provider_preflight::read::ReadCallPreflight::build(
-                    &self.provider_registry,
-                    ProductSurface::OssPersonalOwner,
-                    call,
-                    &self.object_binding()?,
-                )
-                .inspect_err(|error| {
-                    self.observed(call).input_error(error);
-                })?,
+            let preflight_sync = std::time::Instant::now();
+            let built = desk_diagnose_core::provider_preflight::read::ReadCallPreflight::build(
+                &self.provider_registry,
+                ProductSurface::OssPersonalOwner,
+                call,
+                &self.object_binding()?,
             )
+            .inspect_err(|error| {
+                self.observed(call).input_error(error);
+            })?;
+            preflight_ms = preflight_ms.saturating_add(
+                u64::try_from(preflight_sync.elapsed().as_millis()).unwrap_or(u64::MAX),
+            );
+            Some(built)
         } else {
             None
         };
@@ -409,7 +433,7 @@ impl SignalAiAgentTools {
                 if work.idempotent_replay && (readback || operation_scope == [desk_diagnose_core::permission_tools::UI_WAIT_OPERATION]) {
                     return Err(error(AgentErrorKind::PermissionDenied,"UI observation already claimed",false,true));
                 }
-                self.observe_ready(call, &session, work.work_id)
+                self.observe_ready_with_preflight(call, &session, work.work_id, Some(preflight_ms))
             }
         }
         let dispatch_id = match desk_diagnose_core::future::boxed(|| async {

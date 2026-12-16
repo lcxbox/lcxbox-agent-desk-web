@@ -69,6 +69,7 @@ async fn selectable_ui_scope_is_reviewed_and_dispatched_on_the_original_signal_d
         true,
         None,
         true,
+        false,
     ))
     .await;
 }
@@ -109,6 +110,7 @@ async fn run_desktop_case_with_automatic(
         verified_native,
         None,
         false,
+        false,
     ))
     .await;
 }
@@ -130,6 +132,7 @@ async fn run_desktop_history_case(
     verified_native: bool,
     retained_history: Option<HistoryRoute>,
     selectable: bool,
+    same_turn_wait: bool,
 ) {
     let scenario_timeout = if selectable {
         Duration::from_secs(15)
@@ -208,10 +211,39 @@ async fn run_desktop_history_case(
         // The first UI call pauses for its application approval; the same
         // call runs after approval.
         let at = replies.len() - 1;
-        replies.insert(
-            at,
-            tool_reply_with_id("call-ui-permission", "execute_ui_actions", ui_input.clone()),
-        );
+        let write_reply = if same_turn_wait {
+            let wait_input = serde_json::json!({
+                "element_id": "e1",
+                "element_only": true,
+                "wait": {"condition": "enabled", "timeout_ms": 500}
+            });
+            let delta = serde_json::json!({
+                "choices": [{
+                    "delta": {
+                        "tool_calls": [
+                            {
+                                "index": 0,
+                                "id": "call-ui-permission",
+                                "type": "function",
+                                "function": {"name": "execute_ui_actions", "arguments": ui_input.to_string()}
+                            },
+                            {
+                                "index": 1,
+                                "id": "call-ui-wait",
+                                "type": "function",
+                                "function": {"name": "inspect_desktop_ui", "arguments": wait_input.to_string()}
+                            }
+                        ]
+                    }
+                }]
+            });
+            format!(
+                "data: {delta}\n\ndata: {{\"choices\":[{{\"delta\":{{}},\"finish_reason\":\"tool_calls\"}}]}}\n\ndata: {{\"choices\":[],\"usage\":{{\"prompt_tokens\":5,\"completion_tokens\":2}}}}\n\ndata: [DONE]\n\n"
+            )
+        } else {
+            tool_reply_with_id("call-ui-permission", "execute_ui_actions", ui_input.clone())
+        };
+        replies.insert(at, write_reply);
         if repeats {
             replies.insert(at + 1, tool_reply("execute_ui_actions", ui_input));
         }
@@ -405,7 +437,19 @@ async fn run_desktop_history_case(
                     reason: None,
                 })
                 .collect(),
-                context_references: vec![],
+                context_references: if same_turn_wait {
+                    vec![ComputerUseContextReference {
+                        capability: desk_agent_protocol::Capability::DesktopUiInspect,
+                        object_ref: ObjectRef {
+                            object_kind: ObjectKind::DesktopSession,
+                            token: "desktop".into(),
+                            snapshot_id: "ui-snapshot".into(),
+                            expires_at: String::new(),
+                        },
+                    }]
+                } else {
+                    vec![]
+                },
             },
             desk_agent_data_store::datetime::from_database(now).unwrap(),
         )
@@ -916,6 +960,161 @@ async fn run_desktop_history_case(
                 "the verified device receipt must reach the resumed model history"
             );
         }
+        if same_turn_wait {
+            let wait_snap = sessions.read_snapshot(&run_id).await.unwrap().unwrap();
+            let wait_perm = wait_snap.permission_requests.last().unwrap();
+            assert_eq!(wait_perm.items[0].tool_name, "inspect_desktop_ui");
+            assert_eq!(
+                wait_perm.items[0].operation_scope,
+                vec![desk_diagnose_core::permission_tools::UI_WAIT_OPERATION.to_string()]
+            );
+            let stored_row = crate::entity::agent_session::Entity::find()
+                .filter(crate::entity::agent_session::Column::ConversationId.eq(&run_id))
+                .one(&db)
+                .await
+                .unwrap()
+                .unwrap();
+            let stored_session =
+                PersistedAgentSession::decode_json(&stored_row.state_json).unwrap();
+            assert!(
+                stored_session
+                    .awaiting_permission
+                    .as_ref()
+                    .is_some_and(|awaiting| !awaiting.prior_ui_writes.is_empty()),
+                "second pause must retain prior_ui_writes from same-turn write"
+            );
+            sessions
+                .decide_permission_request(
+                    &run_id,
+                    "1",
+                    storage_device,
+                    &wait_perm.request_id,
+                    vec![PermissionDecisionItem {
+                        item_id: wait_perm.items[0].item_id.clone(),
+                        decision: PermissionItemDecision::Approve {
+                            resource_scope: wait_perm.items[0].resource_scope.clone(),
+                            operation_scope: wait_perm.items[0].operation_scope.clone(),
+                            export_destinations: vec![],
+                            ttl_seconds: 120,
+                            max_uses: 1,
+                        },
+                    }],
+                    crate::agent_session_store::PermissionGrantIssuanceContext {
+                        surface:
+                            desk_agent_protocol::capability_provider::ProductSurface::OssPersonalOwner,
+                        registry: &registry,
+                        inventory: &inventory,
+                        readiness_revision: 1,
+                        now_unix_ms: jiff::Timestamp::now().as_millisecond() as u64,
+                        implicit_fresh_object_refs: &[],
+                    },
+                    &desk_utils::datetime::rfc3339(jiff::Timestamp::now()),
+                )
+                .await
+                .unwrap();
+            let (wait_conn, wait_db, wait_host, wait_run, wait_req_id, wait_client) = (
+                connections.clone(),
+                db.clone(),
+                host.clone(),
+                run_id.clone(),
+                wait_perm.request_id.clone(),
+                client_id.to_owned(),
+            );
+            let wait_resume = actix_web::rt::spawn(async move {
+                resume_after_permission_decision(
+                    wait_conn,
+                    wait_db,
+                    "wait-resume".into(),
+                    wait_host,
+                    1,
+                    storage_device.into(),
+                    wait_run,
+                    wait_req_id,
+                    AiAgentAsk {
+                        client_timezone: "UTC".into(),
+                        temporary_conversation: None,
+                        question: "Inspect the desktop session".into(),
+                        client_message_id: "wait-resume".into(),
+                        conversation_id: Some(wait_client),
+                        ..Default::default()
+                    },
+                )
+                .await;
+            });
+            let wait_edge = async {
+                let Some(Ok(awc::ws::Frame::Text(wait_text))) = socket.next().await else {
+                    panic!("missing same-turn conditional wait read after approved UI write");
+                };
+                let wait_frame: SignalingModel = serde_json::from_slice(&wait_text).unwrap();
+                let wait_request: RemoteToolRequest = wait_frame.get_data().unwrap();
+                assert!(matches!(
+                    &wait_request.envelope.operation.input,
+                    ReadContextInput {
+                        kind: ContextKind::DesktopUiInspect(params)
+                    } if params.wait.is_some()
+                ));
+                let wait_output = RemoteToolOutput {
+                    outcome: AgentOutcome::Ok(desk_agent_protocol::OperationOutput::ReadContext(
+                        desk_agent_protocol::ReadContextOutput::DesktopUiInspect(UiInspectOutput {
+                            application_token: None,
+                            wait: Some(UiWaitReport {
+                                status: UiWaitStatus::Matched,
+                                samples: 2,
+                                visited_nodes: 2,
+                                read_bytes: 128,
+                            }),
+                            snapshot_id: "same-turn-wait-snapshot".into(),
+                            adapter: ComputerUseAdapterRef {
+                                kind: ComputerUseAdapterKind::MacosAccessibility,
+                                version:
+                                    desk_diagnose_core::ai_agent::MACOS_ACCESSIBILITY_ADAPTER_VERSION
+                                        .into(),
+                            },
+                            nodes: concrete_ui_nodes(),
+                            owner_selectable_windows: vec![],
+                            truncated: false,
+                        }),
+                    )),
+                    image: None,
+                    document_preview: None,
+                    document_preview_page: None,
+                };
+                for chunk in chunk_bytes(
+                    &wait_request.request_id,
+                    &serde_json::to_vec(&wait_output).unwrap(),
+                    32,
+                ) {
+                    let response = SignalingModel::new(
+                        "result",
+                        SignalingType::RemoteToolOutputUpdated,
+                        None,
+                        None,
+                        Some(serde_json::to_value(RemoteToolResponse::Chunk(chunk)).unwrap()),
+                        None,
+                    );
+                    socket
+                        .send(awc::ws::Message::Text(
+                            serde_json::to_string(&response).unwrap().into(),
+                        ))
+                        .await
+                        .unwrap();
+                }
+            };
+            let wait_done = tokio::time::timeout(scenario_timeout, async {
+                tokio::join!(
+                    async {
+                        wait_resume.await.unwrap();
+                    },
+                    wait_edge
+                )
+            })
+            .await;
+            assert!(
+                wait_done.is_ok(),
+                "conditional wait resume failed: {:?}",
+                sessions.read_snapshot(&run_id).await.unwrap()
+            );
+        }
         assert!(
             tokio::time::timeout(Duration::from_millis(25), socket.next())
                 .await
@@ -954,7 +1153,14 @@ async fn run_desktop_history_case(
         .list_for_subject(&run_id, "1", "device")
         .await
         .unwrap();
-    assert_eq!(grants.len(), if concrete { 4 } else { 1 });
+    assert_eq!(
+        grants.len(),
+        if concrete {
+            4 + usize::from(same_turn_wait)
+        } else {
+            1
+        }
+    );
     // The owner approves one use here; an automatic review keeps the server's
     // reusable read scope for a direct read, so one of its uses is consumed.
     let consumed = if automatic {
@@ -963,11 +1169,28 @@ async fn run_desktop_history_case(
         0
     };
     assert!(
-        grants
-            .iter()
-            .any(|grant| grant.tool_name == read_name && grant.remaining_uses == consumed),
+        grants.iter().any(|grant| {
+            grant.tool_name == read_name
+                && (!same_turn_wait
+                    || grant.operation_scope
+                        != vec![
+                            desk_diagnose_core::permission_tools::UI_WAIT_OPERATION.to_string(),
+                        ])
+                && grant.remaining_uses == consumed
+        }),
         "{grants:?}"
     );
+    if same_turn_wait {
+        assert!(
+            grants.iter().any(|grant| {
+                grant.tool_name == read_name
+                    && grant.operation_scope
+                        == vec![desk_diagnose_core::permission_tools::UI_WAIT_OPERATION.to_string()]
+                    && grant.remaining_uses == 0
+            }),
+            "{grants:?}"
+        );
+    }
     if let Some(probe) = stack_probe {
         probe.assert_points(&["prepare", "tool_execute", "decode", "budget"]);
     }
@@ -1625,6 +1848,7 @@ fn isolated_history_stack(test: &str, route: HistoryRoute, approve_concrete: boo
                     true,
                     Some(route),
                     false,
+                    false,
                 )));
             })
             .unwrap()
@@ -1674,4 +1898,49 @@ fn denied_ui_review_with_command_history_fits_stack() {
         HistoryRoute::Permission,
         false,
     );
+}
+
+#[test]
+fn same_turn_ui_write_and_conditional_wait_fits_small_stack() {
+    const CHILD: &str = "DESK_TEST_STACK_BYTES";
+    if let Some(bytes) = std::env::var_os(CHILD) {
+        let bytes: usize = bytes.to_str().unwrap().parse().unwrap();
+        std::thread::Builder::new()
+            .name("same-turn-wait-stack".into())
+            .stack_size(bytes)
+            .spawn(move || {
+                actix_web::rt::System::new().block_on(Box::pin(run_desktop_history_case(
+                    true,
+                    "inspect_desktop_ui",
+                    false,
+                    true,
+                    true,
+                    true,
+                    true,
+                    Some(HistoryRoute::Permission),
+                    false,
+                    true,
+                )));
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+        return;
+    }
+    for bytes in [1024 * 1024, 2 * 1024 * 1024] {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "ai_agent_orchestrator::tests::desktop_permission::same_turn_ui_write_and_conditional_wait_fits_small_stack",
+                "--exact",
+                "--nocapture",
+            ])
+            .env(CHILD, bytes.to_string())
+            .env_remove("RUST_MIN_STACK")
+            .status()
+            .unwrap();
+        assert!(
+            status.success(),
+            "same-turn UI write + wait stack regression failed on {bytes} bytes: {status}"
+        );
+    }
 }

@@ -90,6 +90,8 @@ impl ToolBatch {
                     correction_input: None,
                     argument_bytes: call.arguments_json.len().min(u32::MAX as usize) as u32,
                     stage_duration_ms: None,
+                    stage_timings: super::ToolStageTimings::default(),
+                    ui_wait: None,
                 };
                 context.emit(
                     context.tool_id(snapshot.ordinal),
@@ -124,6 +126,16 @@ impl ToolBatch {
         change: impl FnOnce(&mut ToolSnapshot),
         relation: Option<ObservationRelation>,
     ) {
+        self.update_with_phase(ordinal, ObservationPhase::Stage, change, relation);
+    }
+
+    fn update_with_phase(
+        &self,
+        ordinal: usize,
+        phase: ObservationPhase,
+        change: impl FnOnce(&mut ToolSnapshot),
+        relation: Option<ObservationRelation>,
+    ) {
         let Some(state) = &self.0 else {
             return;
         };
@@ -143,7 +155,7 @@ impl ToolBatch {
         };
         emission.0.emit_related(
             emission.0.tool_id(emission.2.ordinal),
-            ObservationPhase::Stage,
+            phase,
             emission.1,
             now_ms(),
             ObservationPayload::Tool(emission.2),
@@ -415,6 +427,60 @@ impl ToolObservation {
     pub fn bind(&self, alias: ObservationAlias) {
         self.batch
             .update_related(self.ordinal, |_| {}, Some(ObservationRelation::Bind(alias)));
+    }
+    pub fn is_active(&self) -> bool {
+        self.batch.0.is_some()
+    }
+    pub fn record_queue_ms(&self, queue_ms: u64) {
+        self.batch.update(self.ordinal, |tool| {
+            if tool.stage_timings.queue_ms.is_none() {
+                tool.stage_timings.queue_ms = Some(queue_ms);
+            }
+        });
+    }
+    pub fn record_preflight_ms(&self, preflight_ms: u64) {
+        self.batch.update(self.ordinal, |tool| {
+            if tool.stage_timings.preflight_ms.is_none() {
+                tool.stage_timings.preflight_ms = Some(preflight_ms);
+            }
+        });
+    }
+    pub fn record_completion_ms(&self, completion_ms: u64) {
+        self.record_completion(completion_ms, None);
+    }
+    pub fn record_completion(&self, completion_ms: u64, ui_wait: Option<super::UiWaitMetrics>) {
+        self.batch.update_with_phase(
+            self.ordinal,
+            ObservationPhase::Completed,
+            |tool| {
+                let mut incoming = super::ToolStageTimings::default();
+                if tool.stage_timings.completion_ms.is_none() {
+                    incoming.completion_ms = Some(completion_ms);
+                }
+                let _ = super::aggregate::merge_tool_extensions(
+                    &mut tool.stage_timings,
+                    &mut tool.ui_wait,
+                    &incoming,
+                    &ui_wait,
+                );
+            },
+            None,
+        );
+    }
+    pub fn record_ui_wait(&self, wait: super::UiWaitMetrics, phase: ObservationPhase) {
+        self.batch.update_with_phase(
+            self.ordinal,
+            phase,
+            |tool| {
+                let _ = super::aggregate::merge_tool_extensions(
+                    &mut tool.stage_timings,
+                    &mut tool.ui_wait,
+                    &super::ToolStageTimings::default(),
+                    &Some(wait),
+                );
+            },
+            None,
+        );
     }
 }
 

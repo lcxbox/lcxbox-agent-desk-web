@@ -506,6 +506,8 @@ fn bound_tool(alias: ObservationAlias) -> ObservationEvent {
         correction_input: None,
         argument_bytes: 1,
         stage_duration_ms: None,
+        stage_timings: desk_diagnose_core::model_observability::ToolStageTimings::default(),
+        ui_wait: None,
     });
     event
 }
@@ -2277,6 +2279,8 @@ async fn output_and_input_detail_filters_use_different_object_domains() {
         correction_input: None,
         argument_bytes: 0,
         stage_duration_ms: None,
+        stage_timings: desk_diagnose_core::model_observability::ToolStageTimings::default(),
+        ui_wait: None,
     });
     store.persist(&[output, input], NOW + 500).await.unwrap();
     store.aggregate(NOW + 500).await.unwrap();

@@ -152,6 +152,8 @@ pub(crate) async fn close_scheduled_group_on(
     // The run's subagents stop with it: their current work ends and the
     // run's unfinished tasks are cancelled.
     let mut closed = 0;
+    let mut permission_ends =
+        desk_diagnose_core::model_observability::permission::PendingEnds::default();
     let key = format!("schedule_closed:{}", group.group_id);
     for child in desk_agent_data_store::subagent_store::live_on(
         txn,
@@ -161,7 +163,7 @@ pub(crate) async fn close_scheduled_group_on(
     .await
     .map_err(store_error)?
     {
-        desk_diagnose_core::future::boxed(|| {
+        let (_, wait_ends) = desk_diagnose_core::future::boxed(|| {
             super::deletion::stop_subagent_on(
                 txn,
                 &child,
@@ -172,7 +174,8 @@ pub(crate) async fn close_scheduled_group_on(
             )
         })
         .await?;
+        permission_ends.extend_wait_ends(wait_ends);
         closed += 1;
     }
-    Ok((closed, Default::default()))
+    Ok((closed, permission_ends))
 }

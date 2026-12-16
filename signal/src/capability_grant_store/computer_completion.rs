@@ -54,6 +54,7 @@ struct CompletionReport {
 struct OperationReport {
     work_id: i64,
     steps: usize,
+    dispatched_at_ms: i64,
     received_at_ms: i64,
     batch: Option<desk_diagnose_core::application_batch::BatchExecutionObservation>,
 }
@@ -75,9 +76,10 @@ impl CompletionReport {
                     &operation.work_id.to_string(),
                 )
         {
-            desk_diagnose_core::model_observability::operations::provider_completion_from_dispatch(
+            desk_diagnose_core::model_observability::operations::provider_completion(
                 alias,
                 operation.steps,
+                operation.dispatched_at_ms,
                 operation.received_at_ms,
                 native,
                 operation.batch,
@@ -607,6 +609,7 @@ impl SignalCapabilityGrantStore {
             operations: Some(OperationReport {
                 work_id: work.id,
                 steps: binding.plan.actions.len(),
+                dispatched_at_ms: binding.dispatched_at_ms,
                 received_at_ms: now.timestamp_millis(),
                 batch: reported.batch,
             }),

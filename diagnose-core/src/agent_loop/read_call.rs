@@ -23,6 +23,7 @@ pub(super) async fn run<F: FnMut() -> String>(
     mint: &mut F,
     hinted: &mut HashSet<String>,
     tool_observation: &crate::model_observability::tool::ToolObservation,
+    pending_wait_ends: &mut crate::model_observability::permission::PendingWaitEnds,
     sink: &mut dyn TurnSink,
 ) -> Result<Option<LoopOutcome>, AgentError> {
     let ReadCall {
@@ -134,6 +135,7 @@ pub(super) async fn run<F: FnMut() -> String>(
     if read_requires_version {
         session.turn_state = TurnState::Running;
     }
+    let completion_started = std::time::Instant::now();
     let (mut out, ok, event_id, provided_envelope, background_task) = match completion.outcome {
         Ok(ReadOutcome::GrantRequired { input_mismatch }) => {
             return granted_or_closed(
@@ -146,6 +148,7 @@ pub(super) async fn run<F: FnMut() -> String>(
                 context,
                 mint,
                 tool_observation,
+                pending_wait_ends,
                 sink,
             )
             .await;
@@ -160,6 +163,7 @@ pub(super) async fn run<F: FnMut() -> String>(
                 &mut *mint,
                 sink,
                 tool_observation,
+                context.prior_ui_writes,
             )
             .await)
                 .map(Some);
@@ -180,8 +184,34 @@ pub(super) async fn run<F: FnMut() -> String>(
                 context.parent_envelope,
                 ServerResultSource::ExecutionStatus,
             )?);
+            let denied_wait = crate::model_observability::permission::classify_ui_wait_call(
+                session,
+                &call.id,
+                context.prior_ui_writes,
+                replay,
+                crate::model_observability::UiWaitOutcomeKind::NotExecutedOther,
+            );
             finish_tool(session, &call.id, false, sink);
             deps.session_seam.save(session).await?;
+            flush_pending_wait_ends(deps, session, pending_wait_ends);
+            let completion_ms =
+                u64::try_from(completion_started.elapsed().as_millis()).unwrap_or(u64::MAX);
+            if tool_observation.is_active() {
+                tool_observation.record_completion(
+                    completion_ms,
+                    denied_wait.as_ref().map(|(_, wait)| wait.clone()),
+                );
+            } else if let Some(alias) =
+                crate::model_observability::relation::original_tool_alias(session, &call.id)
+            {
+                crate::model_observability::permission::submit_completion_patch(
+                    alias,
+                    completion_ms,
+                    denied_wait.map(|(_, wait)| wait),
+                    crate::model_observability::tool::now_ms(),
+                    |event| deps.model.submit_deferred_observation(session, event),
+                );
+            }
             return Ok(None);
         }
         Ok(ReadOutcome::Completed {
@@ -222,6 +252,10 @@ pub(super) async fn run<F: FnMut() -> String>(
         });
         finish_tool(session, &call.id, true, sink);
         deps.session_seam.save(session).await?;
+        flush_pending_wait_ends(deps, session, pending_wait_ends);
+        let completion_ms =
+            u64::try_from(completion_started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        tool_observation.record_completion_ms(completion_ms);
         return Ok(None);
     }
     let document_preview = out.document_preview.take();
@@ -249,6 +283,9 @@ pub(super) async fn run<F: FnMut() -> String>(
         None => deps.tools.read_data_envelope(call, &out)?,
     };
     bind_tool_input_envelopes(session, call, &mut data_envelope)?;
+    let verified_wait = ok
+        .then(|| crate::provider_preflight::read::limits::verified_ui_wait_status(call, &out))
+        .flatten();
     let failure =
         append_reviewed_tool_result(deps, session, mint(), &call.id, out, data_envelope).await?;
     if let Some(failure) = failure {
@@ -264,6 +301,15 @@ pub(super) async fn run<F: FnMut() -> String>(
         .await)
             .map(Some);
     }
+    let executed_wait = verified_wait.and_then(|status| {
+        crate::model_observability::permission::classify_ui_wait_call(
+            session,
+            &call.id,
+            context.prior_ui_writes,
+            replay,
+            crate::model_observability::UiWaitOutcomeKind::from(status),
+        )
+    });
     if ok {
         crate::visual_evidence::note_successful_observation(session, &call.id, &call.name)
             .map_err(|message| AgentError {
@@ -275,6 +321,20 @@ pub(super) async fn run<F: FnMut() -> String>(
             })?;
     }
     if let Some(current_input_revision) = input_revision_advanced(deps, session).await? {
+        if let Some((alias, wait)) = executed_wait {
+            pending_wait_ends.push(call.id.clone(), alias, wait);
+        }
+        let remaining_ids: Vec<String> = context
+            .remaining
+            .iter()
+            .map(|remaining_call| remaining_call.id.clone())
+            .collect();
+        pending_wait_ends.extend(
+            crate::model_observability::permission::PendingWaitEnds::collect_for_closed_ids(
+                session,
+                &remaining_ids,
+            ),
+        );
         append_superseded_tool_results(
             session,
             context.remaining,
@@ -295,6 +355,24 @@ pub(super) async fn run<F: FnMut() -> String>(
     // durable mutating task instead of treating the whole
     // agent batch as an unknown execution.
     deps.session_seam.save(session).await?;
+    flush_pending_wait_ends(deps, session, pending_wait_ends);
+    let completion_ms = u64::try_from(completion_started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    if tool_observation.is_active() {
+        tool_observation.record_completion(
+            completion_ms,
+            executed_wait.as_ref().map(|(_, wait)| wait.clone()),
+        );
+    } else if let Some(alias) =
+        crate::model_observability::relation::original_tool_alias(session, &call.id)
+    {
+        crate::model_observability::permission::submit_completion_patch(
+            alias,
+            completion_ms,
+            executed_wait.map(|(_, wait)| wait),
+            crate::model_observability::tool::now_ms(),
+            |event| deps.model.submit_deferred_observation(session, event),
+        );
+    }
     if let Some(preview) = document_preview.as_ref() {
         let target_ref = selected_device_read
             .then(|| crate::request_devices::selected_read(call).map(|(reference, _)| reference))
@@ -322,6 +400,7 @@ async fn granted_or_closed<F: FnMut() -> String>(
     context: permission_proposal::ProposalContext<'_>,
     mint: &mut F,
     tool_observation: &crate::model_observability::tool::ToolObservation,
+    pending_wait_ends: &mut crate::model_observability::permission::PendingWaitEnds,
     sink: &mut dyn TurnSink,
 ) -> Result<Option<LoopOutcome>, AgentError> {
     if !replay {
@@ -338,6 +417,13 @@ async fn granted_or_closed<F: FnMut() -> String>(
         )
         .await;
     }
-    super::released_dispatch::close_unauthorized(session, call, context, mint, sink)?;
+    super::released_dispatch::close_unauthorized(
+        session,
+        call,
+        context,
+        mint,
+        pending_wait_ends,
+        sink,
+    )?;
     Ok(None)
 }

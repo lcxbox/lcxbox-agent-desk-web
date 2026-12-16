@@ -536,6 +536,10 @@ impl SignalAgentRunEventStore {
             })
             .await
             .map_err(|_| internal("agent data input could not be committed"))?;
+            let pre_focus_wait_ends =
+                desk_diagnose_core::model_observability::permission::PendingWaitEnds::snapshot_from_markers(
+                    &session,
+                );
             session.latest_input_seq = session
                 .latest_input_seq
                 .checked_add(1)
@@ -554,7 +558,7 @@ impl SignalAgentRunEventStore {
             // The new message and the approval fence commit atomically. Once the
             // ACK is visible, no permission request proposed against an older
             // requirement remains user-approvable.
-            session
+            let (_, closed_wait_ids) = session
                 .begin_focus_epoch(
                     session.input_revision,
                     params
@@ -564,6 +568,7 @@ impl SignalAgentRunEventStore {
                         .map(|attachment| attachment.attachment_id.clone()),
                 )
                 .map_err(|error| internal(format!("start focus epoch: {error}")))?;
+            let focus_wait_ends = pre_focus_wait_ends.retain_closed(&closed_wait_ids);
             if owner_sourced {
                 session.clear_stop_mark();
             } else if !params.upload_ids.is_empty() {
@@ -760,6 +765,12 @@ impl SignalAgentRunEventStore {
             if let Some(decision) = &goals.closed_request {
                 desk_diagnose_core::model_observability::permission::goal_open_closed(
                     &decision.request,
+                    now.timestamp_millis(),
+                    crate::model_metrics::runtime::submit,
+                );
+            }
+            if !focus_wait_ends.is_empty() {
+                focus_wait_ends.submit(
                     now.timestamp_millis(),
                     crate::model_metrics::runtime::submit,
                 );

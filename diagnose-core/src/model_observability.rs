@@ -524,6 +524,118 @@ pub struct ToolSnapshot {
     pub correction_input: Option<InputConclusion>,
     pub argument_bytes: u32,
     pub stage_duration_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "ToolStageTimings::is_empty")]
+    pub stage_timings: ToolStageTimings,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ui_wait: Option<UiWaitMetrics>,
+}
+
+closed_enum!(ToolTimingStage {
+    Queue,
+    Preflight,
+    AiReview,
+    ApprovalWait,
+    DispatchToReceipt,
+    Completion
+});
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ToolStageTimings {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queue_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preflight_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ai_review_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_wait_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dispatch_to_receipt_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completion_ms: Option<u64>,
+}
+
+impl ToolStageTimings {
+    pub fn is_empty(&self) -> bool {
+        self.queue_ms.is_none()
+            && self.preflight_ms.is_none()
+            && self.ai_review_ms.is_none()
+            && self.approval_wait_ms.is_none()
+            && self.dispatch_to_receipt_ms.is_none()
+            && self.completion_ms.is_none()
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (ToolTimingStage, u64)> {
+        [
+            (ToolTimingStage::Queue, self.queue_ms),
+            (ToolTimingStage::Preflight, self.preflight_ms),
+            (ToolTimingStage::AiReview, self.ai_review_ms),
+            (ToolTimingStage::ApprovalWait, self.approval_wait_ms),
+            (
+                ToolTimingStage::DispatchToReceipt,
+                self.dispatch_to_receipt_ms,
+            ),
+            (ToolTimingStage::Completion, self.completion_ms),
+        ]
+        .into_iter()
+        .filter_map(|(stage, value)| value.map(|ms| (stage, ms)))
+    }
+}
+
+closed_enum!(UiWaitConditionKind {
+    Appeared,
+    Enabled,
+    ToggleIs
+});
+
+impl From<desk_agent_protocol::computer_use::UiWaitCondition> for UiWaitConditionKind {
+    fn from(value: desk_agent_protocol::computer_use::UiWaitCondition) -> Self {
+        match value {
+            desk_agent_protocol::computer_use::UiWaitCondition::Appeared => Self::Appeared,
+            desk_agent_protocol::computer_use::UiWaitCondition::Enabled => Self::Enabled,
+            desk_agent_protocol::computer_use::UiWaitCondition::ToggleIs => Self::ToggleIs,
+        }
+    }
+}
+
+closed_enum!(UiWaitOutcomeKind {
+    Pending,
+    Matched,
+    TimedOut,
+    Indeterminate,
+    SkippedByDependency,
+    NotExecutedOther
+});
+
+impl UiWaitOutcomeKind {
+    pub const fn is_terminal(self) -> bool {
+        !matches!(self, Self::Pending)
+    }
+
+    pub const fn is_executed(self) -> bool {
+        matches!(self, Self::Matched | Self::TimedOut | Self::Indeterminate)
+    }
+}
+
+impl From<desk_agent_protocol::computer_use::UiWaitStatus> for UiWaitOutcomeKind {
+    fn from(value: desk_agent_protocol::computer_use::UiWaitStatus) -> Self {
+        match value {
+            desk_agent_protocol::computer_use::UiWaitStatus::Matched => Self::Matched,
+            desk_agent_protocol::computer_use::UiWaitStatus::TimedOut => Self::TimedOut,
+            desk_agent_protocol::computer_use::UiWaitStatus::Indeterminate => Self::Indeterminate,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UiWaitMetrics {
+    pub condition: UiWaitConditionKind,
+    pub same_turn_after_ui_write: bool,
+    pub write_paused: bool,
+    pub read_paused: bool,
+    pub outcome: UiWaitOutcomeKind,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -842,6 +954,10 @@ impl ObservationContext {
             session_link: None,
             pending_wire: None,
         }
+    }
+
+    pub fn submit_raw(&self, event: ObservationEvent) {
+        self.seam.submit(event);
     }
 
     pub fn emit(
@@ -1277,5 +1393,101 @@ mod tests {
         let mut observation = RequestObservation::new(context(Arc::new(Broken)), 0, 0);
         observation.outbound(1_001);
         observation.finish(RequestOutcome::Returned, OutputOutcome::Accepted, 1_002);
+    }
+
+    #[test]
+    fn worst_case_tool_and_ui_wait_events_fit_max_event_bytes() {
+        use std::collections::BTreeMap;
+
+        let attribution = Attribution {
+            provider_id: "p".repeat(128),
+            model_id: "m".repeat(128),
+            model_name: "n".repeat(128),
+            configuration_revision: "r".repeat(64),
+            contract_revision: "c".repeat(64),
+            surface: Surface::Agent,
+            purpose: Purpose::Agent,
+            origin: Origin::User,
+            configuration_scope: ConfigurationScope::Platform,
+            protocol: Protocol::OpenAiChatCompletions,
+        };
+        let stages: BTreeMap<Stage, StageOutcome> = aggregate::TOOL_STAGES
+            .into_iter()
+            .map(|stage| (stage, StageOutcome::Passed))
+            .collect();
+        let worst_wait = UiWaitMetrics {
+            condition: UiWaitConditionKind::Appeared,
+            same_turn_after_ui_write: true,
+            write_paused: true,
+            read_paused: true,
+            outcome: UiWaitOutcomeKind::Indeterminate,
+        };
+        let worst_timings = ToolStageTimings {
+            queue_ms: Some(u64::MAX),
+            preflight_ms: Some(u64::MAX),
+            ai_review_ms: Some(u64::MAX),
+            approval_wait_ms: Some(u64::MAX),
+            dispatch_to_receipt_ms: Some(u64::MAX),
+            completion_ms: Some(u64::MAX),
+        };
+        let resolve_alias = ObservationAlias::command_work(&"a".repeat(120)).unwrap();
+        let worst_tool = ObservationEvent {
+            schema_version: EVENT_SCHEMA_VERSION,
+            event_id: "e".repeat(192),
+            object_id: "o".repeat(192),
+            call_id: Some("k".repeat(192)),
+            phase: ObservationPhase::Completed,
+            sequence: u32::MAX,
+            started_at_ms: i64::MAX,
+            occurred_at_ms: i64::MAX,
+            attribution,
+            payload: ObservationPayload::Tool(ToolSnapshot {
+                ordinal: u32::MAX,
+                tool_key: "t".repeat(96),
+                stages,
+                conclusion: InputConclusion::Rejected,
+                issue: InputIssue::UnknownField,
+                schema_path: Some(format!("$.{}", "s".repeat(190))),
+                permission: PermissionOutcome::PolicyRejected,
+                correction_of: Some("x".repeat(192)),
+                correction_status: CorrectionStatus::NotComparable,
+                correction_input: Some(InputConclusion::Rejected),
+                argument_bytes: u32::MAX,
+                stage_duration_ms: Some(u64::MAX),
+                stage_timings: worst_timings.clone(),
+                ui_wait: Some(worst_wait.clone()),
+            }),
+            relation: Some(ObservationRelation::ResolveTool(resolve_alias)),
+        };
+        assert!(worst_tool.is_bounded());
+        let tool_json = serde_json::to_string(&worst_tool).unwrap();
+        assert!(
+            tool_json.len() <= MAX_EVENT_BYTES,
+            "worst-case ToolSnapshot event exceeded MAX_EVENT_BYTES: {} > {}",
+            tool_json.len(),
+            MAX_EVENT_BYTES
+        );
+
+        let patch_alias =
+            ObservationAlias::permission_request(&"r".repeat(256), &"i".repeat(256)).unwrap();
+        let worst_patch = ObservationEvent::deferred_tool(
+            patch_alias,
+            ObservationPhase::Completed,
+            u32::MAX,
+            i64::MAX,
+            BTreeMap::new(),
+            PermissionOutcome::Cancelled,
+            None,
+            InputIssue::None,
+        )
+        .with_tool_extensions(worst_timings, Some(worst_wait));
+        assert!(worst_patch.is_bounded());
+        let patch_json = serde_json::to_string(&worst_patch).unwrap();
+        assert!(
+            patch_json.len() <= MAX_EVENT_BYTES,
+            "worst-case resolve_tool patch event exceeded MAX_EVENT_BYTES: {} > {}",
+            patch_json.len(),
+            MAX_EVENT_BYTES
+        );
     }
 }

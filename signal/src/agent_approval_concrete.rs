@@ -867,11 +867,13 @@ async fn review_prepared_call_inner(
     let remaining_ms = candidate
         .expires_at_unix_ms
         .saturating_sub(u64::try_from(jiff::Timestamp::now().as_millisecond()).unwrap_or(0));
+    let review_started = std::time::Instant::now();
     let response = tokio::time::timeout(
         std::time::Duration::from_millis(remaining_ms.saturating_sub(1_000)),
         crate::approval_reviewer::call_claimed_permission_review(db, &candidate, &claim),
     )
     .await;
+    let review_ms = u64::try_from(review_started.elapsed().as_millis()).unwrap_or(u64::MAX);
     if response.is_err()
         && let Ok(mut tracking) = claim.statistics.try_lock()
     {
@@ -885,7 +887,7 @@ async fn review_prepared_call_inner(
         ),
         _ => (None, None),
     };
-    settle(
+    let result = settle(
         db,
         subject,
         registry,
@@ -895,5 +897,29 @@ async fn review_prepared_call_inner(
         tokens,
         u64::try_from(jiff::Timestamp::now().as_millisecond()).unwrap_or(0),
     )
-    .await
+    .await?;
+    if let Some(alias) = desk_diagnose_core::model_observability::ObservationAlias::provider_work(
+        &subject.work_id.to_string(),
+    ) {
+        crate::model_metrics::runtime::submit(
+            desk_diagnose_core::model_observability::ObservationEvent::deferred_tool(
+                alias,
+                desk_diagnose_core::model_observability::ObservationPhase::Stage,
+                1,
+                desk_diagnose_core::model_observability::tool::now_ms(),
+                std::collections::BTreeMap::new(),
+                desk_diagnose_core::model_observability::PermissionOutcome::NotReached,
+                None,
+                desk_diagnose_core::model_observability::InputIssue::None,
+            )
+            .with_tool_extensions(
+                desk_diagnose_core::model_observability::ToolStageTimings {
+                    ai_review_ms: Some(review_ms),
+                    ..Default::default()
+                },
+                None,
+            ),
+        );
+    }
+    Ok(result)
 }

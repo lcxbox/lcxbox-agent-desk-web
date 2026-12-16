@@ -86,11 +86,19 @@ pub(super) async fn run<M: FnMut() -> String>(
         current_unix_ms(deps.clock)
             .is_ok_and(|now| crate::model_egress::envelope_expires_by(envelope, now))
     }) {
-        for id in session.close_released_unstarted(ENVELOPE_EXPIRED, ENVELOPE_EXPIRED)? {
+        let closed_ids = session.close_released_unstarted(ENVELOPE_EXPIRED, ENVELOPE_EXPIRED)?;
+        state.pending_wait_ends.extend(
+            crate::model_observability::permission::PendingWaitEnds::collect_for_closed_ids(
+                session,
+                &closed_ids,
+            ),
+        );
+        for id in closed_ids {
             finish_tool(session, &id, false, sink);
         }
         session.released_permission_call = None;
         deps.session_seam.save(session).await?;
+        flush_pending_wait_ends(deps, session, &mut state.pending_wait_ends);
         return Ok(None);
     }
     let pending = calls
@@ -112,6 +120,7 @@ pub(super) async fn run<M: FnMut() -> String>(
         skill_catalog,
         planning_goal,
     } = continuation;
+    let mut prior_ui_writes = released.prior_ui_writes.clone();
     let context = permission_proposal::ProposalContext {
         authority: authority.as_ref(),
         request_devices,
@@ -123,6 +132,7 @@ pub(super) async fn run<M: FnMut() -> String>(
         issuing_message_id: &issuing_message_id,
         planning: None,
         command_policy: None,
+        prior_ui_writes: &[],
     };
     let mut halted = None;
     if let Some(call) = calls.iter().find(|call| call.id == released.tool_call_id)
@@ -133,6 +143,7 @@ pub(super) async fn run<M: FnMut() -> String>(
         session.advance_steering_phase();
         set_dispatching(session, Some(&call.id));
         deps.session_seam.save(session).await?;
+        flush_pending_wait_ends(deps, session, &mut state.pending_wait_ends);
         match dispatch(
             deps,
             session,
@@ -140,18 +151,29 @@ pub(super) async fn run<M: FnMut() -> String>(
             exposed,
             &released.request_id,
             call,
+            &calls,
             context,
+            &mut prior_ui_writes,
             &mut state.mint,
             &mut state.exact_mismatch_hinted,
+            &mut state.pending_wait_ends,
             sink,
         )
         .await
         {
-            Ok((outcome, halt)) => {
+            Ok(DispatchResult {
+                loop_outcome,
+                halted: halt,
+                executed,
+            }) => {
                 set_dispatching(session, None);
-                if outcome.is_some() {
+                if executed && is_ui_write_tool(&call.name) {
+                    sync_released_prior_ui_writes(session, &prior_ui_writes);
+                }
+                if loop_outcome.is_some() {
                     deps.session_seam.save(session).await?;
-                    return Ok(outcome);
+                    flush_pending_wait_ends(deps, session, &mut state.pending_wait_ends);
+                    return Ok(loop_outcome);
                 }
                 halted = halt;
             }
@@ -191,7 +213,7 @@ pub(super) async fn run<M: FnMut() -> String>(
     let request_message_ids = HashSet::new();
     let tool_batch = crate::model_observability::tool::ToolBatch::default();
     let mut attachment_read_budget = 0;
-    let outcome = crate::future::boxed(|| {
+    let outcome = crate::future::checked_boxed(|| {
         step_calls::run(
             deps,
             session,
@@ -217,6 +239,7 @@ pub(super) async fn run<M: FnMut() -> String>(
                 planning_goal,
                 tool_batch: &tool_batch,
                 continuation: true,
+                prior_ui_writes: &mut prior_ui_writes,
             },
             start,
             halted,
@@ -232,6 +255,7 @@ pub(super) async fn run<M: FnMut() -> String>(
     session.released_permission_call = None;
     session.advance_steering_phase();
     deps.session_seam.save(session).await?;
+    flush_pending_wait_ends(deps, session, &mut state.pending_wait_ends);
     Ok(None)
 }
 
@@ -294,16 +318,34 @@ const NOT_STARTED: &str =
 pub(super) fn close_unstarted(
     session: &mut crate::session::PersistedAgentSession,
     sink: &mut dyn TurnSink,
-) -> Result<(), AgentError> {
-    for id in session.close_released_unstarted(NOT_STARTED, crate::session::RELEASED_TURN_ENDED)? {
-        finish_tool(session, &id, false, sink);
+) -> Result<Vec<String>, AgentError> {
+    let closed_ids =
+        session.close_released_unstarted(NOT_STARTED, crate::session::RELEASED_TURN_ENDED)?;
+    for id in &closed_ids {
+        finish_tool(session, id, false, sink);
     }
-    Ok(())
+    Ok(closed_ids)
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct DispatchResult {
+    pub loop_outcome: Option<LoopOutcome>,
+    pub halted: Option<crate::model_content::ModelContent>,
+    pub executed: bool,
+}
+
+fn sync_released_prior_ui_writes(
+    session: &mut crate::session::PersistedAgentSession,
+    prior_ui_writes: &[crate::session::PriorUiWriteState],
+) {
+    if let Some(released) = session.released_permission_call.as_mut() {
+        released.prior_ui_writes = prior_ui_writes.to_vec();
+    }
 }
 
 /// Dispatch a call of a released step under the decision of `request_id`.
-/// Returns the outcome ending the turn, if any, and the note halting the
-/// rest of the step when a command failed at execution.
+/// Returns the outcome ending the turn, the halt note for commands, and whether
+/// a mutating call confirmed execution.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn dispatch<F: FnMut() -> String>(
     deps: &LoopDeps<'_>,
@@ -312,34 +354,74 @@ pub(super) async fn dispatch<F: FnMut() -> String>(
     exposed: &[&RegisteredTool],
     request_id: &str,
     call: &crate::chat::ToolCall,
+    all_calls: &[crate::chat::ToolCall],
     context: permission_proposal::ProposalContext<'_>,
+    prior_ui_writes: &mut Vec<crate::session::PriorUiWriteState>,
     mint: &mut F,
     hinted: &mut HashSet<String>,
+    pending_wait_ends: &mut crate::model_observability::permission::PendingWaitEnds,
     sink: &mut dyn TurnSink,
-) -> Result<
-    (
-        Option<LoopOutcome>,
-        Option<crate::model_content::ModelContent>,
-    ),
-    AgentError,
-> {
+) -> Result<DispatchResult, AgentError> {
+    let ui_write = is_ui_write_tool(&call.name);
+    if ui_write {
+        // Keep any pre-pause Resolved device intact while recording the pause bit
+        // even across refusal, admission, or re-resolution early exits.
+        crate::session::upsert_prior_ui_write(
+            prior_ui_writes,
+            &call.id,
+            crate::session::PriorUiWriteTarget::Unknown,
+            false,
+            true,
+        );
+        sync_released_prior_ui_writes(session, prior_ui_writes);
+    }
+    let stopped = DispatchResult {
+        loop_outcome: None,
+        halted: None,
+        executed: false,
+    };
     if let Some((refusal, status)) = refusal(session, request_id, &call.id) {
-        close_content(session, call, context, mint, sink, &refusal, status)?;
-        return Ok((None, None));
+        close_content(
+            session,
+            call,
+            context,
+            mint,
+            pending_wait_ends,
+            sink,
+            &refusal,
+            status,
+        )?;
+        return Ok(stopped);
     }
     // The secrets of this turn's snapshot decide; one deleted while the
     // approval was pending is no longer usable.
     if let Err(error) = crate::secret_admission::admit_call(call, &deps.known_secrets) {
-        close(session, call, context, mint, sink, error.message())?;
-        return Ok((None, None));
+        close(
+            session,
+            call,
+            context,
+            mint,
+            pending_wait_ends,
+            sink,
+            error.message(),
+        )?;
+        return Ok(stopped);
     }
     let Some(tool) = exposed
         .iter()
         .find(|tool| tool.name() == call.name)
         .copied()
     else {
-        close(session, call, context, mint, sink, NOT_COVERED)?;
-        return Ok((None, None));
+        close(
+            session,
+            call,
+            context,
+            mint,
+            pending_wait_ends,
+            sink,
+            NOT_COVERED,
+        )?;
+        return Ok(stopped);
     };
     let resolved = if call.name == crate::provider_preflight::text_file::RESTORE_CHANGES_TOOL {
         released_restore(session, request_id, call)
@@ -358,15 +440,54 @@ pub(super) async fn dispatch<F: FnMut() -> String>(
     let resolved = match resolved {
         Ok(resolved) => resolved,
         Err(_) => {
-            close(session, call, context, mint, sink, NOT_COVERED)?;
-            return Ok((None, None));
+            close(
+                session,
+                call,
+                context,
+                mint,
+                pending_wait_ends,
+                sink,
+                NOT_COVERED,
+            )?;
+            return Ok(stopped);
         }
     };
+    if ui_write {
+        crate::session::upsert_prior_ui_write(
+            prior_ui_writes,
+            &call.id,
+            resolve_ui_write_target(session, &resolved),
+            false,
+            true,
+        );
+        sync_released_prior_ui_writes(session, prior_ui_writes);
+    }
     crate::file_handles::remember_call(session, call, &resolved);
     let observation = crate::model_observability::tool::ToolObservation::default();
     match tool.effect {
         ToolEffect::ReadOnly | ToolEffect::ExternalRead | ToolEffect::ActionPreview => {
-            crate::future::boxed(|| {
+            if let Some(call_index) = all_calls
+                .iter()
+                .position(|candidate| candidate.id == call.id)
+                && should_skip_dependent_ui_wait(
+                    session,
+                    all_calls,
+                    call_index,
+                    &resolved,
+                    prior_ui_writes,
+                    context.parent_envelope,
+                    mint,
+                    Some(pending_wait_ends),
+                    sink,
+                )?
+            {
+                return Ok(stopped);
+            }
+            let read_context = permission_proposal::ProposalContext {
+                prior_ui_writes: prior_ui_writes.as_slice(),
+                ..context
+            };
+            let loop_outcome = crate::future::checked_boxed(|| {
                 read_call::run(
                     deps,
                     session,
@@ -382,20 +503,28 @@ pub(super) async fn dispatch<F: FnMut() -> String>(
                         ),
                         replay: true,
                     },
-                    context,
+                    read_context,
                     mint,
                     hinted,
                     &observation,
+                    pending_wait_ends,
                     sink,
                 )
             })
-            .await
-            .map(|outcome| (outcome, None))
+            .await?;
+            Ok(DispatchResult {
+                loop_outcome,
+                halted: None,
+                executed: false,
+            })
         }
         ToolEffect::Mutating => {
             let mut halted = None;
             let mut grant_required = None;
-            let outcome = crate::future::boxed(|| {
+            let MutatingRunResult {
+                loop_outcome,
+                executed,
+            } = crate::future::checked_boxed(|| {
                 run_mutating(
                     deps,
                     session,
@@ -407,17 +536,48 @@ pub(super) async fn dispatch<F: FnMut() -> String>(
                     &mut grant_required,
                     sink,
                     &observation,
+                    prior_ui_writes.as_slice(),
                 )
             })
             .await?;
-            if grant_required.is_some() {
-                close(session, call, context, mint, sink, NOT_COVERED)?;
+            if ui_write {
+                crate::session::upsert_prior_ui_write(
+                    prior_ui_writes,
+                    &call.id,
+                    resolve_ui_write_target(session, &resolved),
+                    executed,
+                    true,
+                );
+                sync_released_prior_ui_writes(session, prior_ui_writes);
             }
-            Ok((outcome, halted))
+            if grant_required.is_some() {
+                close(
+                    session,
+                    call,
+                    context,
+                    mint,
+                    pending_wait_ends,
+                    sink,
+                    NOT_COVERED,
+                )?;
+            }
+            Ok(DispatchResult {
+                loop_outcome,
+                halted,
+                executed,
+            })
         }
         _ => {
-            close(session, call, context, mint, sink, NOT_COVERED)?;
-            Ok((None, None))
+            close(
+                session,
+                call,
+                context,
+                mint,
+                pending_wait_ends,
+                sink,
+                NOT_COVERED,
+            )?;
+            Ok(stopped)
         }
     }
 }
@@ -542,16 +702,27 @@ pub(super) fn close_unauthorized<F: FnMut() -> String>(
     call: &crate::chat::ToolCall,
     context: permission_proposal::ProposalContext<'_>,
     mint: &mut F,
+    pending_wait_ends: &mut crate::model_observability::permission::PendingWaitEnds,
     sink: &mut dyn TurnSink,
 ) -> Result<(), AgentError> {
-    close(session, call, context, mint, sink, NOT_COVERED)
+    close(
+        session,
+        call,
+        context,
+        mint,
+        pending_wait_ends,
+        sink,
+        NOT_COVERED,
+    )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn close<F: FnMut() -> String>(
     session: &mut crate::session::PersistedAgentSession,
     call: &crate::chat::ToolCall,
     context: permission_proposal::ProposalContext<'_>,
     mint: &mut F,
+    pending_wait_ends: &mut crate::model_observability::permission::PendingWaitEnds,
     sink: &mut dyn TurnSink,
     text: &'static str,
 ) -> Result<(), AgentError> {
@@ -560,21 +731,33 @@ fn close<F: FnMut() -> String>(
         call,
         context,
         mint,
+        pending_wait_ends,
         sink,
         &crate::model_content::ModelContent::constant(text),
         ToolStatus::NotExecuted,
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn close_content<F: FnMut() -> String>(
     session: &mut crate::session::PersistedAgentSession,
     call: &crate::chat::ToolCall,
     context: permission_proposal::ProposalContext<'_>,
     mint: &mut F,
+    pending_wait_ends: &mut crate::model_observability::permission::PendingWaitEnds,
     sink: &mut dyn TurnSink,
     content: &crate::model_content::ModelContent,
     status: ToolStatus,
 ) -> Result<(), AgentError> {
+    if let Some((alias, wait)) = crate::model_observability::permission::classify_ui_wait_call(
+        session,
+        &call.id,
+        context.prior_ui_writes,
+        true,
+        crate::model_observability::UiWaitOutcomeKind::NotExecutedOther,
+    ) {
+        pending_wait_ends.push(call.id.clone(), alias, wait);
+    }
     append_internal_tool_result(
         session,
         context.parent_envelope,
@@ -651,6 +834,7 @@ mod tests {
             issuing_message_id: "",
             planning: None,
             command_policy: None,
+            prior_ui_writes: &[],
         }
     }
 
@@ -888,6 +1072,203 @@ mod tests {
         assert!(
             !text.contains(raw_secret_reviewer_text),
             "raw reviewer text must never be written into persisted tool result"
+        );
+    }
+
+    #[test]
+    fn shared_five_step_ui_wait_gate_enforces_same_device_dependency_and_allows_independent_reads()
+    {
+        use crate::chat::ToolCall;
+        use crate::session::{PriorUiWriteState, PriorUiWriteTarget};
+        use desk_agent_protocol::AgentScope;
+
+        let wait_call = |id: &str, device: Option<&str>| ToolCall {
+            id: id.into(),
+            name: crate::tool_names::INSPECT_DESKTOP_UI.into(),
+            arguments_json: match device {
+                Some(dev) => {
+                    serde_json::json!({"target_ref": dev, "wait": {"kind": "unique_match"}})
+                        .to_string()
+                }
+                None => serde_json::json!({"wait": {"kind": "unique_match"}}).to_string(),
+            },
+        };
+        let ui_write = |id: &str| ToolCall {
+            id: id.into(),
+            name: "execute_ui_actions".into(),
+            arguments_json: "{}".into(),
+        };
+        let plain_read = |id: &str| ToolCall {
+            id: id.into(),
+            name: "inspect_desktop_session".into(),
+            arguments_json: "{}".into(),
+        };
+
+        let mut single_device = PersistedAgentSession::new(
+            "conv",
+            "actor",
+            "dev-a",
+            1,
+            AgentScope {
+                granted: vec![],
+                expires_at: None,
+                policy_name: None,
+            },
+            "2026-12-09T00:00:00Z",
+        );
+
+        let mut mint_id = 0;
+        let mut mint = || {
+            mint_id += 1;
+            format!("m-{mint_id}")
+        };
+
+        // 1. call_index == 0 independent wait_read -> allowed
+        let calls_first = vec![wait_call("r0", None)];
+        assert!(
+            !should_skip_dependent_ui_wait(
+                &mut single_device,
+                &calls_first,
+                0,
+                &calls_first[0],
+                &[],
+                None,
+                &mut mint,
+                None,
+                &mut NullTurnSink,
+            )
+            .unwrap()
+        );
+
+        // 2. [plain_read, wait_read] -> allowed
+        let calls_plain = vec![plain_read("p0"), wait_call("r1", None)];
+        assert!(
+            !should_skip_dependent_ui_wait(
+                &mut single_device,
+                &calls_plain,
+                1,
+                &calls_plain[1],
+                &[],
+                None,
+                &mut mint,
+                None,
+                &mut NullTurnSink,
+            )
+            .unwrap()
+        );
+
+        // 3. [ui_write(dev-a, executed=false, paused=true), wait_read(dev-b)] -> allowed
+        let mut multi_device = single_device.clone();
+        multi_device.device_id.clear();
+        multi_device.surface = crate::session::AgentSessionSurface::AiAgent;
+        multi_device.input_revision = 1;
+        multi_device
+            .bind_agent_request_targets(vec!["dev-a".into(), "dev-b".into()])
+            .unwrap();
+        let ref_b = multi_device
+            .agent_request_targets()
+            .unwrap()
+            .iter()
+            .find(|t| t.device_id == "dev-b")
+            .unwrap()
+            .reference
+            .clone();
+        let calls_cross = vec![ui_write("w-a"), wait_call("r-b", Some(&ref_b))];
+        let cross_writes = vec![PriorUiWriteState {
+            call_id: "w-a".into(),
+            target: PriorUiWriteTarget::Resolved("dev-a".into()),
+            executed: false,
+            paused_for_permission: true,
+        }];
+        assert!(
+            !should_skip_dependent_ui_wait(
+                &mut multi_device,
+                &calls_cross,
+                1,
+                &calls_cross[1],
+                &cross_writes,
+                None,
+                &mut mint,
+                None,
+                &mut NullTurnSink,
+            )
+            .unwrap()
+        );
+
+        // 4. [ui_write(Unknown, executed=false), wait_read(dev-b)] -> skipped conservatively
+        let unknown_writes = vec![PriorUiWriteState {
+            call_id: "w-a".into(),
+            target: PriorUiWriteTarget::Unknown,
+            executed: false,
+            paused_for_permission: false,
+        }];
+        let mut skipped_unknown = multi_device.clone();
+        assert!(
+            should_skip_dependent_ui_wait(
+                &mut skipped_unknown,
+                &calls_cross,
+                1,
+                &calls_cross[1],
+                &unknown_writes,
+                None,
+                &mut mint,
+                None,
+                &mut NullTurnSink,
+            )
+            .unwrap()
+        );
+        let msg = skipped_unknown.conversation.last().unwrap();
+        assert_eq!(msg.tool_status, Some(ToolStatus::Skipped));
+        assert_eq!(msg.text, DEPENDENT_WAIT_SKIPPED);
+
+        // 5. [ui_write(dev-a, executed=false), wait_read(dev-a)] -> skipped conservatively
+        let calls_same = vec![ui_write("w-a"), wait_call("r-a", None)];
+        let same_failed = vec![PriorUiWriteState {
+            call_id: "w-a".into(),
+            target: PriorUiWriteTarget::Resolved("dev-a".into()),
+            executed: false,
+            paused_for_permission: false,
+        }];
+        let mut skipped_same = single_device.clone();
+        assert!(
+            should_skip_dependent_ui_wait(
+                &mut skipped_same,
+                &calls_same,
+                1,
+                &calls_same[1],
+                &same_failed,
+                None,
+                &mut mint,
+                None,
+                &mut NullTurnSink,
+            )
+            .unwrap()
+        );
+        assert_eq!(
+            skipped_same.conversation.last().unwrap().tool_status,
+            Some(ToolStatus::Skipped)
+        );
+
+        // 6. [ui_write(dev-a, executed=true), wait_read(dev-a)] -> allowed
+        let same_ok = vec![PriorUiWriteState {
+            call_id: "w-a".into(),
+            target: PriorUiWriteTarget::Resolved("dev-a".into()),
+            executed: true,
+            paused_for_permission: false,
+        }];
+        assert!(
+            !should_skip_dependent_ui_wait(
+                &mut single_device,
+                &calls_same,
+                1,
+                &calls_same[1],
+                &same_ok,
+                None,
+                &mut mint,
+                None,
+                &mut NullTurnSink,
+            )
+            .unwrap()
         );
     }
 }

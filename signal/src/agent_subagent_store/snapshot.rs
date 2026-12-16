@@ -175,8 +175,12 @@ impl SubAgentStore {
             ));
         }
         let now_ms = desk_agent_data_store::datetime::utc_now().timestamp_millis();
-        deletion::delete_subagent_on(&txn, &row, now_ms).await?;
-        txn.commit().await
+        let wait_ends = deletion::delete_subagent_on(&txn, &row, now_ms).await?;
+        txn.commit().await?;
+        if !wait_ends.is_empty() {
+            wait_ends.submit(now_ms, crate::model_metrics::runtime::submit);
+        }
+        Ok(())
     }
 
     pub async fn mark_read_for_owner(

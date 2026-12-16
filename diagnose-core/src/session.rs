@@ -961,6 +961,52 @@ pub struct AwaitingPermission {
     /// call id. Carried across re-pauses until the call has a result.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pre_requested: Vec<PreRequested>,
+    /// Authoritative UI write states collected prior to or across pause/resume
+    /// within the issuing step, keyed by call id.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub prior_ui_writes: Vec<PriorUiWriteState>,
+}
+
+/// Target device identity recorded for an earlier UI write in the step.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PriorUiWriteTarget {
+    Resolved(String),
+    Unknown,
+}
+
+/// Authoritative execution and pause state of an earlier UI write in the same step.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PriorUiWriteState {
+    pub call_id: String,
+    pub target: PriorUiWriteTarget,
+    pub executed: bool,
+    pub paused_for_permission: bool,
+}
+
+/// Insert or update an earlier UI write state without downgrading an already
+/// resolved target device back to [`PriorUiWriteTarget::Unknown`].
+pub fn upsert_prior_ui_write(
+    list: &mut Vec<PriorUiWriteState>,
+    call_id: &str,
+    target: PriorUiWriteTarget,
+    executed: bool,
+    paused_for_permission: bool,
+) {
+    if let Some(entry) = list.iter_mut().find(|entry| entry.call_id == call_id) {
+        if matches!(target, PriorUiWriteTarget::Resolved(_)) {
+            entry.target = target;
+        }
+        entry.executed = executed;
+        entry.paused_for_permission |= paused_for_permission;
+    } else {
+        list.push(PriorUiWriteState {
+            call_id: call_id.to_owned(),
+            target,
+            executed,
+            paused_for_permission,
+        });
+    }
 }
 
 /// A pending call of a paused step and the request created for it up front.
@@ -2402,14 +2448,15 @@ impl PersistedAgentSession {
         &mut self,
         next_input_revision: u64,
         selected_attachment_ids: impl IntoIterator<Item = String>,
-    ) -> Result<usize, &'static str> {
+    ) -> Result<(usize, Vec<String>), &'static str> {
         if self.agent_role.subagent().is_some() && next_input_revision != 1 {
             return Err("a subagent's input arrives through its mailbox");
         }
-        self.close_awaiting_permission(
-            "not executed: a new owner message superseded this operation. Follow the updated request.",
-        )
-        .map_err(|_| "paused permission call is missing")?;
+        let closed_wait_ids = self
+            .close_awaiting_permission(
+                "not executed: a new owner message superseded this operation. Follow the updated request.",
+            )
+            .map_err(|_| "paused permission call is missing")?;
         if self.surface == AgentSessionSurface::AiAgent {
             // Durable input stores advance input_revision before resetting the
             // focus. Compare the previous focus epoch so old parent waits and
@@ -2441,11 +2488,13 @@ impl PersistedAgentSession {
                 self.subagent_wait = None;
             }
         }
-        Ok(self
-            .permission_requests
-            .iter_mut()
-            .map(|request| usize::from(request.require_revalidation(next_input_revision)))
-            .sum())
+        Ok((
+            self.permission_requests
+                .iter_mut()
+                .map(|request| usize::from(request.require_revalidation(next_input_revision)))
+                .sum(),
+            closed_wait_ids,
+        ))
     }
 
     /// Rebuild only bounded working state when a persisted goal starts a new
@@ -2797,21 +2846,26 @@ impl PersistedAgentSession {
         policy_revision: i64,
         current_pdp_scope: AgentScope,
         now: impl Into<String>,
-    ) -> Result<(), TurnClaimError> {
+    ) -> Result<Vec<String>, TurnClaimError> {
         if self.main_stopped || !self.turn_state.can_claim() {
             return Err(TurnClaimError::Busy);
         }
         // A release left over from an earlier turn (a yielded or source-paused
         // child) is settled first; a release made by this claim is kept.
+        let mut closed_ids = Vec::new();
         if !std::mem::take(&mut self.released_in_claim) && self.released_permission_call.is_some() {
-            self.close_released_unstarted(RELEASED_TURN_ENDED, RELEASED_TURN_ENDED)
-                .map_err(|_| TurnClaimError::Busy)?;
+            closed_ids.extend(
+                self.close_released_unstarted(RELEASED_TURN_ENDED, RELEASED_TURN_ENDED)
+                    .map_err(|_| TurnClaimError::Busy)?,
+            );
             self.released_permission_call = None;
         }
         // Any claim other than its own approval resume (which released it
         // first) ends the wait: the call did not run and may be called again.
-        self.close_awaiting_permission(AWAITING_PERMISSION_INTERRUPTED)
-            .map_err(|_| TurnClaimError::Busy)?;
+        closed_ids.extend(
+            self.close_awaiting_permission(AWAITING_PERMISSION_INTERRUPTED)
+                .map_err(|_| TurnClaimError::Busy)?,
+        );
         let now = now.into();
         if self.main_coordination.is_some() {
             let now_ms = desk_utils::datetime::parse_rfc3339(&now)
@@ -2844,7 +2898,7 @@ impl PersistedAgentSession {
         self.current_turn_steps = 0;
         self.current_turn_tokens = TokenUsage::default();
         self.updated_at = now;
-        Ok(())
+        Ok(closed_ids)
     }
 
     pub fn has_live_main_coordination(&self, now_ms: i64) -> bool {
@@ -3807,6 +3861,17 @@ impl PersistedAgentSession {
                     waiting.pre_requested.push(entry);
                 }
             }
+            let mut merged = released.prior_ui_writes;
+            for entry in waiting.prior_ui_writes {
+                upsert_prior_ui_write(
+                    &mut merged,
+                    &entry.call_id,
+                    entry.target,
+                    entry.executed,
+                    entry.paused_for_permission,
+                );
+            }
+            waiting.prior_ui_writes = merged;
         }
         self.released_in_claim = false;
         self.awaiting_permission = Some(Box::new(waiting));
@@ -4079,9 +4144,12 @@ impl PersistedAgentSession {
     /// Give the paused call its only result, `text`, at the end of its call
     /// group so the group stays contiguous, and drop the marker. Later turns
     /// treat it like any other call that did not run.
-    pub fn close_awaiting_permission(&mut self, text: &'static str) -> Result<(), AgentError> {
+    pub fn close_awaiting_permission(
+        &mut self,
+        text: &'static str,
+    ) -> Result<Vec<String>, AgentError> {
         let Some(waiting) = self.awaiting_permission.take() else {
-            return Ok(());
+            return Ok(Vec::new());
         };
         let issuing = self
             .marker_issuing_index(&waiting)
@@ -4104,8 +4172,7 @@ impl PersistedAgentSession {
             &calls,
             crate::model_message_labels::ServerResultSource::PermissionPauseClosed,
             PAUSE_CLOSED_ID_PREFIX,
-        )?;
-        Ok(())
+        )
     }
 
     /// Claim the approval resume of `request_id`: release the call it paused,
@@ -4121,37 +4188,43 @@ impl PersistedAgentSession {
         policy_revision: i64,
         current_pdp_scope: AgentScope,
         now: impl Into<String>,
-    ) -> Result<(), ResumeClaimError> {
+    ) -> Result<Vec<String>, ResumeClaimError> {
         // A grouped request resumes only once every request of its group is
         // settled; until then the resume stays pending and nothing changes.
         if !self.permission_request_group_settled(request_id) {
             return Err(ResumeClaimError::GroupPending);
         }
-        self.release_awaiting_permission(request_id)
+        let (_, mut closed_ids) = self
+            .release_awaiting_permission(request_id)
             .map_err(|_| ResumeClaimError::Release)?;
-        self.begin_turn(
-            turn_id,
-            stream_request_id,
-            connection_id,
-            policy_revision,
-            current_pdp_scope,
-            now,
-        )
-        .map_err(|_| ResumeClaimError::Busy)?;
+        closed_ids.extend(
+            self.begin_turn(
+                turn_id,
+                stream_request_id,
+                connection_id,
+                policy_revision,
+                current_pdp_scope,
+                now,
+            )
+            .map_err(|_| ResumeClaimError::Busy)?,
+        );
         self.adopt_trigger(TriggerOrigin::PermissionDecision, turn_id);
-        Ok(())
+        Ok(closed_ids)
     }
 
     /// Release the paused call for the approval resume of `request_id`. It is
     /// released only while its call group still ends the conversation; if other
     /// messages arrived meanwhile, it is closed and the model calls it again.
-    pub fn release_awaiting_permission(&mut self, request_id: &str) -> Result<bool, AgentError> {
+    pub fn release_awaiting_permission(
+        &mut self,
+        request_id: &str,
+    ) -> Result<(bool, Vec<String>), AgentError> {
         let Some(waiting) = self
             .awaiting_permission
             .as_ref()
             .filter(|waiting| self.marker_accepts_request(waiting, request_id))
         else {
-            return Ok(false);
+            return Ok((false, Vec::new()));
         };
         // Any request of the waited group releases the step; the marker keeps
         // its own request, whose decision the held call reads.
@@ -4161,10 +4234,10 @@ impl PersistedAgentSession {
         {
             self.released_permission_call = self.awaiting_permission.take();
             self.released_in_claim = true;
-            return Ok(true);
+            return Ok((true, Vec::new()));
         }
-        self.close_awaiting_permission(AWAITING_PERMISSION_INTERRUPTED)?;
-        Ok(false)
+        let closed = self.close_awaiting_permission(AWAITING_PERMISSION_INTERRUPTED)?;
+        Ok((false, closed))
     }
 
     /// Recover an orphaned **active** session (its lease expired and was taken over)
@@ -4624,8 +4697,8 @@ mod tests {
     fn a_paused_call_is_not_open_and_is_released_only_at_the_conversation_end() {
         let mut state = paused_group();
         assert!(state.unclosed_tool_call_ids().is_empty());
-        assert!(!state.release_awaiting_permission("other").unwrap());
-        assert!(state.release_awaiting_permission("request").unwrap());
+        assert!(!state.release_awaiting_permission("other").unwrap().0);
+        assert!(state.release_awaiting_permission("request").unwrap().0);
         assert!(state.awaiting_permission.is_none());
         // Released, it is an ordinary open call the resume dispatches.
         assert_eq!(state.unclosed_tool_call_ids(), ["paused"]);
@@ -4635,7 +4708,7 @@ mod tests {
         state
             .conversation
             .push(ChatMessage::text("completion", ChatRole::User, "result"));
-        assert!(!state.release_awaiting_permission("request").unwrap());
+        assert!(!state.release_awaiting_permission("request").unwrap().0);
         assert!(state.released_permission_call.is_none());
         assert_eq!(
             results_for(&state, "paused"),
@@ -5017,7 +5090,7 @@ mod tests {
 
         let changed = value.begin_focus_epoch(2, Vec::<String>::new()).unwrap();
 
-        assert_eq!(changed, 1);
+        assert_eq!(changed.0, 1);
         assert_eq!(value.focus_epoch.input_revision, 2);
         assert_eq!(value.focus_epoch.steps_used, 0);
         assert_eq!(value.focus_epoch.tokens_used, TokenUsage::default());
@@ -7148,7 +7221,7 @@ mod tests {
         let mut state = paused_step(step_marker("request"));
         // Nothing of the paused step is in flight.
         assert!(state.unclosed_tool_call_ids().is_empty());
-        assert!(state.release_awaiting_permission("request").unwrap());
+        assert!(state.release_awaiting_permission("request").unwrap().0);
         let released = state.released_permission_call.as_ref().unwrap();
         assert_eq!(released.pending_call_ids, ["b", "c"]);
         assert_eq!(released.issuing_message_id, "assistant");
@@ -7225,7 +7298,7 @@ mod tests {
         state
             .add_permission_request(permission_request(3, PermissionRequestState::Approved))
             .unwrap();
-        assert!(!state.release_awaiting_permission("permission-3").unwrap());
+        assert!(!state.release_awaiting_permission("permission-3").unwrap().0);
         state
             .claim_permission_resume(
                 "permission-2",
@@ -7277,7 +7350,7 @@ mod tests {
     #[test]
     fn close_released_unstarted_skips_dispatching_and_keeps_the_marker() {
         let mut state = paused_step(step_marker("request"));
-        assert!(state.release_awaiting_permission("request").unwrap());
+        assert!(state.release_awaiting_permission("request").unwrap().0);
         state.released_permission_call.as_mut().unwrap().dispatching = Some("b".into());
         let closed = state
             .close_released_unstarted("released", RELEASED_TURN_ENDED)
@@ -7328,7 +7401,7 @@ mod tests {
             vec![call("held"), call("b"), call("c")],
         ));
         state.pause_for_permission(step_marker("request"));
-        assert!(state.release_awaiting_permission("request").unwrap());
+        assert!(state.release_awaiting_permission("request").unwrap().0);
         let older = state.conversation[0].clone();
         let issuing = state.conversation[2].clone();
         assert!(state.released_step_source(&issuing, "held"));
@@ -7380,7 +7453,7 @@ mod tests {
             request_id: "for-c".into(),
         }];
         let mut state = paused_step(marker);
-        assert!(state.release_awaiting_permission("request").unwrap());
+        assert!(state.release_awaiting_permission("request").unwrap().0);
         // The continuation pauses again at `b`; `c` keeps its first request.
         state.pause_for_permission(AwaitingPermission {
             tool_call_id: "b".into(),
@@ -7760,5 +7833,318 @@ mod turn_state_name_tests {
         let json = session.encode_json_for_storage().unwrap();
         let decoded = super::PersistedAgentSession::decode_json(&json).unwrap();
         assert_eq!(decoded.protected_references(), protected);
+    }
+}
+
+#[cfg(test)]
+mod stage1_wp4_and_contract_tests {
+    use super::*;
+    use crate::chat::{ChatMessage, ToolCallRef};
+    use crate::dynamic_run::{
+        GrantRequestItem, PERMISSION_REQUEST_SCHEMA_VERSION, PermissionRequest,
+        PermissionRequestState,
+    };
+    use desk_agent_protocol::AgentScope;
+    use desk_agent_protocol::capability_provider::CapabilityEffect;
+
+    fn test_session() -> PersistedAgentSession {
+        let mut s = PersistedAgentSession::new(
+            "conv-1",
+            "owner-1",
+            "dev-a",
+            1,
+            AgentScope {
+                granted: vec![],
+                expires_at: None,
+                policy_name: None,
+            },
+            "2026-12-09T00:00:00Z",
+        );
+        s.surface = AgentSessionSurface::AiAgent;
+        s.input_revision = 1;
+        s.turn_state = TurnState::Running;
+        s
+    }
+
+    fn req(
+        id: &str,
+        group: Option<(&str, u16)>,
+        state: PermissionRequestState,
+    ) -> PermissionRequest {
+        PermissionRequest {
+            schema_version: PERMISSION_REQUEST_SCHEMA_VERSION,
+            request_id: id.into(),
+            input_revision: 1,
+            created_at: "2026-12-09T00:00:00Z".into(),
+            state,
+            input_source: None,
+            items: vec![GrantRequestItem {
+                command_confirmation: None,
+                selected_device_target: None,
+                launch_confirmation: None,
+                skill_materialize_confirmation: None,
+                item_id: format!("item-{id}"),
+                provider_id: "file.artifact".into(),
+                tool_name: "create_text_artifact".into(),
+                expected_effect: CapabilityEffect::WriteArtifact,
+                resource_scope: Vec::new(),
+                operation_scope: Vec::new(),
+                export_destinations: Vec::new(),
+                canonical_input_json: None,
+                canonical_input_digest_sha256: None,
+                suggested_ttl_seconds: 60,
+                suggested_max_uses: 1,
+                reason: "UI".into(),
+            }],
+            group: group.map(|(gid, order)| crate::dynamic_run::PermissionRequestGroup {
+                group_id: gid.into(),
+                order,
+                size: 2,
+            }),
+        }
+    }
+
+    #[test]
+    fn upsert_prior_ui_write_preserves_resolved_target_and_repause_merges() {
+        let mut list = Vec::new();
+        upsert_prior_ui_write(&mut list, "w1", PriorUiWriteTarget::Unknown, false, false);
+        upsert_prior_ui_write(
+            &mut list,
+            "w1",
+            PriorUiWriteTarget::Resolved("dev-a".into()),
+            false,
+            false,
+        );
+        // Re-entry / early exit passing Unknown never downgrades Resolved("dev-a").
+        upsert_prior_ui_write(&mut list, "w1", PriorUiWriteTarget::Unknown, false, true);
+        assert_eq!(
+            list,
+            vec![PriorUiWriteState {
+                call_id: "w1".into(),
+                target: PriorUiWriteTarget::Resolved("dev-a".into()),
+                executed: false,
+                paused_for_permission: true,
+            }]
+        );
+        // Pause bit is monotonic (OR).
+        upsert_prior_ui_write(
+            &mut list,
+            "w1",
+            PriorUiWriteTarget::Resolved("dev-a".into()),
+            true,
+            false,
+        );
+        assert!(list[0].executed);
+        assert!(list[0].paused_for_permission);
+
+        let mut session = test_session();
+        session.released_permission_call = Some(Box::new(AwaitingPermission {
+            tool_call_id: "w1".into(),
+            request_id: "r1".into(),
+            issuing_message_id: "msg-1".into(),
+            pending_call_ids: vec!["r1_wait".into()],
+            prior_ui_writes: vec![PriorUiWriteState {
+                call_id: "w1".into(),
+                target: PriorUiWriteTarget::Resolved("dev-a".into()),
+                executed: false,
+                paused_for_permission: true,
+            }],
+            ..Default::default()
+        }));
+        session.pause_for_permission(AwaitingPermission {
+            tool_call_id: "r1_wait".into(),
+            request_id: "r2".into(),
+            issuing_message_id: "msg-1".into(),
+            prior_ui_writes: vec![PriorUiWriteState {
+                call_id: "w1".into(),
+                target: PriorUiWriteTarget::Unknown,
+                executed: true,
+                paused_for_permission: false,
+            }],
+            ..Default::default()
+        });
+        let merged = &session
+            .awaiting_permission
+            .as_ref()
+            .unwrap()
+            .prior_ui_writes;
+        assert_eq!(merged.len(), 1);
+        assert_eq!(
+            merged[0].target,
+            PriorUiWriteTarget::Resolved("dev-a".into())
+        );
+        assert!(merged[0].executed);
+        assert!(merged[0].paused_for_permission);
+    }
+
+    #[test]
+    fn session_close_apis_preserve_contracts_and_return_closed_ids() {
+        let mut session = test_session();
+        session.turn_state = TurnState::Idle;
+        session.conversation.push(ChatMessage::agent_tool_calls(
+            "assistant-1",
+            "",
+            vec![
+                ToolCallRef {
+                    id: "held".into(),
+                    name: "execute_ui_actions".into(),
+                    arguments_json: "{}".into(),
+                },
+                ToolCallRef {
+                    id: "wait".into(),
+                    name: "inspect_desktop_ui".into(),
+                    arguments_json: "{}".into(),
+                },
+            ],
+        ));
+        session
+            .add_permission_request(req("req-1", None, PermissionRequestState::Pending))
+            .unwrap();
+        session.pause_for_permission(AwaitingPermission {
+            tool_call_id: "held".into(),
+            request_id: "req-1".into(),
+            issuing_message_id: "assistant-1".into(),
+            pending_call_ids: vec!["wait".into()],
+            ..Default::default()
+        });
+
+        let (reval_count, closed) = session.begin_focus_epoch(2, Vec::new()).unwrap();
+        assert_eq!(reval_count, 1);
+        assert_eq!(closed, vec!["held", "wait"]);
+
+        // Test begin_turn Err(Busy) vs Ok(closed).
+        session.turn_state = TurnState::Running;
+        assert_eq!(
+            session.begin_turn(
+                "t2",
+                None,
+                None,
+                1,
+                session.scope_snapshot.clone(),
+                "2026-12-09T00:00:01Z",
+            ),
+            Err(TurnClaimError::Busy)
+        );
+        session.turn_state = TurnState::Idle;
+        session.conversation.push(ChatMessage::agent_tool_calls(
+            "assistant-2",
+            "",
+            vec![ToolCallRef {
+                id: "wait-2".into(),
+                name: "inspect_desktop_ui".into(),
+                arguments_json: "{}".into(),
+            }],
+        ));
+        session.pause_for_permission(AwaitingPermission {
+            tool_call_id: "wait-2".into(),
+            request_id: "req-2".into(),
+            issuing_message_id: "assistant-2".into(),
+            ..Default::default()
+        });
+        let closed_turn = session
+            .begin_turn(
+                "t2",
+                None,
+                None,
+                1,
+                session.scope_snapshot.clone(),
+                "2026-12-09T00:00:02Z",
+            )
+            .unwrap();
+        assert_eq!(closed_turn, vec!["wait-2"]);
+
+        // Test claim_permission_resume GroupPending & non-last-group close IDs.
+        let mut s2 = test_session();
+        s2.turn_state = TurnState::Idle;
+        s2.conversation.push(ChatMessage::agent_tool_calls(
+            "a1",
+            "",
+            vec![ToolCallRef {
+                id: "w-held".into(),
+                name: "inspect_desktop_ui".into(),
+                arguments_json: "{}".into(),
+            }],
+        ));
+        s2.conversation
+            .push(ChatMessage::text("later-msg", ChatRole::User, "hello"));
+        s2.add_permission_request(req("g1", Some(("grp", 0)), PermissionRequestState::Pending))
+            .unwrap();
+        s2.add_permission_request(req("g2", Some(("grp", 1)), PermissionRequestState::Pending))
+            .unwrap();
+        s2.pause_for_permission(AwaitingPermission {
+            tool_call_id: "w-held".into(),
+            request_id: "g1".into(),
+            issuing_message_id: "a1".into(),
+            group_id: Some("grp".into()),
+            ..Default::default()
+        });
+        s2.permission_requests[0].state = PermissionRequestState::Approved;
+        assert_eq!(
+            s2.claim_permission_resume(
+                "g1",
+                "t3",
+                None,
+                None,
+                1,
+                s2.scope_snapshot.clone(),
+                "2026-12-09T00:00:03Z",
+            ),
+            Err(ResumeClaimError::GroupPending)
+        );
+        s2.permission_requests[1].state = PermissionRequestState::Approved;
+        let resumed_closed = s2
+            .claim_permission_resume(
+                "g1",
+                "t3",
+                None,
+                None,
+                1,
+                s2.scope_snapshot.clone(),
+                "2026-12-09T00:00:04Z",
+            )
+            .unwrap();
+        assert_eq!(resumed_closed, vec!["w-held"]);
+
+        // Test session::stop returns ONLY awaiting closed IDs, excluding close_unclosed_calls.
+        let mut s3 = test_session();
+        s3.conversation.push(ChatMessage::agent_tool_calls(
+            "a1",
+            "",
+            vec![
+                ToolCallRef {
+                    id: "open-running".into(),
+                    name: "exec_command".into(),
+                    arguments_json: "{}".into(),
+                },
+                ToolCallRef {
+                    id: "awaiting-wait".into(),
+                    name: "inspect_desktop_ui".into(),
+                    arguments_json: "{}".into(),
+                },
+            ],
+        ));
+        s3.pause_for_permission(AwaitingPermission {
+            tool_call_id: "awaiting-wait".into(),
+            request_id: "r3".into(),
+            issuing_message_id: "a1".into(),
+            ..Default::default()
+        });
+        let stop_closed =
+            crate::session::stop::stop_main_session(&mut s3, "2026-12-09T00:00:05Z").unwrap();
+        assert_eq!(stop_closed, vec!["awaiting-wait"]);
+        let open_msg = s3
+            .conversation
+            .iter()
+            .find(|m| m.tool_call_id.as_deref() == Some("open-running"))
+            .unwrap();
+        assert_eq!(open_msg.tool_status, None);
+        assert!(open_msg.text.contains("owner stopped generation"));
+        let wait_msg = s3
+            .conversation
+            .iter()
+            .find(|m| m.tool_call_id.as_deref() == Some("awaiting-wait"))
+            .unwrap();
+        assert_eq!(wait_msg.tool_status, None);
+        assert!(wait_msg.text.contains("owner stopped generation"));
     }
 }

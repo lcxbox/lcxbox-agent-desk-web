@@ -9,6 +9,7 @@ use super::{
     settlement::{Settlement, open_settlement_scope, settle_on},
 };
 use crate::entity::{agent_schedule as entity, agent_schedule_run as run};
+use desk_diagnose_core::model_observability::permission::PendingWaitEnds;
 use sea_orm::{ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
 
 /// Occurrences waiting on an owner decision, in id order.
@@ -34,7 +35,7 @@ pub async fn expire_fresh_approval_wait_on<C: ConnectionTrait, H: ScheduleHostSt
     host: &H,
     txn: &C,
     run_id: &str,
-) -> Result<Finish<bool>, ScheduleStoreError> {
+) -> Result<Finish<(bool, PendingWaitEnds)>, ScheduleStoreError> {
     let history = open_settlement_scope(host, txn, run_id).await?;
     host.lock_conversation(txn, run_id).await?;
 
@@ -50,7 +51,7 @@ pub async fn expire_fresh_approval_wait_on<C: ConnectionTrait, H: ScheduleHostSt
         .await?
         .ok_or(ScheduleStoreError::NotFound)?;
     if task.kind != "fresh_task" || task.active_run_id.as_deref() != Some(run_id) {
-        return Ok(Finish::Rollback(false));
+        return Ok(Finish::Rollback((false, PendingWaitEnds::default())));
     }
     // Same task write fence as execution; cleanup intentionally does not
     // require current device availability or a still-valid execution grant.
@@ -76,7 +77,7 @@ pub async fn expire_fresh_approval_wait_on<C: ConnectionTrait, H: ScheduleHostSt
         || work.lease_deadline.is_some()
         || work.conversation_id != work.run_id
     {
-        return Ok(Finish::Rollback(false));
+        return Ok(Finish::Rollback((false, PendingWaitEnds::default())));
     }
     let snapshot: entity::Model =
         serde_json::from_str(&work.task_snapshot_json).map_err(|_| ScheduleStoreError::Invalid)?;
@@ -137,7 +138,7 @@ pub async fn expire_fresh_approval_wait_on<C: ConnectionTrait, H: ScheduleHostSt
 
     let cancelled = work.cancel_requested_at.is_some();
     if !cancelled && !denied && now < deadline {
-        return Ok(Finish::Rollback(false));
+        return Ok(Finish::Rollback((false, PendingWaitEnds::default())));
     }
     // Approval entry required every original action to be complete. Recheck
     // under the task fence: never classify an outstanding effect as timeout.
@@ -167,7 +168,8 @@ pub async fn expire_fresh_approval_wait_on<C: ConnectionTrait, H: ScheduleHostSt
             .await
             .map_err(|_| ScheduleStoreError::Conflict)?;
     }
-    if cancelled {
+    let pre_wait_ends = PendingWaitEnds::snapshot_from_markers(&session);
+    let closed_wait_ids = if cancelled {
         desk_diagnose_core::schedule::permission_wait::cancel(
             &mut session,
             reference,
@@ -181,6 +183,7 @@ pub async fn expire_fresh_approval_wait_on<C: ConnectionTrait, H: ScheduleHostSt
         )
     }
     .ok_or(ScheduleStoreError::Conflict)?;
+    let wait_ends = pre_wait_ends.retain_closed(&closed_wait_ids);
     let state_json = session
         .encode_json_for_storage()
         .map_err(|_| ScheduleStoreError::Invalid)?;
@@ -234,5 +237,5 @@ pub async fn expire_fresh_approval_wait_on<C: ConnectionTrait, H: ScheduleHostSt
         },
     )
     .await?;
-    Ok(Finish::Commit(true))
+    Ok(Finish::Commit((true, wait_ends)))
 }

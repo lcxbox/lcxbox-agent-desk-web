@@ -89,10 +89,10 @@ async fn lock_wait<C: ConnectionTrait, H: ScheduleHostStores<C>>(
     {
         return Err(ScheduleStoreError::Conflict);
     }
-    // Reuse the pure close validator on a copy; this grants no authority and
-    // does not alter the persisted request while checking the quiescent pause.
+    // Reuse the pure close validator on a copy; this grants no authority, does
+    // not alter the persisted request, and never collects wait-end metrics.
     let mut checked = session.clone();
-    desk_diagnose_core::schedule::permission_wait::cancel_continuation(
+    let _validation_only = desk_diagnose_core::schedule::permission_wait::cancel_continuation(
         &mut checked,
         work.result_ref
             .as_deref()
@@ -135,7 +135,14 @@ pub async fn cancel_continuation_wait_on<C: ConnectionTrait, H: ScheduleHostStor
     host: &H,
     txn: &C,
     run_id: &str,
-) -> Result<Option<(run::Model, i64)>, ScheduleStoreError> {
+) -> Result<
+    Option<(
+        run::Model,
+        i64,
+        desk_diagnose_core::model_observability::permission::PendingWaitEnds,
+    )>,
+    ScheduleStoreError,
+> {
     let (work, row, mut session) = lock_wait(host, txn, run_id).await?;
     if work.cancel_requested_at.is_none() {
         return Ok(None);
@@ -156,12 +163,17 @@ pub async fn cancel_continuation_wait_on<C: ConnectionTrait, H: ScheduleHostStor
         host.close_wait_decision(txn, &session, request_id, now)
             .await?;
     }
-    desk_diagnose_core::schedule::permission_wait::cancel_continuation(
+    let pre_wait_ends =
+        desk_diagnose_core::model_observability::permission::PendingWaitEnds::snapshot_from_markers(
+            &session,
+        );
+    let closed_wait_ids = desk_diagnose_core::schedule::permission_wait::cancel_continuation(
         &mut session,
         reference,
         &timestamp.to_rfc3339(),
     )
     .ok_or(ScheduleStoreError::Conflict)?;
+    let wait_ends = pre_wait_ends.retain_closed(&closed_wait_ids);
     desk_diagnose_core::ai_agent::scheduled_retrieval::restore_owner_retrieval(&mut session)
         .map_err(|_| ScheduleStoreError::Invalid)?;
     let state_json = session
@@ -188,7 +200,7 @@ pub async fn cancel_continuation_wait_on<C: ConnectionTrait, H: ScheduleHostStor
     if changed != 1 {
         return Err(ScheduleStoreError::Conflict);
     }
-    Ok(Some((work, now)))
+    Ok(Some((work, now, wait_ends)))
 }
 
 #[cfg(test)]
@@ -241,6 +253,65 @@ mod tests {
         assert_eq!(
             (guard.id, guard.version, guard.lease_token),
             (Some(11), Some(4), Some(7))
+        );
+    }
+
+    #[tokio::test]
+    async fn clone_validation_and_conflict_on_stale_version_never_write_or_emit() {
+        let db = Database::connect("sqlite::memory:").await.unwrap();
+        continuation_rows(
+            &db,
+            "awaiting_permission",
+            None,
+            false,
+            Some("permission:wait"),
+        )
+        .await;
+        let mut session = continuation_session();
+        session.turn_state = TurnState::Idle;
+        session.handled_input_seq = session.latest_input_seq;
+        session.terminal_permission_request_id = Some("wait".into());
+        session.permission_requests.push(
+            serde_json::from_value(serde_json::json!({
+                "schema_version": desk_diagnose_core::dynamic_run::PERMISSION_REQUEST_SCHEMA_VERSION,
+                "request_id": "wait", "input_revision": 3, "state": "pending",
+                "created_at": "2026-09-06T00:00:00Z", "items": [{
+                    "item_id": "read", "provider_id": "desktop.session",
+                    "tool_name": "inspect_desktop_session", "expected_effect": "read_device",
+                    "resource_scope": ["target:current_device"], "operation_scope": ["observe"],
+                    "suggested_ttl_seconds": 120, "suggested_max_uses": 1,
+                    "reason": "Inspect current device"
+                }]
+            }))
+            .unwrap(),
+        );
+        let original = session.clone();
+        let mut host = Recorder::new(session.clone());
+        host.lease_token = 7;
+
+        // `lock_approval_on` validates via a cloned session without writing or mutating.
+        lock_approval_on(&host, &db, &session, "wait")
+            .await
+            .unwrap();
+        assert!(
+            !host
+                .calls()
+                .iter()
+                .any(|call| matches!(call, Call::Write(_, _)))
+        );
+        assert_eq!(host.session, original);
+
+        // Simulated CAS failure (stale lease token) returns Conflict before write/emit.
+        host.lease_token = 8;
+        assert!(matches!(
+            cancel_continuation_wait_on(&host, &db, "run").await,
+            Err(ScheduleStoreError::Conflict)
+        ));
+        assert!(
+            !host
+                .calls()
+                .iter()
+                .any(|call| matches!(call, Call::Write(_, _)))
         );
     }
 }
