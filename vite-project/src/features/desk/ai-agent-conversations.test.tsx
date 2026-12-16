@@ -9,7 +9,7 @@ import { SIGNALING_TYPE_CODE_AI_AGENT_SESSION_SELECTED, SIGNALING_TYPE_CODE_ASK_
 import { resetAgentSecretsAvailability } from './agent-secret-input';
 import { fullSnapshotSections } from '@/test-utils/agent-snapshot';
 import { DeviceTargetProvider } from './device-target-context';
-import type { ConnectionModel } from '@/services/types';
+import { deskErrorCodeEnum, type ConnectionModel } from '@/services/types';
 import { TerminalView } from '../terminal/terminal-session';
 
 let terminalInput: (text: string) => void;
@@ -144,8 +144,14 @@ it('keeps the terminal socket and draft alive when opening agent pages under the
     expect(close).toHaveBeenCalledOnce();
 });
 
-it.each(['include', 'exclude', 'other-desktop', 'unsupported'])('selects terminal output inside the fixed-device composer (%s)', async mode => {
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => ({}) }));
+it.each(['include', 'exclude', 'other-desktop', 'unsupported', 'deleted'])('selects terminal output inside the fixed-device composer (%s)', async mode => {
+    const key = 'ai-agent-conversation:stable';
+    if (mode === 'deleted') localStorage.setItem(key, 'deleted-conversation');
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => ({ ok: true, json: async () => {
+        if (mode !== 'deleted') return {};
+        if (url.includes('/requests?')) return { success: true, data: { sessionId: 'old', items: [] } };
+        return { success: false, code: deskErrorCodeEnum.PERMISSION_ERROR, data: null };
+    } })));
     vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
     const ref = { object_kind: 'terminal_output' as const, token: 'ref-A', snapshot_id: 'a', expires_at: '2030-01-01' };
     const toggle = vi.fn();
@@ -174,6 +180,7 @@ it.each(['include', 'exclude', 'other-desktop', 'unsupported'])('selects termina
     }
     const asks = () => signaling.sendMessage.mock.calls.filter(([type]) => type === SIGNALING_TYPE_CODE_ASK_AI_AGENT);
     expect(asks()).toHaveLength(0);
+    if (mode === 'deleted') await waitFor(() => expect(localStorage.getItem(key)).toBeNull());
     fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Explain this output' } });
     const send = screen.getByRole('button', { name: 'Send' });
     await waitFor(() => expect(send).toBeEnabled());
@@ -182,7 +189,12 @@ it.each(['include', 'exclude', 'other-desktop', 'unsupported'])('selects termina
     const [, input, desk] = asks()[0];
     expect(desk).toBe('desk');
     expect(input.question).toBe('Explain this output');
-    if (mode === 'include') expect(input.terminal_output_ref).toEqual(ref);
+    if (mode === 'deleted') {
+        expect(input.conversation_id).not.toBe('deleted-conversation');
+        expect(input.conversation_id).toBeTruthy();
+        expect(localStorage.getItem(key)).toBe(input.conversation_id);
+    }
+    if (mode === 'include' || mode === 'deleted') expect(input.terminal_output_ref).toEqual(ref);
     else expect(input).not.toHaveProperty('terminal_output_ref');
 });
 

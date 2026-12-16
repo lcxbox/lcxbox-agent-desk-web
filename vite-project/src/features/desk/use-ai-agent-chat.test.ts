@@ -233,6 +233,80 @@ describe('useAiAgentChat', () => {
         } finally { unmount(); }
     });
 
+    it.each(['queued', 'unconfirmed', 'unavailable', 'switched'])('protects a cached device conversation during a missing snapshot (%s)', async mode => {
+        const scope = 'cached-device-' + mode;
+        const key = 'ai-agent-conversation:' + scope;
+        localStorage.setItem(key, 'original');
+        const identityKey = 'ai-agent-pending:' + JSON.stringify([scope, 'original']);
+        if (mode === 'unconfirmed') sessionStorage.setItem(identityKey, JSON.stringify([
+            { clientMessageId: 'pending', intent: { kind: 'queue' } },
+        ]));
+        let release!: () => void;
+        const waiting = new Promise<void>(resolve => { release = resolve; });
+        const queueRead = vi.fn();
+        vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+            if (url.includes('conversation=newer')) return { ok: true, json: async () => ({ data: {
+                ...snapshotFields, sessionId: 'new-session', seq: 1, active: false, messages: [],
+            } }) };
+            if (!url.includes('/requests?')) return { ok: true, json: async () => ({
+                success: false, code: deskErrorCodeEnum.PERMISSION_ERROR, data: null,
+            }) };
+            queueRead();
+            await waiting;
+            if (mode === 'unavailable') return { ok: false };
+            const items = mode === 'queued' ? [{ requestId: 'queued-id', clientMessageId: 'queued-msg',
+                state: 'queued', question: 'Queued before snapshot', acceptedAtMs: 1 }] : [];
+            return { ok: true, json: async () => ({ success: true, data: { sessionId: 'session', items } }) };
+        }));
+        const sendMessage = vi.fn(() => 'request');
+        const { result, unmount } = renderHook(() => useAiAgentChat({ deskId: scope,
+            subscribe: () => () => undefined, sendMessage }));
+        try {
+            await waitFor(() => expect(queueRead).toHaveBeenCalled());
+            expect(result.current.hydrating).toBe(true);
+            act(() => { expect(result.current.start('too early')).toBe(false); });
+            if (mode === 'switched') act(() => {
+                localStorage.setItem(key, 'newer');
+                window.dispatchEvent(new StorageEvent('storage', { key, newValue: 'newer' }));
+            });
+            await act(async () => { release(); await waiting; });
+            await waitFor(() => expect(result.current.hydrating).toBe(false));
+            const expected = mode === 'switched' ? 'newer' : 'original';
+            expect(localStorage.getItem(key)).toBe(expected);
+            expect(result.current.conversationId).toBe(expected);
+            expect(result.current.historyRestoreFailed).toBe(mode === 'unavailable');
+            if (mode === 'queued') expect(result.current.waitingRequestIds).toContain('queued-id');
+            if (mode === 'unconfirmed') expect(result.current.recoveringInput).toBe(true);
+            expect(sendMessage).not.toHaveBeenCalled();
+        } finally { unmount(); sessionStorage.removeItem(identityKey); }
+    });
+
+    it('blocks a device chat deleted elsewhere without redirecting its visible history', async () => {
+        const key = 'ai-agent-conversation:deleted-elsewhere';
+        localStorage.setItem(key, 'original');
+        const fetcher = vi.fn().mockResolvedValueOnce({ ok: true, json: async () => ({ data: {
+            ...snapshotFields, sessionId: 'session', seq: 1, active: false,
+            messages: [{ id: 'answer', role: 'assistant', text: 'Original answer' }],
+        } }) }).mockResolvedValue({ ok: true, json: async () => ({
+            success: false, code: deskErrorCodeEnum.PERMISSION_ERROR, data: null,
+        }) });
+        vi.stubGlobal('fetch', fetcher);
+        const sendMessage = vi.fn(() => 'request');
+        const { result, unmount } = renderHook(() => useAiAgentChat({ deskId: 'deleted-elsewhere',
+            subscribe: () => () => undefined, sendMessage }));
+        try {
+            await waitFor(() => expect(result.current.messages[0]?.text).toBe('Original answer'));
+            act(() => result.current.refreshSnapshot());
+            await waitFor(() => expect(result.current.historyRestoreFailed).toBe(true));
+            expect(result.current.messages[0]?.text).toBe('Original answer');
+            act(() => { expect(result.current.start('do not redirect')).toBe(false); });
+            expect(sendMessage).not.toHaveBeenCalled();
+            act(() => result.current.reset());
+            act(() => { expect(result.current.start('new question')).toBe(true); });
+            expect(result.current.conversationId).not.toBe('original');
+        } finally { unmount(); }
+    });
+
     it('recovers a failed initial restore by retrying the same conversation', async () => {
         localStorage.setItem('ai-agent-conversation:restore-retry', 'previous');
         const fetcher = vi.fn().mockRejectedValueOnce(new Error('Connection interrupted')).mockResolvedValue({

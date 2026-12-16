@@ -914,11 +914,15 @@ export function useAiAgentChat({
                 credentials: 'include', cache: 'no-store', headers: { Accept: 'application/json' },
                 signal: AbortSignal.timeout(SNAPSHOT_TIMEOUT_MS),
             });
-            const queue = response.ok ? (await response.json())?.data as AiAgentMainRequestsDto | undefined : undefined;
+            const body = response.ok ? await response.json() : null;
             if (conversationId.current !== expectedConversation || epoch !== snapshotEpoch.current
-                || order !== queueReadOrder.current || !Array.isArray(queue?.items)
-                || typeof queue.sessionId !== 'string') return;
+                || order !== queueReadOrder.current) return;
+            // An unresolved selector is not an authoritative empty queue.
+            if (body?.success === false) return body.code === deskErrorCodeEnum.PERMISSION_ERROR ? null : undefined;
+            const queue = body?.data as AiAgentMainRequestsDto | undefined;
+            if (!Array.isArray(queue?.items) || typeof queue.sessionId !== 'string') return;
             observeQueue(expectedConversation, queue);
+            return queue;
         } catch { /* Keep the last authoritative queue view on a failed read. */ }
     }, [deskId, observeQueue]);
 
@@ -1051,6 +1055,13 @@ export function useAiAgentChat({
                 }
                 const missing = response.ok && body?.success === false
                     && body?.code === deskErrorCodeEnum.PERMISSION_ERROR && body.data == null;
+                // Keep visible history in place if it disappears on another client.
+                // The owner can retry or explicitly start a new conversation.
+                if (missing && deskId && snapshotWatermark.current?.conversationId === expectedConversationId
+                    && expectedRequestOrder >= snapshotWatermark.current.requestOrder) {
+                    setHistoryRestoreFailed(true);
+                    return 'failed';
+                }
                 return missing && !reportFailure ? 'missing' : failed();
             }
             let snapshot = completed as unknown as PersistedSnapshot;
@@ -1597,6 +1608,35 @@ export function useAiAgentChat({
         }
     }, [loadOlderMessages]);
 
+    // A device's cached conversation may have been deleted from another view.
+    // Its first queued input can also precede the snapshot, so check both before
+    // enabling the composer. Never change the destination of a pending send.
+    const restoreCachedDevice = useCallback(async (id: string) => {
+        const epoch = snapshotEpoch.current;
+        const current = () => snapshotEpoch.current === epoch && conversationId.current === id;
+        setHydrating(true);
+        const outcome = await loadSnapshot(id);
+        if (!current()) return;
+        const queue = outcome === 'missing' ? await loadRequestQueue(id) : undefined;
+        if (!current()) return;
+        setHydrating(false);
+        if (snapshotWatermark.current || outcome === 'ignored' || queue === null) return;
+        if (!queue) {
+            setHistoryRestoreFailed(true);
+            return;
+        }
+        setHistoryRestoreFailed(false);
+        if (queue.items.length || pendingDelivery.current || restoredInputs.current.size || promotionLocks.current.size
+            || readInputIdentities(conversationStorageScope, id).length) return;
+        conversationId.current = null;
+        queuedSession.current = null;
+        setRequestQueue(null);
+        try {
+            const key = storageKey(conversationStorageScope);
+            if (localStorage.getItem(key) === id) localStorage.removeItem(key);
+        } catch { /* The next send still creates a fresh conversation in this tab. */ }
+    }, [conversationStorageScope, loadRequestQueue, loadSnapshot]);
+
     useEffect(() => {
         let stored: string | null = null;
         try {
@@ -1671,12 +1711,19 @@ export function useAiAgentChat({
         setMessagePage({ hasMore: false, nextBeforeMessageId: null });
         setLoadingOlderMessages(false);
         lastSeq.current = -1;
-        if (!stored) return;
+        if (!stored) {
+            setHydrating(false);
+            return;
+        }
+        if (deskId && !initialConversationId && !queueOnly) {
+            void restoreCachedDevice(stored);
+            return;
+        }
 
         void loadSnapshot(stored, true).then(outcome => {
             if (outcome === 'missing') return loadRequestQueue(stored);
         });
-    }, [clearPartial, conversationStorageScope, initialConversationId, loadRequestQueue, loadSnapshot, removeSentInputs, resetSteering]);
+    }, [clearPartial, conversationStorageScope, deskId, initialConversationId, loadRequestQueue, loadSnapshot, queueOnly, removeSentInputs, resetSteering, restoreCachedDevice]);
 
     useEffect(() => {
         if (connected === false) {
@@ -1770,6 +1817,7 @@ export function useAiAgentChat({
             setContextNotices([]);
             setRemoteActive(false);
             setStatus('idle');
+            setHydrating(false);
             if (event.newValue) {
                 const selected = event.newValue;
                 void recoverInputs();
@@ -2952,8 +3000,12 @@ export function useAiAgentChat({
         hydrating, reset, conversationStorageScope, loadRequestQueue, loadSnapshot, recoverInputs]);
 
     const refreshSnapshot = useCallback(() => {
-        if (conversationId.current) void loadSnapshot(conversationId.current);
-    }, [loadSnapshot]);
+        const id = conversationId.current;
+        if (!id) return;
+        if (historyRestoreFailed && deskId && !initialConversationId && !queueOnly && !snapshotWatermark.current) {
+            void restoreCachedDevice(id);
+        } else void loadSnapshot(id);
+    }, [deskId, historyRestoreFailed, initialConversationId, loadSnapshot, queueOnly, restoreCachedDevice]);
 
     const resumeQueue = useCallback(async () => {
         const view = snapshotWatermark.current;
