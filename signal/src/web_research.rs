@@ -4,7 +4,7 @@ use desk_agent_protocol::AgentError;
 use desk_diagnose_core::seam::ToolRunOutput;
 pub use desk_diagnose_core::web_research::{
     ValidatedFetch, ValidatedSearch, WEB_FETCH_TOOL_NAME, WEB_SEARCH_TOOL_NAME,
-    validate_fetch_arguments, validate_search_call,
+    validate_fetch_arguments, validate_search_arguments,
 };
 use desk_signal_facade::web_search::SearchConfig;
 
@@ -29,7 +29,7 @@ mod tests {
     use desk_diagnose_core::chat::ToolCall;
 
     #[test]
-    fn fetch_uses_url_validation_and_search_uses_exact_owner_input() {
+    fn fetch_and_search_preserve_the_selected_public_inputs() {
         let url = "https://example.com/report?q=1";
         let fetch = ToolCall {
             id: "fetch-1".into(),
@@ -43,7 +43,6 @@ mod tests {
                 .as_str(),
             url
         );
-        desk_diagnose_core::web_research::validate_exact_call(&fetch, "读取官方文档").unwrap();
 
         let search = ToolCall {
             id: "search-1".into(),
@@ -51,7 +50,8 @@ mod tests {
             arguments_json: serde_json::json!({"query":"Rust language","max_results":5})
                 .to_string(),
         };
-        assert!(validate_search_call(&search, "请搜索 Rust language").is_ok());
-        assert!(validate_search_call(&search, "请搜索刚才的关键词").is_err());
+        let input = validate_search_arguments(&search).unwrap();
+        assert_eq!(input.query(), "Rust language");
+        assert_eq!(input.max_results(), 5);
     }
 }

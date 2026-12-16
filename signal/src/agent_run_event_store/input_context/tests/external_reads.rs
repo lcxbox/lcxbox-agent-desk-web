@@ -112,7 +112,6 @@ async fn native_issue_transport(platform: desk_agent_protocol::external_tools::I
             None,
             None,
             None,
-            params.message.text.clone(),
             params.run_id.clone(),
             "turn".into(),
             params.policy_revision,

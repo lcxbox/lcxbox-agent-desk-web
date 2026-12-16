@@ -36,8 +36,7 @@ pub async fn test_connection(config: &SearchConfig) -> Result<SearchTestResult, 
         arguments_json: serde_json::json!({"query": CONNECTION_TEST_QUERY, "max_results": 1})
             .to_string(),
     };
-    let validated =
-        desk_diagnose_core::web_research::validate_search_call(&call, CONNECTION_TEST_QUERY)?;
+    let validated = desk_diagnose_core::web_research::validate_search_arguments(&call)?;
     let output = search_configured_web(config, validated, &call.id).await?;
     let value: serde_json::Value = serde_json::from_str(&output.content)
         .map_err(|_| internal("invalid Web Search probe result"))?;
@@ -446,12 +445,12 @@ fn internal(message: impl Into<String>) -> AgentError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use desk_diagnose_core::{chat::ToolCall, web_research::validate_search_call};
+    use desk_diagnose_core::{chat::ToolCall, web_research::validate_search_arguments};
 
     #[tokio::test]
     async fn http_failures_are_bounded_and_never_expose_provider_bodies() {
         let call = call(serde_json::json!({"query":"Rust language","max_results":2}));
-        let input = validate_search_call(&call, "Rust language").unwrap();
+        let input = validate_search_arguments(&call).unwrap();
         let config = SearchConfig::default();
         for (status, retryable) in [
             (301, false),
@@ -512,7 +511,7 @@ mod tests {
     #[test]
     fn provider_requests_use_fixed_endpoints_and_isolated_credentials() {
         let call = call(serde_json::json!({"query":"Rust language","max_results":2}));
-        let input = validate_search_call(&call, "Rust language").unwrap();
+        let input = validate_search_arguments(&call).unwrap();
         let initial = SearchConfig::default();
         for provider in SearchProvider::ALL {
             let config = initial
@@ -529,6 +528,15 @@ mod tests {
                 .build()
                 .unwrap();
             assert!(!request.url().as_str().contains("sentinel-secret"));
+            if request.method() == reqwest::Method::GET {
+                let query = request
+                    .url()
+                    .query_pairs()
+                    .find(|(key, _)| key == "q")
+                    .unwrap()
+                    .1;
+                assert_eq!(query, input.query());
+            }
             match provider {
                 SearchProvider::DuckDuckGo => {
                     assert_eq!(request.url().host_str(), Some("html.duckduckgo.com"));
@@ -561,7 +569,7 @@ mod tests {
     #[test]
     fn all_provider_envelopes_identify_source_and_revision() {
         let call = call(serde_json::json!({"query":"Rust language","max_results":2}));
-        let input = validate_search_call(&call, "Rust language").unwrap();
+        let input = validate_search_arguments(&call).unwrap();
         for (provider, body) in [
             (
                 SearchProvider::Brave,
@@ -614,23 +622,16 @@ mod tests {
     }
 
     #[test]
-    fn exact_owner_query_and_bounded_result_count_are_required() {
-        let exact = call(serde_json::json!({"query":"Rust language","max_results":5}));
-        assert!(validate_search_call(&exact, "请搜索 Rust language").is_ok());
-        assert!(validate_search_call(&exact, "请搜索刚才的关键词").is_err());
+    fn search_query_and_result_count_are_bounded() {
+        for count in [0, 1, 5, 8, 9] {
+            let search = call(serde_json::json!({"query":"Rust language","max_results":count}));
+            assert_eq!(
+                validate_search_arguments(&search).is_ok(),
+                (1..=8).contains(&count)
+            );
+        }
         assert!(
-            validate_search_call(
-                &call(serde_json::json!({"query":"Rust language","max_results":9})),
-                "Rust language"
-            )
-            .is_err()
-        );
-        assert!(
-            validate_search_call(
-                &call(serde_json::json!({"query":"bad\nquery"})),
-                "bad\nquery"
-            )
-            .is_err()
+            validate_search_arguments(&call(serde_json::json!({"query":"bad\nquery"}))).is_err()
         );
     }
 
@@ -646,7 +647,7 @@ mod tests {
     #[test]
     fn recorded_brave_corpus_projects_a_bounded_provenance_envelope() {
         let call = call(serde_json::json!({"query":"Rust language","max_results":2}));
-        let validated = validate_search_call(&call, "请搜索 Rust language").unwrap();
+        let validated = validate_search_arguments(&call).unwrap();
         let body = serde_json::to_vec(&serde_json::json!({
             "web": {"results": [
                 {

@@ -557,3 +557,50 @@ async fn concurrent_last_decisions_mint_once() {
     assert_eq!(newly, 1, "exactly one delivery records the decision");
     assert_eq!(grants(&store).await.len(), 2, "one grant per member");
 }
+
+#[tokio::test]
+async fn grouped_web_reviews_only_count_later_calls_after_reload() {
+    use desk_diagnose_core::approval_review::{PendingRequestKind, grouped_web};
+    let db = memory().await;
+    crate::db::initialize_schema(&db).await.unwrap();
+    let store = SignalAgentSessionStore::new(db).with_client_metadata(
+        Some("client-conversation-1".into()),
+        AgentSessionSurface::AiAgent,
+    );
+    SignalAgentRunEventStore::new(store.db.clone())
+        .append_user_followup(&followup(
+            "input-1",
+            "user-1",
+            "Compare their public documentation",
+        ))
+        .await
+        .unwrap();
+    let mut session = store.claim_turn(claim("web-turn")).await.unwrap();
+    let now = desk_utils::datetime::rfc3339(jiff::Timestamp::now());
+    let events = grouped_web::pause(&mut session, &now);
+    store
+        .save_permission_request_group(&mut session, &events)
+        .await
+        .unwrap();
+    session.finish_turn(TurnState::Idle, now);
+    store.save(&mut session).await.unwrap();
+    let delegation = current_delegation(&store).await;
+    let registry = desk_diagnose_core::ai_agent::ai_agent_provider_registry_ref();
+    for order in [1, 2, 0, 1] {
+        let candidates = crate::agent_approval_store::prepare_permission_review_batch(
+            &store.db,
+            &session.conversation_id,
+            "1",
+            "device-1",
+            &events[order].request.request_id,
+            PendingRequestKind::Permission,
+            registry,
+            desk_agent_protocol::capability_provider::ProductSurface::OssPersonalOwner,
+            1,
+            delegation.created_at_unix_ms,
+        )
+        .await
+        .unwrap();
+        grouped_web::assert_review(&session, &candidates, order);
+    }
+}

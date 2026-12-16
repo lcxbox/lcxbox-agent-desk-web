@@ -349,7 +349,6 @@ impl SignalAiAgentTools {
             None,
             None,
             None,
-            self.current_user_message.clone(),
             self.run_id.clone(),
             self.turn_id.clone(),
             self.policy_revision,

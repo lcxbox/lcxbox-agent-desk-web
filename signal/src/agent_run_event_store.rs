@@ -2929,11 +2929,15 @@ pub(crate) mod tests {
         );
         input.created_at = now.to_rfc3339();
         let tool = desk_diagnose_core::web_research::WEB_FETCH_TOOL_NAME;
-        input.current_scope.granted = vec![desk_agent_protocol::Capability::WebResearchFetch];
+        let search = desk_diagnose_core::web_research::WEB_SEARCH_TOOL_NAME;
+        input.current_scope.granted = vec![
+            desk_agent_protocol::Capability::WebResearchFetch,
+            desk_agent_protocol::Capability::WebResearchSearch,
+        ];
         input.read_context = Some(ReadContextSelection {
             external_issues: Vec::new(),
             external_issue_sources: Vec::new(),
-            tool_names: vec![tool.into()],
+            tool_names: vec![tool.into(), search.into()],
             expires_at: None,
             terminal_outputs: Vec::new(),
             object_attachments: vec![],
@@ -2964,7 +2968,9 @@ pub(crate) mod tests {
         let registry = desk_diagnose_core::ai_agent::ai_agent_provider_registry_ref();
         let tools = SignalAiAgentTools::new(
             db.clone(),
-            registry.clone(),
+            registry.clone().with_web_search_binding(
+                crate::web_search_config::read(&db).await.unwrap().binding(),
+            ),
             Arc::new(SharedConnectionMap::default()),
             Arc::new(SignalRemoteToolPendingStore::default()),
             String::new(),
@@ -2977,7 +2983,6 @@ pub(crate) mod tests {
             None,
             None,
             None,
-            input.message.text.clone(),
             input.run_id.clone(),
             session.current_turn_id.clone().unwrap(),
             input.policy_revision,
@@ -3016,6 +3021,19 @@ pub(crate) mod tests {
             ),
             "{denied:?}"
         );
+        // A follow-up may omit the keywords. A newly composed query still
+        // needs its own export grant before contacting the search provider.
+        let query = ToolCall {
+            id: "search".into(),
+            name: search.into(),
+            arguments_json: serde_json::json!({"query":"Rust language documentation"}).to_string(),
+        };
+        assert!(matches!(
+            tools.read_outcome(&query).await.unwrap(),
+            desk_diagnose_core::seam::ReadOutcome::GrantRequired {
+                input_mismatch: false
+            }
+        ));
         let forged = ToolCall {
             id: "edge".into(),
             name: "browser_take_snapshot".into(),

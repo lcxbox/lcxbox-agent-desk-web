@@ -326,14 +326,8 @@ fn web_fetch_preflight_reuses_host_scope_on_both_surfaces_and_freezes_each_input
                 name: crate::web_research::WEB_FETCH_TOOL_NAME.into(),
                 arguments_json: serde_json::json!({"url":url}).to_string(),
             };
-            let preflight = ReadCallPreflight::build_central_web(
-                &registry,
-                surface,
-                &call,
-                &binding,
-                "Read the official documentation",
-            )
-            .unwrap();
+            let preflight =
+                ReadCallPreflight::build_central_web(&registry, surface, &call, &binding).unwrap();
             let authority = preflight.grant_call(&subject).unwrap();
             assert_eq!(authority.resource_scope, ["external_web_host:example.com"]);
             assert_eq!(authority.operation_scope, ["fetch_public_web"]);
@@ -353,7 +347,6 @@ fn web_fetch_preflight_reuses_host_scope_on_both_surfaces_and_freezes_each_input
                         original: &unselected,
                         ..binding
                     },
-                    ""
                 )
                 .is_err()
             );
@@ -372,7 +365,6 @@ fn web_fetch_preflight_reuses_host_scope_on_both_surfaces_and_freezes_each_input
                         original: &expired,
                         ..binding
                     },
-                    ""
                 )
                 .is_err()
             );
@@ -414,7 +406,6 @@ fn central_web_authority_is_exact_and_fixes_the_search_destination() {
         ProductSurface::ManagerPersonalOwner,
         &call,
         &binding,
-        "请搜索 Rust language",
     )
     .unwrap();
     let authority = preflight
@@ -438,16 +429,31 @@ fn central_web_authority_is_exact_and_fixes_the_search_destination() {
             connector_id: crate::web_research::BRAVE_WEB_SEARCH_CONNECTOR_ID.into(),
         }]
     );
-    assert!(
-        ReadCallPreflight::build_central_web(
+    let oss = ReadCallPreflight::build_central_web(
+        &registry,
+        ProductSurface::OssPersonalOwner,
+        &call,
+        &binding,
+    )
+    .unwrap();
+    assert_eq!(oss.resource_scope, preflight.resource_scope);
+    for arguments in [
+        serde_json::json!({"query":"Rust programming language","max_results":5}),
+        serde_json::json!({"query":"Rust language","max_results":4}),
+    ] {
+        let changed = ToolCall {
+            arguments_json: arguments.to_string(),
+            ..call.clone()
+        };
+        let different = ReadCallPreflight::build_central_web(
             &registry,
-            ProductSurface::ManagerPersonalOwner,
-            &call,
+            ProductSurface::OssPersonalOwner,
+            &changed,
             &binding,
-            "请搜索刚才的关键词",
         )
-        .is_err()
-    );
+        .unwrap();
+        assert_ne!(different.resource_scope, oss.resource_scope);
+    }
     assert!(
         ReadCallPreflight::build(
             &registry,

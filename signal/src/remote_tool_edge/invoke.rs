@@ -38,7 +38,7 @@ impl SignalAiAgentTools {
             .map_err(Into::into);
         }
         if call.name == WEB_SEARCH_TOOL_NAME {
-            let validated = validate_search_call(call, &self.current_user_message)?;
+            let validated = validate_search_arguments(call)?;
             let config =
                 desk_diagnose_core::future::boxed(|| async { self.current_search_config().await })
                     .await?;

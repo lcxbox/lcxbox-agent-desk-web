@@ -2951,7 +2951,6 @@ async fn prepare_composed_turn(
                                         selected_live_presentation,
                                         selected_browser_surface,
                                         selected_outlook_surface,
-                                        ask.question.clone(),
                                         conversation_id.clone(),
                                         turn_id.clone(),
                                         PERSONAL_AGENT_POLICY_REVISION,

@@ -54,7 +54,7 @@ impl SignalAiAgentTools {
         );
         let read_preflight = if targetless {
             desk_diagnose_core::future::boxed(|| self.validate_original_objects()).await?;
-            let original_requirement = session.authorization_requirement().ok_or_else(|| {
+            session.authorization_requirement().ok_or_else(|| {
                 error(
                     AgentErrorKind::PermissionDenied,
                     "Original web read input is missing",
@@ -68,7 +68,6 @@ impl SignalAiAgentTools {
                     ProductSurface::OssPersonalOwner,
                     call,
                     &self.object_binding()?,
-                    &original_requirement.text,
                 )?,
             )
         } else if self.selected_device_fence.is_some()

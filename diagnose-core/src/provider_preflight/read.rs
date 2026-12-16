@@ -231,16 +231,14 @@ impl ReadCallPreflight {
 
     /// Central Web Research has no edge object or device readiness. Each call
     /// binds its original selection and exact input; fetch authority is scoped
-    /// to a host, while search queries retain owner-message provenance.
+    /// to a host, while search binds the exact query and connector revision.
     pub fn build_central_web(
         registry: &ProviderRegistry,
         surface: ProductSurface,
         call: &ToolCall,
         binding: &ObjectReadBinding<'_>,
-        current_user_message: &str,
     ) -> Result<Self, AgentError> {
         binding.original.validate()?;
-        crate::web_research::validate_exact_call(call, current_user_message)?;
         let capability = registry
             .capability_for_tool(&call.name)
             .ok_or_else(unavailable)?;
@@ -287,10 +285,7 @@ impl ReadCallPreflight {
                 let search = registry.web_search_binding().ok_or_else(unavailable)?;
                 scope.resources = search.resource_scope(&canonical_input_digest_sha256);
                 (
-                    u32::from(
-                        crate::web_research::validate_search_call(call, current_user_message)?
-                            .max_results(),
-                    ),
+                    u32::from(crate::web_research::validate_search_arguments(call)?.max_results()),
                     vec![search.destination()?],
                 )
             }

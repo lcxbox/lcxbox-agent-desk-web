@@ -207,7 +207,6 @@ async fn browser_wire_case_inner() {
         None,
         Some(fixture.plan.actions[0].target.clone()),
         None,
-        "inspect selected browser page".into(),
         "run-1".into(),
         "turn-1".into(),
         desk_diagnose_core::agent_policy::PERSONAL_AGENT_POLICY_REVISION,

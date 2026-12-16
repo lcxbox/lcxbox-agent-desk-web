@@ -56,6 +56,12 @@ Only the latest image retains active pixels; historical images are read from att
 
 Context details separate the complete request budget and reserved costs, prepared request/context bytes, signed protocol adjustment, local estimation state and recent provider token observations. Missing observations remain unknown. The protocol adjustment is already included in prepared usage and is not added twice; the local history percentage is not a provider-window percentage.
 
+## Web search
+
+The agent can use your task and earlier messages to choose, rephrase or translate public search terms. After discussing two apps, you can ask “Search the web to see which works better on this computer” without repeating their names.
+
+The search provider receives the query. Each search requires authorization for the actual query and provider. If you review requests manually, check the search terms for private information.
+
 ## Web fetching and host authorization
 
 AI can choose public HTTP or HTTPS URLs for your task, including links from search results or earlier messages. The URL does not need to appear in your current message. The first permission card authorizes the complete hostname, such as `example.com`.
