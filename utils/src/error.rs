@@ -536,6 +536,25 @@ desk_error_codes! {
     /// or belong to a different owner.
     AI_UPLOAD_UNAVAILABLE = 125,
 
+    // ---- Two-factor authentication (TOTP + recovery codes) ----
+    /// Password or OAuth authentication succeeded, but the account has 2FA
+    /// enabled and must complete a TOTP or recovery-code challenge before a
+    /// full login session is issued.
+    TWO_FACTOR_REQUIRED = 128,
+    /// The supplied TOTP verification code or recovery code was invalid,
+    /// malformed, or already consumed.
+    TWO_FACTOR_INVALID_CODE = 129,
+    /// The pending 2FA login challenge is absent, expired, invalidated by a
+    /// concurrent credential change, or exhausted its maximum attempts.
+    TWO_FACTOR_CHALLENGE_EXPIRED = 130,
+    /// TOTP 2FA is already enabled on the account.
+    TWO_FACTOR_ALREADY_ENABLED = 131,
+    /// TOTP 2FA is not enabled on the account.
+    TWO_FACTOR_NOT_ENABLED = 132,
+    /// The pending TOTP setup draft is absent, expired, or does not match the
+    /// active session or credential revision.
+    TWO_FACTOR_SETUP_EXPIRED = 133,
+
     ACTION_NEED_RETRY = 1001,
 
     REMOTE_DESK_OFFLINE = 10003,
@@ -838,6 +857,33 @@ mod tests {
         // Distinct from the adjacent org block and the next contract value.
         assert!(!codes.contains(&DeskErrorCode::INVITE_ALREADY_PENDING.code()));
         assert!(!codes.contains(&DeskErrorCode::ACTION_NEED_RETRY.code()));
+    }
+
+    #[test]
+    fn two_factor_codes_are_stable_and_distinct() {
+        assert_eq!(DeskErrorCode::TWO_FACTOR_REQUIRED.code(), 128);
+        assert_eq!(DeskErrorCode::TWO_FACTOR_INVALID_CODE.code(), 129);
+        assert_eq!(DeskErrorCode::TWO_FACTOR_CHALLENGE_EXPIRED.code(), 130);
+        assert_eq!(DeskErrorCode::TWO_FACTOR_ALREADY_ENABLED.code(), 131);
+        assert_eq!(DeskErrorCode::TWO_FACTOR_NOT_ENABLED.code(), 132);
+        assert_eq!(DeskErrorCode::TWO_FACTOR_SETUP_EXPIRED.code(), 133);
+        let codes = [
+            DeskErrorCode::TWO_FACTOR_REQUIRED.code(),
+            DeskErrorCode::TWO_FACTOR_INVALID_CODE.code(),
+            DeskErrorCode::TWO_FACTOR_CHALLENGE_EXPIRED.code(),
+            DeskErrorCode::TWO_FACTOR_ALREADY_ENABLED.code(),
+            DeskErrorCode::TWO_FACTOR_NOT_ENABLED.code(),
+            DeskErrorCode::TWO_FACTOR_SETUP_EXPIRED.code(),
+        ];
+        let mut sorted = codes.to_vec();
+        sorted.sort_unstable();
+        sorted.dedup();
+        assert_eq!(
+            sorted.len(),
+            codes.len(),
+            "2FA error codes must be distinct"
+        );
+        assert!(!codes.contains(&DeskErrorCode::AI_UPLOAD_UNAVAILABLE.code()));
     }
 
     #[test]
