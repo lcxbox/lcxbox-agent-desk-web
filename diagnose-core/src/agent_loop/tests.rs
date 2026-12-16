@@ -30,6 +30,7 @@ mod issue_reply;
 mod native_loading;
 mod original_results;
 mod p1_small_stack;
+mod response_commit;
 mod retrieval_accounting;
 mod skills;
 mod subagents;
@@ -418,6 +419,8 @@ struct MemSession {
     saves: RefCell<usize>,
     advance_version_on_save: bool,
     fail_save_at: Option<usize>,
+    /// Fail a single assistant response or successful tool receipt, then let settlement save.
+    fail_next_role: std::cell::Cell<Option<ChatRole>>,
     fail_save_with_message_id: Option<&'static str>,
     supersede_on_save_failure: bool,
     latest_completed_goal: Option<crate::goal::GoalRun>,
@@ -686,7 +689,16 @@ impl SessionSeam for MemSession {
     }
     async fn save(&self, session: &mut PersistedAgentSession) -> Result<(), AgentError> {
         *self.saves.borrow_mut() += 1;
-        if self.fail_save_at == Some(*self.saves.borrow())
+        let fail_selected = self.fail_next_role.get().is_some_and(|role| {
+            session.conversation.last().is_some_and(|last| {
+                last.role == role && (role != ChatRole::Tool || last.tool_ok == Some(true))
+            })
+        });
+        if fail_selected {
+            self.fail_next_role.set(None);
+        }
+        if fail_selected
+            || self.fail_save_at == Some(*self.saves.borrow())
             || self.fail_save_with_message_id.is_some_and(|id| {
                 session
                     .conversation

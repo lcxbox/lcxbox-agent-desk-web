@@ -3272,3 +3272,81 @@ async fn a_scheduled_service_is_never_put_on_an_approval_card() {
         assert_eq!(stored.execution_state, ExecutionState::None);
     }
 }
+
+#[tokio::test]
+async fn pending_unadvertised_call_is_not_promoted_by_a_load_before_approval_resume() {
+    let (session, providers, snapshot, inventory, registry, scope) = group_case(None);
+    let requests = Rc::new(RefCell::new(vec![]));
+    let mixed = step_of(&[
+        (
+            "load-screen",
+            "describe_tools",
+            r#"{"tool_names":["read_current_screen"]}"#,
+        ),
+        ("a", "inspect_desktop_session", "{}"),
+        ("b", "read_current_screen", "{}"),
+    ]);
+    let model = native_loading::LoadingModel {
+        protocol: WireProtocol::OpenAiResponses,
+        native: true,
+        inner: ScriptModel {
+            turns: RefCell::new([load_read(), mixed, answer("done")].into()),
+            requests: requests.clone(),
+        },
+    };
+    let tools = GrantTools {
+        snapshot: RefCell::new(snapshot),
+        reads: std::cell::Cell::new(0),
+    };
+    let clock = || "1970-01-01T00:00:00.500Z".to_string();
+    let mut deps = deps(&session, &model, &tools, &registry, &clock);
+    deps.provider_registry = Some(&providers);
+    deps.capability_inventory = Some(&inventory);
+    let held = pause_grouped_step(&session, &deps, scope.clone(), &mut NullTurnSink).await;
+    assert!(
+        !requests.borrow()[1]
+            .tools
+            .iter()
+            .any(|tool| tool.name == "read_current_screen")
+    );
+    {
+        let mut slot = session.inner.borrow_mut();
+        let stored = slot.as_mut().unwrap();
+        assert!(
+            stored
+                .capability_disclosure
+                .loaded_tool_names
+                .iter()
+                .any(|name| name == "read_current_screen")
+        );
+        assert_eq!(stored.permission_requests.len(), 1);
+        assert_eq!(
+            stored
+                .awaiting_permission
+                .as_ref()
+                .unwrap()
+                .pending_call_ids,
+            ["b"]
+        );
+        decide(stored, &held, "a", true);
+        *stored =
+            PersistedAgentSession::decode_json(&stored.encode_json_for_storage().unwrap()).unwrap();
+        assert!(stored.release_awaiting_permission(&held).unwrap());
+    }
+    tools.snapshot.borrow_mut().grants[0].remaining_uses = 1;
+    assert!(matches!(
+        resume(&deps, &scope).await,
+        LoopOutcome::Answered(_)
+    ));
+    assert_eq!(tools.reads.get(), 1);
+    let stored = session.inner.borrow();
+    let stored = stored.as_ref().unwrap();
+    assert!(tool_result(stored, "b").contains("tool_not_advertised"));
+    assert_eq!(stored.permission_requests.len(), 1);
+    assert!(
+        requests.borrow()[2]
+            .tools
+            .iter()
+            .any(|tool| tool.name == "read_current_screen")
+    );
+}

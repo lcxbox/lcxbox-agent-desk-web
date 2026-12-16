@@ -109,6 +109,10 @@ struct MeteredSignalModel {
 
 #[async_trait::async_trait(?Send)]
 impl ModelSeam for MeteredSignalModel {
+    fn native_batch_bytes(&self, request: &ModelRequest) -> Option<usize> {
+        self.inner.native_batch_bytes(request)
+    }
+
     fn prepare_request(
         &self,
         request: &ModelRequest,

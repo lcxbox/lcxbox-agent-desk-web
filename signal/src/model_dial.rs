@@ -393,17 +393,20 @@ impl SignalModelSeam {
         permit: crate::model_admission::ModelPermit,
         agent_data_deadline: Option<u64>,
     ) -> Result<ModelTurn, AgentError> {
-        self.call_admitted_until_authorized(request, sink, permit, agent_data_deadline)
-            .await
+        let (turn, rejection) = self
+            .call_for_settlement(request, sink, permit, agent_data_deadline)
+            .await?;
+        rejection.map_or(Ok(turn), Err)
     }
 
-    async fn call_admitted_until_authorized(
+    /// Terminal usage survives output rejection until the host has settled it.
+    pub(crate) async fn call_for_settlement(
         &self,
         request: &ModelRequest,
         sink: &mut dyn TurnSink,
         _permit: crate::model_admission::ModelPermit,
         agent_data_deadline: Option<u64>,
-    ) -> Result<ModelTurn, AgentError> {
+    ) -> Result<(ModelTurn, Option<AgentError>), AgentError> {
         use desk_diagnose_core::model_observability::{
             Origin, OutputOutcome, RequestObservation, RequestOutcome,
         };
@@ -460,7 +463,7 @@ impl SignalModelSeam {
         sink: &mut dyn TurnSink,
         observation: &mut Option<desk_diagnose_core::model_observability::RequestObservation>,
         agent_data_deadline: Option<u64>,
-    ) -> Result<ModelTurn, AgentError> {
+    ) -> Result<(ModelTurn, Option<AgentError>), AgentError> {
         use futures_util::StreamExt;
         self.retry_after_unix_ms.set(None);
 
@@ -755,7 +758,17 @@ impl SignalModelSeam {
                 }
                 transport_error(format!("model stream interrupted: {e}"))
             })?;
-            for data in decoder.push(&chunk) {
+            let events = decoder.push(&chunk).map_err(|_| {
+                if let Some(observation) = observation {
+                    observation.finish(
+                        desk_diagnose_core::model_observability::RequestOutcome::Returned,
+                        desk_diagnose_core::model_observability::OutputOutcome::InvalidProtocol,
+                        jiff::Timestamp::now().as_millisecond(),
+                    );
+                }
+                transport_error("Invalid UTF-8 in the provider event")
+            })?;
+            for data in events {
                 if !self.is_responses()
                     && let Some(reasoning) =
                         desk_diagnose_core::approval_observation::readable_reasoning_delta(&data)
@@ -771,6 +784,9 @@ impl SignalModelSeam {
                     observation.content();
                 }
             }
+            if matches!(&state, StreamState::Responses(scan) if scan.finished()) {
+                break;
+            }
             if state.take_error().is_some() {
                 if let Some(observation) = observation {
                     observation.finish(
@@ -783,22 +799,37 @@ impl SignalModelSeam {
             }
         }
         let completion_reason = state.completion_reason();
-        let mut turn = state.into_turn().map_err(|failure| {
-            if let Some(observation) = observation {
-                observation.snapshot.usage.normalized = failure.usage;
-                observation.finish(
-                    failure.request,
-                    failure.output,
-                    jiff::Timestamp::now().as_millisecond(),
-                );
+        let mut turn = match state.into_turn() {
+            Ok(turn) => turn,
+            Err(failure) => {
+                if let Some(observation) = observation {
+                    observation.snapshot.usage.normalized = failure.usage;
+                    observation.finish(
+                        failure.request,
+                        failure.output,
+                        jiff::Timestamp::now().as_millisecond(),
+                    );
+                }
+                let error = if failure.request
+                    == desk_diagnose_core::model_observability::RequestOutcome::Returned
+                {
+                    config_error("Responses output cannot be safely replayed")
+                } else {
+                    transport_error("Invalid or incomplete Responses stream")
+                };
+                if failure.usage == TokenUsage::default() {
+                    return Err(error);
+                }
+                // No tools, replay, output text or authorization survive rejection.
+                return Ok((
+                    ModelTurn {
+                        usage: failure.usage,
+                        ..Default::default()
+                    },
+                    Some(error),
+                ));
             }
-            if failure.request == desk_diagnose_core::model_observability::RequestOutcome::Returned
-            {
-                config_error("Responses output cannot be safely replayed")
-            } else {
-                transport_error("Invalid or incomplete Responses stream")
-            }
-        })?;
+        };
         turn.provider_meta.seen_tasks = seen_tasks;
         if let Some(observation) = observation {
             observation.snapshot.usage.normalized = turn.usage;
@@ -864,7 +895,7 @@ impl SignalModelSeam {
                 .or_else(|| body.get("max_output_tokens")),
             turn.usage
         );
-        Ok(turn)
+        Ok((turn, None))
     }
 
     fn endpoint(&self) -> String {
@@ -972,6 +1003,16 @@ impl ModelSeam for SignalModelSeam {
     fn supports_image_input(&self) -> bool {
         self.capabilities.image_input
     }
+    fn native_batch_bytes(&self, request: &ModelRequest) -> Option<usize> {
+        if self.is_responses() {
+            return responses::native_batch_bytes(request);
+        }
+        let body = self.projected_body(request).ok()?.body;
+        Some(desk_diagnose_core::native_tools::appended_context_bytes(
+            body,
+        ))
+    }
+
     fn prepare_request(
         &self,
         request: &ModelRequest,
@@ -1178,18 +1219,18 @@ impl SseDecoder {
     /// complete. `\r` bytes (CRLF line endings) are dropped so event boundaries are
     /// uniformly `\n\n`; a `\r` never appears literally inside SSE JSON data (it is
     /// escaped as `\r`).
-    fn push(&mut self, bytes: &[u8]) -> Vec<String> {
+    fn push(&mut self, bytes: &[u8]) -> Result<Vec<String>, std::str::Utf8Error> {
         self.buf
             .extend(bytes.iter().copied().filter(|&b| b != b'\r'));
         let mut events = Vec::new();
         while let Some(end) = find_subslice(&self.buf, b"\n\n") {
             let event: Vec<u8> = self.buf.drain(..end + 2).collect();
-            let text = String::from_utf8_lossy(&event[..event.len() - 2]);
-            if let Some(data) = event_data(&text) {
+            let text = std::str::from_utf8(&event[..event.len() - 2])?;
+            if let Some(data) = event_data(text) {
                 events.push(data);
             }
         }
-        events
+        Ok(events)
     }
 }
 
@@ -5040,9 +5081,9 @@ mod tests {
     fn sse_decoder_frames_events_across_chunk_boundaries() {
         let mut d = SseDecoder::new();
         // No terminating blank line yet → nothing emitted.
-        assert!(d.push(b": keep-alive comment\n").is_empty());
-        assert!(d.push(b"data: {\"a\":1}\n").is_empty());
-        let evs = d.push(b"\ndata: line1\ndata: line2\n\n");
+        assert!(d.push(b": keep-alive comment\n").unwrap().is_empty());
+        assert!(d.push(b"data: {\"a\":1}\n").unwrap().is_empty());
+        let evs = d.push(b"\ndata: line1\ndata: line2\n\n").unwrap();
         assert_eq!(
             evs,
             vec!["{\"a\":1}".to_string(), "line1\nline2".to_string()]
@@ -5051,8 +5092,8 @@ mod tests {
         // A multi-byte char (… = E2 80 A6) split across two chunks decodes intact
         // once the event completes.
         let mut d2 = SseDecoder::new();
-        assert!(d2.push(b"data: x\xe2\x80").is_empty());
-        let evs2 = d2.push(b"\xa6y\n\n");
+        assert!(d2.push(b"data: x\xe2\x80").unwrap().is_empty());
+        let evs2 = d2.push(b"\xa6y\n\n").unwrap();
         assert_eq!(evs2, vec!["x…y".to_string()]);
     }
 
@@ -5061,7 +5102,7 @@ mod tests {
     #[test]
     fn sse_decoder_tolerates_crlf() {
         let mut d = SseDecoder::new();
-        let evs = d.push(b"data: {\"ok\":true}\r\n\r\n");
+        let evs = d.push(b"data: {\"ok\":true}\r\n\r\n").unwrap();
         assert_eq!(evs, vec!["{\"ok\":true}".to_string()]);
     }
 

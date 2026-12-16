@@ -1,4 +1,78 @@
-// Explicit live tests only. Never use the user's conversation or dispatch to a device.
+// Never use the user's conversation or dispatch to a device.
+use desk_diagnose_core::model_observability::UsageReport;
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct FlashTotals {
+    returned: u64,
+    paired: u64,
+    read: u64,
+    write: Option<u64>,
+    uncached: u64,
+    total: u64,
+}
+
+impl FlashTotals {
+    fn record(&mut self, usage: &UsageReport) {
+        self.returned += 1;
+        let Some((read, total)) = usage.cache_pair().filter(|_| !usage.estimated) else {
+            return;
+        };
+        self.paired += 1;
+        self.read += read;
+        self.total += total;
+        self.uncached += usage.normalized.input_tokens.unwrap() as u64;
+        if usage.cache_write_applicable {
+            *self.write.get_or_insert(0) += usage.normalized.cache_write_tokens.unwrap() as u64;
+        }
+    }
+}
+
+#[test]
+fn flash_totals_separate_writes_from_uncached_input_and_skip_unpaired_usage() {
+    let mut usage = UsageReport {
+        normalized: desk_diagnose_core::chat::TokenUsage {
+            input_tokens: Some(25),
+            cache_read_tokens: Some(70),
+            cache_write_tokens: Some(5),
+            output_tokens: Some(3),
+        },
+        cache_write_applicable: true,
+        estimated: false,
+    };
+    let mut totals = FlashTotals::default();
+    totals.record(&usage);
+    usage.estimated = true;
+    totals.record(&usage);
+    usage.estimated = false;
+    usage.normalized.cache_write_tokens = None;
+    totals.record(&usage);
+    assert_eq!(
+        totals,
+        FlashTotals {
+            returned: 3,
+            paired: 1,
+            read: 70,
+            write: Some(5),
+            uncached: 25,
+            total: 100,
+        }
+    );
+    usage.cache_write_applicable = false;
+    let mut chat = FlashTotals::default();
+    chat.record(&usage);
+    assert_eq!(
+        chat,
+        FlashTotals {
+            returned: 1,
+            paired: 1,
+            read: 70,
+            write: None,
+            uncached: 25,
+            total: 95,
+        }
+    );
+}
+
 fn flash_options(protocol: WireProtocol) -> Value {
     if protocol == WireProtocol::OpenAiResponses {
         json!({"reasoning":{"effort":"none"}})
@@ -26,20 +100,13 @@ async fn live_flash_session_cache_and_tool_continuity() {
         };
         let adapter = fixture_adapter(base, wire, Some(&key), native);
         let totals = flash_task(adapter, wire, native).await;
-        println!(
-            "FLASH {wire:?} native={native} (pairs, read, total) all/continuation/stable {totals:?}"
-        );
+        println!("FLASH {wire:?} native={native} all/continuation/stable {totals:?}");
     }
 }
 
-async fn flash_task(
-    adapter: AdapterParts,
-    wire: WireProtocol,
-    native: bool,
-) -> [(u64, u64, u64); 3] {
+async fn flash_task(adapter: AdapterParts, wire: WireProtocol, native: bool) -> [FlashTotals; 3] {
     use desk_diagnose_core::{
         capability_disclosure::LOAD_CAPABILITY_DETAILS_TOOL_NAME as LOAD,
-        model_observability::UsageReport,
         native_tools::{LoadedTools, NativeTools},
     };
     let salt = now();
@@ -85,7 +152,7 @@ async fn flash_task(
             ..Default::default()
         }));
     }
-    let mut totals = [(0, 0, 0); 3];
+    let mut totals = [FlashTotals::default(); 3];
     let mut ids = std::collections::BTreeSet::new();
     for step in 0..5 {
         let turn = adapter
@@ -111,16 +178,11 @@ async fn flash_task(
             cache_write_applicable: wire == WireProtocol::AnthropicMessages,
             estimated: false,
         };
-        if let Some((read, input)) = usage.cache_pair() {
-            for (n, r, t) in totals.iter_mut().take(step + 1) {
-                *n += 1;
-                *r += read;
-                *t += input;
-            }
+        for total in totals.iter_mut().take(step + 1) {
+            total.record(&usage);
         }
         println!(
-            "sample {wire:?} native={native} step {step} pair {:?} calls {}",
-            usage.cache_pair(),
+            "sample {wire:?} native={native} step {step} usage {usage:?} calls {}",
             turn.tool_calls.len()
         );
         let aid = format!("assistant_{step}");

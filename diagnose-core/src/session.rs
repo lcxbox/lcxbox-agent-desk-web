@@ -722,6 +722,10 @@ pub struct PersistedAgentSession {
         skip_serializing_if = "crate::result_candidates::DeliveredHandles::is_empty"
     )]
     pub(crate) delivered_handles: crate::result_candidates::DeliveredHandles,
+    /// Calls from the last tool batch whose names were absent from its request.
+    /// Approval can change current authority but cannot make those calls eligible.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) unadvertised_call_ids: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) tool_views: Vec<crate::native_tools::ToolView>,
     pub thinking_prefix: crate::thinking_context::ThinkingPrefixState,
@@ -1825,6 +1829,7 @@ impl PersistedAgentSession {
             ),
             ui_references: Default::default(),
             delivered_handles: Default::default(),
+            unadvertised_call_ids: Vec::new(),
             tool_views: Vec::new(),
             thinking_prefix: Default::default(),
             latest_model_context: None,

@@ -13,17 +13,27 @@ use std::sync::{
 
 #[actix_web::test]
 async fn fresh_task_gateway_accounts_usage_and_rejects_invalid_authority() {
-    for with_usage in [true, false] {
+    use desk_diagnose_core::model_profile::{OutputLimitField, WireProtocol};
+    for (with_usage, rejected) in [(true, false), (false, false), (true, true)] {
         let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let address = listener.local_addr().unwrap();
         let count = Arc::new(AtomicU64::new(0));
         let captured = count.clone();
         let server = actix_web::HttpServer::new(move || {
             let count = captured.clone();
-            actix_web::App::new().route("/v1/chat/completions", actix_web::web::post().to(
+            let path = if rejected { "/v1/responses" } else { "/v1/chat/completions" };
+            actix_web::App::new().route(path, actix_web::web::post().to(
                 move |_: actix_web::web::Json<serde_json::Value>| {
                     count.fetch_add(1, Ordering::Relaxed);
                     async move {
+                        if rejected {
+                            let event = serde_json::json!({"type":"response.failed","response":{
+                                "id":"r","status":"failed","error":{"message":"rejected"},
+                                "usage":{"input_tokens":5,"input_tokens_details":{"cached_tokens":2},"output_tokens":2}
+                            }});
+                            return actix_web::HttpResponse::Ok().content_type("text/event-stream")
+                                .body(format!("data: {event}\n\ndata: {event}\n\n"));
+                        }
                         let delta = serde_json::json!({"choices":[{"delta":{"content":"task answer"},"finish_reason":"stop"}]});
                         let usage = if with_usage { "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":5,\"completion_tokens\":2}}\n\n" } else { "" };
                         actix_web::HttpResponse::Ok().content_type("text/event-stream")
@@ -40,9 +50,16 @@ async fn fresh_task_gateway_accounts_usage_and_rejects_invalid_authority() {
         let (store, task) =
             crate::schedule_store::tests::enabled_fresh_task_on(db.clone(), None, 1, None).await;
         let config = crate::model_provider::ModelProviderConfig {
-            wire_protocol: Some(
-                desk_diagnose_core::model_profile::WireProtocol::OpenAiChatCompletions,
-            ),
+            wire_protocol: Some(if rejected {
+                WireProtocol::OpenAiResponses
+            } else {
+                WireProtocol::OpenAiChatCompletions
+            }),
+            output_limit_field: if rejected {
+                OutputLimitField::MaxOutputTokens
+            } else {
+                OutputLimitField::MaxTokens
+            },
             model: Some("task-test".into()),
             base_url: Some(format!("http://{address}/v1")),
             api_key: Some("local-fixture-key".into()),
@@ -156,11 +173,24 @@ async fn fresh_task_gateway_accounts_usage_and_rejects_invalid_authority() {
             };
             ModelRequest::text_only(vec![message], ResponseFormatSpec::None)
         };
-        let answer = model
-            .call(request(&task.prompt), &mut NullTurnSink)
-            .await
-            .unwrap();
-        assert_eq!(answer.text, "task answer");
+        let result = model.call(request(&task.prompt), &mut NullTurnSink).await;
+        if rejected {
+            assert!(result.is_err());
+            let row = crate::entity::model_egress_receipt::Entity::find()
+                .one(&db)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(row.state, crate::model_egress_store::STATE_FAILED);
+            assert!(row.model_output_envelope_id.is_none());
+            let usage: desk_diagnose_core::chat::TokenUsage =
+                serde_json::from_str(&row.usage_json.unwrap()).unwrap();
+            assert_eq!(usage.input_tokens, Some(3));
+            assert_eq!(usage.cache_read_tokens, Some(2));
+            assert_eq!(usage.output_tokens, Some(2));
+        } else {
+            assert_eq!(result.unwrap().text, "task answer");
+        }
         assert_eq!(count.load(Ordering::Relaxed), 1);
         let budget = agent_task_budget_reservation::Entity::find()
             .all(&db)

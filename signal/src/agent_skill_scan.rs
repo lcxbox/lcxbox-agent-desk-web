@@ -136,13 +136,14 @@ async fn scan_batch(
     let mut request = authorized.request;
     request.observation = seam.observation_context(request.use_case, Origin::User);
     let mut sink = NullTurnSink;
-    let turn = match boxed(|| seam.call_admitted(request, &mut sink, permit)).await {
-        Ok(turn) => turn,
-        Err(_) => {
-            close_failed(&store, &receipt_id).await;
-            return Err("provider");
-        }
-    };
+    let (turn, rejection) =
+        match boxed(|| seam.call_for_settlement(&request, &mut sink, permit, None)).await {
+            Ok(turn) => turn,
+            Err(_) => {
+                close_failed(&store, &receipt_id).await;
+                return Err("provider");
+            }
+        };
     boxed(|| {
         store.record_terminal_usage(
             &receipt_id,
@@ -152,6 +153,14 @@ async fn scan_batch(
     })
     .await
     .map_err(|_| "usage_receipt")?;
+    if rejection.is_some() {
+        close_failed(&store, &receipt_id).await;
+        return Err("provider");
+    }
+    if seam.is_responses() && turn.stop_reason == StopReason::MaxTokens {
+        close_failed(&store, &receipt_id).await;
+        return Err("incomplete_answer");
+    }
     let output = egress_policy(destination, &export_id)?
         .derive_model_output_envelope(&turn, &authorized.input_envelopes);
     match output {

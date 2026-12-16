@@ -43,6 +43,7 @@ impl ModelSeam for CompletionModel {
             "must never compress expired history to interpret a new result"
         );
         assert!(request.tools.is_empty());
+        assert!(request.previous_cache_projection.is_none());
         sink.on_text_delta("unvalidated provider bytes");
         self.0.call(request, sink).await
     }
@@ -125,6 +126,14 @@ async fn check_completion_usage(with_usage: bool, invalid_count: usize) {
                 binding: None,
             });
     }
+    let source =
+        SourceContextKey::derive(WireProtocol::OpenAiChatCompletions, "test", "test", "test");
+    let mut execution = serde_json::json!({
+        "tools":[{"name":"exec_command"}],
+        "messages":[{"role":"user","content":user.text}]
+    });
+    let baseline = crate::prompt_cache::observe(&mut execution, None, b"key", &source).unwrap();
+    session.cache_projection = Some(baseline.clone());
     let original_context = session.model_context_state.clone();
     if with_usage {
         let policy = crate::model_context::PinnedContextPolicy::window(
@@ -161,7 +170,14 @@ async fn check_completion_usage(with_usage: bool, invalid_count: usize) {
             "<｜｜DSML｜｜tool_calls>\n<｜｜DSML｜｜invoke name=\"exec\">",
         ));
     }
-    turns.push_back(answer("目录统计已完成"));
+    let mut interpretation = answer("目录统计已完成");
+    interpretation.provider_meta.cache_projection = crate::prompt_cache::observe(
+        &mut serde_json::json!({"messages":[{"role":"user","content":"du completed"}]}),
+        None,
+        b"key",
+        &source,
+    );
+    turns.push_back(interpretation);
     let model = CompletionModel(ScriptModel {
         turns: RefCell::new(turns),
         requests: Rc::new(RefCell::new(vec![])),
@@ -239,6 +255,22 @@ async fn check_completion_usage(with_usage: bool, invalid_count: usize) {
     );
     let stored = sess.inner.borrow();
     let stored = stored.as_ref().unwrap();
+    assert_eq!(stored.cache_projection.as_ref(), Some(&baseline));
+    execution["messages"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({
+            "role":"user","content":"Continue"
+        }));
+    let resumed = crate::prompt_cache::observe(
+        &mut execution,
+        stored.cache_projection.as_ref(),
+        b"key",
+        &source,
+    )
+    .unwrap();
+    assert_eq!(resumed.common_prefix_blocks, baseline.blocks.len());
+    assert_eq!(resumed.tools_changed, Some(false));
     assert_eq!(stored.model_context_state, original_context);
     assert_eq!(stored.context_usage_basis, original_usage);
     assert!(stored.context_notices.is_empty());

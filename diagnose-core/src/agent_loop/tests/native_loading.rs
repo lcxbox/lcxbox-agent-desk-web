@@ -1,21 +1,25 @@
 use super::*;
 
-struct NativeModel(WireProtocol, ScriptModel);
+pub(super) struct LoadingModel {
+    pub(super) protocol: WireProtocol,
+    pub(super) native: bool,
+    pub(super) inner: ScriptModel,
+}
 
 #[async_trait(?Send)]
-impl ModelSeam for NativeModel {
+impl ModelSeam for LoadingModel {
     fn model_output_token_limit(&self, request: &ModelRequest) -> Result<i64, AgentError> {
-        self.1.model_output_token_limit(request)
+        self.inner.model_output_token_limit(request)
     }
 
     async fn context_policy(
         &self,
         requirements: crate::model_capability::ModelRequirements,
     ) -> Result<crate::model_context::PinnedContextPolicy, AgentError> {
-        let mut policy = self.1.context_policy(requirements).await?;
-        policy.source_context_key = SourceContextKey::derive(self.0, "test", "test", "test");
-        policy.native_tool_loading = true;
-        policy.wire_protocol = Some(self.0);
+        let mut policy = self.inner.context_policy(requirements).await?;
+        policy.source_context_key = SourceContextKey::derive(self.protocol, "test", "test", "test");
+        policy.native_tool_loading = self.native;
+        policy.wire_protocol = Some(self.protocol);
         Ok(policy)
     }
 
@@ -24,15 +28,18 @@ impl ModelSeam for NativeModel {
         request: ModelRequest,
         sink: &mut dyn TurnSink,
     ) -> Result<ModelTurn, AgentError> {
-        self.1.call(request, sink).await
+        self.inner.call(request, sink).await
     }
 }
 
 #[tokio::test]
-async fn native_loading_commits_each_result_once_and_keeps_the_static_prefix() {
-    for protocol in [
-        WireProtocol::AnthropicMessages,
-        WireProtocol::OpenAiResponses,
+async fn repeated_loading_keeps_the_static_prefix_in_all_five_modes() {
+    for (protocol, native) in [
+        (WireProtocol::OpenAiChatCompletions, false),
+        (WireProtocol::AnthropicMessages, false),
+        (WireProtocol::AnthropicMessages, true),
+        (WireProtocol::OpenAiResponses, false),
+        (WireProtocol::OpenAiResponses, true),
     ] {
         let providers = crate::ai_agent::ai_agent_provider_registry();
         let inventory = providers
@@ -81,13 +88,14 @@ async fn native_loading_commits_each_result_once_and_keeps_the_static_prefix() {
             )
         };
         let requests = Rc::new(RefCell::new(vec![]));
-        let model = NativeModel(
+        let model = LoadingModel {
             protocol,
-            ScriptModel {
+            native,
+            inner: ScriptModel {
                 requests: requests.clone(),
                 turns: RefCell::new([load("first"), load("again"), answer("done")].into()),
             },
-        );
+        };
         let tools = RecordingTools {
             calls: Rc::new(RefCell::new(vec![])),
             reply: "unused".into(),
@@ -126,6 +134,44 @@ async fn native_loading_commits_each_result_once_and_keeps_the_static_prefix() {
             );
             assert!(!request.messages[0].text.contains(&marker));
         }
+        // The real loop may change declarations once on a successful load.
+        // Asking again for the same tool must leave both prefix layers intact.
+        assert!(
+            !requests[0]
+                .tools
+                .iter()
+                .any(|t| t.name == "request_scheduled_task")
+        );
+        assert!(
+            requests[1]
+                .tools
+                .iter()
+                .any(|t| t.name == "request_scheduled_task")
+        );
+        assert_eq!(requests[1].tools, requests[2].tools);
+        assert_eq!(requests[1].messages[0], requests[2].messages[0]);
+        let stored = store.inner.borrow();
+        let session = stored.as_ref().unwrap();
+        let json = session.encode_json_for_storage().unwrap();
+        let decoded = PersistedAgentSession::decode_json(&json).unwrap();
+        assert_eq!(
+            decoded.tool_views.len(),
+            usize::from(protocol != WireProtocol::OpenAiChatCompletions)
+        );
+        policy.preserve_history = true;
+        if !native {
+            assert!(requests.iter().all(|req| req.native_tools.is_none()));
+            assert!(!requests[0].messages[0].text.contains("tool_search"));
+            policy.native_tool_loading = true;
+            policy.platform_context_policy_revision += 1;
+            assert!(!crate::native_tools::enabled(&decoded, &policy, true));
+            policy.profile_revision += 1;
+            assert_eq!(
+                crate::native_tools::enabled(&decoded, &policy, true),
+                protocol != WireProtocol::OpenAiChatCompletions
+            );
+            continue;
+        }
         let initial = requests[0].native_tools.as_ref().unwrap();
         assert!(initial.results.is_empty());
         assert!(initial.initial.iter().any(|t| t == "describe_tools"));
@@ -146,16 +192,23 @@ async fn native_loading_commits_each_result_once_and_keeps_the_static_prefix() {
             assert_eq!(native.results[0].names, ["request_scheduled_task"]);
             assert_eq!(native.results[0].call_id, "first");
             assert_eq!(native.added, usize::from(index == 1));
-            assert!(req.tools.iter().any(|t| t.name == "request_scheduled_task"));
         }
-        let stored = store.inner.borrow();
-        let session = stored.as_ref().unwrap();
-        let json = session.encode_json_for_storage().unwrap();
-        let decoded = PersistedAgentSession::decode_json(&json).unwrap();
-        assert_eq!(decoded.tool_views.len(), 1);
-        policy.preserve_history = true;
         policy.native_tool_loading = false;
         assert!(crate::native_tools::enabled(&decoded, &policy, true));
+        policy.platform_context_policy_revision += 1;
+        assert!(crate::native_tools::enabled(&decoded, &policy, true));
+        let mut continued = requests[2].clone();
+        continued.native_tools = Some(crate::native_tools::NativeTools::seed(
+            search,
+            &continued.tools,
+            &decoded,
+            &policy,
+        ));
+        crate::native_tools::assemble(&mut continued, &decoded, &policy.key(), None);
+        assert_eq!(continued.native_tools, requests[2].native_tools);
+        assert_eq!(continued.messages[0], requests[2].messages[0]);
+        policy.profile_revision += 1;
+        assert!(!crate::native_tools::enabled(&decoded, &policy, true));
         policy.source_context_key = SourceContextKey::derive(protocol, "another", "test", "test");
         assert!(!crate::native_tools::enabled(&decoded, &policy, true));
         policy.native_tool_loading = true;
