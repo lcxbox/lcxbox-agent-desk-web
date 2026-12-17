@@ -327,3 +327,38 @@ async fn original_stop_socket_retries_only_stop_after_ack_loss_and_rejects_recon
         .unwrap()
         .unwrap();
 }
+
+#[actix_web::test]
+async fn incompatible_target_skips_computer_cancel_dispatch_without_sending() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("stop-incompatible.db");
+    let f = Fixture::new_for_actor(file_db(&path).await, "1").await;
+    ready(&f).await;
+    request(&f, "owner-stop-1", "private owner reason")
+        .await
+        .unwrap();
+    let id = work(&f).await.id;
+
+    let mut host =
+        crate::command_policy::tests::owner_host("host-original", "device-1", &["bash"], None)
+            .await;
+    let mut model = (*host.model).clone();
+    model.version_info.as_mut().unwrap().api_version = 0;
+    host.model = Arc::new(model);
+    let connections = Arc::new(SharedConnectionMap::new_oss());
+    connections
+        .write()
+        .await
+        .insert("host-original".into(), host);
+
+    let dispatcher = SignalComputerCancelDispatcher::new(f.store.db.clone(), connections);
+    assert_eq!(dispatcher.scan_once(0).await.unwrap(), (None, 0));
+    assert_eq!(work(&f).await.result_json, None);
+    assert!(
+        f.store
+            .computer_cancel_candidate(id)
+            .await
+            .unwrap()
+            .is_some()
+    );
+}

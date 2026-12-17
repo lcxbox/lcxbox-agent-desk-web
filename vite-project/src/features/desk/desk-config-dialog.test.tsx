@@ -5,8 +5,10 @@ import {
     canConnectCaptureTarget,
     canEnableAdaptiveResolution,
     adaptiveSelectionKey,
+    classifyVideoEncoderCapabilities,
     DESK_CONFIG_DEFAULTS,
     formatDisplayLabel,
+    hasCompatibleVideoEncoder,
     hasNoDisplaysForMode,
     hasUsableAudioDevices,
     isAudioCapabilityAvailable,
@@ -550,5 +552,113 @@ describe("DXGI capture notice", () => {
         fireEvent.click(trigger)
 
         expect(screen.getByText("pages.desk.dxgiVideoBlackBarWarning.body")).toBeInTheDocument()
+    })
+})
+
+describe("video encoder capabilities four-state consumption", () => {
+    function makeEncoderInit(
+        overrides: Partial<RemoteAccessInitializedData>,
+    ): RemoteAccessInitializedData {
+        return {
+            connection_epoch: "epoch-enc",
+            audio_device_list: {},
+            audio_encoder_list: [],
+            video_device_list: {
+                WGC: [makeDisplayInfo({
+                    device_name: "primary",
+                    desktop_coordinates: { left: 0, top: 0, right: 1920, bottom: 1080 },
+                })],
+            },
+            video_encoder_list: ["X264", "VP8"],
+            suggested_session_settings: {
+                capture_audio: false,
+                image_capture: "WGC",
+                video_device_name: "primary",
+                show_mouse: true,
+                video_encoder: "X264",
+                video_quality: 22,
+                video_fps: 60,
+                enable_dirty_rect: true,
+                adaptive_bitrate: true,
+                audio_capture: null,
+                audio_device: null,
+                audio_encoder: null,
+            },
+            session_settings_capabilities: {
+                capture_audio: "apply",
+                image_capture: "apply",
+                video_device_name: "apply",
+                show_mouse: "apply",
+                video_encoder: "apply",
+                video_quality: "apply",
+                video_fps: "apply",
+                enable_dirty_rect: "apply",
+                adaptive_bitrate: "apply",
+                audio_capture: "apply",
+                audio_device: "apply",
+                audio_encoder: "apply",
+            },
+            ...overrides,
+        } as RemoteAccessInitializedData
+    }
+
+    it("falls back to legacy video_encoder_list only when capabilities are omitted", () => {
+        expect(classifyVideoEncoderCapabilities(undefined, ["VP8", "X264"]).kind).toBe("omitted")
+        expect(classifyVideoEncoderCapabilities(null, ["VP8", "X264"]).kind).toBe("omitted")
+        expect(resolveVideoEncoder(null, null, ["VP8", "X264"], undefined)).toBe("VP8")
+        expect(hasCompatibleVideoEncoder(makeEncoderInit({ video_encoder_capabilities: null }))).toBe(true)
+    })
+
+    it("intersects known capabilities and skips unknown suggested encoders in supported state", () => {
+        const capabilities = [
+            { id: "H266", input_support: "RuntimeProbeRequired" },
+            { id: "VP8", input_support: "RuntimeProbeRequired" },
+            {
+                id: "AV1",
+                input_support: { Known: { width_alignment: 2, height_alignment: 2 } },
+            },
+        ]
+        const state = classifyVideoEncoderCapabilities(capabilities, ["X264", "VP8"])
+        expect(state.kind).toBe("supported")
+        if (state.kind === "supported") {
+            expect(state.knownIds).toEqual(["VP8"])
+        }
+        expect(resolveVideoEncoder("AV1", "H266", ["X264", "VP8"], capabilities)).toBe("VP8")
+        expect(
+            hasCompatibleVideoEncoder(
+                makeEncoderInit({
+                    video_encoder_list: ["X264", "VP8"],
+                    video_encoder_capabilities: capabilities,
+                    suggested_session_settings: {
+                        ...makeEncoderInit({}).suggested_session_settings,
+                        video_encoder: "H266",
+                    },
+                }),
+            ),
+        ).toBe(true)
+    })
+
+    it("returns null and blocks connection for explicit_empty, all_unknown, and empty intersection", () => {
+        expect(classifyVideoEncoderCapabilities([], ["X264"]).kind).toBe("explicit_empty")
+        expect(resolveVideoEncoder(null, "X264", ["X264"], [])).toBeNull()
+        expect(hasCompatibleVideoEncoder(makeEncoderInit({ video_encoder_capabilities: [] }))).toBe(false)
+
+        const allUnknown = [{ id: "H266", input_support: "RuntimeProbeRequired" }]
+        expect(classifyVideoEncoderCapabilities(allUnknown, ["X264"]).kind).toBe("all_unknown")
+        expect(resolveVideoEncoder(null, "X264", ["X264"], allUnknown)).toBeNull()
+        expect(
+            hasCompatibleVideoEncoder(makeEncoderInit({ video_encoder_capabilities: allUnknown })),
+        ).toBe(false)
+
+        const disjoint = [{ id: "AV1", input_support: "RuntimeProbeRequired" }]
+        const disjointState = classifyVideoEncoderCapabilities(disjoint, ["X264"])
+        expect(disjointState.kind).toBe("supported")
+        if (disjointState.kind === "supported") {
+            expect(disjointState.knownIds).toEqual([])
+        }
+        expect(resolveVideoEncoder(null, "X264", ["X264"], disjoint)).toBeNull()
+        expect(
+            hasCompatibleVideoEncoder(makeEncoderInit({ video_encoder_capabilities: disjoint })),
+        ).toBe(false)
     })
 })

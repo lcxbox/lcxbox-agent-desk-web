@@ -2,10 +2,13 @@ import type {
     AudioDevice,
     AudioEncoderId,
     DisplayInfo,
+    EncoderInputLimits,
     OperationSystemEnum,
     RemoteAccessInitializedData,
     RemoteSessionSettings,
     SelectedAudioDevice,
+    VideoEncoderCapability,
+    VideoEncoderCapabilityWireItem,
     VideoEncoderId,
 } from "@/services/types"
 import type { DeskDevicePreferencesV1 } from "./desk-preferences"
@@ -241,7 +244,7 @@ export function isAudioCapabilityAvailable(
         && (initData.audio_encoder_list?.length ?? 0) > 0
 }
 
-function videoEncoderId(value: string | null | undefined): VideoEncoderId | null {
+export function videoEncoderId(value: string | null | undefined): VideoEncoderId | null {
     switch (value?.toUpperCase()) {
         case "X264": return "X264"
         case "H264":
@@ -253,20 +256,122 @@ function videoEncoderId(value: string | null | undefined): VideoEncoderId | null
     }
 }
 
+export function parseKnownVideoEncoderCapability(
+    item: VideoEncoderCapabilityWireItem,
+): VideoEncoderCapability | null {
+    if (!item || typeof item !== "object") return null
+    const candidate = item as { id?: unknown; input_support?: unknown }
+    if (typeof candidate.id !== "string") return null
+    const knownId = videoEncoderId(candidate.id)
+    if (!knownId || candidate.id !== knownId) return null
+    const support = candidate.input_support
+    if (support === "RuntimeProbeRequired") {
+        return { id: knownId, input_support: "RuntimeProbeRequired" }
+    }
+    if (
+        support
+        && typeof support === "object"
+        && "Known" in support
+        && support.Known
+        && typeof support.Known === "object"
+    ) {
+        const limits = support.Known as {
+            width_alignment?: unknown
+            height_alignment?: unknown
+        }
+        if (
+            typeof limits.width_alignment === "number"
+            && typeof limits.height_alignment === "number"
+        ) {
+            return {
+                id: knownId,
+                input_support: { Known: support.Known as EncoderInputLimits },
+            }
+        }
+    }
+    return null
+}
+
+export type VideoEncoderCapabilityState =
+    | { kind: "omitted" }
+    | { kind: "explicit_empty" }
+    | { kind: "all_unknown" }
+    | {
+        kind: "supported"
+        capabilities: VideoEncoderCapability[]
+        knownIds: VideoEncoderId[]
+    }
+
+/**
+ * Classify `RemoteAccessInitializedData.video_encoder_capabilities` into its
+ * four forward-compatibility states:
+ *   - `omitted`: legacy host (`undefined` / `null`) -> fall back to `video_encoder_list`
+ *   - `explicit_empty`: host sent `[]` -> no compatible encoders
+ *   - `all_unknown`: every advertised item was unknown -> no compatible encoders
+ *   - `supported`: intersect known capability IDs with `video_encoder_list`
+ */
+export function classifyVideoEncoderCapabilities(
+    capabilities: ReadonlyArray<VideoEncoderCapabilityWireItem> | null | undefined,
+    availableList: ReadonlyArray<string>,
+): VideoEncoderCapabilityState {
+    if (capabilities == null) return { kind: "omitted" }
+    if (capabilities.length === 0) return { kind: "explicit_empty" }
+
+    const parsed = capabilities
+        .map(parseKnownVideoEncoderCapability)
+        .filter((item): item is VideoEncoderCapability => item !== null)
+    if (parsed.length === 0) return { kind: "all_unknown" }
+
+    const availableIds = new Set(
+        availableList
+            .map(videoEncoderId)
+            .filter((value): value is VideoEncoderId => value !== null),
+    )
+    const seen = new Set<VideoEncoderId>()
+    const knownIds: VideoEncoderId[] = []
+    for (const capability of parsed) {
+        if (availableIds.has(capability.id) && !seen.has(capability.id)) {
+            seen.add(capability.id)
+            knownIds.push(capability.id)
+        }
+    }
+    return { kind: "supported", capabilities: parsed, knownIds }
+}
+
+export function hasCompatibleVideoEncoder(
+    initData: RemoteAccessInitializedData | null | undefined,
+): boolean {
+    if (!initData) return false
+    return resolveVideoEncoder(
+        null,
+        initData.suggested_session_settings?.video_encoder,
+        initData.video_encoder_list ?? [],
+        initData.video_encoder_capabilities,
+    ) !== null
+}
+
 export function resolveVideoEncoder(
     preferred: string | null | undefined,
     suggested: string | null | undefined,
     available: ReadonlyArray<string>,
+    capabilities?: ReadonlyArray<VideoEncoderCapabilityWireItem> | null,
 ): VideoEncoderId | null {
-    const availableIds = new Set(available.map(videoEncoderId).filter(
-        (value): value is VideoEncoderId => value !== null,
-    ))
-    for (const candidate of [videoEncoderId(preferred), videoEncoderId(suggested)]) {
-        if (candidate && availableIds.has(candidate)) return candidate
+    const state = classifyVideoEncoderCapabilities(capabilities, available)
+    if (state.kind === "explicit_empty" || state.kind === "all_unknown") {
+        return null
     }
-    return available.map(videoEncoderId).find(
-        (value): value is VideoEncoderId => value !== null,
-    ) ?? null
+    const eligible = state.kind === "supported"
+        ? state.knownIds
+        : available
+            .map(videoEncoderId)
+            .filter((value): value is VideoEncoderId => value !== null)
+    if (eligible.length === 0) return null
+
+    const eligibleSet = new Set(eligible)
+    for (const candidate of [videoEncoderId(preferred), videoEncoderId(suggested)]) {
+        if (candidate && eligibleSet.has(candidate)) return candidate
+    }
+    return eligible[0] ?? null
 }
 
 export function resolveAudioEncoder(
@@ -316,6 +421,7 @@ export function resolveExecutableDeskConfig(
         fixed("video_encoder") ? null : resolved.video_encoder,
         suggested.video_encoder,
         initData.video_encoder_list,
+        initData.video_encoder_capabilities,
     )
 
     if (resolved.enable_audio) {

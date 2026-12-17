@@ -17,6 +17,7 @@ import { RestResponseError } from "@/lib/kubb-client"
 import type { OutboundView, OutboundPatch } from "@/services/types"
 import { DefaultSwitch } from "./default-switch"
 import { ManagerLinkBanner } from "@/features/settings/manager-link-banner"
+import { RemoteSignalingLinkBanner } from "@/features/settings/remote-signaling-link-banner"
 
 import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
@@ -344,6 +345,7 @@ export function DeskConnectionSettings() {
                 </p>
             </div>
 
+            <RemoteSignalingLinkBanner />
             <ManagerLinkBanner />
 
             <Card className="mb-6">

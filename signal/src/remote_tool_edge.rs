@@ -197,6 +197,77 @@ fn error(
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum TargetVersionGate {
+    RemoteTool,
+    ComputerUse,
+    EdgeExec,
+}
+
+pub(crate) fn target_api_version(target: &ConnectionState) -> i32 {
+    target
+        .model
+        .version_info
+        .as_ref()
+        .map_or(desk_server_version::SERVER_API_VERSION, |v| v.api_version)
+}
+
+pub(crate) fn check_target_version(
+    target: &ConnectionState,
+    gate: TargetVersionGate,
+) -> Result<(), AgentError> {
+    let version = target_api_version(target);
+    let supported = match gate {
+        TargetVersionGate::RemoteTool => desk_server_version::supports_remote_tool(version),
+        TargetVersionGate::ComputerUse => desk_server_version::supports_computer_use(version),
+        TargetVersionGate::EdgeExec => desk_server_version::supports_edge_exec(version),
+    };
+    if supported {
+        Ok(())
+    } else {
+        Err(error(
+            AgentErrorKind::UnsupportedCapability,
+            format!("target host API version {version} is unsupported for this operation"),
+            false,
+            true,
+        ))
+    }
+}
+
+pub(crate) async fn ensure_target_version_if_connected(
+    connections: &SharedConnectionMap,
+    target_connection_id: &str,
+    gate: TargetVersionGate,
+) -> Result<(), AgentError> {
+    let target = connections.read().await.get(target_connection_id).cloned();
+    if let Some(target) = target {
+        check_target_version(&target, gate)?;
+    }
+    Ok(())
+}
+
+pub(crate) async fn require_connected_target_version(
+    connections: &SharedConnectionMap,
+    target_connection_id: &str,
+    gate: TargetVersionGate,
+) -> Result<ConnectionState, AgentError> {
+    let target = connections
+        .read()
+        .await
+        .get(target_connection_id)
+        .cloned()
+        .ok_or_else(|| {
+            error(
+                AgentErrorKind::TargetOffline,
+                "target host is not connected",
+                false,
+                true,
+            )
+        })?;
+    check_target_version(&target, gate)?;
+    Ok(target)
+}
+
 fn browser_policy_auto_authorized(risk_tier: CapabilityRiskTier) -> bool {
     matches!(risk_tier, CapabilityRiskTier::R0 | CapabilityRiskTier::R1)
 }

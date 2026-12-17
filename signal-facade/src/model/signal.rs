@@ -156,9 +156,69 @@ mod remote_access_initialized_data_tests {
         // than mislabelling the host.
         assert_eq!(data.operation_system, OperationSystemEnum::Other);
         assert!(
-            data.video_encoder_capabilities.is_empty(),
-            "an omitted optional encoder capability list remains empty"
+            data.video_encoder_capabilities.is_none(),
+            "an omitted optional encoder capability list remains None"
         );
+    }
+
+    #[test]
+    fn remote_access_initialized_data_defaults_physical_display_fields_and_distinguishes_encoder_states()
+     {
+        let legacy_omitted = r#"{
+            "ice_servers": [],
+            "user_name": "tester",
+            "audio_device_list": {},
+            "audio_encoder_list": [],
+            "video_device_list": {},
+            "video_encoder_list": [],
+            "suggested_session_settings": {
+                "capture_audio": false,
+                "image_capture": null,
+                "video_device_name": null,
+                "show_mouse": true,
+                "video_encoder": "HEVC",
+                "video_quality": 22,
+                "video_fps": 60,
+                "enable_dirty_rect": true,
+                "adaptive_bitrate": true,
+                "audio_capture": null,
+                "audio_device": null,
+                "audio_encoder": null
+            },
+            "session_settings_capabilities": {
+                "capture_audio": "unsupported",
+                "image_capture": "apply",
+                "video_device_name": "apply",
+                "show_mouse": "apply",
+                "video_encoder": "apply",
+                "video_quality": "apply",
+                "video_fps": "apply",
+                "enable_dirty_rect": "apply",
+                "adaptive_bitrate": "apply",
+                "audio_capture": "unsupported",
+                "audio_device": "unsupported",
+                "audio_encoder": "unsupported"
+            },
+            "connection_epoch": "epoch-test",
+            "is_admin": false
+        }"#;
+        let decoded: RemoteAccessInitializedData =
+            serde_json::from_str(legacy_omitted).expect("decode without physical display fields");
+        assert!(!decoded.physical_display_mode_supported);
+        assert!(decoded.physical_display_capabilities.is_empty());
+        assert!(decoded.physical_display_external_changes.is_empty());
+        assert!(decoded.video_encoder_capabilities.is_none());
+        assert_eq!(
+            decoded.suggested_session_settings.video_encoder,
+            Some(crate::model::remote_session::SuggestedVideoEncoder::Unknown("HEVC".to_string()))
+        );
+
+        let mut explicit_empty_value: serde_json::Value =
+            serde_json::from_str(legacy_omitted).expect("json");
+        explicit_empty_value["video_encoder_capabilities"] = serde_json::json!([]);
+        let explicit_empty: RemoteAccessInitializedData =
+            serde_json::from_value(explicit_empty_value).expect("decode explicit empty");
+        assert_eq!(explicit_empty.video_encoder_capabilities, Some(vec![]));
     }
 
     /// A host that advertises its OS must round-trip so the browser can tailor

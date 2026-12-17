@@ -133,6 +133,7 @@ fn login_failure_response(
 #[post("/api/auth/logout")]
 pub async fn logout_account(session: Session) -> Result<HttpResponse, AWError> {
     session.remove_current_user();
+    session.remove(crate::service::client_version::SESSION_KEY_CLIENT_VERSION_REPORT);
     info!("Logout successful");
     Ok(HttpResponse::Ok().json(RestResponse::succeed()))
 }

@@ -25,9 +25,13 @@ import type {
     RemoteAccessInitializedData,
     OperationSystemEnum,
     Resolution,
+    VideoEncoderCapabilityWireItem,
     VideoEncoderId,
 } from "@/services/types"
-import type { DeskConfigFormSettings } from "./desk-config-model"
+import {
+    classifyVideoEncoderCapabilities,
+    type DeskConfigFormSettings,
+} from "./desk-config-model"
 
 type DeskConfigAdvancedTabProps = {
     adaptiveBitrateEnabled: boolean
@@ -64,14 +68,20 @@ export function DeskConfigAdvancedTab({
             }
             : undefined
     )
-    const videoEncoderOptions = canonicalVideoEncoderOptions(
+    const encoderState = classifyVideoEncoderCapabilities(
+        initData?.video_encoder_capabilities,
         initData?.video_encoder_list ?? [],
+    )
+    const videoEncoderOptions = compatibleVideoEncoderOptions(
+        initData?.video_encoder_list ?? [],
+        initData?.video_encoder_capabilities,
     )
 
     const encoderCompatible = (settingName: string) => {
         if (!sourceResolution) return true
         const id = encoderIdForSetting(settingName)
-        const capability = initData?.video_encoder_capabilities?.find(item => item.id === id)
+        if (!id || encoderState.kind !== "supported") return true
+        const capability = encoderState.capabilities.find(item => item.id === id)
         if (!capability || capability.input_support === "RuntimeProbeRequired") return true
         return limitsAcceptResolution(capability.input_support.Known, sourceResolution)
     }
@@ -292,6 +302,18 @@ export function encoderIdForSetting(settingName: string): VideoEncoderId | undef
         case "AV1": return "AV1"
         default: return undefined
     }
+}
+
+export function compatibleVideoEncoderOptions(
+    settingNames: ReadonlyArray<string>,
+    capabilities?: ReadonlyArray<VideoEncoderCapabilityWireItem> | null,
+): Array<{ id: VideoEncoderId; settingName: string }> {
+    const baseOptions = canonicalVideoEncoderOptions(settingNames)
+    const state = classifyVideoEncoderCapabilities(capabilities, settingNames)
+    if (state.kind === "omitted") return baseOptions
+    if (state.kind !== "supported") return []
+    const allowed = new Set(state.knownIds)
+    return baseOptions.filter((option) => allowed.has(option.id))
 }
 
 export function canonicalVideoEncoderOptions(

@@ -56,6 +56,7 @@ pub async fn run_local_api(
     tauri_bridge: Arc<TauriIpcBridge>,
     host_control_hub: Arc<host_control::HostControlHub>,
     manager_link_state: Arc<super::manager_link_state::ManagerLinkState>,
+    remote_signaling_link_state: Arc<super::remote_signaling_link_state::RemoteSignalingLinkState>,
     support_link_state: Arc<super::support_link_state::SupportLinkState>,
     manager_link_gate: Arc<super::manager_link_gate::ManagerLinkGate>,
     #[cfg(target_os = "linux")]
@@ -103,6 +104,7 @@ pub async fn run_local_api(
     let validator_data = web::Data::new(validator);
     let virtual_display_data = web::Data::new(virtual_display);
     let manager_link_state_data = web::Data::new(manager_link_state);
+    let remote_signaling_link_state_data = web::Data::new(remote_signaling_link_state);
     let support_link_state_data = web::Data::new(support_link_state);
     let manager_link_gate_data = web::Data::new(manager_link_gate);
     let client_ip_extractor_data = web::Data::new(
@@ -178,6 +180,7 @@ pub async fn run_local_api(
             .app_data(rc.host_control_hub.clone())
             .app_data(validator_data.clone())
             .app_data(manager_link_state_data.clone())
+            .app_data(remote_signaling_link_state_data.clone())
             .app_data(support_link_state_data.clone())
             .app_data(manager_link_gate_data.clone())
             .app_data(client_ip_extractor_data.clone())
@@ -224,6 +227,9 @@ pub async fn run_local_api(
                 )
             })
             .into_app()
+            .wrap(actix_web::middleware::from_fn(
+                crate::service::client_version::enforce_client_version,
+            ))
             .wrap(actix_web::middleware::from_fn(
                 crate::service::password::enforce_revision,
             ))

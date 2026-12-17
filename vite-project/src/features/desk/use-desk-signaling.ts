@@ -5,7 +5,9 @@ import { useEffect, useRef, useState, useCallback } from 'react';
 import { onPageFrozen } from '@/lib/page-lifecycle';
 import { v4 } from 'uuid';
 import { deskErrorCodeEnum } from '@/services/types';
+import { isClientVersionErrorCode } from '@/lib/desk-error-i18n';
 import {
+    SIGNALING_TYPE_CODE_ERROR,
     SIGNALING_TYPE_CODE_HEARTBEAT_ACKNOWLEDGED,
     SIGNALING_TYPE_CODE_SEND_HEARTBEAT,
 } from './constants';
@@ -85,6 +87,11 @@ const HEARTBEAT_TIMEOUT_MS = 60_000;
 const RECONNECT_BASE_DELAY_MS = 1_000;
 const RECONNECT_MAX_DELAY_MS = 30_000;
 
+export type FatalVersionError = {
+    code: number;
+    message: string | null;
+};
+
 export function useDeskSignaling({ usePrepared = false }: { usePrepared?: boolean } = {}) {
     const socketRef = useRef<WebSocket | null>(null);
     const [isConnected, setIsConnected] = useState(false);
@@ -92,6 +99,7 @@ export function useDeskSignaling({ usePrepared = false }: { usePrepared?: boolea
      *  4002 = the host evicted this peer because its desktop session left
      *  the console (see `SIGNALING_CLOSE_SESSION_CHANGED`). */
     const [lastCloseCode, setLastCloseCode] = useState<number | null>(null);
+    const [fatalVersionError, setFatalVersionError] = useState<FatalVersionError | null>(null);
     const messageQueue = useRef<QueuedMessage[]>([]);
     const subscribersRef = useRef<Set<SignalingSubscriber>>(new Set());
 
@@ -141,6 +149,7 @@ export function useDeskSignaling({ usePrepared = false }: { usePrepared?: boolea
     const reconnectTimerRef = useRef<number | null>(null);
     const reconnectAttemptsRef = useRef<number>(0);
     const intentionalCloseRef = useRef<boolean>(false);
+    const versionBlockedRef = useRef<boolean>(false);
 
     const clearHeartbeat = useCallback(() => {
         if (heartbeatTimerRef.current !== null) {
@@ -166,8 +175,9 @@ export function useDeskSignaling({ usePrepared = false }: { usePrepared?: boolea
     const claimSignalingSocket = usePrepared ? target?.claimSignalingSocket : undefined;
     const refreshTarget = target?.refresh;
     const connect = useCallback(async () => {
+        if (versionBlockedRef.current || intentionalCloseRef.current) return;
         try { if (assertCurrent) await assertCurrent(); } catch { void refreshTarget?.(); return; }
-        if (intentionalCloseRef.current) return;
+        if (versionBlockedRef.current || intentionalCloseRef.current) return;
         if (socketRef.current && (socketRef.current.readyState === WebSocket.CONNECTING || socketRef.current.readyState === WebSocket.OPEN)) return;
 
         console.log('Connecting to signaling server...');
@@ -231,14 +241,14 @@ export function useDeskSignaling({ usePrepared = false }: { usePrepared?: boolea
         };
 
         ws.onclose = (event: CloseEvent) => {
-            if (!intentionalCloseRef.current) void refreshTarget?.();
+            if (!intentionalCloseRef.current && !versionBlockedRef.current) void refreshTarget?.();
             console.log(`Signaling WebSocket closed (code ${event.code})`);
             // Same render batch as `isConnected`, so effects see both.
             setLastCloseCode(event.code);
             setIsConnected(false);
             clearHeartbeat();
 
-            if (!intentionalCloseRef.current) {
+            if (!intentionalCloseRef.current && !versionBlockedRef.current) {
                 const delay = Math.min(
                     RECONNECT_BASE_DELAY_MS * Math.pow(1.5, reconnectAttemptsRef.current),
                     RECONNECT_MAX_DELAY_MS
@@ -250,13 +260,35 @@ export function useDeskSignaling({ usePrepared = false }: { usePrepared?: boolea
         };
 
         ws.onerror = (error) => {
-            void refreshTarget?.();
+            if (!versionBlockedRef.current) void refreshTarget?.();
             console.error('Signaling WebSocket error', error);
         };
 
         ws.onmessage = (event) => {
             try {
                 const message = JSON.parse(event.data) as SignalingMessage;
+                const errorCode = message.response_state?.error_code;
+                if (
+                    message.signaling_type === SIGNALING_TYPE_CODE_ERROR
+                    && !message.from_connection_id
+                    && isClientVersionErrorCode(errorCode)
+                ) {
+                    versionBlockedRef.current = true;
+                    intentionalCloseRef.current = true;
+                    clearHeartbeat();
+                    clearReconnectTimer();
+                    messageQueue.current = [];
+                    setFatalVersionError({
+                        code: errorCode!,
+                        message: message.response_state?.message ?? null,
+                    });
+                    setIsConnected(false);
+                    if (socketRef.current === ws) {
+                        socketRef.current = null;
+                    }
+                    ws.close();
+                    return;
+                }
                 if (needsTargetRefresh(message)) void refreshTarget?.();
 
                 // Track heartbeat responses
@@ -314,7 +346,7 @@ export function useDeskSignaling({ usePrepared = false }: { usePrepared?: boolea
 
         if (socketRef.current?.readyState === WebSocket.OPEN) {
             socketRef.current.send(JSON.stringify(msg));
-        } else {
+        } else if (!versionBlockedRef.current) {
             console.warn('WebSocket not connected, queuing message', type);
             enqueue({ msg });
             if (!socketRef.current || socketRef.current.readyState === WebSocket.CLOSED) {
@@ -354,6 +386,9 @@ export function useDeskSignaling({ usePrepared = false }: { usePrepared?: boolea
             }
         }
 
+        if (versionBlockedRef.current) {
+            return { requestId: id, disposition: 'queued' };
+        }
         enqueue({ msg, replaceKey: opts.replaceKey, scope: opts.scope, onSent: opts.onSent });
         if (!socketRef.current || socketRef.current.readyState === WebSocket.CLOSED) {
             connect();
@@ -419,6 +454,7 @@ export function useDeskSignaling({ usePrepared = false }: { usePrepared?: boolea
     return {
         isConnected,
         lastCloseCode,
+        fatalVersionError,
         subscribe,
         sendMessage,
         sendTracked,

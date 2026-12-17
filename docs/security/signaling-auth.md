@@ -70,7 +70,8 @@ A host trusts every signaling server it is configured to connect to — the mana
 
 ## Notes
 
-- **Browser connections do not carry a token.** They authenticate with the Actix-Session cookie. Route extractors must use `Option<web::Query<VersionInfo>>`, and manager signaling routes are excluded from the global Session middleware.
+- **Browser connections do not carry a token.** They authenticate with the Actix-Session cookie. Handshake query parameters (token, role, and version metadata) are parsed through strict raw-query parsing (`parse_handshake_query`) so duplicate or malformed parameters are rejected rather than silently coerced, and manager signaling routes are excluded from the global Session middleware.
+- Client version gate (`CLIENT_VERSION_UNSUPPORTED`, code `126`) and Manager access policy (`CLIENT_VERSION_REJECTED`, code `127`) evaluate independently after credential parsing; version failures never alter credential/role adjudication.
 - The `local_signaling_token` is a host credential. It is masked in logs (the `SystemSettings` `Debug` output redacts it and the other secrets) and is never logged in plaintext.
 - Tokens for remote signaling and the manager are passed in the WebSocket URL query string. Application access logs record the path without Query or Referer; signaling logs omit raw frames and grant identifiers. Configure reverse-proxy access logs to omit credential-bearing queries too.
 

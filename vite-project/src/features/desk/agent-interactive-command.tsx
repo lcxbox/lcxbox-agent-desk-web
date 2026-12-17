@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/button';
 import type { GrantRequestItemDto, PermissionRequestDto } from '@/services/types';
 import { ExecPtyClient, type PtyCarrierPhase } from '@/features/exec/exec-pty-client';
 import { ExecPtyTerminal } from '@/features/exec/exec-pty-terminal';
+import { clientVersionErrorMessage, errorCodeOf, isClientVersionErrorCode } from '@/lib/desk-error-i18n';
 import { holdInteractiveTerminal, releaseInteractiveTerminal } from './interactive-terminals';
 
 /** Where the owner's terminal carrier for a pending interactive command runs. */
@@ -65,7 +66,7 @@ export function AgentInteractiveCommand({ request, item, context, canDecide, dis
         setError(null);
         current.current?.dispose();
         const next = new ExecPtyClient({
-            onPhase: (value, message) => {
+            onPhase: (value, message, code) => {
                 // A finished command releases its terminal; the result
                 // returns to the conversation.
                 if (value === 'closed') {
@@ -73,7 +74,13 @@ export function AgentInteractiveCommand({ request, item, context, canDecide, dis
                     return;
                 }
                 setPhase(value);
-                if (value === 'error' && message) setError(message);
+                if (value === 'error') {
+                    if (isClientVersionErrorCode(code)) {
+                        setError(clientVersionErrorMessage(t, code, message));
+                    } else if (message) {
+                        setError(message);
+                    }
+                }
             },
             onOpened: () => setPhase('opened'),
             onClosed: close,
@@ -92,7 +99,14 @@ export function AgentInteractiveCommand({ request, item, context, canDecide, dis
             if (!await onApprove(carrierId)) close();
         } catch (reason) {
             close();
-            setError(reason instanceof Error ? reason.message : t('pages.aiAgent.interactiveCommand.openFailed'));
+            const code = errorCodeOf(reason);
+            setError(
+                isClientVersionErrorCode(code)
+                    ? clientVersionErrorMessage(t, code, reason instanceof Error ? reason.message : undefined)
+                    : reason instanceof Error
+                        ? reason.message
+                        : t('pages.aiAgent.interactiveCommand.openFailed'),
+            );
         } finally {
             setPending(false);
         }

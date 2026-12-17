@@ -354,3 +354,32 @@ async fn a_stop_reaches_the_device_on_its_new_connection() {
     );
     assert!(candidate(&db, id).await.unwrap().is_none());
 }
+
+#[actix_web::test]
+async fn incompatible_target_does_not_send_cancel_or_falsely_complete() {
+    let (db, id) = fixture().await;
+    let connections = Arc::new(SharedConnectionMap::new_oss());
+    let mut host = crate::command_policy::tests::owner_host(
+        "replacement-host",
+        "original-device",
+        &["bash"],
+        None,
+    )
+    .await;
+    let mut model = (*host.model).clone();
+    model.version_info.as_mut().unwrap().api_version = 0;
+    host.model = Arc::new(model);
+    connections
+        .write()
+        .await
+        .insert("replacement-host".into(), host);
+    let dispatcher = SignalCommandCancelDispatcher::new(db.clone(), connections);
+    assert_eq!(dispatcher.scan_once(0).await.unwrap(), (None, 0));
+    let still_pending = task::Entity::find_by_id(id)
+        .one(&db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_ne!(still_pending.status, "done");
+    assert!(candidate(&db, id).await.unwrap().is_some());
+}

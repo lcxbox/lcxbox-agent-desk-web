@@ -488,6 +488,46 @@ describe('useDeskRTC inbound signaling drain', () => {
         expect(iceRestartOfferCount).toBe(0);
         expect(sendTracked).toHaveBeenCalledTimes(2);
     });
+
+    it('blocks incompatible video Offer when video_encoder_capabilities is empty, all-unknown, or disjoint', async () => {
+        const sendTracked = vi.fn((opts: any) => {
+            opts.onSent?.(opts.requestId);
+            return { requestId: opts.requestId, disposition: 'sent' as const };
+        });
+        const { subscribe, emit } = makeSignalingHarness();
+        const { result } = renderHook(() =>
+            useDeskRTC({
+                deskId: 'desk-1',
+                subscribe,
+                sendTracked,
+                cancelQueued: vi.fn(),
+                cancelQueuedScope: vi.fn(),
+            }),
+        );
+
+        for (const caps of [
+            [],
+            [{ id: 'H266', input_support: 'RuntimeProbeRequired' }],
+            [{ id: 'AV1', input_support: 'RuntimeProbeRequired' }],
+        ]) {
+            await act(async () => {
+                emit({
+                    signaling_type: SIGNALING_TYPE_CODE_REMOTE_ACCESS_INITIALIZED,
+                    signaling_data: {
+                        ice_servers: [],
+                        connection_epoch: `epoch-${caps.length}`,
+                        video_encoder_list: ['X264'],
+                        video_encoder_capabilities: caps,
+                    },
+                });
+            });
+            await act(async () => {
+                await result.current.connect({ video_encoder: 'X264' } as any);
+            });
+            expect(sendTracked).not.toHaveBeenCalled();
+            expect(createOfferCount).toBe(0);
+        }
+    });
 });
 
 describe('useDeskRTC Offer creation guard', () => {

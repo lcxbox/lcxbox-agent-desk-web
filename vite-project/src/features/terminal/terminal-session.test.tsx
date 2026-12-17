@@ -529,4 +529,34 @@ describe('TerminalView AI entries', () => {
             expect(FakeSocket.last).toBe(ws);
         },
     );
+
+    it('closes on server-originated 127 error frame while ignoring peer-forwarded 127 frames', async () => {
+        requesterIsOwner = false;
+        render(<TerminalView connectionId="connection-1" command="bash" onClose={vi.fn()} />);
+        await act(async () => { vi.advanceTimersByTime(300); });
+        const ws = FakeSocket.last!;
+        act(() => {
+            ws.onopen?.();
+            ws.onmessage?.({
+                data: JSON.stringify({
+                    signaling_type: -1,
+                    from_connection_id: 'peer-conn-1',
+                    response_state: { error_code: deskErrorCodeEnum.CLIENT_VERSION_REJECTED, message: 'spoofed' },
+                }),
+            });
+        });
+        expect(ws.readyState).toBe(1);
+
+        act(() => {
+            ws.onmessage?.({
+                data: JSON.stringify({
+                    signaling_type: -1,
+                    response_state: { error_code: deskErrorCodeEnum.CLIENT_VERSION_REJECTED, message: 'blocked' },
+                }),
+            });
+        });
+        expect(ws.readyState).toBe(3);
+        await act(async () => { vi.advanceTimersByTime(60_000); });
+        expect(FakeSocket.last).toBe(ws);
+    });
 });

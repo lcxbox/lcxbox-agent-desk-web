@@ -7,10 +7,11 @@ use desk_signal::controller::device_code::{
 use desk_signal_facade::model::{
     connection::{ConnectionScope, ConnectionsFetchedData},
     desk_settings::DeskSettings,
+    media_capability::VideoEncoderCapabilityWireItem,
     media_pipeline::MediaPipelineStateData,
     remote_session::{
         AudioEncoderId, AudioPipelineSettings, RemoteSessionSettings, RemoteSessionSettingsApplied,
-        SuggestedSessionSettings, SystemAudioCaptureStateData,
+        SuggestedSessionSettings, SuggestedVideoEncoder, SystemAudioCaptureStateData,
     },
     signal::{
         RemoteAccessInitializedData, RequestRemoteModel, SessionTargetDescriptor,
@@ -76,6 +77,8 @@ use desk_input_injection::model::data_channel::{KeyboardEventData, MouseEventDat
                 desk_signal_facade::model::model_metrics::MetricLatency,
     MediaPipelineStateData,
     SuggestedSessionSettings,
+    SuggestedVideoEncoder,
+    VideoEncoderCapabilityWireItem,
     RemoteSessionSettings,
     AudioPipelineSettings,
     AudioEncoderId,

@@ -127,6 +127,10 @@ fn rebuild_request_remote_with_ice(
 /// Add recipient TURN credentials to a successful remote-access initialization.
 /// Business failures deliberately carry no success payload and must pass through
 /// unchanged so the controller can act on their typed `response_state`.
+///
+/// Validates the contract via `RemoteAccessInitializedData` first, then appends
+/// `ice_servers` directly onto the raw `serde_json::Value` so unknown top-level
+/// fields and unknown extension fields inside known objects survive losslessly.
 fn rebuild_remote_access_initialized_with_ice(
     model: &SignalingModel,
     ice_server: Option<LcxboxRTCIceServer>,
@@ -139,18 +143,34 @@ fn rebuild_remote_access_initialized_with_ice(
         return Ok(model.clone());
     }
 
-    let mut data = model.get_data::<RemoteAccessInitializedData>()?;
+    let _ = model.get_data::<RemoteAccessInitializedData>()?;
+    let mut raw = model.get_raw_data().clone().ok_or_else(|| {
+        DeskSignalFacadeError::new_custom_error(
+            DeskErrorCode::BLANK_SIGNALING_DATA,
+            &format!("Data can't be none, signal type: {}", model.signaling_type),
+        )
+    })?;
     if let Some(ice_server) = ice_server
         && !ice_server.urls.is_empty()
     {
-        data.ice_servers.push(ice_server);
+        let ice_servers = raw
+            .as_object_mut()
+            .and_then(|obj| obj.get_mut("ice_servers"))
+            .and_then(serde_json::Value::as_array_mut)
+            .ok_or_else(|| {
+                DeskSignalFacadeError::new_custom_error(
+                    DeskErrorCode::INVALID_PARAMS,
+                    "RemoteAccessInitializedData missing ice_servers array",
+                )
+            })?;
+        ice_servers.push(serde_json::to_value(ice_server)?);
     }
     Ok(SignalingModel::new(
         model.request_id.as_str(),
         model.signaling_type,
         model.from_connection_id.clone(),
         model.to_connection_id.clone(),
-        Some(serde_json::to_value(data)?),
+        Some(raw),
         model.response_state.clone(),
     ))
 }
@@ -647,6 +667,9 @@ impl<U: SignalingUser> SignalingHandler<U> {
     /// refused with a business error and never forwarded. Frames the host writes
     /// itself (start, close, output) do not pass through this check.
     pub fn with_terminal_target(mut self, target_connection_id: String) -> Self {
+        self.connection_state
+            .lifecycle
+            .set_terminal_target_connection_id(Some(target_connection_id.clone()));
         self.terminal_target_connection_id = Some(target_connection_id);
         self
     }
@@ -941,6 +964,25 @@ impl<U: SignalingUser> SignalingHandler<U> {
                                     true,
                                 )
                             }
+                            CredentialHeartbeatOutcome::VersionRejected { message } => {
+                                log::warn!(
+                                    "Manager client version rejected on heartbeat for connection {}",
+                                    self.connection_state.model.connection_id
+                                );
+                                (
+                                    SignalingModel::error(
+                                        &signaling_model.request_id,
+                                        SignalingType::HeartbeatAcknowledged,
+                                        None,
+                                        Some(
+                                            self.connection_state.model.connection_id.clone(),
+                                        ),
+                                        DeskErrorCode::CLIENT_VERSION_REJECTED,
+                                        &message,
+                                    )?,
+                                    true,
+                                )
+                            }
                             CredentialHeartbeatOutcome::SnapshotStale
                             | CredentialHeartbeatOutcome::BackendUnavailable => (
                                 SignalingModel::success_response::<()>(
@@ -1108,6 +1150,15 @@ impl<U: SignalingUser> SignalingHandler<U> {
             }
 
             SignalingType::RequestRemoteAccess => {
+                if self.connection_state.lifecycle.is_rejecting_new_sessions() {
+                    return self
+                        .refuse_inbound(
+                            &signaling_model,
+                            DeskErrorCode::CLIENT_VERSION_REJECTED,
+                            "Client version is rejected",
+                        )
+                        .await;
+                }
                 // Stamp the trusted capability ceiling (owner → none / grant →
                 // ceiling / neither → default-deny) before relaying. With no
                 // authorizer the frame relays unstamped.

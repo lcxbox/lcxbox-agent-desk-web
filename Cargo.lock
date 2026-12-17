@@ -3107,6 +3107,7 @@ dependencies = [
  "desk-agent-protocol",
  "desk-diagnose-core",
  "desk-document-conversion",
+ "desk-server-version",
  "desk-utils",
  "futures",
  "futures-util",

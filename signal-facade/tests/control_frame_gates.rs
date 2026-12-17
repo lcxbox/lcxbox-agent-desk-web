@@ -476,3 +476,139 @@ async fn admit_remote_access_runs_the_handler_admission_or_allows_without_one() 
         RemoteAccessAdmissionOutcome::Reject { code, .. } if code == DeskErrorCode::REMOTE_ACCESS_LOCKED
     ));
 }
+
+#[actix_web::test]
+async fn rejecting_new_sessions_refuses_request_remote_access_with_127() {
+    let map = web::Data::new(SharedConnectionMap::new());
+    let (mut host_body, _host) = host("host-a", map.clone()).await;
+    let (mut browser_body, mut browser) = browser("browser", map.clone()).await;
+
+    browser
+        .connection_state
+        .lifecycle
+        .set_rejecting_new_sessions(true);
+    let req = SignalingModel::new(
+        "req-remote-1",
+        SignalingType::RequestRemoteAccess,
+        None,
+        Some("host-a".into()),
+        Some(serde_json::json!({ "purpose": "remote_desktop" })),
+        None,
+    );
+    let text = serde_json::to_string(&req).unwrap();
+    let control = browser.handle_message(text.into()).await.unwrap();
+    assert_eq!(
+        control,
+        desk_signal_facade::service::MessageControl::Continue
+    );
+
+    let reply = next_frame(&mut browser_body)
+        .await
+        .expect("refusal reply on browser socket");
+    assert_eq!(reply.request_id, "req-remote-1");
+    assert_eq!(reply.signaling_type, SignalingType::RemoteAccessInitialized);
+    assert_eq!(
+        reply.response_state.unwrap().error_code,
+        DeskErrorCode::CLIENT_VERSION_REJECTED.code()
+    );
+    assert!(next_frame(&mut host_body).await.is_none());
+}
+
+#[actix_web::test]
+async fn heartbeat_version_rejected_returns_127_with_same_request_id_and_closes() {
+    struct VersionRejectedAuthorizer;
+    #[async_trait::async_trait]
+    impl desk_signal_facade::service::CredentialHeartbeatAuthorizer for VersionRejectedAuthorizer {
+        async fn authorize_heartbeat(
+            &self,
+            _state: &ConnectionState,
+        ) -> desk_signal_facade::service::CredentialHeartbeatOutcome {
+            desk_signal_facade::service::CredentialHeartbeatOutcome::VersionRejected {
+                message: "Blocked build".to_string(),
+            }
+        }
+    }
+
+    let map = web::Data::new(SharedConnectionMap::new());
+    let (response, session) = websocket().await;
+    let mut host_body = response.into_body();
+    let peer = SignalingPeer {
+        version_info: Some(VersionInfo {
+            api_version: 1,
+            build_number: 42,
+            commit_hash: String::new(),
+            debug_build: false,
+        }),
+        peer: PeerInfo {
+            remote_desk_type: RemoteDeskTypeEnum::Server,
+            operation_system: Default::default(),
+            display_name: None,
+        },
+        server: None,
+    };
+    let mut host_handler = SignalingHandler::init(
+        "host-version-rejected".into(),
+        peer,
+        map,
+        session,
+        Owner,
+        None,
+        None,
+        None,
+        AuthContext::token_auth(1, 1, RemoteDeskTypeEnum::Server),
+        CredentialPolicy::ManagerToken(Arc::new(VersionRejectedAuthorizer)),
+        1,
+        None,
+    )
+    .await
+    .unwrap();
+
+    let hb = SignalingModel::new(
+        "hb-req-127",
+        SignalingType::SendHeartbeat,
+        None,
+        None,
+        None,
+        None,
+    );
+    let control = host_handler
+        .handle_message(serde_json::to_string(&hb).unwrap().into())
+        .await
+        .unwrap();
+    assert_eq!(control, desk_signal_facade::service::MessageControl::Close);
+
+    let reply = next_frame(&mut host_body)
+        .await
+        .expect("heartbeat error reply");
+    assert_eq!(reply.request_id, "hb-req-127");
+    assert_eq!(reply.signaling_type, SignalingType::HeartbeatAcknowledged);
+    let state = reply.response_state.unwrap();
+    assert_eq!(
+        state.error_code,
+        DeskErrorCode::CLIENT_VERSION_REJECTED.code()
+    );
+    assert_eq!(state.message.as_deref(), Some("Blocked build"));
+}
+
+#[actix_web::test]
+async fn with_terminal_target_syncs_lifecycle_target_connection_id() {
+    let map = web::Data::new(SharedConnectionMap::new());
+    let (_body, browser) = browser("term-browser", map.clone()).await;
+    assert_eq!(
+        browser
+            .connection_state
+            .lifecycle
+            .terminal_target_connection_id(),
+        None
+    );
+
+    let browser = browser.with_terminal_target("host-target-9".into());
+    assert_eq!(
+        browser
+            .connection_state
+            .lifecycle
+            .terminal_target_connection_id()
+            .as_deref(),
+        Some("host-target-9")
+    );
+}

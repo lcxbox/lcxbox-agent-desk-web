@@ -96,6 +96,31 @@ pub struct VideoEncoderCapability {
     pub input_support: EncoderInputSupport,
 }
 
+/// Wire wrapper for `RemoteAccessInitializedData.video_encoder_capabilities`
+/// so unknown encoder capabilities from newer hosts survive decoding without
+/// breaking the flat JSON item shape.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(untagged)]
+pub enum VideoEncoderCapabilityWireItem {
+    Known(VideoEncoderCapability),
+    Unknown(serde_json::Value),
+}
+
+impl VideoEncoderCapabilityWireItem {
+    pub const fn as_known(&self) -> Option<&VideoEncoderCapability> {
+        match self {
+            Self::Known(cap) => Some(cap),
+            Self::Unknown(_) => None,
+        }
+    }
+}
+
+impl From<VideoEncoderCapability> for VideoEncoderCapabilityWireItem {
+    fn from(value: VideoEncoderCapability) -> Self {
+        Self::Known(value)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EncoderCompatibility {
     Compatible,
@@ -322,5 +347,32 @@ mod tests {
             compatible_encoders(Resolution::new(4096, 2160), &capabilities),
             vec![VideoEncoderId::X264]
         );
+    }
+
+    #[test]
+    fn wire_item_keeps_flat_json_and_preserves_unknown_entries() {
+        let known = VideoEncoderCapabilityWireItem::Known(VideoEncoderCapability::for_id(
+            VideoEncoderId::X264,
+        ));
+        let encoded = serde_json::to_value(&known).unwrap();
+        assert_eq!(encoded["id"], "X264");
+        assert!(encoded.get("Known").is_none());
+
+        let decoded: VideoEncoderCapabilityWireItem = serde_json::from_value(encoded).unwrap();
+        assert_eq!(decoded, known);
+
+        let unknown_raw = serde_json::json!({
+            "id": "HEVC",
+            "input_support": "RuntimeProbeRequired",
+            "extra": { "profile": "main" }
+        });
+        let decoded_unknown: VideoEncoderCapabilityWireItem =
+            serde_json::from_value(unknown_raw.clone()).unwrap();
+        assert!(decoded_unknown.as_known().is_none());
+        assert_eq!(serde_json::to_value(&decoded_unknown).unwrap(), unknown_raw);
+
+        use utoipa::PartialSchema;
+        let schema = serde_json::to_value(VideoEncoderCapabilityWireItem::schema()).unwrap();
+        assert!(schema.get("oneOf").is_some() || schema.get("anyOf").is_some());
     }
 }

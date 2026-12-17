@@ -79,7 +79,7 @@ use std::{
     ops::Deref,
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
 };
 use tokio::sync::{Notify, RwLock, oneshot};
@@ -185,6 +185,9 @@ impl ConnectionState {
 pub struct ConnectionLifecycle {
     retired: AtomicBool,
     cleanup_started: AtomicBool,
+    rejecting_new_sessions: AtomicBool,
+    admitted_policy_revision: AtomicU64,
+    terminal_target_connection_id: std::sync::RwLock<Option<String>>,
     wake: Notify,
 }
 
@@ -196,6 +199,38 @@ impl ConnectionLifecycle {
     pub fn retire(&self) {
         self.retired.store(true, Ordering::Release);
         self.wake.notify_waiters();
+    }
+
+    pub fn is_rejecting_new_sessions(&self) -> bool {
+        self.rejecting_new_sessions.load(Ordering::Acquire)
+    }
+
+    pub fn set_rejecting_new_sessions(&self, rejecting: bool) {
+        self.rejecting_new_sessions
+            .store(rejecting, Ordering::Release);
+    }
+
+    pub fn admitted_policy_revision(&self) -> u64 {
+        self.admitted_policy_revision.load(Ordering::Acquire)
+    }
+
+    pub fn set_admitted_policy_revision(&self, revision: u64) {
+        self.admitted_policy_revision
+            .store(revision, Ordering::Release);
+    }
+
+    pub fn terminal_target_connection_id(&self) -> Option<String> {
+        self.terminal_target_connection_id
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    pub fn set_terminal_target_connection_id(&self, target_connection_id: Option<String>) {
+        *self
+            .terminal_target_connection_id
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = target_connection_id;
     }
 
     pub(crate) fn claim_cleanup(&self) -> Option<ConnectionCleanupClaim<'_>> {
@@ -643,5 +678,28 @@ mod tests {
             receiver.blocking_recv().unwrap().signaling_type,
             SignalingType::TerminalCommandsListed
         );
+    }
+
+    #[test]
+    fn connection_lifecycle_tracks_policy_revision_eviction_and_terminal_target() {
+        let lifecycle = ConnectionLifecycle::default();
+        assert!(!lifecycle.is_retired());
+        assert!(!lifecycle.is_rejecting_new_sessions());
+        assert_eq!(lifecycle.admitted_policy_revision(), 0);
+        assert_eq!(lifecycle.terminal_target_connection_id(), None);
+
+        lifecycle.set_admitted_policy_revision(7);
+        assert_eq!(lifecycle.admitted_policy_revision(), 7);
+
+        lifecycle.set_rejecting_new_sessions(true);
+        assert!(lifecycle.is_rejecting_new_sessions());
+
+        lifecycle.set_terminal_target_connection_id(Some("host-conn-1".to_string()));
+        assert_eq!(
+            lifecycle.terminal_target_connection_id().as_deref(),
+            Some("host-conn-1")
+        );
+        lifecycle.set_terminal_target_connection_id(None);
+        assert_eq!(lifecycle.terminal_target_connection_id(), None);
     }
 }

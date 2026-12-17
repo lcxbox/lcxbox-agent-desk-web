@@ -95,7 +95,7 @@ impl SignalAgentExecPending {
         Self::default()
     }
 
-    fn register_approval(
+    pub(crate) fn register_approval(
         &self,
         request_id: String,
         browser_connection_id: String,
@@ -378,6 +378,10 @@ async fn control_on(
     execution_generation: &str,
     action: ExecControlAction,
 ) -> Result<Option<ExecStateReplyPayload>, AgentError> {
+    crate::remote_tool_edge::check_target_version(
+        target,
+        crate::remote_tool_edge::TargetVersionGate::EdgeExec,
+    )?;
     let connection_id = target.model.connection_id.clone();
     let (request_id, rx) = pending.register_state_query(execution_generation, &connection_id);
     let payload = ExecControlPayload {
@@ -491,6 +495,14 @@ pub(crate) async fn cancel_conversation_commands(
     let Some(target) = target else {
         return;
     };
+    if crate::remote_tool_edge::check_target_version(
+        &target,
+        crate::remote_tool_edge::TargetVersionGate::EdgeExec,
+    )
+    .is_err()
+    {
+        return;
+    }
     for task in tasks {
         let payload = ExecControlPayload {
             execution_generation: task.execution_generation.clone(),
@@ -773,11 +785,34 @@ impl SignalAgentTools {
         preclaimed: bool,
         secret_release: Option<&crate::agent_secrets::SecretRelease>,
     ) -> Result<SignalDispatch, AgentError> {
-        let target = self.connection(&self.target_connection_id).await?;
         let request_id = plan.execution_generation.clone();
+        let exec_store = crate::agent_exec_store::SignalAgentExecStore::new(self.db.clone());
+        let target = match self.connection(&self.target_connection_id).await {
+            Ok(target) => target,
+            Err(error) => {
+                if preclaimed && let Err(store_error) = exec_store.mark_unsent(&request_id).await {
+                    log::warn!(
+                        "[agent-exec] could not settle preclaimed task on missing target: {}",
+                        store_error.message
+                    );
+                }
+                return Err(error);
+            }
+        };
+        if let Err(error) = crate::remote_tool_edge::check_target_version(
+            &target,
+            crate::remote_tool_edge::TargetVersionGate::EdgeExec,
+        ) {
+            if preclaimed && let Err(store_error) = exec_store.mark_unsent(&request_id).await {
+                log::warn!(
+                    "[agent-exec] could not settle preclaimed task on incompatible target: {}",
+                    store_error.message
+                );
+            }
+            return Err(error);
+        }
         let permission =
             desk_diagnose_core::model_observability::permission::authorized(&plan.authorization);
-        let exec_store = crate::agent_exec_store::SignalAgentExecStore::new(self.db.clone());
         let deadline = desk_agent_data_store::datetime::utc_now()
             + desk_agent_data_store::datetime::database_interval(
                 jiff::SignedDuration::from_millis(result_wait_ms(plan.timeout_ms)),
@@ -1362,6 +1397,12 @@ impl ToolSeam for SignalAgentTools {
             // approved command policy plan does.
             snapshot: None,
         };
+        crate::remote_tool_edge::ensure_target_version_if_connected(
+            &self.connections,
+            &self.target_connection_id,
+            crate::remote_tool_edge::TargetVersionGate::EdgeExec,
+        )
+        .await?;
         let Some(approval_rx) = self.pending.register_approval(
             exec_request_id.0.clone(),
             browser_connection_id.to_string(),
@@ -2375,5 +2416,114 @@ mod tests {
             rx.await.unwrap(),
             EdgeExecDisposition::RejectedBeforeDispatch { .. }
         ));
+    }
+
+    #[actix_web::test]
+    async fn incompatible_target_blocks_control_on_cancel_and_settles_preclaimed_dispatch() {
+        let db = crate::config::test_support::Database::connect("sqlite::memory:")
+            .await
+            .unwrap();
+        crate::db::initialize_schema(&db).await.unwrap();
+
+        let mut incompatible = host(false).await;
+        let mut model = (*incompatible.model).clone();
+        model.version_info.as_mut().unwrap().api_version = 0;
+        incompatible.model = Arc::new(model);
+
+        let pending = Arc::new(SignalAgentExecPending::new());
+        let control_err = control_on(
+            &pending,
+            &incompatible,
+            "gen-1",
+            ExecControlAction::Cancel {
+                requested_by: "1".into(),
+            },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(control_err.kind, AgentErrorKind::UnsupportedCapability);
+
+        let connections = Arc::new(SharedConnectionMap::new_oss());
+        connections
+            .write()
+            .await
+            .insert("host".into(), incompatible);
+
+        // Preclaimed task must converge to terminal unsent failure when target reconnects at api_version=0.
+        let store = crate::agent_exec_store::SignalAgentExecStore::new(db.clone());
+        let (plan, validation_input) = prepared_plan("echo hi");
+        let now = desk_agent_data_store::datetime::utc_now();
+        store
+            .create(
+                &plan.exec_request_id.0,
+                &plan.execution_generation,
+                "conv",
+                "call-1",
+                "host",
+                "device-1",
+                now + desk_agent_data_store::datetime::database_interval(
+                    jiff::SignedDuration::from_secs(30),
+                ),
+            )
+            .await
+            .unwrap();
+
+        let exec = SignalAgentTools::new(
+            db.clone(),
+            connections.clone(),
+            pending.clone(),
+            "host".into(),
+            EvidenceSnapshot::record("exec", "", "", Vec::new()),
+            ExecAdmissionPolicy::OwnerInteractive,
+            RiskLevel::High,
+            vec!["bash".into()],
+            10_000,
+        );
+        let ctx = ExecContext {
+            agent_turn_fence: None,
+            conversation_id: "conv".into(),
+            turn_id: "turn".into(),
+            tool_call_id: "call-1".into(),
+            actor_id: "1".into(),
+            policy_revision: 1,
+            scope: AgentScope {
+                granted: vec![],
+                expires_at: None,
+                policy_name: None,
+            },
+            connection_id: None,
+        };
+        let Err(err) = exec
+            .dispatch(
+                1,
+                ctx.scope.clone(),
+                plan.clone(),
+                validation_input,
+                None,
+                None,
+                &ctx,
+                true,
+                None,
+            )
+            .await
+        else {
+            panic!("expected UnsupportedCapability rejection");
+        };
+        assert_eq!(err.kind, AgentErrorKind::UnsupportedCapability);
+
+        let row = store
+            .find_by_generation(&plan.execution_generation)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.status, crate::agent_exec_store::STATUS_DONE);
+        assert_eq!(
+            row.result_text.as_deref(),
+            Some("execution was not sent to the host")
+        );
+
+        // Standalone conversation command cancellation skips incompatible target without registering state query.
+        cancel_conversation_commands(&connections, &db, "conv", "host", "1").await;
+        assert!(pending.state_queries.lock().unwrap().is_empty());
     }
 }

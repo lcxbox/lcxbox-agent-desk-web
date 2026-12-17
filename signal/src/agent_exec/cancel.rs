@@ -151,6 +151,9 @@ impl SignalCommandCancelDispatcher {
         if target.client_id.as_deref() != Some(selected.audience.as_str())
             || target.auth_context.auth_kind != AuthKind::TokenAuth
             || target.auth_context.remote_desk_type != RemoteDeskTypeEnum::Server
+            || !desk_server_version::supports_edge_exec(
+                crate::remote_tool_edge::target_api_version(&target),
+            )
         {
             return Err(unavailable());
         }

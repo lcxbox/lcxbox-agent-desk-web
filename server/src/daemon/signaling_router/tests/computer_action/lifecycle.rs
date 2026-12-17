@@ -27,7 +27,6 @@ pub(super) async fn from_socket(
     crate::daemon::signaling_proxy::inbound::handle_inbound_signaling_text(
         serde_json::to_string(&frame).unwrap(),
         ctx,
-        false,
     )
     .await;
 }

@@ -48,7 +48,7 @@ import { useFileTransfer, isConnectionError, type TransferProgress } from "./use
 import { CONNECTION_FAILURE_KEYS, TransferUnavailableAlert } from "./transfer-unavailable-alert"
 import { useToast } from "@/hooks/use-toast"
 import { deskErrorCodeEnum, startupModeEnum, type StartupMode } from "@/services/types"
-import { deskErrorMessage, errorCodeOf, type ErrorCodeKeyMap } from "@/lib/desk-error-i18n"
+import { CLIENT_VERSION_ERROR_KEYS, deskErrorMessage, errorCodeOf, type ErrorCodeKeyMap } from "@/lib/desk-error-i18n"
 import { FilePreview, type PreviewTarget } from './file-preview'
 import { usePreviewCache } from './preview-cache'
 import { previewFormat } from './preview-format'
@@ -60,6 +60,7 @@ import { SessionTargetDialog } from "@/features/desk/session-target-selection"
 // else — an IO failure, a path that vanished — arrives as SYSTEM_ERROR with the
 // real cause in the message, so it falls through and keeps that detail.
 const FILE_ERROR_CODE_TO_KEY: ErrorCodeKeyMap = {
+    ...CLIENT_VERSION_ERROR_KEYS,
     [deskErrorCodeEnum.PERMISSION_ERROR]: "pages.fileError.permissionDenied",
 }
 
@@ -67,6 +68,7 @@ const FILE_ERROR_CODE_TO_KEY: ErrorCodeKeyMap = {
 // explain on its own. Anything else — a vanished path, an OS write error —
 // keeps the host's message, which names the actual file or errno.
 const TRANSFER_ERROR_CODE_TO_KEY: ErrorCodeKeyMap = {
+    ...CLIENT_VERSION_ERROR_KEYS,
     [deskErrorCodeEnum.PERMISSION_ERROR]: "pages.fileError.transferDenied",
     [deskErrorCodeEnum.TIMEOUT]: "pages.fileError.transferStalled",
     [deskErrorCodeEnum.NOT_IMPLEMENTED_YET]: "pages.desk.fileUpload.unsupported",

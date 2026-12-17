@@ -1,5 +1,9 @@
 import axios from "axios";
 import type { AxiosRequestConfig, AxiosResponse, AxiosError } from "axios";
+import {
+    getClientVersionHeaders,
+    shouldAttachClientVersionHeaders,
+} from "./client-version";
 
 /**
  * A `RestResponse` business failure (`success === false`).
@@ -29,6 +33,17 @@ export class RestResponseError extends Error {
 }
 
 export const axiosInstance = axios.create({});
+
+axiosInstance.interceptors.request.use((config) => {
+    if (shouldAttachClientVersionHeaders(config.url, config.baseURL)) {
+        for (const [name, value] of Object.entries(getClientVersionHeaders())) {
+            if (!config.headers.has(name)) {
+                config.headers.set(name, value);
+            }
+        }
+    }
+    return config;
+});
 
 // Intercept desktop custom RestResponse success=false
 axiosInstance.interceptors.response.use(

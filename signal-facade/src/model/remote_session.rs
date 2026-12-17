@@ -63,13 +63,36 @@ pub struct RemoteSessionSettings {
     pub audio: Option<AudioPipelineSettings>,
 }
 
+/// Forward-compatible wire wrapper for `SuggestedSessionSettings.video_encoder`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(untagged)]
+pub enum SuggestedVideoEncoder {
+    Known(VideoEncoderId),
+    Unknown(String),
+}
+
+impl SuggestedVideoEncoder {
+    pub const fn as_known(&self) -> Option<VideoEncoderId> {
+        match self {
+            Self::Known(id) => Some(*id),
+            Self::Unknown(_) => None,
+        }
+    }
+}
+
+impl From<VideoEncoderId> for SuggestedVideoEncoder {
+    fn from(value: VideoEncoderId) -> Self {
+        Self::Known(value)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct SuggestedSessionSettings {
     pub capture_audio: bool,
     pub image_capture: Option<String>,
     pub video_device_name: Option<String>,
     pub show_mouse: bool,
-    pub video_encoder: Option<VideoEncoderId>,
+    pub video_encoder: Option<SuggestedVideoEncoder>,
     pub video_quality: u32,
     pub video_fps: u32,
     pub enable_dirty_rect: bool,
@@ -94,7 +117,8 @@ impl SuggestedSessionSettings {
             video_encoder: settings
                 .video_encoder
                 .as_deref()
-                .and_then(VideoEncoderId::from_setting_name),
+                .and_then(VideoEncoderId::from_setting_name)
+                .map(SuggestedVideoEncoder::Known),
             video_quality: settings.video_quality,
             video_fps: settings.video_fps,
             enable_dirty_rect: settings.enable_dirty_rect,
@@ -366,5 +390,28 @@ mod tests {
             error_code: None,
         };
         assert!(serde_json::to_value(value).unwrap()["accepted_audio"].is_null());
+    }
+
+    #[test]
+    fn suggested_video_encoder_absorbs_unknown_while_remote_settings_stays_strict() {
+        let known: SuggestedVideoEncoder = serde_json::from_str(r#""X264""#).unwrap();
+        assert_eq!(known, SuggestedVideoEncoder::Known(VideoEncoderId::X264));
+        assert_eq!(known.as_known(), Some(VideoEncoderId::X264));
+        assert_eq!(serde_json::to_value(&known).unwrap(), "X264");
+
+        let unknown: SuggestedVideoEncoder = serde_json::from_str(r#""HEVC""#).unwrap();
+        assert_eq!(unknown, SuggestedVideoEncoder::Unknown("HEVC".to_string()));
+        assert_eq!(unknown.as_known(), None);
+        assert_eq!(serde_json::to_value(&unknown).unwrap(), "HEVC");
+
+        assert!(serde_json::from_str::<SuggestedVideoEncoder>("123").is_err());
+
+        let mut invalid_control = serde_json::to_value(remote_settings(None)).unwrap();
+        invalid_control["video_encoder"] = serde_json::json!("HEVC");
+        assert!(serde_json::from_value::<RemoteSessionSettings>(invalid_control).is_err());
+
+        use utoipa::PartialSchema;
+        let schema = serde_json::to_value(SuggestedVideoEncoder::schema()).unwrap();
+        assert!(schema.get("oneOf").is_some() || schema.get("anyOf").is_some());
     }
 }

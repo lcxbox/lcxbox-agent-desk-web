@@ -223,6 +223,9 @@ pub struct ServerInfo {
     pub startup_mode: StartupMode,
     /// Current API version supported by the server
     pub api_version: i32,
+    /// Minimum client API version supported by this server.
+    #[serde(default)]
+    pub min_client_api_version: Option<i32>,
     /// Indicates whether the system is initialized (e.g., admin password set)
     pub initialized: bool,
     /// Whether the OS system service (LcxboxDeskService) is installed
@@ -336,6 +339,7 @@ mod tests {
                 platform: "test".into(),
                 startup_mode: mode.clone(),
                 api_version: 1,
+                min_client_api_version: Some(1),
                 initialized: true,
                 service_installed: false,
                 service_running: false,

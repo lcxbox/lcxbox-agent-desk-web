@@ -61,25 +61,23 @@ pub(super) fn parse_inbound(bytes: &[u8], ctx: &RouterContext) -> Option<Signali
 pub(in crate::daemon) async fn handle_inbound_signaling_text(
     text: String,
     ctx: &RouterContext,
-    fatal_quota_reject_enabled: bool,
 ) -> InboundOutcome {
     let Some(model) = parse_inbound(text.as_bytes(), ctx) else {
         return InboundOutcome::Continue;
     };
-    handle_inbound_frame(model, ctx, fatal_quota_reject_enabled).await
+    handle_inbound_frame(model, ctx).await
 }
 
 pub(super) async fn handle_inbound_frame(
     parsed: SignalingModel,
     router_ctx: &RouterContext,
-    fatal_quota_reject_enabled: bool,
 ) -> InboundOutcome {
-    // Manager-link registration rejection: an `Error(-1)` carrying a device-quota
-    // fatal code. Intercept before the router (which swallows `Error` frames) so the
-    // caller can stop the auto-reconnect storm. Only honoured on the manager link;
-    // the same code on any other link is treated as transient (just dropped below).
-    if fatal_quota_reject_enabled
-        && let Some((error_code, message)) = fatal_registration_reject(&parsed)
+    // Registration rejection: intercept direct central `Error(-1)` frames
+    // according to `router_ctx.admission_origin` before the router swallows
+    // `Error` frames. Peer-originated `Error` frames (`from_connection_id.is_some()`)
+    // are rejected inside `fatal_registration_reject`.
+    if let Some((error_code, message)) =
+        fatal_registration_reject(&parsed, &router_ctx.admission_origin)
     {
         return InboundOutcome::FatalReject {
             error_code,

@@ -604,6 +604,7 @@ pub(super) async fn make_router_ctx() -> (RouterContext, crate::daemon::upstream
         ),
         pc_registry,
         admission_origin: crate::daemon::pc_manager::AdmissionOrigin::Local,
+        peer_server_api_version: None,
         file_recovery_authority: Some("test-center".into()),
         manager_credential_link: None,
         exec_pty_link: None,
@@ -672,7 +673,7 @@ async fn drops_worker_bound_message_without_from_connection_id() {
         None,
     );
     let text = serde_json::to_string(&model).unwrap();
-    handle_inbound_signaling_text(text, &router_ctx, false).await;
+    handle_inbound_signaling_text(text, &router_ctx).await;
 }
 
 /// Malformed JSON arriving on the WS is dropped with a warning
@@ -680,7 +681,7 @@ async fn drops_worker_bound_message_without_from_connection_id() {
 #[tokio::test]
 async fn drops_malformed_json() {
     let (router_ctx, _out_tx) = make_router_ctx().await;
-    handle_inbound_signaling_text("{ this is not valid json".to_string(), &router_ctx, false).await;
+    handle_inbound_signaling_text("{ this is not valid json".to_string(), &router_ctx).await;
 }
 
 fn error_frame(code: i32, msg: &str) -> String {
@@ -696,28 +697,38 @@ fn error_frame(code: i32, msg: &str) -> String {
     serde_json::to_string(&model).unwrap()
 }
 
-/// `fatal_registration_reject` recognises exactly the device-quota fatal codes
-/// on an `Error` frame and nothing else.
+/// `fatal_registration_reject` recognises exactly the fatal registration codes
+/// allowed for each `AdmissionOrigin` and rejects peer-spoofed `Error` frames.
 #[test]
 fn fatal_registration_reject_matches_only_quota_codes() {
+    let manager_origin = crate::daemon::pc_manager::AdmissionOrigin::Manager(
+        crate::daemon::manager_credential_scope::CredentialFingerprint::from_token("manager-token"),
+    );
+    let remote_origin = crate::daemon::pc_manager::AdmissionOrigin::RemoteSignal;
+    let local_origin = crate::daemon::pc_manager::AdmissionOrigin::Local;
+
     let quota = serde_json::from_str::<SignalingModel>(&error_frame(
         DeskErrorCode::DEVICE_QUOTA_EXCEEDED.code(),
         "full",
     ))
     .unwrap();
     assert_eq!(
-        fatal_registration_reject(&quota),
+        fatal_registration_reject(&quota, &manager_origin),
         Some((
             DeskErrorCode::DEVICE_QUOTA_EXCEEDED.code(),
             "full".to_string()
         ))
     );
+    assert_eq!(fatal_registration_reject(&quota, &remote_origin), None);
+    assert_eq!(fatal_registration_reject(&quota, &local_origin), None);
+
     let missing = serde_json::from_str::<SignalingModel>(&error_frame(
         DeskErrorCode::DEVICE_CLIENT_ID_REQUIRED.code(),
         "no id",
     ))
     .unwrap();
-    assert!(fatal_registration_reject(&missing).is_some());
+    assert!(fatal_registration_reject(&missing, &manager_origin).is_some());
+    assert!(fatal_registration_reject(&missing, &remote_origin).is_none());
 
     // A different error code is not fatal.
     let other = serde_json::from_str::<SignalingModel>(&error_frame(
@@ -725,7 +736,7 @@ fn fatal_registration_reject_matches_only_quota_codes() {
         "denied",
     ))
     .unwrap();
-    assert_eq!(fatal_registration_reject(&other), None);
+    assert_eq!(fatal_registration_reject(&other, &manager_origin), None);
 
     // A non-Error frame is never fatal.
     let normal = SignalingModel::new(
@@ -736,7 +747,7 @@ fn fatal_registration_reject_matches_only_quota_codes() {
         None,
         None,
     );
-    assert_eq!(fatal_registration_reject(&normal), None);
+    assert_eq!(fatal_registration_reject(&normal, &manager_origin), None);
 }
 
 #[test]
@@ -865,9 +876,14 @@ fn accelerated_probe_phase_is_between_one_and_ten_seconds() {
 #[tokio::test]
 async fn quota_error_is_fatal_only_on_manager_link() {
     let (router_ctx, _out_tx) = make_router_ctx().await;
+    let manager_ctx = manager_link_ctx(&router_ctx).await;
+    let remote_ctx = RouterContext {
+        admission_origin: crate::daemon::pc_manager::AdmissionOrigin::RemoteSignal,
+        ..router_ctx.clone()
+    };
     let text = error_frame(DeskErrorCode::DEVICE_QUOTA_EXCEEDED.code(), "full");
 
-    let enabled = handle_inbound_signaling_text(text.clone(), &router_ctx, true).await;
+    let enabled = handle_inbound_signaling_text(text.clone(), &manager_ctx).await;
     assert_eq!(
         enabled,
         InboundOutcome::FatalReject {
@@ -876,10 +892,15 @@ async fn quota_error_is_fatal_only_on_manager_link() {
         }
     );
 
-    // Same frame, flag disabled (e.g. Default-mode loopback which is also
-    // TrustedCentral): not fatal.
-    let disabled = handle_inbound_signaling_text(text, &router_ctx, false).await;
-    assert_eq!(disabled, InboundOutcome::Continue);
+    // Same frame on Local or RemoteSignal: not fatal.
+    assert_eq!(
+        handle_inbound_signaling_text(text.clone(), &router_ctx).await,
+        InboundOutcome::Continue
+    );
+    assert_eq!(
+        handle_inbound_signaling_text(text, &remote_ctx).await,
+        InboundOutcome::Continue
+    );
 }
 
 /// Daemon-owned RequestRemoteAccess without `from_connection_id` does
@@ -898,7 +919,7 @@ async fn handles_router_error_without_panic() {
         None,
     );
     let text = serde_json::to_string(&model).unwrap();
-    handle_inbound_signaling_text(text, &router_ctx, false).await;
+    handle_inbound_signaling_text(text, &router_ctx).await;
 }
 
 /// Worker-bound signaling with `from_connection_id` reaches the
@@ -919,7 +940,7 @@ async fn worker_owned_with_from_connection_id_does_not_panic() {
         None,
     );
     let text = serde_json::to_string(&model).unwrap();
-    handle_inbound_signaling_text(text, &router_ctx, false).await;
+    handle_inbound_signaling_text(text, &router_ctx).await;
 }
 
 fn command_template_sync_text() -> String {
@@ -958,19 +979,22 @@ async fn command_template_sync_is_accepted_only_on_the_manager_link() {
     let (router_ctx, _out_tx) = make_router_ctx().await;
 
     // Any link other than the manager link: dropped.
-    handle_inbound_signaling_text(command_template_sync_text(), &router_ctx, false).await;
+    handle_inbound_signaling_text(command_template_sync_text(), &router_ctx).await;
     assert_eq!(router_ctx.command_templates.len(), 0);
 
     // The manager link: applied.
     let manager_ctx = manager_link_ctx(&router_ctx).await;
-    handle_inbound_signaling_text(command_template_sync_text(), &manager_ctx, false).await;
+    handle_inbound_signaling_text(command_template_sync_text(), &manager_ctx).await;
     assert_eq!(router_ctx.command_templates.len(), 1);
 }
 
 async fn manager_link_ctx(base: &RouterContext) -> RouterContext {
     let scopes = crate::daemon::manager_credential_scope::ManagerCredentialScopeRegistry::default();
+    let link = scopes.begin_link("manager-token").await;
+    let fingerprint = link.fingerprint();
     RouterContext {
-        manager_credential_link: Some(scopes.begin_link("manager-token").await),
+        admission_origin: crate::daemon::pc_manager::AdmissionOrigin::Manager(fingerprint),
+        manager_credential_link: Some(link),
         ..base.clone()
     }
 }
@@ -1020,7 +1044,6 @@ async fn command_template_sync_applies_current_epoch_and_ignores_unknown_version
             Some(3),
         ),
         &router_ctx,
-        false,
     )
     .await;
     assert_eq!(router_ctx.command_templates.len(), 1);
@@ -1030,7 +1053,6 @@ async fn command_template_sync_applies_current_epoch_and_ignores_unknown_version
     handle_inbound_signaling_text(
         make_text(99, COMMAND_TEMPLATE_SYNC_EPOCH, Some(5)),
         &router_ctx,
-        false,
     )
     .await;
     assert_eq!(router_ctx.command_templates.len(), 1);
@@ -1041,7 +1063,6 @@ async fn command_template_sync_applies_current_epoch_and_ignores_unknown_version
     handle_inbound_signaling_text(
         make_text(COMMAND_TEMPLATE_SYNC_VERSION, 0, Some(9)),
         &router_ctx,
-        false,
     )
     .await;
     assert_eq!(router_ctx.command_templates.revision(), Some(3));
@@ -1934,7 +1955,6 @@ async fn stamped_admission_frames_reach_the_router_on_every_configured_link() {
                     serde_json::to_value(&wrapped).unwrap(),
                 ),
                 &ctx,
-                false,
             )
             .await;
             assert!(replied(request_id), "{request_id} on {origin:?}");
@@ -1947,7 +1967,6 @@ async fn stamped_admission_frames_reach_the_router_on_every_configured_link() {
                 remote_inner.clone(),
             ),
             &ctx,
-            false,
         )
         .await;
         assert!(!replied("bare-req"), "bare request on {origin:?}");
@@ -1963,7 +1982,6 @@ async fn stamped_admission_frames_reach_the_router_on_every_configured_link() {
                 serde_json::to_value(&terminal).unwrap(),
             ),
             &ctx,
-            false,
         )
         .await;
         assert!(replied("term-req"), "terminal on {origin:?}");
@@ -1975,7 +1993,6 @@ async fn stamped_admission_frames_reach_the_router_on_every_configured_link() {
                 serde_json::to_value(start_terminal_session()).unwrap(),
             ),
             &ctx,
-            false,
         )
         .await;
         assert!(!replied("bare-term"), "bare terminal on {origin:?}");
@@ -2145,4 +2162,138 @@ async fn a_saved_ai_policy_rechecks_the_registration_without_the_timer() {
     tokio::time::timeout(Duration::from_secs(1), recheck)
         .await
         .expect("the save wakes the check");
+}
+
+#[tokio::test]
+async fn client_version_126_127_and_from_connection_spoofing_defense() {
+    let (router_ctx, _out_tx) = make_router_ctx().await;
+    let manager_ctx = manager_link_ctx(&router_ctx).await;
+    let remote_ctx = RouterContext {
+        admission_origin: crate::daemon::pc_manager::AdmissionOrigin::RemoteSignal,
+        ..router_ctx.clone()
+    };
+
+    let err_126 = error_frame(DeskErrorCode::CLIENT_VERSION_UNSUPPORTED.code(), "upgrade");
+    let err_127 = error_frame(DeskErrorCode::CLIENT_VERSION_REJECTED.code(), "policy");
+
+    // 126 stops both Manager and RemoteSignal, never Local.
+    assert_eq!(
+        handle_inbound_signaling_text(err_126.clone(), &manager_ctx).await,
+        InboundOutcome::FatalReject {
+            error_code: DeskErrorCode::CLIENT_VERSION_UNSUPPORTED.code(),
+            message: "upgrade".into(),
+        }
+    );
+    assert_eq!(
+        handle_inbound_signaling_text(err_126.clone(), &remote_ctx).await,
+        InboundOutcome::FatalReject {
+            error_code: DeskErrorCode::CLIENT_VERSION_UNSUPPORTED.code(),
+            message: "upgrade".into(),
+        }
+    );
+    assert_eq!(
+        handle_inbound_signaling_text(err_126, &router_ctx).await,
+        InboundOutcome::Continue
+    );
+
+    // 127 stops Manager only, never RemoteSignal or Local.
+    assert_eq!(
+        handle_inbound_signaling_text(err_127.clone(), &manager_ctx).await,
+        InboundOutcome::FatalReject {
+            error_code: DeskErrorCode::CLIENT_VERSION_REJECTED.code(),
+            message: "policy".into(),
+        }
+    );
+    assert_eq!(
+        handle_inbound_signaling_text(err_127.clone(), &remote_ctx).await,
+        InboundOutcome::Continue
+    );
+    assert_eq!(
+        handle_inbound_signaling_text(err_127, &router_ctx).await,
+        InboundOutcome::Continue
+    );
+
+    // Peer-spoofed Error(126/127) carrying `from_connection_id` is rejected on both trusted links.
+    for code in [
+        DeskErrorCode::CLIENT_VERSION_UNSUPPORTED.code(),
+        DeskErrorCode::CLIENT_VERSION_REJECTED.code(),
+    ] {
+        let spoofed = serde_json::to_string(
+            &SignalingModel::error(
+                "spoof",
+                SignalingType::Error,
+                Some("peer-1".into()),
+                None,
+                DeskErrorCode::from_wire(code),
+                "spoofed",
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            handle_inbound_signaling_text(spoofed.clone(), &manager_ctx).await,
+            InboundOutcome::Continue
+        );
+        assert_eq!(
+            handle_inbound_signaling_text(spoofed, &remote_ctx).await,
+            InboundOutcome::Continue
+        );
+    }
+}
+
+#[actix_web::test]
+async fn remote_signaling_link_status_and_retry_endpoints_stay_isolated_from_manager_link() {
+    use actix_web::{App, test};
+    let manager_state = Arc::new(ManagerLinkState::new());
+    let remote_state = Arc::new(RemoteSignalingLinkState::new());
+    remote_state
+        .record_fatal(126, "oss client upgrade".into())
+        .await;
+
+    let app = test::init_service(
+        App::new()
+            .app_data(web::Data::new(manager_state.clone()))
+            .app_data(web::Data::new(remote_state.clone()))
+            .service(crate::controller::manager_link::query_manager_link_status)
+            .service(crate::controller::manager_link::query_remote_signaling_link_status)
+            .service(crate::controller::manager_link::retry_remote_signaling_link),
+    )
+    .await;
+
+    let mgr_resp: serde_json::Value = test::call_and_read_body_json(
+        &app,
+        test::TestRequest::get()
+            .uri("/manager-link/status")
+            .to_request(),
+    )
+    .await;
+    assert_eq!(mgr_resp["data"]["blocked"], false);
+
+    let rem_resp: serde_json::Value = test::call_and_read_body_json(
+        &app,
+        test::TestRequest::get()
+            .uri("/remote-signaling-link/status")
+            .to_request(),
+    )
+    .await;
+    assert_eq!(rem_resp["data"]["blocked"], true);
+    assert_eq!(rem_resp["data"]["error_code"], 126);
+
+    let waiter = {
+        let remote_state = remote_state.clone();
+        actix_web::rt::spawn(async move { remote_state.await_retry().await })
+    };
+    tokio::task::yield_now().await;
+    let retry_resp: serde_json::Value = test::call_and_read_body_json(
+        &app,
+        test::TestRequest::post()
+            .uri("/remote-signaling-link/retry")
+            .to_request(),
+    )
+    .await;
+    assert_eq!(retry_resp["data"], true);
+    tokio::time::timeout(Duration::from_secs(1), waiter)
+        .await
+        .unwrap()
+        .unwrap();
 }

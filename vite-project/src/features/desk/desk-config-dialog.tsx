@@ -43,6 +43,7 @@ import {
     adaptiveSelectionKey,
     DESK_CONFIG_DEFAULTS,
     formatDisplayLabel,
+    hasCompatibleVideoEncoder,
     hasNoDisplaysForMode,
     isAudioCapabilityAvailable,
     normalizeCaptureTarget,
@@ -292,6 +293,7 @@ export function DeskConfigDialog({
                 hasSavedPreferences ? intent.videoEncoder : null,
                 suggested.video_encoder,
                 initData.video_encoder_list,
+                initData.video_encoder_capabilities,
             ),
             video_fps: capabilities.video_fps === "unsupported"
                 ? suggested.video_fps
@@ -330,7 +332,8 @@ export function DeskConfigDialog({
         watchedDeviceName,
         initData?.video_device_list,
     )
-    const canConnect = !!initData && canConnectCaptureTarget(
+    const compatibleEncoderAvailable = hasCompatibleVideoEncoder(initData)
+    const canConnect = !!initData && compatibleEncoderAvailable && canConnectCaptureTarget(
         selectedImageCapture,
         watchedDeviceName,
         initData.video_device_list,
@@ -342,11 +345,11 @@ export function DeskConfigDialog({
     )
 
     const buildSubmission = (values: DeskConfigFormSettings) => {
-        if (!initData) return null
+        if (!initData || !hasCompatibleVideoEncoder(initData)) return null
         const executableValues = resolveExecutableDeskConfig(values, initData)
-        // Defence in depth: never start a session without a display, even if the
-        // disabled submit button is bypassed (e.g. implicit Enter-key submit).
-        if (!canConnectCaptureTarget(
+        // Defence in depth: never start a session without a display or compatible encoder,
+        // even if the disabled submit button is bypassed (e.g. implicit Enter-key submit).
+        if (!executableValues.video_encoder || !canConnectCaptureTarget(
             executableValues.image_capture,
             executableValues.video_device_name,
             initData.video_device_list,
@@ -406,6 +409,15 @@ export function DeskConfigDialog({
                 <DialogHeader>
                     <DialogTitle>{t('pages.desk.deskConfig')}</DialogTitle>
                 </DialogHeader>
+                {!!initData && !compatibleEncoderAvailable && (
+                    <Alert variant="destructive">
+                        <AlertTriangle className="h-4 w-4" />
+                        <AlertTitle>{t('pages.desk.noCompatibleVideoEncoder.title')}</AlertTitle>
+                        <AlertDescription>
+                            {t('pages.desk.noCompatibleVideoEncoder.body')}
+                        </AlertDescription>
+                    </Alert>
+                )}
                 {shouldShowAdminPrivilegeWarning(
                     initData?.is_admin,
                     initData?.operation_system,

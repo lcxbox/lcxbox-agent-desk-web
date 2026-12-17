@@ -70,7 +70,8 @@
 
 ## 说明
 
-- **浏览器连接不带令牌**，使用 Actix-Session Cookie 鉴权。路由提取器必须使用 `Option<web::Query<VersionInfo>>`，且 Manager 信令路由要排除在全局 Session 中间件之外。
+- **浏览器连接不带令牌**，使用 Actix-Session Cookie 鉴权。握手查询参数（令牌、角色与版本元数据）通过严格的原始查询串解析（`parse_handshake_query`）提取，拒绝重复或格式错误的参数；Manager 信令路由保持排除在全局 Session 中间件之外。
+- 客户端版本底线检查（`CLIENT_VERSION_UNSUPPORTED`，错误码 `126`）与 Manager 访问策略（`CLIENT_VERSION_REJECTED`，错误码 `127`）在凭据解析之外独立执行，不会改变角色裁定与鉴权规则。
 - `local_signaling_token` 是被控端凭据，日志会自动遮蔽它和其他密钥，绝不明文输出。
 - 远程信令与 Manager 的令牌通过 WebSocket URL 查询参数传递。应用访问日志只记录路径，省略 Query 和 Referer；信令日志省略原始帧和授权会话标识。反向代理访问日志也应省略可能携带凭据的查询参数。
 

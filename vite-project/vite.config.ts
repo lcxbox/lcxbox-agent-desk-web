@@ -7,7 +7,7 @@ import { readClientBuild } from './build/client-build'
 
 // https://vitejs.dev/config/
 export default defineConfig({
-    define: { __LCXBOX_CLIENT_BUILD__: JSON.stringify(readClientBuild(import.meta.dirname)) },
+    define: { __LCXBOX_CLIENT_BUILD__: JSON.stringify(readClientBuild(import.meta.dirname, process.env)) },
     plugins: [react(), filePreviewWorker(import.meta.dirname)],
     resolve: {
         alias: {
