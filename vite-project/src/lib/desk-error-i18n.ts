@@ -64,6 +64,41 @@ export const AGENT_UPLOAD_ERROR_KEYS: ErrorCodeKeyMap = {
     [deskErrorCodeEnum.AI_UPLOAD_UNAVAILABLE]: 'pages.agentError.aiUploadUnavailable',
 };
 
+/** Client version gate (126 floor) and cluster access policy (127 deny rule). */
+export const CLIENT_VERSION_ERROR_KEYS: ErrorCodeKeyMap = {
+    [deskErrorCodeEnum.CLIENT_VERSION_UNSUPPORTED]: 'pages.clientVersion.unsupported',
+    [deskErrorCodeEnum.CLIENT_VERSION_REJECTED]: 'pages.clientVersion.rejected',
+};
+
+export function isClientVersionErrorCode(code: number | null | undefined): boolean {
+    return code === deskErrorCodeEnum.CLIENT_VERSION_UNSUPPORTED
+        || code === deskErrorCodeEnum.CLIENT_VERSION_REJECTED;
+}
+
+export function clientVersionErrorMessage(
+    t: TFunction,
+    code: number | null | undefined,
+    message?: string | null,
+): string {
+    const base = deskErrorMessage(
+        t,
+        CLIENT_VERSION_ERROR_KEYS,
+        code,
+        message,
+        t('pages.clientVersion.rejected'),
+    );
+    const detail = message?.trim();
+    if (
+        code === deskErrorCodeEnum.CLIENT_VERSION_REJECTED
+        && detail
+        && detail !== 'This client version has been blocked by the administrator'
+        && detail !== base
+    ) {
+        return `${base} (${detail})`;
+    }
+    return base;
+}
+
 /**
  * The `DeskErrorCode` an error carries, or `undefined` when it carries none.
  *

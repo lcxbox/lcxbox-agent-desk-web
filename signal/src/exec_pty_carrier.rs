@@ -129,6 +129,9 @@ impl SignalExecPtyCarriers {
             if target.model.peer.remote_desk_type != RemoteDeskTypeEnum::Server
                 || target.auth_context.auth_kind != AuthKind::TokenAuth
                 || !target.model.exec_capabilities.exec_pty
+                || !desk_server_version::supports_edge_exec(
+                    crate::remote_tool_edge::target_api_version(target),
+                )
             {
                 return Err(CarrierError::TargetOffline);
             }
@@ -322,6 +325,11 @@ impl SignalExecPtyCarriers {
             .get(&target_connection_id)
             .cloned()
             .ok_or(CarrierError::TargetOffline)?;
+        if !desk_server_version::supports_edge_exec(crate::remote_tool_edge::target_api_version(
+            &target,
+        )) {
+            return Err(CarrierError::TargetOffline);
+        }
         target
             .send_binary(bytes)
             .await
@@ -592,12 +600,20 @@ fn cancel_from_host_frame(frame: &PtyWireFrame) -> Option<PtyCancelFrame> {
 }
 
 async fn send_cancel(target: &ConnectionState, cancel: PtyCancelFrame) {
+    if !desk_server_version::supports_edge_exec(crate::remote_tool_edge::target_api_version(target))
+    {
+        return;
+    }
     if let Ok(encoded) = exec_pty_wire::encode(&PtyWireFrame::Cancel(cancel)) {
         let _ = target.send_binary(encoded.into()).await;
     }
 }
 
 async fn send_generation_cancel(target: &ConnectionState, execution_generation: String) {
+    if !desk_server_version::supports_edge_exec(crate::remote_tool_edge::target_api_version(target))
+    {
+        return;
+    }
     let payload = desk_agent_protocol::exec_lifecycle::ExecControlPayload {
         execution_generation: execution_generation.clone(),
         action: desk_agent_protocol::exec_lifecycle::ExecControlAction::Cancel {
@@ -740,5 +756,76 @@ mod tests {
         // After dispatch neither another approval nor another dispatch can use it.
         assert!(!registry.consume_for_approval(&carrier_id, None, "target", "exec_pty_1"));
         assert_eq!(registry.consumed_carrier_for("target", "exec_pty_1"), None);
+    }
+
+    #[actix_web::test]
+    async fn incompatible_target_blocks_prepare_and_cancel_without_registering_carrier() {
+        let connections = SharedConnectionMap::new_oss();
+        let mut browser =
+            crate::command_policy::tests::owner_host("browser-pty", "device-1", &["bash"], None)
+                .await;
+        let mut browser_model = (*browser.model).clone();
+        browser_model.peer.remote_desk_type = RemoteDeskTypeEnum::Browser;
+        browser.model = Arc::new(browser_model);
+        browser.auth_context = desk_signal_facade::model::auth_context::AuthContext::cookie(
+            crate::control_authorizer::SINGLE_ACCOUNT_USER_ID,
+            RemoteDeskTypeEnum::Browser,
+        );
+
+        let mut host =
+            crate::command_policy::tests::owner_host("old-target", "device-1", &["bash"], None)
+                .await;
+        let mut model = (*host.model).clone();
+        model.exec_capabilities.exec_pty = true;
+        model.version_info.as_mut().unwrap().api_version = 0;
+        host.model = Arc::new(model);
+        {
+            let mut map = connections.write().await;
+            map.insert("browser-pty".into(), browser);
+            map.insert("old-target".into(), host.clone());
+        }
+        let _approval = crate::agent_exec::global_agent_exec_pending()
+            .register_approval(
+                "exec_pty_ver_test".into(),
+                "browser-pty".into(),
+                "old-target".into(),
+                true,
+            )
+            .unwrap();
+
+        let registry = SignalExecPtyCarriers::new();
+        let (tx, _rx) = mpsc::channel(1);
+        let Err(err) = registry
+            .prepare(
+                &PtyCarrierPrepare {
+                    browser_connection_id: "browser-pty".into(),
+                    target_connection_id: "old-target".into(),
+                    exec_request_id: "exec_pty_ver_test".into(),
+                    permission: None,
+                },
+                &connections,
+                tx,
+            )
+            .await
+        else {
+            panic!("expected TargetOffline for incompatible api_version=0 host");
+        };
+        assert_eq!(err, CarrierError::TargetOffline);
+        assert!(registry.inner.lock().unwrap().is_empty());
+
+        // Cancel helpers must short-circuit cleanly on incompatible targets.
+        send_cancel(
+            &host,
+            PtyCancelFrame {
+                stream_id: "s1".into(),
+                execution_generation: "gen-1".into(),
+                session_target_id: "sess-1".into(),
+                registration_generation: 1,
+                worker_incarnation: 1,
+                reason: PtyCloseReason::CarrierDisconnected,
+            },
+        )
+        .await;
+        send_generation_cancel(&host, "gen-1".into()).await;
     }
 }

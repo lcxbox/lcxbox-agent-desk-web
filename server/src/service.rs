@@ -1,6 +1,7 @@
 pub mod auto_start;
 pub mod bootstrap;
 pub mod client_ip;
+pub(crate) mod client_version;
 pub mod file_manager;
 pub(crate) mod password;
 pub mod rate_limit;

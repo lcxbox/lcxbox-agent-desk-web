@@ -340,7 +340,12 @@ pub async fn handle_request_remote(
         audio_encoder_list,
         video_device_list,
         video_encoder_list,
-        video_encoder_capabilities,
+        video_encoder_capabilities: Some(
+            video_encoder_capabilities
+                .into_iter()
+                .map(desk_signal_facade::model::media_capability::VideoEncoderCapabilityWireItem::from)
+                .collect(),
+        ),
         suggested_session_settings:
             desk_signal_facade::model::remote_session::SuggestedSessionSettings::from_host_settings(
                 &settings.desk,

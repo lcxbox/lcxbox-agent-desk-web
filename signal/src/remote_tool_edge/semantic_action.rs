@@ -165,6 +165,14 @@ impl SignalAiAgentTools {
     ) -> Result<ExecOutcome, AgentError> {
         #[cfg(test)]
         crate::stack_probe::observe(&self.run_id, "tool_execute");
+        desk_diagnose_core::future::boxed(|| {
+            ensure_target_version_if_connected(
+                &self.connections,
+                &self.target_connection_id,
+                TargetVersionGate::ComputerUse,
+            )
+        })
+        .await?;
         // A launch is approved through its own exact request. Without one, a
         // call-time approval session proposes it instead of failing the call.
         if call.name == desk_diagnose_core::application_launch::TOOL_NAME {
@@ -1237,6 +1245,14 @@ impl SignalAiAgentTools {
                     });
                 }
             }
+            desk_diagnose_core::future::boxed(|| {
+                require_connected_target_version(
+                    &self.connections,
+                    &self.target_connection_id,
+                    TargetVersionGate::ComputerUse,
+                )
+            })
+            .await?;
             let dispatch_id = match desk_diagnose_core::future::boxed(|| async {
                 store
                     .record_dispatch_intent_for_target(
@@ -1407,6 +1423,7 @@ impl SignalAiAgentTools {
                 true,
             )
         })?;
+        check_target_version(&target, TargetVersionGate::ComputerUse)?;
         let audience = target.client_id.clone().ok_or_else(|| {
             error(
                 AgentErrorKind::PermissionDenied,

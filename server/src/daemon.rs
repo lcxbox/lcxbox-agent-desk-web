@@ -24,6 +24,7 @@ pub mod physical_display;
 #[cfg(target_os = "windows")]
 pub mod pipe_security;
 pub mod remote_access;
+pub mod remote_signaling_link_state;
 pub mod reply_routes;
 pub mod resident_pool;
 pub mod session_monitor;
@@ -261,6 +262,8 @@ pub async fn run_service_daemon_inner(
     // device-quota rejection, parks until manual retry) and the local API (surfaces
     // it + triggers reconnect).
     let manager_link_state = Arc::new(manager_link_state::ManagerLinkState::new());
+    let remote_signaling_link_state =
+        Arc::new(remote_signaling_link_state::RemoteSignalingLinkState::new());
 
     // On-demand temporary-support lifecycle, shared between the signaling proxy
     // (drives the support upstream) and the local API (start / stop / status).
@@ -300,6 +303,7 @@ pub async fn run_service_daemon_inner(
         let bridge = Arc::clone(&tauri_bridge);
         let hub = Arc::clone(&host_control_hub);
         let link_state = Arc::clone(&manager_link_state);
+        let remote_sig_state = Arc::clone(&remote_signaling_link_state);
         let support_state = Arc::clone(&support_link_state);
         let link_gate = Arc::clone(&manager_link_gate);
         let coordinator = Arc::clone(&settings_coordinator);
@@ -312,6 +316,7 @@ pub async fn run_service_daemon_inner(
                 bridge,
                 hub,
                 link_state,
+                remote_sig_state,
                 support_state,
                 link_gate,
                 #[cfg(target_os = "linux")]
@@ -464,6 +469,7 @@ pub async fn run_service_daemon_inner(
         let pc_registry = pc_registry.clone();
         let virtual_display = virtual_display_supervisor.clone();
         let manager_link_state = Arc::clone(&manager_link_state);
+        let remote_signaling_link_state = Arc::clone(&remote_signaling_link_state);
         let support_link_state = Arc::clone(&support_link_state);
         let manager_link_gate = Arc::clone(&manager_link_gate);
         let exec_ledger = exec_ledger.clone();
@@ -478,6 +484,7 @@ pub async fn run_service_daemon_inner(
                 pc_registry,
                 virtual_display,
                 manager_link_state,
+                remote_signaling_link_state,
                 support_link_state,
                 manager_link_gate,
                 None,
@@ -654,6 +661,9 @@ pub async fn start_inprocess_daemon(
     host_control_hub: Arc<crate::host_control::HostControlHub>,
     own_turn_endpoints: crate::daemon::pc_manager::OwnTurnEndpoints,
     manager_link_state: Arc<crate::daemon::manager_link_state::ManagerLinkState>,
+    remote_signaling_link_state: Arc<
+        crate::daemon::remote_signaling_link_state::RemoteSignalingLinkState,
+    >,
     support_link_state: Arc<crate::daemon::support_link_state::SupportLinkState>,
     manager_link_gate: Arc<crate::daemon::manager_link_gate::ManagerLinkGate>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
@@ -738,6 +748,7 @@ pub async fn start_inprocess_daemon(
             proxy_registry,
             None,
             manager_link_state,
+            remote_signaling_link_state,
             support_link_state,
             manager_link_gate,
             Some(computer_use_broker),

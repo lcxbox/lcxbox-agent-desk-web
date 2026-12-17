@@ -25,6 +25,7 @@ vi.mock('./computer-use-application-policy', () => ({ ComputerUseApplicationPoli
 vi.mock('./computer-use-communication-policy', () => ({ ComputerUseCommunicationPolicySettings: () => null }))
 vi.mock('./computer-use-switches', () => ({ ComputerUseSwitchesSettings: () => null }))
 vi.mock('./manager-link-banner', () => ({ ManagerLinkBanner: () => null }))
+vi.mock('./remote-signaling-link-banner', () => ({ RemoteSignalingLinkBanner: () => null }))
 vi.mock('./backend-diagnostics-card', () => ({ BackendDiagnosticsCard: () => null }))
 vi.mock('./turn-runtime-status', () => ({ TurnRuntimeStatus: () => null }))
 vi.mock('@/features/layout/service-install-dialog', () => ({ ServiceInstallDialog: () => null }))

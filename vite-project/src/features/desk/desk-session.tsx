@@ -42,7 +42,7 @@ import { useAdaptiveResolution, isAdaptiveResolutionGateOpen } from "./use-adapt
 import { useResolutionToast } from "./use-resolution-toast"
 import { isWebRtcAvailable } from "./webrtc-support"
 import { useToast } from "@/hooks/use-toast"
-import { deskErrorMessage, type ErrorCodeKeyMap } from "@/lib/desk-error-i18n"
+import { clientVersionErrorMessage, deskErrorMessage, type ErrorCodeKeyMap } from "@/lib/desk-error-i18n"
 import { remoteAccessRefusalMessage } from "./remote-access-refusal"
 import type {
     MediaPipelineStateData,
@@ -212,7 +212,7 @@ export default function DeskSession({
         timer: null as number | null,
     });
 
-    const { isConnected, lastCloseCode, subscribe, sendMessage, sendTracked, cancelQueued, cancelQueuedScope } = useDeskSignaling({ usePrepared: true })
+    const { isConnected, lastCloseCode, fatalVersionError, subscribe, sendMessage, sendTracked, cancelQueued, cancelQueuedScope } = useDeskSignaling({ usePrepared: true })
 
     // Restriction state derived from the redeemed grant (if any) for this target.
     const restricted = useRestrictedSession(deskId);
@@ -255,6 +255,18 @@ export default function DeskSession({
     const [sessionTargets, setSessionTargets] = useState<SessionTargetDescriptor[]>([]);
     // Why the host refused the last admission; shown in place of the desktop.
     const [admissionRefusal, setAdmissionRefusal] = useState<string | null>(null);
+    const fatalVersionMessage = fatalVersionError
+        ? clientVersionErrorMessage(t, fatalVersionError.code, fatalVersionError.message)
+        : null;
+
+    useEffect(() => {
+        if (!fatalVersionMessage) return;
+        setAdmissionRefusal(fatalVersionMessage);
+        toast({
+            title: fatalVersionMessage,
+            variant: "destructive",
+        });
+    }, [fatalVersionMessage, toast]);
 
     const clearAdmissionRetry = useCallback(() => {
         const state = admissionRetryRef.current;
@@ -1937,7 +1949,7 @@ export default function DeskSession({
                         ref={videoWrapperRef}
                     >
                         <div className="deskVideoViewport" ref={videoViewportRef} style={toolbar.viewportStyle}>
-                        {!isConnected && <div className="absolute inset-0 z-50 flex pointer-events-none flex-col items-center justify-center gap-2 text-white">
+                        {!isConnected && !fatalVersionError && <div className="absolute inset-0 z-50 flex pointer-events-none flex-col items-center justify-center gap-2 text-white">
                             <Loader2 className="h-8 w-8 animate-spin" />
                             <span>{t('pages.desk.status.connecting')}</span>
                         </div>}
@@ -2058,7 +2070,7 @@ export default function DeskSession({
                         )}
 
                         <div
-                            className={`videoPlaceholder ${isVideoReady && !isVideoTransitioning ? 'hidden' : ''}`}
+                            className={`videoPlaceholder ${(isVideoReady && !isVideoTransitioning) || fatalVersionError ? 'hidden' : ''}`}
                             onContextMenu={(e) => { e.preventDefault() }}
                         >
                             <div className="placeholderContent">
@@ -2069,7 +2081,7 @@ export default function DeskSession({
                                         ? 'pages.desk.applyingVideoSettings'
                                         : 'pages.desk.connectingVideo')}
                                 </p>
-                                {!initData && (admissionRefusal ? (
+                                {!initData && !fatalVersionMessage && (admissionRefusal ? (
                                     <p role="alert" className="mt-1 max-w-md text-center text-sm text-red-300">
                                         {admissionRefusal}
                                     </p>
@@ -2080,6 +2092,18 @@ export default function DeskSession({
                                 ))}
                             </div>
                         </div>
+
+                        {fatalVersionMessage && (
+                            <div
+                                role="alert"
+                                className="absolute inset-0 z-[56] flex items-center justify-center bg-black/85 px-6 text-white backdrop-blur-sm"
+                            >
+                                <div className="flex max-w-lg flex-col items-center gap-3 rounded-xl border border-red-400/40 bg-zinc-950/95 p-6 text-center shadow-2xl">
+                                    <AlertTriangle className="h-10 w-10 text-red-400" />
+                                    <p className="text-sm font-medium text-red-200">{fatalVersionMessage}</p>
+                                </div>
+                            </div>
+                        )}
 
                         {shouldShowMediaPipelineOverlay(
                             mediaPipelineState != null,

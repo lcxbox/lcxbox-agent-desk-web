@@ -432,6 +432,9 @@ pub struct RouterContext {
     /// Exact upstream lane for admission provenance. Manager is set only by the
     /// manager connection loop.
     pub admission_origin: pc_manager::AdmissionOrigin,
+    /// `X-Lcxbox-Server-Api-Version` parsed from the upstream WS upgrade headers,
+    /// if provided (`None` in tests or when omitted by a legacy peer).
+    pub peer_server_api_version: Option<i32>,
     /// Bound to the actual connected upstream, never reread from mutable settings.
     pub file_recovery_authority: Option<String>,
     /// Credential scope bound to the current manager WebSocket. `None` on the

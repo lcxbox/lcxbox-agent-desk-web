@@ -1298,6 +1298,17 @@ impl PcRegistry {
             .map(|record| record.class.clone())
     }
 
+    pub async fn connections_for_origin(&self, origin: &AdmissionOrigin) -> Vec<String> {
+        self.admissions
+            .read()
+            .await
+            .by_connection
+            .iter()
+            .filter(|(_, record)| &record.origin == origin)
+            .map(|(connection_id, _)| connection_id.clone())
+            .collect()
+    }
+
     /// Drop `connection_id`'s admission record. Called only when the signaling
     /// connection truly ends (`ConnectionRemoved`) or its grant is revoked — never
     /// on a `CloseRemoteSession` PC teardown, so a capped connection stays classified as

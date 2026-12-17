@@ -37,6 +37,7 @@ const signalingHarness = vi.hoisted(() => ({
 }));
 const fullscreenHarness = vi.hoisted(() => ({
   connected: true,
+  fatalVersionError: null as null | { code: number; message: string | null },
   toast: vi.fn(),
   t: vi.fn((key: string, fallback?: unknown) => typeof fallback === 'string' ? fallback : key),
 }));
@@ -127,6 +128,7 @@ vi.mock('@/services/hooks/systemController/useQueryServerInfo', () => ({
 vi.mock('./use-desk-signaling', () => ({
   useDeskSignaling: () => ({
     isConnected: fullscreenHarness.connected,
+    fatalVersionError: fullscreenHarness.fatalVersionError,
     subscribe: (handler: (message: any) => void) => {
       signalingHarness.subscribers.add(handler);
       return () => signalingHarness.subscribers.delete(handler);
@@ -913,5 +915,23 @@ describe('DeskSession Video Sizing', () => {
       }));
     });
     expect(placeholder).toHaveClass('hidden');
+  });
+
+  it('hides the connecting spinner and renders a blocking alert when fatalVersionError is active', () => {
+    fullscreenHarness.connected = false;
+    fullscreenHarness.fatalVersionError = {
+      code: deskErrorCodeEnum.CLIENT_VERSION_REJECTED,
+      message: 'Web client 12 blocked',
+    };
+    try {
+      const { container } = render(<DeskSession />);
+      expect(screen.queryByText('pages.desk.status.connecting')).not.toBeInTheDocument();
+      expect(container.querySelector('.videoPlaceholder')).toHaveClass('hidden');
+      const alert = screen.getByRole('alert');
+      expect(alert).toHaveTextContent('pages.clientVersion.rejected (Web client 12 blocked)');
+    } finally {
+      fullscreenHarness.connected = true;
+      fullscreenHarness.fatalVersionError = null;
+    }
   });
 });

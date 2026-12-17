@@ -38,6 +38,14 @@ impl SignalAiAgentTools {
             self.verify_current_readiness(capability).await
         })
         .await?;
+        desk_diagnose_core::future::boxed(|| {
+            ensure_target_version_if_connected(
+                &self.connections,
+                &self.target_connection_id,
+                TargetVersionGate::ComputerUse,
+            )
+        })
+        .await?;
         let initial_readiness =
             crate::computer_use_readiness::global_computer_use_readiness_cache()
                 .get_fresh(&self.target_connection_id, jiff::Timestamp::now())
@@ -298,6 +306,7 @@ impl SignalAiAgentTools {
                 true,
             )
         })?;
+        check_target_version(&target, TargetVersionGate::ComputerUse)?;
         let audience = target.client_id.clone().ok_or_else(|| {
             error(
                 AgentErrorKind::PermissionDenied,
@@ -556,6 +565,31 @@ impl SignalAiAgentTools {
                     )
                 })?;
         }
+        let target = match desk_diagnose_core::future::boxed(|| {
+            require_connected_target_version(
+                &self.connections,
+                &self.target_connection_id,
+                TargetVersionGate::ComputerUse,
+            )
+        })
+        .await
+        {
+            Ok(target) => target,
+            Err(dispatch_error) => {
+                desk_diagnose_core::future::boxed(|| async {
+                    record_computer_action_pre_send_failure(
+                        &store,
+                        &dispatch_id,
+                        &server_call_id,
+                        now_unix_ms,
+                        &dispatch_error,
+                    )
+                    .await
+                })
+                .await?;
+                return Err(dispatch_error);
+            }
+        };
         let sent = desk_diagnose_core::future::boxed(|| async { target.session.write().await })
             .await
             .text(text)

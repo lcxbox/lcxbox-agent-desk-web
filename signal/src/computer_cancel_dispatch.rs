@@ -70,6 +70,9 @@ impl SignalComputerCancelDispatcher {
             || target.client_id.as_deref() != Some(&candidate.audience)
             || target.auth_context.auth_kind != AuthKind::TokenAuth
             || target.auth_context.remote_desk_type != RemoteDeskTypeEnum::Server
+            || !desk_server_version::supports_computer_use(
+                crate::remote_tool_edge::target_api_version(&target),
+            )
         {
             return Err(invalid());
         }

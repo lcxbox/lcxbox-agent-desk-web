@@ -35,6 +35,10 @@ import type {
     RemoteAccessInitializedData,
     RemoteSessionSettings,
 } from '@/services/types';
+import {
+    classifyVideoEncoderCapabilities,
+    videoEncoderId,
+} from './desk-config-model';
 
 // Auto-retry tuning. With lossless candidate delivery in place a healthy
 // attempt completes its ICE checks in well under a couple of seconds on a
@@ -138,6 +142,25 @@ export type RTCStatsData = {
     jitterBufferMs: number | null;
     decodeMs: number | null;
 };
+
+function isVideoOfferAllowed(
+    initData: RemoteAccessInitializedData | null,
+    encoder: string | null | undefined,
+): boolean {
+    if (!initData) return false;
+    const state = classifyVideoEncoderCapabilities(
+        initData.video_encoder_capabilities,
+        initData.video_encoder_list ?? [],
+    );
+    if (state.kind === 'explicit_empty' || state.kind === 'all_unknown') {
+        return false;
+    }
+    if (state.kind === 'supported') {
+        const requestedId = videoEncoderId(encoder);
+        return !!requestedId && state.knownIds.includes(requestedId);
+    }
+    return true;
+}
 
 export function useDeskRTC({ deskId, subscribe, sendTracked, cancelQueued, cancelQueuedScope }: UseDeskRTCProps) {
     const peerConnection = useRef<RTCPeerConnection | null>(null);
@@ -454,6 +477,10 @@ export function useDeskRTC({ deskId, subscribe, sendTracked, cancelQueued, cance
 
     const connect = useCallback(async (settings: RemoteSessionSettings) => {
         if (!initData || !deskId) return;
+        if (!isVideoOfferAllowed(initData, settings.video_encoder)) {
+            console.warn('[WebRTC] Blocking incompatible video offer', settings.video_encoder);
+            return;
+        }
 
         console.log('Connecting with settings', settings);
 
@@ -615,6 +642,10 @@ export function useDeskRTC({ deskId, subscribe, sendTracked, cancelQueued, cance
     }, [initData, deskId, sendTracked, cancelQueuedScope]);
 
     const renegotiate = useCallback(async (settings: RemoteSessionSettings) => {
+        if (!isVideoOfferAllowed(initData, settings.video_encoder)) {
+            console.warn('[WebRTC] Blocking incompatible video renegotiation offer', settings.video_encoder);
+            return;
+        }
         const pc = peerConnection.current;
         if (!pc || pc.signalingState !== 'stable') {
             // An initial Offer rejection leaves the PC in `have-local-offer`;
@@ -646,7 +677,7 @@ export function useDeskRTC({ deskId, subscribe, sendTracked, cancelQueued, cance
             scope: rtcDeps.current.pcScope,
             onSent: (id) => coordinator.markOfferSent(id),
         });
-    }, [connect, deskId, sendTracked]);
+    }, [connect, deskId, initData, sendTracked]);
 
     /** Forget a failed attempt without starting a new one, so a caller that
      *  re-admits first does not have the dialog reopened for the old failure. */

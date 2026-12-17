@@ -13,7 +13,10 @@ use desk_signal_facade::{
         code_session::{CODE_SESSION_KEY, CodeSessionCookie},
         probe::{SIGNALING_PROBE_HEADER, SIGNALING_PROBE_HEADER_VALUE, is_probe_query},
         signal::{RemoteDeskTypeEnum, TurnProvider},
-        version::VersionInfo,
+        version::{
+            HEADER_SERVER_API_VERSION, VersionInfo, check_minimum_client_version,
+            parse_ws_version_info_and_report,
+        },
     },
     service::NodeTokenValidator,
 };
@@ -114,6 +117,17 @@ pub(crate) fn trusted_browser_display_name(
     (!is_code_session).then(|| authenticated_user_name.to_string())
 }
 
+pub(crate) fn insert_server_api_version_header(res: &mut HttpResponse) {
+    let name =
+        actix_web::http::header::HeaderName::from_bytes(HEADER_SERVER_API_VERSION.as_bytes())
+            .expect("valid server api version header name");
+    let value = actix_web::http::header::HeaderValue::from_str(
+        &desk_server_version::SERVER_API_VERSION.to_string(),
+    )
+    .expect("valid server api version header value");
+    res.headers_mut().insert(name, value);
+}
+
 #[utoipa::path(
     tag = TAG,
     summary = "Open signaling handle and return a WebSocket stream",
@@ -127,7 +141,6 @@ pub(crate) fn trusted_browser_display_name(
 #[allow(clippy::too_many_arguments)]
 pub async fn open_signaling_handle(
     req: HttpRequest,
-    query: Option<web::Query<VersionInfo>>,
     connection_map: web::Data<SharedConnectionMap>,
     session: Session,
     stream: web::Payload,
@@ -140,8 +153,6 @@ pub async fn open_signaling_handle(
         req.method(),
         req.path()
     );
-
-    let version_info_opt = query.map(|q| q.into_inner());
 
     // Adjudicate the connection's role server-side. A self-reported
     // `remote_desk_type` from the client is never trusted: only a node that
@@ -239,6 +250,10 @@ pub async fn open_signaling_handle(
 
     info!("User {} is signaling", user.name);
 
+    let (version_info_opt, client_version_report) =
+        parse_ws_version_info_and_report(req.query_string(), req.headers())
+            .map_err(actix_web::error::ErrorBadRequest)?;
+
     let client = peer_query
         .into_peer(
             version_info_opt,
@@ -247,7 +262,30 @@ pub async fn open_signaling_handle(
         )
         .map_err(actix_web::error::ErrorBadRequest)?;
 
-    let (res, session, stream) = actix_ws::handle(&req, stream)?;
+    if let Err(rejection) =
+        check_minimum_client_version(adjudicated_type, client_version_report.as_ref())
+    {
+        let (mut res, mut ws_session, _stream) = actix_ws::handle(&req, stream)?;
+        insert_server_api_version_header(&mut res);
+        rt::spawn(async move {
+            if let Ok(frame) = desk_signal_facade::model::signal::SignalingModel::error(
+                &uuid::Uuid::new_v4().to_string(),
+                desk_signal_facade::model::signal::SignalingType::Error,
+                None,
+                None,
+                rejection.code,
+                &rejection.message,
+            ) && let Ok(text) = serde_json::to_string(&frame)
+            {
+                let _ = ws_session.text(text).await;
+            }
+            let _ = ws_session.close(None).await;
+        });
+        return Ok(res);
+    }
+
+    let (mut res, session, stream) = actix_ws::handle(&req, stream)?;
+    insert_server_api_version_header(&mut res);
 
     let stream = stream
         // Raise the per-frame ceiling above the actix-ws 64 KiB default: a chunked
@@ -723,6 +761,156 @@ mod tests {
             .unwrap();
         assert_eq!(peer.peer.display_name.as_deref(), Some("device-name"));
         assert!(peer.server.is_some());
+    }
+
+    #[actix_web::test]
+    async fn ws_admission_enforces_strict_version_parse_126_and_upgrade_header() {
+        use actix_session::{SessionMiddleware, storage::CookieSessionStore};
+        use futures_util::StreamExt;
+
+        let validator: Arc<dyn NodeTokenValidator> = Arc::new(MockValidator {
+            good: "goodtoken".into(),
+        });
+        let connections = web::Data::new(SharedConnectionMap::new());
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = actix_web::HttpServer::new({
+            let connections = connections.clone();
+            let validator = validator.clone();
+            move || {
+                App::new()
+                    .app_data(connections.clone())
+                    .app_data(web::Data::new(validator.clone()))
+                    .wrap(
+                        SessionMiddleware::builder(
+                            CookieSessionStore::default(),
+                            actix_web::cookie::Key::generate(),
+                        )
+                        .cookie_secure(false)
+                        .build(),
+                    )
+                    .route(
+                        "/fixture-login",
+                        web::get().to(|session: Session| async move {
+                            session
+                                .set_current_user(&CurrentUser::new_admin("owner"))
+                                .unwrap();
+                            HttpResponse::Ok().finish()
+                        }),
+                    )
+                    .service(open_signaling_handle)
+            }
+        })
+        .workers(1)
+        .listen(listener)
+        .unwrap()
+        .run();
+        let server_handle = server.handle();
+        actix_web::rt::spawn(server);
+
+        let client = awc::Client::new();
+        let base_ws = format!("ws://{addr}/api/desk/signaling");
+        let base_http = format!("http://{addr}");
+
+        // 1. Partial/duplicate version query fails strictly before WS upgrade (400).
+        let partial_res = client
+            .get(format!("{base_http}/api/desk/signaling?token=goodtoken&api_version=1&remote_desk_type=server&client_id=h1&available_exec_shells=&exec_pty=false&exec_pty_elevation=false&max_ai_command_runtime_ms=1000&ai_agent_revision=0&ai_agent_enabled=false"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            partial_res.status(),
+            actix_web::http::StatusCode::BAD_REQUEST
+        );
+        assert!(connections.read().await.is_empty());
+
+        // 2. Host with api_version=0 upgrades with X-Lcxbox-Server-Api-Version: 1,
+        // receives Error(126) and closes without registering in `connections`.
+        let (ws_resp, mut framed) = client
+            .ws(format!("{base_ws}?token=goodtoken&api_version=0&build_number=1&commit_hash=fixture&remote_desk_type=server&client_id=old-host&available_exec_shells=&exec_pty=false&exec_pty_elevation=false&max_ai_command_runtime_ms=1000&ai_agent_revision=0&ai_agent_enabled=false"))
+            .connect()
+            .await
+            .unwrap();
+        assert_eq!(
+            ws_resp
+                .headers()
+                .get(HEADER_SERVER_API_VERSION)
+                .and_then(|v| v.to_str().ok()),
+            Some("1")
+        );
+        let msg = framed.next().await.unwrap().unwrap();
+        let awc::ws::Frame::Text(bytes) = msg else {
+            panic!("expected Error(126) text frame, got {msg:?}");
+        };
+        let err_model: desk_signal_facade::model::signal::SignalingModel =
+            serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(
+            err_model.signaling_type,
+            desk_signal_facade::model::signal::SignalingType::Error
+        );
+        assert_eq!(
+            err_model.response_state.as_ref().map(|s| s.error_code),
+            Some(desk_utils::error::DeskErrorCode::CLIENT_VERSION_UNSUPPORTED.code())
+        );
+        assert!(matches!(
+            framed.next().await,
+            Some(Ok(awc::ws::Frame::Close(_))) | None
+        ));
+        assert!(connections.read().await.is_empty());
+
+        // 3. Browser with header api_version=0 receives Error(126) and closes.
+        let login_res = client
+            .get(format!("{base_http}/fixture-login"))
+            .send()
+            .await
+            .unwrap();
+        let cookie = login_res
+            .headers()
+            .get("set-cookie")
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_string();
+        let (ws_resp, mut framed) = client
+            .ws(format!(
+                "{base_ws}?remote_desk_type=browser&operation_system=Web"
+            ))
+            .set_header("Cookie", cookie)
+            .set_header(
+                desk_signal_facade::model::version::HEADER_CLIENT_API_VERSION,
+                "0",
+            )
+            .set_header(
+                desk_signal_facade::model::version::HEADER_CLIENT_BUILD_NUMBER,
+                "5",
+            )
+            .set_header(desk_signal_facade::model::version::HEADER_CLIENT_OS, "Web")
+            .connect()
+            .await
+            .unwrap();
+        assert_eq!(
+            ws_resp
+                .headers()
+                .get(HEADER_SERVER_API_VERSION)
+                .and_then(|v| v.to_str().ok()),
+            Some("1")
+        );
+        let msg = framed.next().await.unwrap().unwrap();
+        let awc::ws::Frame::Text(bytes) = msg else {
+            panic!("expected browser Error(126) text frame");
+        };
+        let err_model: desk_signal_facade::model::signal::SignalingModel =
+            serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(
+            err_model.response_state.as_ref().map(|s| s.error_code),
+            Some(desk_utils::error::DeskErrorCode::CLIENT_VERSION_UNSUPPORTED.code())
+        );
+        assert!(connections.read().await.is_empty());
+
+        server_handle.stop(false).await;
     }
 }
 

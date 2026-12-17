@@ -1,6 +1,7 @@
 use super::manager_link_gate::ManagerLinkGate;
 use super::manager_link_state::ManagerLinkState;
 use super::pc_manager::PcRegistry;
+use super::remote_signaling_link_state::RemoteSignalingLinkState;
 use super::signaling_router::{self, RouterContext};
 use super::support_link_state::SupportLinkState;
 use super::virtual_display::VirtualDisplaySupervisor;
@@ -187,6 +188,7 @@ pub async fn run_signaling_proxy(
     // carries the manual-retry signal. The same handle is exposed to the host REST
     // API so the UI can show the rejection and trigger a reconnect.
     manager_link_state: Arc<ManagerLinkState>,
+    remote_signaling_link_state: Arc<RemoteSignalingLinkState>,
     // On-demand temporary-support lifecycle: the host REST API flips it active to
     // request a support code on the regular Server upstream. The same handle
     // rides into the router context so the
@@ -277,6 +279,7 @@ pub async fn run_signaling_proxy(
         connection_tx: None,
         pc_registry: pc_registry.clone(),
         admission_origin: crate::daemon::pc_manager::AdmissionOrigin::Local,
+        peer_server_api_version: None,
         file_recovery_authority: None,
         manager_credential_link: None,
         exec_pty_link: None,
@@ -401,8 +404,7 @@ pub async fn run_signaling_proxy(
                     &router_ctx,
                     local_url,
                     local_token,
-                    false,
-                    None,
+                    LinkStateHandle::None,
                     None,
                     RemoteAccessCentralLink::Local,
                     &credential_scopes,
@@ -421,6 +423,7 @@ pub async fn run_signaling_proxy(
     let remote_sig_handle = {
         let settings = settings.clone();
         let router_ctx = router_ctx.clone();
+        let remote_signaling_link_state = remote_signaling_link_state.clone();
         let credential_scopes = credential_scopes.clone();
         let exec_pty_carriers = Arc::clone(&exec_pty_carriers);
         actix_web::rt::spawn(async move {
@@ -437,21 +440,26 @@ pub async fn run_signaling_proxy(
                     && !url.is_empty()
                     && !token.is_empty()
                 {
-                    // The remote-signaling link is not the manager link; fatal
-                    // device-quota rejection does not apply.
-                    let _ = maintain_proxy_connection(
+                    let outcome = maintain_proxy_connection(
                         settings.clone(),
                         &router_ctx,
                         url,
                         token.clone(),
-                        false,
-                        None,
+                        LinkStateHandle::RemoteSignal(remote_signaling_link_state.clone()),
                         None,
                         RemoteAccessCentralLink::RemoteSignal,
                         &credential_scopes,
                         exec_pty_carriers.clone(),
                     )
                     .await;
+
+                    if let Ok(ProxyConnectionOutcome::FatalReject { .. }) = outcome {
+                        // OSS remote signaling rejected client version (`126`):
+                        // park until manual retry without affecting the manager link.
+                        remote_signaling_link_state.await_retry().await;
+                        remote_signaling_link_state.clear().await;
+                        continue;
+                    }
                 }
 
                 tokio::time::sleep(Duration::from_secs(5)).await;
@@ -493,8 +501,7 @@ pub async fn run_signaling_proxy(
                         &router_ctx,
                         url,
                         token.clone(),
-                        true,
-                        Some(manager_link_state.clone()),
+                        LinkStateHandle::Manager(manager_link_state.clone()),
                         Some(manager_link_gate.subscribe()),
                         RemoteAccessCentralLink::Manager,
                         &credential_scopes,

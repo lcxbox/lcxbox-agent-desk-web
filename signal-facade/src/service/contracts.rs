@@ -305,11 +305,12 @@ pub enum CredentialInvalidityReason {
 }
 
 /// Result of revalidating the credential bound to the current manager WebSocket.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CredentialHeartbeatOutcome {
     Proof(crate::model::credential_heartbeat::ManagerCredentialHeartbeatProof),
     TerminalRevoked(CredentialInvalidityReason),
     Suspended(CredentialInvalidityReason),
+    VersionRejected { message: String },
     SnapshotStale,
     BackendUnavailable,
 }

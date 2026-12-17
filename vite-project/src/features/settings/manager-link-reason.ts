@@ -17,6 +17,8 @@ const CODE_TO_KEY: ErrorCodeKeyMap = {
     [deskErrorCodeEnum.DEVICE_CLIENT_ID_REQUIRED]: "pages.managerLink.missingIdentity",
     [deskErrorCodeEnum.MANAGER_CREDENTIAL_REVOKED]: "pages.managerLink.credentialRevoked",
     [deskErrorCodeEnum.MANAGER_CREDENTIAL_SUSPENDED]: "pages.managerLink.credentialSuspended",
+    [deskErrorCodeEnum.CLIENT_VERSION_UNSUPPORTED]: "pages.managerLink.versionUnsupported",
+    [deskErrorCodeEnum.CLIENT_VERSION_REJECTED]: "pages.managerLink.versionRejected",
 }
 
 export function managerLinkReasonKey(errorCode: number | null | undefined): string {

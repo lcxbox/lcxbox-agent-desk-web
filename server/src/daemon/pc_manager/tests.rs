@@ -4918,3 +4918,73 @@ async fn an_mdns_host_candidate_does_not_hold_up_the_signaling_loop() {
     browser.close().await.unwrap();
     pc.close().await.unwrap();
 }
+
+#[test]
+fn wire_encoder_compatibility_preserves_unknown_items_and_suggestions() {
+    use desk_signal_facade::model::{
+        media_capability::{
+            VideoEncoderCapability, VideoEncoderCapabilityWireItem, VideoEncoderId,
+        },
+        remote_session::{
+            SessionSettingsCapabilities, SuggestedSessionSettings, SuggestedVideoEncoder,
+        },
+        signal::RemoteAccessInitializedData,
+    };
+    use std::collections::BTreeMap;
+
+    let base = RemoteAccessInitializedData {
+        ice_servers: Vec::new(),
+        user_name: "owner".into(),
+        audio_device_list: BTreeMap::new(),
+        audio_encoder_list: vec!["Opus".into()],
+        video_device_list: BTreeMap::new(),
+        video_encoder_list: vec!["X264".into()],
+        video_encoder_capabilities: None,
+        suggested_session_settings: SuggestedSessionSettings::from_host_settings(
+            &DeskSettings::default(),
+            false,
+        ),
+        session_settings_capabilities: SessionSettingsCapabilities::desktop(false),
+        connection_epoch: "epoch-1".into(),
+        has_tauri: false,
+        is_admin: false,
+        virtual_display_active: false,
+        virtual_display_current_refresh_hz: 0,
+        virtual_display_device_name: None,
+        physical_display_mode_supported: false,
+        physical_display_capabilities: BTreeMap::new(),
+        physical_display_external_changes: Vec::new(),
+        adaptive_resolution: Default::default(),
+        operation_system: Default::default(),
+    };
+    let mut raw = serde_json::to_value(&base).unwrap();
+    let known_x264 = serde_json::to_value(VideoEncoderCapabilityWireItem::Known(
+        VideoEncoderCapability::for_id(VideoEncoderId::X264),
+    ))
+    .unwrap();
+    raw["video_encoder_capabilities"] = serde_json::json!([
+        known_x264,
+        {"id": "FutureEncoder9000", "codec": "VVC", "hardware": true}
+    ]);
+    raw["suggested_session_settings"]["video_encoder"] = serde_json::json!("FutureEncoder9000");
+
+    let decoded: RemoteAccessInitializedData = serde_json::from_value(raw).unwrap();
+    let caps = decoded.video_encoder_capabilities.unwrap();
+    assert_eq!(caps.len(), 2);
+    assert!(matches!(
+        &caps[0],
+        VideoEncoderCapabilityWireItem::Known(VideoEncoderCapability {
+            id: VideoEncoderId::X264,
+            ..
+        })
+    ));
+    assert!(matches!(
+        &caps[1],
+        VideoEncoderCapabilityWireItem::Unknown(_)
+    ));
+    let suggested: SuggestedSessionSettings = decoded.suggested_session_settings;
+    assert_eq!(
+        suggested.video_encoder,
+        Some(SuggestedVideoEncoder::Unknown("FutureEncoder9000".into()))
+    );
+}

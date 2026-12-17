@@ -2,6 +2,7 @@ import { renderHook, act } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useDeskSignaling } from "./use-desk-signaling";
 import { resetPageLifecycleForTests } from "@/lib/page-lifecycle";
+import { deskErrorCodeEnum } from "@/services/types";
 import {
     SIGNALING_TYPE_CODE_CHANGE_DISPLAY_SETTINGS,
     SIGNALING_TYPE_CODE_HEARTBEAT_ACKNOWLEDGED,
@@ -563,5 +564,44 @@ describe("useDeskSignaling close code", () => {
         });
         expect(result.current.isConnected).toBe(false);
         expect(result.current.lastCloseCode).toBe(4002);
+    });
+
+    it("stops reconnecting and exposes fatalVersionError on server 126/127 error", async () => {
+        vi.useFakeTimers();
+        try {
+            const { result } = renderHook(() => useDeskSignaling());
+            await act(async () => {
+                await vi.advanceTimersByTimeAsync(1);
+            });
+            expect(StubWebSocket.instances).toHaveLength(1);
+            const ws = StubWebSocket.instances[0];
+
+            act(() => {
+                ws.onmessage?.({
+                    data: JSON.stringify({
+                        signaling_type: -1,
+                        signaling_data: null,
+                        response_state: {
+                            error_code: deskErrorCodeEnum.CLIENT_VERSION_REJECTED,
+                            message: "Build blocked",
+                        },
+                    }),
+                });
+            });
+
+            expect(result.current.fatalVersionError).toEqual({
+                code: deskErrorCodeEnum.CLIENT_VERSION_REJECTED,
+                message: "Build blocked",
+            });
+            expect(result.current.isConnected).toBe(false);
+
+            await act(async () => {
+                await vi.advanceTimersByTimeAsync(60_000);
+            });
+            // Must never schedule a reconnect once version-rejected.
+            expect(StubWebSocket.instances).toHaveLength(1);
+        } finally {
+            vi.useRealTimers();
+        }
     });
 });

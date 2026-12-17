@@ -13,7 +13,7 @@ use crate::{
     },
 };
 use desk_capture_engine::model::image_capture::ImageCaptureTypeHelper as _;
-use desk_server_version::SERVER_API_VERSION;
+use desk_server_version::{MIN_CLIENT_API_VERSION, SERVER_API_VERSION};
 use desk_signal_facade::model::desk_settings::DeskSettings;
 #[cfg(target_os = "linux")]
 use desk_signal_facade::model::desk_settings::LinuxInputControlMode;
@@ -218,6 +218,7 @@ pub async fn query_server_info(
         platform: std::env::consts::OS.to_string(),
         startup_mode,
         api_version: SERVER_API_VERSION,
+        min_client_api_version: Some(MIN_CLIENT_API_VERSION),
         initialized,
         service_installed,
         service_running,

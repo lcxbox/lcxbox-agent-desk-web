@@ -35,4 +35,37 @@ describe('terminalStartOutcome', () => {
         expect(terminalStartOutcome(t, REPLY, undefined)).toBeNull()
         expect(terminalStartOutcome(t, ERROR, { error_code: deskErrorCodeEnum.INVALID_PARAMS })).toBeNull()
     })
+
+    it('reports fatal client version rejections on both start reply and error frames', () => {
+        expect(terminalStartOutcome(t, ERROR, {
+            error_code: deskErrorCodeEnum.CLIENT_VERSION_UNSUPPORTED,
+            message: 'too old',
+        })).toEqual({
+            kind: 'failed',
+            message: 'pages.clientVersion.unsupported',
+            fatalVersion: true,
+        })
+        expect(terminalStartOutcome(t, STARTED, {
+            error_code: deskErrorCodeEnum.CLIENT_VERSION_REJECTED,
+            message: 'Build 42 blocked',
+        })).toEqual({
+            kind: 'failed',
+            message: 'pages.clientVersion.rejected (Build 42 blocked)',
+            fatalVersion: true,
+        })
+    })
+
+    it('ignores peer-forwarded 126/127 errors carrying fromConnectionId', () => {
+        expect(terminalStartOutcome(t, ERROR, {
+            error_code: deskErrorCodeEnum.CLIENT_VERSION_REJECTED,
+            message: 'spoofed',
+        }, 'peer-conn-1')).toBeNull()
+
+        expect(terminalStartOutcome(t, STARTED, {
+            error_code: deskErrorCodeEnum.CLIENT_VERSION_UNSUPPORTED,
+        }, 'peer-conn-1')).toEqual({
+            kind: 'failed',
+            message: 'pages.terminal.startFailed',
+        })
+    })
 })

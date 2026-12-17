@@ -266,6 +266,7 @@ impl SignalAiAgentTools {
                 true,
             )
         })?;
+        check_target_version(&target, TargetVersionGate::RemoteTool)?;
         let (tx, rx) = oneshot::channel();
         if !self
             .pending

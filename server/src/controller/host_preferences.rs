@@ -348,7 +348,8 @@ mod tests {
     use crate::model::settings::StartupMode;
     use actix_web::{App, test};
     use desk_signal_facade::model::{
-        media_capability::VideoEncoderId, remote_session::SuggestedSessionSettings,
+        media_capability::VideoEncoderId,
+        remote_session::{SuggestedSessionSettings, SuggestedVideoEncoder},
     };
     use serde_json::{Value, json};
     use std::sync::Arc;
@@ -427,7 +428,10 @@ mod tests {
             assert_eq!(response["data"], refreshed["data"]);
             let host = Settings::load_readonly(&args).unwrap();
             let suggested = SuggestedSessionSettings::from_host_settings(&host.desk, true);
-            assert_eq!(suggested.video_encoder, Some(VideoEncoderId::OpenH264));
+            assert_eq!(
+                suggested.video_encoder,
+                Some(SuggestedVideoEncoder::Known(VideoEncoderId::OpenH264))
+            );
             assert_eq!(suggested.video_quality, 0);
             assert_eq!(suggested.video_fps, 31);
             assert!(suggested.audio_device.is_some());

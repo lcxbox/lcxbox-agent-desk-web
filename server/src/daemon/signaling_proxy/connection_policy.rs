@@ -69,18 +69,35 @@ pub(super) fn accelerated_probe_phase(sample: u64) -> Duration {
 }
 
 /// Whether an inbound `Error(-1)` frame is a fatal registration rejection the host
-/// must stop reconnecting on. The fatal set is exactly the device-quota codes
-/// (`DEVICE_QUOTA_EXCEEDED` / `DEVICE_CLIENT_ID_REQUIRED`); any other error code is
-/// transient and handled normally.
-pub(super) fn fatal_registration_reject(model: &SignalingModel) -> Option<(i32, String)> {
-    if model.signaling_type != SignalingType::Error {
+/// must stop reconnecting on.
+///
+/// Only direct server frames (`from_connection_id.is_none()`) are eligible so a
+/// remote peer cannot forge `Error(126/127)` and disconnect the host link.
+/// - `Manager`: device quota/client-id (`46`, `47`) and client version (`126`, `127`).
+/// - `RemoteSignal`: OSS minimum client version (`126`) only (`127` is Manager-only).
+/// - `Local`: never fatal.
+pub(super) fn fatal_registration_reject(
+    model: &SignalingModel,
+    origin: &crate::daemon::pc_manager::AdmissionOrigin,
+) -> Option<(i32, String)> {
+    if model.signaling_type != SignalingType::Error || model.from_connection_id.is_some() {
         return None;
     }
     let state = model.response_state.as_ref()?;
     let code = state.error_code;
-    if code == DeskErrorCode::DEVICE_QUOTA_EXCEEDED.code()
-        || code == DeskErrorCode::DEVICE_CLIENT_ID_REQUIRED.code()
-    {
+    let is_fatal = match origin {
+        crate::daemon::pc_manager::AdmissionOrigin::Manager(_) => {
+            code == DeskErrorCode::DEVICE_QUOTA_EXCEEDED.code()
+                || code == DeskErrorCode::DEVICE_CLIENT_ID_REQUIRED.code()
+                || code == DeskErrorCode::CLIENT_VERSION_UNSUPPORTED.code()
+                || code == DeskErrorCode::CLIENT_VERSION_REJECTED.code()
+        }
+        crate::daemon::pc_manager::AdmissionOrigin::RemoteSignal => {
+            code == DeskErrorCode::CLIENT_VERSION_UNSUPPORTED.code()
+        }
+        crate::daemon::pc_manager::AdmissionOrigin::Local => false,
+    };
+    if is_fatal {
         let message = state
             .message
             .clone()

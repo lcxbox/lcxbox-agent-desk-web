@@ -46,6 +46,14 @@ impl SignalAiAgentTools {
             self.verify_current_readiness(capability).await
         })
         .await?;
+        desk_diagnose_core::future::boxed(|| {
+            ensure_target_version_if_connected(
+                &self.connections,
+                &self.target_connection_id,
+                TargetVersionGate::ComputerUse,
+            )
+        })
+        .await?;
         let provider = self
             .provider_registry
             .provider_for_capability(&capability.wire.capability_id)
@@ -118,6 +126,14 @@ impl SignalAiAgentTools {
             {
                 crate::capability_grant_store::task_grant::identity(&self.run_id, &server_call_id)
             } else if browser_policy_auto_authorized(risk_tier) {
+                desk_diagnose_core::future::boxed(|| {
+                    require_connected_target_version(
+                        &self.connections,
+                        &self.target_connection_id,
+                        TargetVersionGate::ComputerUse,
+                    )
+                })
+                .await?;
                 let grant_id = format!(
                     "policy-auto-browser-{:x}",
                     Sha256::digest(
@@ -253,6 +269,14 @@ impl SignalAiAgentTools {
                         return Ok(ExecOutcome::PermissionRequired { request });
                     }
                 };
+                desk_diagnose_core::future::boxed(|| {
+                    require_connected_target_version(
+                        &self.connections,
+                        &self.target_connection_id,
+                        TargetVersionGate::ComputerUse,
+                    )
+                })
+                .await?;
                 let dispatch_id = match desk_diagnose_core::future::boxed(|| async {
                     store
                         .record_dispatch_intent_for_target(
@@ -404,6 +428,10 @@ impl SignalAiAgentTools {
                             )
                         })
                     });
+                    browser_pre_send!(check_target_version(
+                        &target,
+                        TargetVersionGate::ComputerUse
+                    ));
                     let audience = browser_pre_send!(target.client_id.clone().ok_or_else(|| {
                         error(
                             AgentErrorKind::PermissionDenied,

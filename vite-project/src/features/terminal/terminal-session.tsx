@@ -36,6 +36,7 @@ import {
     type TerminalCompletionContext,
 } from "./use-terminal-complete"
 import { terminalWelcomeBanner } from "./terminal-welcome"
+import { clientVersionErrorMessage, isClientVersionErrorCode } from "@/lib/desk-error-i18n"
 import { terminalStartOutcome } from "./terminal-start-result"
 import { useTerminalSessionGuard } from "./use-terminal-session-guard"
 import type { OperationSystemEnum } from "@/services/types"
@@ -45,6 +46,7 @@ import {
     parseSessionTargetList,
     type SessionTargetDescriptor,
 } from '@/features/desk/session-target-selection'
+import { SIGNALING_TYPE_CODE_ERROR } from '@/features/desk/constants'
 
 // Max bytes of recent terminal scrollback kept as a non-authoritative completion
 // prompt hint (the server re-redacts and re-caps it). Bounded so the ring buffer
@@ -352,9 +354,34 @@ export function TerminalView({ connectionId, deviceId, command, operationSystem,
                         if (typeof event.data === 'string') {
                             try {
                                 const msg = JSON.parse(event.data)
+                                if (
+                                    msg.signaling_type === SIGNALING_TYPE_CODE_ERROR
+                                    && !msg.from_connection_id
+                                    && isClientVersionErrorCode(msg.response_state?.error_code)
+                                ) {
+                                    const versionMessage = clientVersionErrorMessage(
+                                        t,
+                                        msg.response_state.error_code,
+                                        msg.response_state.message,
+                                    )
+                                    disposed = true
+                                    updateOutput()
+                                    terminalStarted.current = false
+                                    setIsConnected(false)
+                                    markTerminalClosed()
+                                    term.write(`\r\n\x1b[31m${versionMessage}\x1b[0m\r\n`)
+                                    ws!.onclose = null
+                                    ws!.close()
+                                    return
+                                }
                                 const startOutcome = terminalStarted.current
                                     ? null
-                                    : terminalStartOutcome(t, msg.signaling_type, msg.response_state)
+                                    : terminalStartOutcome(
+                                        t,
+                                        msg.signaling_type,
+                                        msg.response_state,
+                                        msg.from_connection_id,
+                                    )
                                 if (
                                     !terminalStarted.current
                                     && (

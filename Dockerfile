@@ -4,6 +4,10 @@
 FROM node:20-slim AS frontend-builder
 WORKDIR /app
 ARG ENABLE_MIRROR=false
+ARG LCXBOX_BUILD_NUMBER=0
+ARG LCXBOX_COMMIT_HASH=unknown
+ENV LCXBOX_BUILD_NUMBER=$LCXBOX_BUILD_NUMBER
+ENV LCXBOX_COMMIT_HASH=$LCXBOX_COMMIT_HASH
 
 # Configure NPM mirror if enabled
 RUN if [ "$ENABLE_MIRROR" = "true" ]; then \
@@ -21,6 +25,10 @@ RUN cd vite-project && npm run build
 FROM rust:1.100.0-bookworm AS rust-builder
 WORKDIR /app
 ARG ENABLE_MIRROR=false
+ARG LCXBOX_BUILD_NUMBER=0
+ARG LCXBOX_COMMIT_HASH=unknown
+ENV LCXBOX_BUILD_NUMBER=$LCXBOX_BUILD_NUMBER
+ENV LCXBOX_COMMIT_HASH=$LCXBOX_COMMIT_HASH
 
 # Configure APT mirror if enabled (Debian Bookworm)
 RUN if [ "$ENABLE_MIRROR" = "true" ]; then \

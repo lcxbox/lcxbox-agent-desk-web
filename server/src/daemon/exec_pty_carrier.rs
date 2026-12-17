@@ -623,6 +623,43 @@ impl ExecPtyCarrierRegistry {
         inner.remove(&stream_id);
         Ok(())
     }
+
+    #[cfg(test)]
+    pub(crate) fn count(&self) -> usize {
+        self.inner
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .len()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn bind_daemon_test_entry(
+        &self,
+        link_id: PtyCarrierLinkId,
+        stream_id: &str,
+        control: mpsc::Sender<PtyWireFrame>,
+    ) {
+        let (outbound, _rx) = mpsc::channel(1);
+        self.inner
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .insert(
+                stream_id.to_string(),
+                CarrierEntry {
+                    link_id,
+                    task_id: format!("task-{stream_id}"),
+                    execution_generation: format!("gen-{stream_id}"),
+                    session_target_id: "session-test".into(),
+                    registration_generation: 1,
+                    wire_worker_incarnation: 1,
+                    destination: CarrierDestination::Daemon { control },
+                    outbound,
+                    opened: true,
+                    next_input_sequence: 0,
+                    next_output_sequence: 0,
+                },
+            );
+    }
 }
 
 fn cancellation(

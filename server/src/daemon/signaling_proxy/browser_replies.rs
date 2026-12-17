@@ -185,7 +185,7 @@ mod tests {
                 },
             })
         };
-        handle_inbound_signaling_text(request.clone(), &remote_context, false).await;
+        handle_inbound_signaling_text(request.clone(), &remote_context).await;
         let ServiceToWorker::ListFiles(file) = ipc.try_recv().expect("file request reached worker")
         else {
             panic!("expected a typed file listing request");

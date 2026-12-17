@@ -70,19 +70,12 @@ pub(crate) async fn resolve_candidate(
         tool_call_id: request_id.clone(),
         envelope,
     };
-    let target = connections
-        .read()
-        .await
-        .get(target_connection_id)
-        .cloned()
-        .ok_or_else(|| {
-            error(
-                AgentErrorKind::TargetOffline,
-                "Application target is offline",
-                true,
-                true,
-            )
-        })?;
+    let target = require_connected_target_version(
+        connections,
+        target_connection_id,
+        TargetVersionGate::RemoteTool,
+    )
+    .await?;
     let pending = global_remote_tool_pending();
     let (tx, rx) = oneshot::channel();
     if !pending.register(request_id.clone(), target_connection_id.into(), tx) {

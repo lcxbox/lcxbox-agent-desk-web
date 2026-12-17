@@ -236,3 +236,185 @@ fn turn_rebuild_preserves_org_id() {
     assert_eq!(rebuilt_payload.org_id, Some(7));
     assert_eq!(rebuilt_payload.ice_servers.len(), 1);
 }
+
+#[test]
+fn remote_access_initialized_ice_injection_is_lossless_for_unknown_extensions() {
+    let raw_payload = serde_json::json!({
+        "ice_servers": [
+            { "urls": ["stun:stun.example.com:3478"], "username": "", "credential": "" }
+        ],
+        "user_name": "tester",
+        "audio_device_list": {},
+        "audio_encoder_list": [],
+        "video_device_list": {},
+        "video_encoder_list": ["X264", "HEVC"],
+        "video_encoder_capabilities": [
+            {
+                "id": "X264",
+                "input_support": {
+                    "Known": {
+                        "max_landscape": null,
+                        "max_portrait": null,
+                        "width_alignment": 2,
+                        "height_alignment": 2
+                    }
+                },
+                "future_known_extension": { "hdr": true }
+            },
+            {
+                "id": "HEVC",
+                "input_support": "RuntimeProbeRequired",
+                "future_codec_profile": "main10"
+            }
+        ],
+        "suggested_session_settings": {
+            "capture_audio": false,
+            "image_capture": null,
+            "video_device_name": null,
+            "show_mouse": true,
+            "video_encoder": "HEVC",
+            "video_quality": 22,
+            "video_fps": 60,
+            "enable_dirty_rect": true,
+            "adaptive_bitrate": true,
+            "audio_capture": null,
+            "audio_device": null,
+            "audio_encoder": null,
+            "future_suggested_knob": 99
+        },
+        "session_settings_capabilities": {
+            "capture_audio": "unsupported",
+            "image_capture": "apply",
+            "video_device_name": "apply",
+            "show_mouse": "apply",
+            "video_encoder": "apply",
+            "video_quality": "apply",
+            "video_fps": "apply",
+            "enable_dirty_rect": "apply",
+            "adaptive_bitrate": "apply",
+            "audio_capture": "unsupported",
+            "audio_device": "unsupported",
+            "audio_encoder": "unsupported"
+        },
+        "connection_epoch": "epoch-1",
+        "is_admin": false,
+        "future_top_level_flag": "keep-me"
+    });
+    let model = SignalingModel::new(
+        "req-init-1",
+        SignalingType::RemoteAccessInitialized,
+        Some("host-1".to_string()),
+        Some("browser-1".to_string()),
+        Some(raw_payload),
+        Some(crate::model::signal::SignalingResponseState::success()),
+    );
+    let ice = LcxboxRTCIceServer {
+        urls: vec!["turn:turn.example.com:3478?transport=udp".to_string()],
+        username: "u".to_string(),
+        credential: "p".to_string(),
+    };
+
+    let rebuilt = rebuild_remote_access_initialized_with_ice(&model, Some(ice)).unwrap();
+    let out = rebuilt.get_raw_data().as_ref().expect("raw payload");
+    assert_eq!(out["ice_servers"].as_array().unwrap().len(), 2);
+    assert_eq!(out["future_top_level_flag"], "keep-me");
+    assert_eq!(
+        out["video_encoder_capabilities"][0]["future_known_extension"]["hdr"],
+        true
+    );
+    assert_eq!(
+        out["video_encoder_capabilities"][1]["future_codec_profile"],
+        "main10"
+    );
+    assert_eq!(
+        out["suggested_session_settings"]["future_suggested_knob"],
+        99
+    );
+    assert_eq!(out["suggested_session_settings"]["video_encoder"], "HEVC");
+}
+
+#[test]
+fn remote_access_initialized_ice_injection_preserves_omitted_vs_empty_capabilities_and_validates() {
+    let base_without_caps = serde_json::json!({
+        "ice_servers": [],
+        "user_name": "tester",
+        "audio_device_list": {},
+        "audio_encoder_list": [],
+        "video_device_list": {},
+        "video_encoder_list": [],
+        "suggested_session_settings": {
+            "capture_audio": false,
+            "image_capture": null,
+            "video_device_name": null,
+            "show_mouse": true,
+            "video_encoder": null,
+            "video_quality": 22,
+            "video_fps": 60,
+            "enable_dirty_rect": true,
+            "adaptive_bitrate": true,
+            "audio_capture": null,
+            "audio_device": null,
+            "audio_encoder": null
+        },
+        "session_settings_capabilities": {
+            "capture_audio": "unsupported",
+            "image_capture": "apply",
+            "video_device_name": "apply",
+            "show_mouse": "apply",
+            "video_encoder": "apply",
+            "video_quality": "apply",
+            "video_fps": "apply",
+            "enable_dirty_rect": "apply",
+            "adaptive_bitrate": "apply",
+            "audio_capture": "unsupported",
+            "audio_device": "unsupported",
+            "audio_encoder": "unsupported"
+        },
+        "connection_epoch": "epoch-1",
+        "is_admin": false
+    });
+
+    let omitted_model = SignalingModel::new(
+        "req-omitted",
+        SignalingType::RemoteAccessInitialized,
+        Some("host-1".to_string()),
+        Some("browser-1".to_string()),
+        Some(base_without_caps.clone()),
+        None,
+    );
+    let rebuilt_omitted = rebuild_remote_access_initialized_with_ice(&omitted_model, None).unwrap();
+    assert!(
+        rebuilt_omitted
+            .get_raw_data()
+            .as_ref()
+            .unwrap()
+            .get("video_encoder_capabilities")
+            .is_none()
+    );
+
+    let mut with_empty = base_without_caps;
+    with_empty["video_encoder_capabilities"] = serde_json::json!([]);
+    let empty_model = SignalingModel::new(
+        "req-empty",
+        SignalingType::RemoteAccessInitialized,
+        Some("host-1".to_string()),
+        Some("browser-1".to_string()),
+        Some(with_empty),
+        None,
+    );
+    let rebuilt_empty = rebuild_remote_access_initialized_with_ice(&empty_model, None).unwrap();
+    assert_eq!(
+        rebuilt_empty.get_raw_data().as_ref().unwrap()["video_encoder_capabilities"],
+        serde_json::json!([])
+    );
+
+    let invalid_model = SignalingModel::new(
+        "req-invalid",
+        SignalingType::RemoteAccessInitialized,
+        Some("host-1".to_string()),
+        Some("browser-1".to_string()),
+        Some(serde_json::json!({ "ice_servers": [] })),
+        None,
+    );
+    assert!(rebuild_remote_access_initialized_with_ice(&invalid_model, None).is_err());
+}

@@ -12,14 +12,27 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use utoipa::ToSchema;
 
-use crate::daemon::manager_link_state::ManagerLinkState;
+use crate::daemon::{
+    manager_link_state::ManagerLinkState, remote_signaling_link_state::RemoteSignalingLinkState,
+};
 
 #[derive(Serialize, Deserialize, ToSchema, Clone, Debug)]
 pub struct ManagerLinkStatus {
     /// True when registration is fatally blocked and auto-reconnect is paused.
     pub blocked: bool,
     /// `DeskErrorCode` of the rejection (`46` quota exceeded, `47` missing client
-    /// id), when blocked.
+    /// id, `126` version unsupported, `127` version rejected), when blocked.
+    pub error_code: Option<i32>,
+    /// Human-readable reason, when blocked.
+    pub message: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema, Clone, Debug)]
+pub struct RemoteSignalingLinkStatus {
+    /// True when OSS remote signaling registration is fatally blocked (`126`)
+    /// and auto-reconnect is paused.
+    pub blocked: bool,
+    /// `DeskErrorCode` of the rejection (`126` version unsupported), when blocked.
     pub error_code: Option<i32>,
     /// Human-readable reason, when blocked.
     pub message: Option<String>,
@@ -63,6 +76,47 @@ pub async fn retry_manager_link(
     state: web::Data<Arc<ManagerLinkState>>,
 ) -> Result<HttpResponse, AWError> {
     // Wake a proxy loop parked after a fatal rejection; a no-op if not blocked.
+    state.request_retry();
+    Ok(HttpResponse::Ok().json(RestResponse::succeed_with_data(true)))
+}
+
+#[utoipa::path(
+    tag = "ManagerLink",
+    summary = "Query host->remote-signaling link status",
+    responses(
+        (status = 200, description = "Remote signaling link status", body = RestResponse<RemoteSignalingLinkStatus>),
+    ),
+)]
+#[get("/remote-signaling-link/status")]
+pub async fn query_remote_signaling_link_status(
+    state: web::Data<Arc<RemoteSignalingLinkState>>,
+) -> Result<HttpResponse, AWError> {
+    let status = match state.snapshot().await {
+        Some(f) => RemoteSignalingLinkStatus {
+            blocked: true,
+            error_code: Some(f.error_code),
+            message: Some(f.message),
+        },
+        None => RemoteSignalingLinkStatus {
+            blocked: false,
+            error_code: None,
+            message: None,
+        },
+    };
+    Ok(HttpResponse::Ok().json(RestResponse::succeed_with_data(status)))
+}
+
+#[utoipa::path(
+    tag = "ManagerLink",
+    summary = "Manually retry the host->remote-signaling registration",
+    responses(
+        (status = 200, description = "Retry requested", body = RestResponse<bool>),
+    ),
+)]
+#[post("/remote-signaling-link/retry")]
+pub async fn retry_remote_signaling_link(
+    state: web::Data<Arc<RemoteSignalingLinkState>>,
+) -> Result<HttpResponse, AWError> {
     state.request_retry();
     Ok(HttpResponse::Ok().json(RestResponse::succeed_with_data(true)))
 }

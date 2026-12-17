@@ -124,9 +124,9 @@ async fn browser_ownership_precedes_control_acknowledgements_and_authorization()
         })),
     );
     // Even the early rejection of a malformed authorization envelope must not run.
-    handle_inbound_signaling_text(denied.clone(), &links[2].ctx, true).await;
+    handle_inbound_signaling_text(denied.clone(), &links[2].ctx).await;
     assert!(links[2].written().is_empty());
-    handle_inbound_signaling_text(denied, &links[1].ctx, false).await;
+    handle_inbound_signaling_text(denied, &links[1].ctx).await;
     let reply = links[1].written();
     assert_eq!(reply.len(), 1);
     let reply = parse(&reply[0]);
@@ -143,9 +143,9 @@ async fn browser_ownership_precedes_control_acknowledgements_and_authorization()
         .bind_connection_target(browser, &session)
         .unwrap();
     let removed = text(SignalingType::ConnectionRemoved, Some(browser), None);
-    handle_inbound_signaling_text(removed.clone(), &links[2].ctx, true).await;
+    handle_inbound_signaling_text(removed.clone(), &links[2].ctx).await;
     assert_eq!(ctx.worker_mgr.connection_target(browser), Some(session));
-    handle_inbound_signaling_text(removed, &links[1].ctx, false).await;
+    handle_inbound_signaling_text(removed, &links[1].ctx).await;
     assert!(ctx.worker_mgr.connection_target(browser).is_none());
     assert!(!ctx.upstreams.owner_of(browser).unwrap().active);
     for link in &links {
@@ -489,7 +489,6 @@ async fn ask_recovery(
     handle_inbound_signaling_text(
         manage_recovery(request_id, audience, &[MANAGEMENT_GRANT]),
         &upstream.ctx,
-        false,
     )
     .await;
     match worker_rx.try_recv() {
@@ -508,7 +507,7 @@ async fn locked_retransmissions_preserve_inflight_recovery_and_read_on_their_soc
     let read_id = uuid::Uuid::new_v4().to_string();
     let recovery = ask_recovery(&links[0], &mut worker_rx, &recovery_id, &audience).await;
     let request = remote_read_frame(&read_id);
-    handle_inbound_signaling_text(request.clone(), &links[0].ctx, false).await;
+    handle_inbound_signaling_text(request.clone(), &links[0].ctx).await;
     let read_dispatch = dispatched_read(&mut worker_rx);
     base.host_control_hub
         .remote_access_gate()
@@ -521,10 +520,9 @@ async fn locked_retransmissions_preserve_inflight_recovery_and_read_on_their_soc
     handle_inbound_signaling_text(
         manage_recovery(&recovery_id, &audience, &[MANAGEMENT_GRANT]),
         &links[0].ctx,
-        false,
     )
     .await;
-    handle_inbound_signaling_text(request, &links[0].ctx, false).await;
+    handle_inbound_signaling_text(request, &links[0].ctx).await;
     assert!(worker_rx.try_recv().is_err());
     assert!(links.iter_mut().all(|link| link.written().is_empty()));
     worker_output(
@@ -767,7 +765,6 @@ async fn a_locked_host_refuses_recovery_only_to_the_upstream_that_asked() {
     handle_inbound_signaling_text(
         manage_recovery(&request_id, &audience, &[MANAGEMENT_GRANT]),
         &upstreams[0].ctx,
-        false,
     )
     .await;
     assert!(worker_rx.try_recv().is_err());
@@ -804,7 +801,6 @@ async fn a_second_upstream_cannot_claim_a_pending_recovery_reply() {
     handle_inbound_signaling_text(
         manage_recovery(&request_id, &audience, &[MANAGEMENT_GRANT]),
         &upstreams[2].ctx,
-        false,
     )
     .await;
     assert!(
@@ -840,7 +836,6 @@ async fn a_refused_recovery_request_is_answered_only_to_its_upstream() {
     handle_inbound_signaling_text(
         manage_recovery(&request_id, &audience, &["ai.agent"]),
         &upstreams[1].ctx,
-        false,
     )
     .await;
     assert!(worker_rx.try_recv().is_err());
@@ -1013,7 +1008,7 @@ async fn directory_privacy_codes_survive_worker_replies_and_other_read_codes_are
         ),
     ] {
         let id = uuid::Uuid::new_v4().to_string();
-        handle_inbound_signaling_text(remote_read_frame(&id), &upstreams[0].ctx, false).await;
+        handle_inbound_signaling_text(remote_read_frame(&id), &upstreams[0].ctx).await;
         let dispatch_id = dispatched_read(&mut worker_rx);
         worker_output(
             &base,
@@ -1055,12 +1050,8 @@ async fn a_session_worker_read_reaches_only_the_upstream_that_asked() {
     for requester in 0..upstreams.len() {
         let request_id = uuid::Uuid::new_v4().to_string();
         let marker = format!("read-marker-{}", uuid::Uuid::new_v4());
-        handle_inbound_signaling_text(
-            remote_read_frame(&request_id),
-            &upstreams[requester].ctx,
-            false,
-        )
-        .await;
+        handle_inbound_signaling_text(remote_read_frame(&request_id), &upstreams[requester].ctx)
+            .await;
         let dispatch_id = dispatched_read(&mut worker_rx);
         assert_ne!(dispatch_id, request_id, "dispatched under its own id");
 
@@ -1106,7 +1097,7 @@ async fn a_late_session_worker_read_for_an_ended_connection_is_dropped() {
     base.settings.write().await.ai_agent.enabled = true;
     let mut upstreams = upstreams(&base).await;
     let request_id = uuid::Uuid::new_v4().to_string();
-    handle_inbound_signaling_text(remote_read_frame(&request_id), &upstreams[1].ctx, false).await;
+    handle_inbound_signaling_text(remote_read_frame(&request_id), &upstreams[1].ctx).await;
     let dispatch_id = dispatched_read(&mut worker_rx);
     drop(upstreams.remove(1));
 
@@ -1134,12 +1125,8 @@ async fn an_in_process_read_reaches_only_the_upstream_that_asked() {
     let mut upstreams = upstreams(&base).await;
     for requester in 0..upstreams.len() {
         let request_id = uuid::Uuid::new_v4().to_string();
-        handle_inbound_signaling_text(
-            remote_read_frame(&request_id),
-            &upstreams[requester].ctx,
-            false,
-        )
-        .await;
+        handle_inbound_signaling_text(remote_read_frame(&request_id), &upstreams[requester].ctx)
+            .await;
         let responses = await_read_responses(&mut upstreams[requester]).await;
         assert!(
             responses
@@ -1181,7 +1168,6 @@ async fn a_blocked_in_process_read_does_not_hold_up_its_connection() {
                 handle_inbound_signaling_text(
                     remote_read_frame(request_id),
                     &upstreams[requester].ctx,
-                    false,
                 ),
             )
             .await
@@ -1235,7 +1221,7 @@ async fn a_blocked_in_process_read_for_an_ended_connection_is_dropped() {
     let request_id = uuid::Uuid::new_v4().to_string();
     tokio::time::timeout(
         Duration::from_secs(5),
-        handle_inbound_signaling_text(remote_read_frame(&request_id), &upstreams[0].ctx, false),
+        handle_inbound_signaling_text(remote_read_frame(&request_id), &upstreams[0].ctx),
     )
     .await
     .expect("a blocked read must not hold up the connection loop");
@@ -1253,7 +1239,7 @@ async fn a_refused_read_is_answered_only_to_its_upstream() {
     // AI Agent is off by default: the read is refused before it runs.
     let mut upstreams = upstreams(&base).await;
     let request_id = uuid::Uuid::new_v4().to_string();
-    handle_inbound_signaling_text(remote_read_frame(&request_id), &upstreams[2].ctx, false).await;
+    handle_inbound_signaling_text(remote_read_frame(&request_id), &upstreams[2].ctx).await;
     let responses = read_responses(&upstreams[2].written());
     assert!(matches!(
         responses.as_slice(),
@@ -1273,7 +1259,7 @@ async fn a_multi_chunk_read_reaches_the_requester_whole_and_in_order() {
     base.settings.write().await.ai_agent.enabled = true;
     let mut upstreams = upstreams(&base).await;
     let request_id = uuid::Uuid::new_v4().to_string();
-    handle_inbound_signaling_text(remote_read_frame(&request_id), &upstreams[0].ctx, false).await;
+    handle_inbound_signaling_text(remote_read_frame(&request_id), &upstreams[0].ctx).await;
     let dispatch_id = dispatched_read(&mut worker_rx);
     let limit = desk_agent_protocol::remote_tool::REMOTE_TOOL_CHUNK_PAYLOAD_LIMIT;
     let output: Vec<u8> = (0..limit * 2 + 17).map(|i| (i % 251) as u8).collect();
@@ -1321,7 +1307,7 @@ async fn a_retired_worker_ends_its_unanswered_reads() {
     base.settings.write().await.ai_agent.enabled = true;
     let mut upstreams = upstreams(&base).await;
     let request_id = uuid::Uuid::new_v4().to_string();
-    handle_inbound_signaling_text(remote_read_frame(&request_id), &upstreams[1].ctx, false).await;
+    handle_inbound_signaling_text(remote_read_frame(&request_id), &upstreams[1].ctx).await;
     dispatched_read(&mut worker_rx);
 
     end_for_retired_worker(&base, &retired(worker));
@@ -1344,7 +1330,7 @@ async fn a_locked_host_refuses_a_read_only_to_the_upstream_that_asked() {
     base.settings.write().await.ai_agent.enabled = true;
     let mut upstreams = upstreams(&base).await;
     let request_id = uuid::Uuid::new_v4().to_string();
-    handle_inbound_signaling_text(remote_read_frame(&request_id), &upstreams[2].ctx, false).await;
+    handle_inbound_signaling_text(remote_read_frame(&request_id), &upstreams[2].ctx).await;
     assert!(worker_rx.try_recv().is_err());
     let responses = read_responses(&upstreams[2].written());
     assert!(matches!(
@@ -1371,13 +1357,12 @@ async fn in_process_reads_beyond_the_device_limit_are_refused_as_retryable() {
     let mut upstreams = upstreams(&base).await;
     for _ in 0..MAX_CONCURRENT_EDGE_READS {
         let request_id = uuid::Uuid::new_v4().to_string();
-        handle_inbound_signaling_text(remote_read_frame(&request_id), &upstreams[0].ctx, false)
-            .await;
+        handle_inbound_signaling_text(remote_read_frame(&request_id), &upstreams[0].ctx).await;
     }
     assert_eq!(invoker.reads_running(), MAX_CONCURRENT_EDGE_READS);
 
     let refused = uuid::Uuid::new_v4().to_string();
-    handle_inbound_signaling_text(remote_read_frame(&refused), &upstreams[1].ctx, false).await;
+    handle_inbound_signaling_text(remote_read_frame(&refused), &upstreams[1].ctx).await;
     let responses = read_responses(&upstreams[1].written());
     assert!(matches!(
         responses.as_slice(),
@@ -1405,7 +1390,7 @@ async fn in_process_reads_beyond_the_device_limit_are_refused_as_retryable() {
         await_read_responses(&mut upstreams[0]).await;
     }
     hold.add_permits(1);
-    handle_inbound_signaling_text(remote_read_frame(&refused), &upstreams[1].ctx, false).await;
+    handle_inbound_signaling_text(remote_read_frame(&refused), &upstreams[1].ctx).await;
     let responses = await_read_responses(&mut upstreams[1]).await;
     assert!(
         matches!(responses.last(), Some(RemoteToolResponse::Chunk(c)) if c.last && c.request_id == refused),
@@ -1424,9 +1409,9 @@ async fn an_in_process_read_holds_its_id_until_it_answers() {
     let invoker = in_process_reads(&mut base, Some(hold.clone()));
     let mut upstreams = upstreams(&base).await;
     let request_id = uuid::Uuid::new_v4().to_string();
-    handle_inbound_signaling_text(remote_read_frame(&request_id), &upstreams[0].ctx, false).await;
+    handle_inbound_signaling_text(remote_read_frame(&request_id), &upstreams[0].ctx).await;
 
-    handle_inbound_signaling_text(remote_read_frame(&request_id), &upstreams[2].ctx, false).await;
+    handle_inbound_signaling_text(remote_read_frame(&request_id), &upstreams[2].ctx).await;
     let responses = read_responses(&upstreams[2].written());
     assert!(matches!(
         responses.as_slice(),
@@ -1434,7 +1419,7 @@ async fn an_in_process_read_holds_its_id_until_it_answers() {
             if error.request_id == request_id
                 && error.error.kind == desk_agent_protocol::AgentErrorKind::InvalidInput
     ));
-    handle_inbound_signaling_text(remote_read_frame(&request_id), &upstreams[0].ctx, false).await;
+    handle_inbound_signaling_text(remote_read_frame(&request_id), &upstreams[0].ctx).await;
     assert!(upstreams[0].written().is_empty());
     assert_eq!(invoker.reads_running(), 1);
 
@@ -1478,7 +1463,6 @@ async fn a_request_from_a_terminated_connection_is_refused_only_to_its_upstream(
             "terminated-browser",
         ),
         &upstreams[1].ctx,
-        false,
     )
     .await;
     assert!(worker_rx.try_recv().is_err());
@@ -1498,7 +1482,6 @@ async fn a_request_from_a_terminated_connection_is_refused_only_to_its_upstream(
     handle_inbound_signaling_text(
         terminated_frame(remote_read_frame(&read), "terminated-browser"),
         &upstreams[1].ctx,
-        false,
     )
     .await;
     let responses = read_responses(&upstreams[1].written());
@@ -1554,12 +1537,8 @@ async fn central_worker_reads_recheck_collection_permissions_on_every_upstream()
                 ),
             ] {
                 let id = uuid::Uuid::new_v4().to_string();
-                handle_inbound_signaling_text(
-                    remote_read_for(&id, kind, granted),
-                    &upstream.ctx,
-                    false,
-                )
-                .await;
+                handle_inbound_signaling_text(remote_read_for(&id, kind, granted), &upstream.ctx)
+                    .await;
                 if enabled {
                     let dispatch = dispatched_read(&mut worker_rx);
                     assert!(base.worker_mgr.reply_routes().take(&dispatch).is_some());

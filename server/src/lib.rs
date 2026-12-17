@@ -50,7 +50,10 @@ use crate::{
         info::{query_backend_info, query_macos_autologin, query_server_info, query_sysinfo},
         init::{init_requirements, init_system},
         login::{change_password, login_account, login_tauri, logout_account},
-        manager_link::{query_manager_link_status, retry_manager_link},
+        manager_link::{
+            query_manager_link_status, query_remote_signaling_link_status, retry_manager_link,
+            retry_remote_signaling_link,
+        },
         redeem::redeem_code,
         service_mgmt::{install_service, query_service_operation, uninstall_service},
         settings::{
@@ -472,6 +475,8 @@ pub fn configure_api_surface(
                     .service(update_telemetry_consent)
                     .service(query_manager_link_status)
                     .service(retry_manager_link)
+                    .service(query_remote_signaling_link_status)
+                    .service(retry_remote_signaling_link)
                     .service(start_support)
                     .service(stop_support)
                     .service(support_status)
@@ -1054,6 +1059,10 @@ pub async fn run_with_hub(
     let manager_link_state = Arc::new(daemon::manager_link_state::ManagerLinkState::new());
     let manager_link_state_data = web::Data::new(manager_link_state.clone());
 
+    let remote_signaling_link_state =
+        Arc::new(daemon::remote_signaling_link_state::RemoteSignalingLinkState::new());
+    let remote_signaling_link_state_data = web::Data::new(remote_signaling_link_state.clone());
+
     // On-demand temporary-support lifecycle: shared between the signaling proxy
     // (drives the support upstream) and the REST API (start / stop / status).
     let support_link_state = Arc::new(daemon::support_link_state::SupportLinkState::new());
@@ -1113,6 +1122,7 @@ pub async fn run_with_hub(
             let session_hub = host_control_hub_arc.clone();
             let args_clone = settings.args.clone();
             let proxy_link_state = manager_link_state.clone();
+            let proxy_remote_sig_state = remote_signaling_link_state.clone();
             let proxy_support_state = support_link_state.clone();
             let proxy_link_gate = manager_link_gate.clone();
             let daemon_coordinator = settings_coordinator.clone();
@@ -1131,6 +1141,7 @@ pub async fn run_with_hub(
                     session_hub,
                     own_turn_endpoints,
                     proxy_link_state,
+                    proxy_remote_sig_state,
                     proxy_support_state,
                     proxy_link_gate,
                 )
@@ -1161,6 +1172,7 @@ pub async fn run_with_hub(
         let host_control_hub_data = host_control_hub_data.clone();
         let validator_data = validator_data.clone();
         let manager_link_state_data = manager_link_state_data.clone();
+        let remote_signaling_link_state_data = remote_signaling_link_state_data.clone();
         let support_link_state_data = support_link_state_data.clone();
         let manager_link_gate_data = manager_link_gate_data.clone();
         let host_control_endpoint_state = host_control_endpoint_state.clone();
@@ -1225,6 +1237,7 @@ pub async fn run_with_hub(
             .app_data(host_control_hub_data.clone())
             .app_data(validator_data.clone())
             .app_data(manager_link_state_data.clone())
+            .app_data(remote_signaling_link_state_data.clone())
             .app_data(support_link_state_data.clone())
             .app_data(manager_link_gate_data.clone())
             .app_data(turn_runtime_view.clone())
@@ -1263,6 +1276,9 @@ pub async fn run_with_hub(
             // ([`build_openapi`]), so serving them at runtime would only add an
             // unauthenticated public attack surface to a self-hosted server.
             .into_app()
+            .wrap(actix_web::middleware::from_fn(
+                crate::service::client_version::enforce_client_version,
+            ))
             .wrap(actix_web::middleware::from_fn(crate::service::password::enforce_revision))
             .wrap(session_middleware(secret_key.clone(), cookie_secure_from_env()))
             .service(
@@ -1756,6 +1772,8 @@ mod tests {
             "/api/my/ai-agent-session/background-task/cancel",
             "/api/my/ai-agent-sessions",
             "/api/my/ai-agent-session/delete",
+            "/api/desk/remote-signaling-link/status",
+            "/api/desk/remote-signaling-link/retry",
             "/api/turn/info",
         ] {
             assert!(
@@ -1764,6 +1782,24 @@ mod tests {
                 api.paths.paths.keys().collect::<Vec<_>>(),
             );
         }
+
+        let schemas = &api.components.as_ref().expect("components").schemas;
+        for schema_name in [
+            "VideoEncoderCapabilityWireItem",
+            "SuggestedVideoEncoder",
+            "RemoteSignalingLinkStatus",
+            "ServerInfo",
+        ] {
+            assert!(
+                schemas.contains_key(schema_name),
+                "build_openapi() missing schema {schema_name}"
+            );
+        }
+        let server_info = serde_json::to_value(schemas.get("ServerInfo").unwrap()).unwrap();
+        assert!(
+            server_info["properties"]["min_client_api_version"].is_object(),
+            "ServerInfo missing min_client_api_version: {server_info}"
+        );
     }
 
     /// `DeskErrorCode` is referenced by no request or response body, so route

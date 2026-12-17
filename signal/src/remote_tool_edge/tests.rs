@@ -657,3 +657,446 @@ fn screen_envelope_fingerprint_binds_the_image_bytes() {
     changed.image_data_url = Some("data:image/jpeg;base64,BAUG".into());
     assert_ne!(tool_output_fingerprint(&changed).unwrap().1, image_digest);
 }
+
+#[actix_web::test]
+async fn target_version_gates_block_all_edge_entries_and_allow_central_and_targetless() {
+    use desk_agent_protocol::application_launch::{
+        ApplicationTarget, ApplicationTargetKind, LaunchApplicationRequest,
+    };
+    use desk_agent_protocol::capability_grant::{
+        CAPABILITY_GRANT_SCHEMA_VERSION, CapabilityGrant, CapabilityGrantIssuer,
+        CapabilityGrantLimits, CapabilityGrantUsePolicy,
+    };
+    use desk_agent_protocol::capability_provider::ProductSurface;
+    use desk_agent_protocol::computer_use::{ComputerUseReadiness, FileDirectoryResolveParams};
+    use sea_orm::{ActiveModelTrait, EntityTrait, Set};
+
+    let db = crate::config::test_support::Database::connect("sqlite::memory:")
+        .await
+        .unwrap();
+    crate::db::initialize_schema(&db).await.unwrap();
+
+    let scope = desk_agent_protocol::AgentScope {
+        granted: vec![],
+        expires_at: None,
+        policy_name: None,
+    };
+    let mut session = desk_diagnose_core::session::PersistedAgentSession::new(
+        "run-ver",
+        "owner",
+        "device-1",
+        desk_diagnose_core::agent_policy::PERSONAL_AGENT_POLICY_REVISION,
+        scope.clone(),
+        "1970-01-01T00:00:00Z",
+    );
+    session.surface = desk_diagnose_core::session::AgentSessionSurface::AiAgent;
+    session.begin_focus_epoch(1, Vec::new()).unwrap();
+    session.input_revision = 1;
+    session.latest_input_seq = 1;
+    let now_db = sea_orm::prelude::DateTimeUtc::from_timestamp_millis(1).unwrap();
+    crate::entity::agent_session::ActiveModel {
+        conversation_id: Set(session.conversation_id.clone()),
+        actor_id: Set(session.actor_id.clone()),
+        device_id: Set(session.device_id.clone()),
+        conversation_schema_version: Set(Some(i32::from(
+            desk_diagnose_core::session::CONVERSATION_SCHEMA_VERSION,
+        ))),
+        state_json: Set(session.encode_json_for_storage().unwrap()),
+        version: Set(session.version),
+        lease_token: Set(session.lease_token as i64),
+        created_at: Set(now_db),
+        updated_at: Set(now_db),
+        ..Default::default()
+    }
+    .insert(&db)
+    .await
+    .unwrap();
+
+    let old_host = {
+        let mut h =
+            crate::command_policy::tests::owner_host("old-host", "device-1", &["bash"], None).await;
+        let mut model = (*h.model).clone();
+        model.version_info.as_mut().unwrap().api_version = 0;
+        h.model = Arc::new(model);
+        h
+    };
+
+    // Unit helpers verify each gate rejects api_version=0 while None falls back to current.
+    assert_eq!(target_api_version(&old_host), 0);
+    for gate in [
+        TargetVersionGate::RemoteTool,
+        TargetVersionGate::ComputerUse,
+        TargetVersionGate::EdgeExec,
+    ] {
+        assert_eq!(
+            check_target_version(&old_host, gate).unwrap_err().kind,
+            AgentErrorKind::UnsupportedCapability
+        );
+    }
+
+    let connections = Arc::new(SharedConnectionMap::new_oss());
+    connections
+        .write()
+        .await
+        .insert("old-host".into(), old_host.clone());
+    assert_eq!(
+        ensure_target_version_if_connected(&connections, "old-host", TargetVersionGate::RemoteTool)
+            .await
+            .unwrap_err()
+            .kind,
+        AgentErrorKind::UnsupportedCapability
+    );
+    let Err(req_err) =
+        require_connected_target_version(&connections, "old-host", TargetVersionGate::ComputerUse)
+            .await
+    else {
+        panic!("expected version rejection");
+    };
+    assert_eq!(req_err.kind, AgentErrorKind::UnsupportedCapability);
+
+    // Seed readiness so ComputerUse / RemoteTool paths pass readiness and hit the version gate.
+    let now = jiff::Timestamp::now();
+    let expires_at = desk_utils::datetime::rfc3339(now + jiff::SignedDuration::from_secs(60));
+    let observed_at = desk_utils::datetime::rfc3339(now);
+    let registry = desk_diagnose_core::ai_agent::ai_agent_provider_registry();
+    let ready_capabilities: Vec<_> = [
+        "read_system_info",
+        "browser_open_page",
+        "create_word_report",
+        "prepare_outlook_draft",
+    ]
+    .into_iter()
+    .filter_map(|tool| registry.capability_for_tool(tool))
+    .map(
+        |cap| desk_agent_protocol::computer_use::ComputerUseCapabilityReadiness {
+            capability: cap.required_capability,
+            adapter: desk_agent_protocol::computer_use::ComputerUseAdapterRef {
+                kind: desk_agent_protocol::computer_use::ComputerUseAdapterKind::SystemDiagnostics,
+                version: "1".into(),
+            },
+            supported: true,
+            ready: true,
+            reason: None,
+        },
+    )
+    .collect();
+    crate::computer_use_readiness::global_computer_use_readiness_cache()
+        .update(
+            "old-host",
+            ComputerUseReadiness {
+                schema_version: desk_agent_protocol::computer_use::COMPUTER_USE_SCHEMA_VERSION,
+                revision: 1,
+                observed_at,
+                expires_at,
+                server_api_version: 0,
+                os: "windows".into(),
+                interactive_user_home: None,
+                exec_sandbox: desk_agent_protocol::exec::ExecSandboxSupport::Supported,
+                exec_identity: desk_agent_protocol::exec::ExecIdentity {
+                    elevated: false,
+                    system: false,
+                    root: false,
+                },
+                interactive_session_incarnation: "inc-1".into(),
+                local_ceiling_revision: 1,
+                unattended_command_execution: false,
+                capabilities: ready_capabilities,
+                context_references: Vec::new(),
+            },
+            now,
+        )
+        .unwrap();
+
+    let tools = SignalAiAgentTools::new(
+        db.clone(),
+        registry.clone(),
+        connections.clone(),
+        Arc::new(SignalRemoteToolPendingStore::default()),
+        "old-host".into(),
+        "device-1".into(),
+        "owner".into(),
+        None,
+        None,
+        None,
+        None,
+        None,
+        Some(desk_agent_protocol::computer_use::ObjectRef {
+            token: "tok".into(),
+            snapshot_id: "snap".into(),
+            object_kind: desk_agent_protocol::computer_use::ObjectKind::Window,
+            expires_at: "2099-01-01T00:00:00Z".into(),
+        }),
+        Some(desk_agent_protocol::computer_use::ObjectRef {
+            token: "outlook".into(),
+            snapshot_id: "snap".into(),
+            object_kind: desk_agent_protocol::computer_use::ObjectKind::Window,
+            expires_at: "2099-01-01T00:00:00Z".into(),
+        }),
+        "run-ver".into(),
+        "turn".into(),
+        desk_diagnose_core::agent_policy::PERSONAL_AGENT_POLICY_REVISION,
+        1,
+        vec![],
+        30_000,
+    );
+    tools
+        .bind_original_input(
+            1,
+            desk_diagnose_core::input_read_context::ReadContextSelection {
+                external_issues: Vec::new(),
+                external_issue_sources: Vec::new(),
+                tool_names: vec!["read_system_info".into()],
+                expires_at: None,
+                terminal_outputs: Vec::new(),
+                object_attachments: vec![],
+                live_targets: vec![],
+            },
+            desk_agent_protocol::data_lineage::DestinationIdentity::Model {
+                connection_id: "gateway".into(),
+                connection_revision: 1,
+                model_id: "test".into(),
+                profile_revision: 1,
+            },
+            None,
+        )
+        .unwrap();
+    let ctx = ExecContext {
+        agent_turn_fence: None,
+        conversation_id: "run-ver".into(),
+        turn_id: "turn".into(),
+        tool_call_id: "call-1".into(),
+        actor_id: "owner".into(),
+        policy_revision: desk_diagnose_core::agent_policy::PERSONAL_AGENT_POLICY_REVISION,
+        scope,
+        connection_id: None,
+    };
+
+    // 1. read_dispatch (Edge) rejects api_version=0 before issuing grants.
+    let read_err = tools
+        .authorize_and_invoke_inner(&ToolCall {
+            id: "c-read".into(),
+            name: "read_system_info".into(),
+            arguments_json: "{}".into(),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(read_err.kind, AgentErrorKind::UnsupportedCapability);
+
+    // 2. command rejects api_version=0.
+    let cmd_err = tools
+        .authorize_and_execute_command_inner(
+            &ToolCall {
+                id: "c-cmd".into(),
+                name: desk_diagnose_core::exec_tools::EXEC_TOOL_NAME.into(),
+                arguments_json: r#"{"shell":"bash","command":"echo hi"}"#.into(),
+            },
+            &ctx,
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(cmd_err.kind, AgentErrorKind::UnsupportedCapability);
+
+    // 3. semantic_action rejects api_version=0.
+    let sem_err = tools
+        .authorize_and_execute_semantic_action_inner(
+            &ToolCall {
+                id: "c-sem".into(),
+                name: desk_diagnose_core::application_launch::TOOL_NAME.into(),
+                arguments_json: r#"{"target":{"kind":"macos_bundle","value":"/System/Applications/Calculator.app"}}"#.into(),
+            },
+            &ctx,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(sem_err.kind, AgentErrorKind::UnsupportedCapability);
+
+    // 4. browser rejects api_version=0.
+    let br_err = tools
+        .authorize_and_execute_browser_inner(&ToolCall {
+            id: "c-br".into(),
+            name: "browser_open_page".into(),
+            arguments_json: r#"{"url":"https://example.com"}"#.into(),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(br_err.kind, AgentErrorKind::UnsupportedCapability);
+
+    // 5. artifact rejects api_version=0.
+    let art_err = tools
+        .authorize_and_execute_artifact_inner(&ToolCall {
+            id: "c-art".into(),
+            name: "create_word_report".into(),
+            arguments_json: r#"{"title":"Report","filename":"report.docx"}"#.into(),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(art_err.kind, AgentErrorKind::UnsupportedCapability);
+
+    // 6. outlook rejects api_version=0.
+    let out_err = tools
+        .authorize_and_execute_outlook_handoff_inner(&ToolCall {
+            id: "c-out".into(),
+            name: "prepare_outlook_draft".into(),
+            arguments_json: "{}".into(),
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(out_err.kind, AgentErrorKind::UnsupportedCapability);
+
+    // 7. application::resolve_candidate rejects api_version=0.
+    let app_err = crate::remote_tool_edge::application::resolve_candidate(
+        &connections,
+        "old-host",
+        "owner",
+        "device-1",
+        &LaunchApplicationRequest {
+            target: ApplicationTarget {
+                kind: ApplicationTargetKind::MacosBundle,
+                value: "/System/Applications/Calculator.app".into(),
+            },
+            args: vec![],
+            cwd: None,
+            run_as_admin: false,
+        },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(app_err.kind, AgentErrorKind::UnsupportedCapability);
+
+    // 8. directory::resolve_candidate rejects api_version=0.
+    let dir_err = crate::remote_tool_edge::directory::resolve_candidate(
+        &connections,
+        "old-host",
+        "owner",
+        "device-1",
+        &FileDirectoryResolveParams::Path {
+            path: "/tmp".into(),
+        },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(dir_err.kind, AgentErrorKind::UnsupportedCapability);
+
+    // 9. document_preview::render_page rejects api_version=0.
+    let doc_err = crate::remote_tool_edge::document_preview::render_page(
+        &connections,
+        "old-host",
+        "owner",
+        "device-1",
+        "run-ver",
+        "prev-1",
+        1,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(doc_err.kind, AgentErrorKind::UnsupportedCapability);
+
+    // 10. invoke_inner rejects api_version=0.
+    let sys_cap = registry.capability_for_tool("read_system_info").unwrap();
+    let sys_prov = registry
+        .provider_for_capability(&sys_cap.wire.capability_id)
+        .unwrap();
+    let now_ms = jiff::Timestamp::now().as_millisecond() as u64;
+    let grant = CapabilityGrant {
+        schema_version: CAPABILITY_GRANT_SCHEMA_VERSION,
+        grant_id: "g-1".into(),
+        actor_id: "owner".into(),
+        run_id: "run-ver".into(),
+        input_revision: 1,
+        surface: ProductSurface::OssPersonalOwner,
+        target_device_id: "device-1".into(),
+        target_session_id: None,
+        provider_id: sys_prov.wire.provider_id.clone(),
+        capability_id: sys_cap.wire.capability_id.clone(),
+        tool_name: "read_system_info".into(),
+        tool_schema_version: sys_cap.wire.input_schema_version,
+        effect: sys_cap.wire.effect,
+        risk_tier: CapabilityRiskTier::R0,
+        resource_scope: vec!["target:current_device".into()],
+        operation_scope: vec!["observe".into()],
+        export_destinations: vec![],
+        allowed_envelope_ids: vec![],
+        use_policy: CapabilityGrantUsePolicy::Reusable,
+        canonical_input_digest_sha256: None,
+        issued_by: CapabilityGrantIssuer::UserDecision,
+        issued_at_unix_ms: now_ms,
+        expires_at_unix_ms: now_ms + 60_000,
+        remaining_uses: 3,
+        limits: CapabilityGrantLimits {
+            max_bytes_per_call: sys_cap.wire.limits.max_output_bytes,
+            max_items_per_call: sys_cap.wire.limits.max_objects,
+            max_calls: 3,
+        },
+        policy_revision: desk_diagnose_core::agent_policy::PERSONAL_AGENT_POLICY_REVISION,
+        readiness_revision: 1,
+        revoked_at_unix_ms: None,
+        revoked_reason: None,
+    };
+    let inv_err = tools
+        .invoke_inner(
+            &ToolCall {
+                id: "c-inv".into(),
+                name: "read_system_info".into(),
+                arguments_json: "{}".into(),
+            },
+            &grant,
+            u64::MAX,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(inv_err.error.kind, AgentErrorKind::UnsupportedCapability);
+
+    // Zero capability grants were persisted across any rejected call.
+    assert!(
+        crate::entity::agent_capability_grant::Entity::find()
+            .all(&db)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    // Central capability bypasses target version check cleanly (fails later at SSRF/input validation, never UnsupportedCapability).
+    let central_err = tools
+        .authorize_and_invoke_inner(&ToolCall {
+            id: "c-web".into(),
+            name: desk_diagnose_core::web_research::WEB_FETCH_TOOL_NAME.into(),
+            arguments_json: r#"{"url":"http://127.0.0.1/"}"#.into(),
+        })
+        .await
+        .unwrap_err();
+    assert_ne!(central_err.kind, AgentErrorKind::UnsupportedCapability);
+
+    // Targetless invocation bypasses target version check cleanly.
+    let targetless_tools = SignalAiAgentTools::new(
+        db,
+        registry,
+        connections,
+        Arc::new(SignalRemoteToolPendingStore::default()),
+        "old-host".into(),
+        String::new(),
+        "owner".into(),
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        "run-ver".into(),
+        "turn".into(),
+        desk_diagnose_core::agent_policy::PERSONAL_AGENT_POLICY_REVISION,
+        1,
+        vec![],
+        30_000,
+    );
+    let targetless_err = targetless_tools
+        .authorize_and_invoke_inner(&ToolCall {
+            id: "c-targetless".into(),
+            name: "read_system_info".into(),
+            arguments_json: "{}".into(),
+        })
+        .await
+        .unwrap_err();
+    assert_ne!(targetless_err.kind, AgentErrorKind::UnsupportedCapability);
+}

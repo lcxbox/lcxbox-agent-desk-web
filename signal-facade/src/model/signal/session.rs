@@ -16,7 +16,7 @@ use crate::model::{
     audio_capture::AudioDevice,
     desk_settings::DeskSettings,
     image_capture::DisplayInfo,
-    media_capability::VideoEncoderCapability,
+    media_capability::VideoEncoderCapabilityWireItem,
     os::OperationSystemEnum,
     remote_session::{
         RemoteSessionSettings, SessionSettingsCapabilities, SuggestedSessionSettings,
@@ -212,9 +212,9 @@ pub struct RemoteAccessInitializedData {
     pub video_device_list: BTreeMap<String, Vec<DisplayInfo>>,
     /// Video encoder list
     pub video_encoder_list: Vec<String>,
-    /// Concrete encoder input constraints. Empty means a legacy host.
-    #[serde(default)]
-    pub video_encoder_capabilities: Vec<VideoEncoderCapability>,
+    /// Concrete encoder input constraints. `None` means a legacy host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video_encoder_capabilities: Option<Vec<VideoEncoderCapabilityWireItem>>,
     /// Host recommendation only. The controller resolves this with capabilities
     /// and its browser-scoped intent before constructing an executable offer.
     pub suggested_session_settings: SuggestedSessionSettings,
@@ -252,11 +252,14 @@ pub struct RemoteAccessInitializedData {
     pub virtual_display_device_name: Option<String>,
     /// The host has a physical-display mode provider for this OS. Each
     /// selected display is rechecked in the interactive worker before use.
+    #[serde(default)]
     pub physical_display_mode_supported: bool,
+    #[serde(default)]
     pub physical_display_capabilities: BTreeMap<
         String,
         BTreeMap<String, crate::model::virtual_display::PhysicalDisplayCapability>,
     >,
+    #[serde(default)]
     pub physical_display_external_changes: Vec<String>,
     /// Browser-side adaptive resolution knobs sourced from
     /// `VirtualDisplaySettings`. Missing in legacy responses ⇒

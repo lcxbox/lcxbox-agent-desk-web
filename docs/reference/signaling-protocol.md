@@ -36,3 +36,18 @@ Node credentials stay in the handshake query and are never part of connection me
 A server connection has a stable `device_id`: OSS uses the persisted client identity, and Manager uses the registered device UUID. This identifier does not authorize access. Per-connection `connection_id` changes after reconnect. Chrome extension attachment uses local Chrome Native Messaging rather than WebSocket pairing.
 
 Browser desktop, file and terminal connections share one client build report. `ServerInfo.ai_agent.device_settings` declares whether this HTTP host implements device AI settings updates; clients do not infer that capability from the presence of a device ID.
+
+## Protocol Version, HTTP Headers, and Handshake Gate
+
+- **Current protocol major version**: `api_version = 1`.
+- **Client version reporting**: HTTP requests (including REST, Kubb, and support SSE streams) send `X-Lcxbox-Api-Version`, `X-Lcxbox-Build-Number`, and `X-Lcxbox-Os` headers; WebSocket signaling, terminal WebSockets, and Exec-PTY WebSockets include the corresponding `api_version`, `build_number`, and `operation_system` query parameters.
+- **Server header and minimum floor (`126`)**: REST and signaling endpoints return `X-Lcxbox-Server-Api-Version`. Clients below the server's supported `api_version` floor or carrying malformed version numbers are rejected with `CLIENT_VERSION_UNSUPPORTED` (`126`) and stop automatic WebSocket reconnects until upgraded or retried.
+- **Manager access policy (`127`)**: On Manager, platform-admin deny rules reject matching clients with `CLIENT_VERSION_REJECTED` (`127`) and disconnect matching live sessions.
+
+## Independent Remote Signaling Link Recovery
+
+On open-source / standalone hosts, outbound remote signaling (`signaling_url`) exposes an independent status and recovery surface (`GET /api/desk/remote-signaling-link/status` returning `RemoteSignalingLinkStatus`, and `POST /api/desk/remote-signaling-link/retry`) separate from the Manager link status. When the remote signaling link enters a fatal refusal state (such as `126` / `127` or an authentication rejection), administrators can inspect its state and trigger manual recovery without affecting Manager link diagnostics.
+
+## Video Encoder Capabilities and Fallback
+
+`RemoteAccessInitializedData.video_encoder_capabilities` and `SuggestedSessionSettings.video_encoder` use forward-compatible wire items so controllers distinguish omitted capabilities (legacy fallback) from explicit empty/unknown capability sets. If the controller and host share no known compatible video encoder, the controller blocks sending an incompatible video Offer while still allowing a non-video Offer for file management.

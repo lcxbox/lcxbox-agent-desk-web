@@ -30,6 +30,14 @@ impl SignalAiAgentTools {
             self.verify_current_readiness(capability).await
         })
         .await?;
+        desk_diagnose_core::future::boxed(|| {
+            ensure_target_version_if_connected(
+                &self.connections,
+                &self.target_connection_id,
+                TargetVersionGate::ComputerUse,
+            )
+        })
+        .await?;
         desk_diagnose_core::future::phase(|| async {
         let session =
             desk_diagnose_core::future::boxed(|| async { self.authoritative_session().await })
@@ -164,6 +172,14 @@ impl SignalAiAgentTools {
                 return Ok(ExecOutcome::PermissionRequired { request });
             }
         };
+        desk_diagnose_core::future::boxed(|| {
+            require_connected_target_version(
+                &self.connections,
+                &self.target_connection_id,
+                TargetVersionGate::ComputerUse,
+            )
+        })
+        .await?;
         let dispatch_id = match desk_diagnose_core::future::boxed(|| async {
             store.record_dispatch_intent_for_target(prepare(), self.selected_device_fence.as_ref()).await
         })
@@ -333,6 +349,7 @@ impl SignalAiAgentTools {
                 )
             })
         });
+        artifact_pre_send!(check_target_version(&target, TargetVersionGate::ComputerUse));
         let audience =
             artifact_pre_send!(target.client_id.clone().ok_or_else(|| {
                 error(

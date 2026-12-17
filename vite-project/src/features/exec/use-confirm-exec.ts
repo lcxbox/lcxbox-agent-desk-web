@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import i18n from '@/locales/i18n';
+import { clientVersionErrorMessage, isClientVersionErrorCode } from '@/lib/desk-error-i18n';
 import {
     SIGNALING_TYPE_CODE_PREVIEW_EXECUTION,
     SIGNALING_TYPE_CODE_CONTROL_EXECUTION,
@@ -343,27 +345,31 @@ export function useConfirmExec({
                     },
                 }));
                 const client = new ExecPtyClient({
-                    onPhase: (phase, message) => {
+                    onPhase: (phase, message, code) => {
+                        const displayMessage = isClientVersionErrorCode(code)
+                            ? clientVersionErrorMessage(i18n.t.bind(i18n), code, message)
+                            : message;
                         setEntries((prev) => {
                             const current = prev[rowIndex];
                             if (!current) return prev;
+                            const isFatalVersion = phase === 'error' && isClientVersionErrorCode(code);
                             return {
                                 ...prev,
                                 [rowIndex]: {
                                     ...current,
                                     carrierPhase: phase,
-                                    carrierError: message ?? current.carrierError,
+                                    carrierError: displayMessage ?? current.carrierError,
                                     phase:
                                         phase === 'opened'
                                             && current.phase !== 'done'
                                             && current.phase !== 'error'
                                             ? 'running'
-                                            : phase === 'error' && current.phase === 'preparing_carrier'
+                                            : phase === 'error' && (current.phase === 'preparing_carrier' || isFatalVersion)
                                                 ? 'error'
                                                 : current.phase,
                                     error:
-                                        phase === 'error' && current.phase === 'preparing_carrier'
-                                            ? message ?? 'Interactive carrier failed.'
+                                        phase === 'error' && (current.phase === 'preparing_carrier' || isFatalVersion)
+                                            ? displayMessage ?? 'Interactive carrier failed.'
                                             : current.error,
                                 },
                             };

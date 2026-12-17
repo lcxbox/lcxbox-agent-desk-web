@@ -42,6 +42,14 @@ impl SignalAiAgentTools {
                 false,
             ));
         }
+        desk_diagnose_core::future::boxed(|| {
+            ensure_target_version_if_connected(
+                &self.connections,
+                &self.target_connection_id,
+                TargetVersionGate::EdgeExec,
+            )
+        })
+        .await?;
         let (_, canonical_input_json) = desk_diagnose_core::request_devices::command_input(
             call,
             self.selected_device_fence.is_some(),
@@ -293,6 +301,14 @@ impl SignalAiAgentTools {
                 return Ok(ExecOutcome::PermissionRequired { request });
             }
         };
+        desk_diagnose_core::future::boxed(|| {
+            require_connected_target_version(
+                &self.connections,
+                &self.target_connection_id,
+                TargetVersionGate::EdgeExec,
+            )
+        })
+        .await?;
         let dispatch_id = match desk_diagnose_core::future::boxed(|| async {
             store
                 .record_dispatch_intent_for_target(prepare(), self.selected_device_fence.as_ref())

@@ -1,4 +1,6 @@
+import { appendBrowserPeerReport } from '@/features/desk/browser-peer-report';
 import { onPageFrozen } from '@/lib/page-lifecycle';
+import { deskErrorCodeEnum } from '@/services/types';
 
 const MAGIC = new Uint8Array([0x4c, 0x50, 0x54, 0x59]); // LPTY
 const WIRE_VERSION = 1;
@@ -51,8 +53,29 @@ type PtyClosed = PtyBinding & {
 
 type DataMetadata = Omit<PtyBinding, 'task_id'> & { sequence: number };
 
+export class ExecPtyError extends Error {
+    readonly code?: number;
+
+    constructor(message: string, code?: number) {
+        super(message);
+        this.name = 'ExecPtyError';
+        this.code = code;
+    }
+}
+
+export function ptyWireErrorCode(wireCode: unknown): number | undefined {
+    switch (wireCode) {
+        case 'client_version_unsupported':
+            return deskErrorCodeEnum.CLIENT_VERSION_UNSUPPORTED;
+        case 'client_version_rejected':
+            return deskErrorCodeEnum.CLIENT_VERSION_REJECTED;
+        default:
+            return undefined;
+    }
+}
+
 export type ExecPtyClientEvents = {
-    onPhase: (phase: PtyCarrierPhase, message?: string) => void;
+    onPhase: (phase: PtyCarrierPhase, message?: string, code?: number) => void;
     onOpened: (binding: Readonly<PtyBinding>) => void;
     onClosed: (closed: Readonly<PtyClosed>) => void;
 };
@@ -69,6 +92,7 @@ export type ExecPtyPrepare = {
 export function websocketUrl(request: Pick<ExecPtyPrepare, 'deviceId' | 'permission'>): string {
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     const url = new URL(`${protocol}//${window.location.host}/api/desk/exec-pty`);
+    appendBrowserPeerReport(url);
     if (request.permission) {
         url.searchParams.set('permission_run_id', request.permission.runId);
         url.searchParams.set('permission_request_id', request.permission.requestId);
@@ -208,13 +232,13 @@ export class ExecPtyClient {
                 this.fail('PTY carrier preparation timed out');
             }, 12_000);
 
-            const settleError = (message: string) => {
+            const settleError = (message: string, code?: number) => {
                 if (!settled) {
                     settled = true;
                     window.clearTimeout(timeout);
-                    reject(new Error(message));
+                    reject(new ExecPtyError(message, code));
                 }
-                this.fail(message);
+                this.fail(message, code);
             };
 
             socket.onopen = () => {
@@ -236,32 +260,45 @@ export class ExecPtyClient {
             };
             socket.onmessage = (event) => {
                 if (typeof event.data === 'string') {
-                    if (settled) {
-                        settleError('Unexpected PTY text frame');
-                        return;
-                    }
+                    let message: Record<string, unknown>;
                     try {
-                        const message = JSON.parse(event.data) as Record<string, unknown>;
-                        if (
-                            message.type !== 'ready'
-                            || !boundedId(message.carrier_id)
-                            || message.exec_request_id !== request.execRequestId
-                        ) {
-                            settleError(
-                                typeof message.message === 'string'
-                                    ? message.message
-                                    : 'PTY carrier was rejected',
-                            );
-                            return;
-                        }
-                        settled = true;
-                        window.clearTimeout(timeout);
-                        this.carrierId = message.carrier_id;
-                        this.events.onPhase('ready');
-                        resolve(message.carrier_id);
+                        message = JSON.parse(event.data) as Record<string, unknown>;
                     } catch {
                         settleError('PTY carrier returned invalid metadata');
+                        return;
                     }
+                    const errorCode = ptyWireErrorCode(message.code);
+                    if (settled) {
+                        if (message.type === 'error') {
+                            this.fail(
+                                typeof message.message === 'string' && message.message.length > 0
+                                    ? message.message
+                                    : 'PTY carrier was rejected',
+                                errorCode,
+                            );
+                        } else {
+                            this.fail('Unexpected PTY text frame');
+                        }
+                        return;
+                    }
+                    if (
+                        message.type !== 'ready'
+                        || !boundedId(message.carrier_id)
+                        || message.exec_request_id !== request.execRequestId
+                    ) {
+                        settleError(
+                            typeof message.message === 'string' && message.message.length > 0
+                                ? message.message
+                                : 'PTY carrier was rejected',
+                            errorCode,
+                        );
+                        return;
+                    }
+                    settled = true;
+                    window.clearTimeout(timeout);
+                    this.carrierId = message.carrier_id;
+                    this.events.onPhase('ready');
+                    resolve(message.carrier_id);
                     return;
                 }
                 if (!(event.data instanceof ArrayBuffer)) {
@@ -445,9 +482,9 @@ export class ExecPtyClient {
         return this.socket?.readyState === WebSocket.OPEN;
     }
 
-    private fail(message: string): void {
+    private fail(message: string, code?: number): void {
         if (this.disposed) return;
-        this.events.onPhase('error', message);
+        this.events.onPhase('error', message, code);
         this.dispose();
     }
 }

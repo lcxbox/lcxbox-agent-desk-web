@@ -3,10 +3,13 @@ import type { TFunction } from 'i18next';
 
 import { deskErrorCodeEnum } from '@/services/types';
 import {
+    CLIENT_VERSION_ERROR_KEYS,
+    clientVersionErrorMessage,
     deskErrorKey,
     deskErrorKeyOr,
     deskErrorMessage,
     errorCodeOf,
+    isClientVersionErrorCode,
     type ErrorCodeKeyMap,
 } from './desk-error-i18n';
 
@@ -85,5 +88,23 @@ describe('errorCodeOf', () => {
     // A rejected transfer reaches `catch` as `unknown`, and code 0 is falsy.
     it('reads a zero code rather than reporting none', () => {
         expect(errorCodeOf(Object.assign(new Error('ok'), { code: 0 }))).toBe(0);
+    });
+});
+
+describe('client version error mapping', () => {
+    it('maps 126 and 127 to localized keys and preserves custom 127 reason', () => {
+        expect(isClientVersionErrorCode(deskErrorCodeEnum.CLIENT_VERSION_UNSUPPORTED)).toBe(true);
+        expect(isClientVersionErrorCode(deskErrorCodeEnum.CLIENT_VERSION_REJECTED)).toBe(true);
+        expect(isClientVersionErrorCode(deskErrorCodeEnum.PERMISSION_ERROR)).toBe(false);
+
+        expect(deskErrorKey(CLIENT_VERSION_ERROR_KEYS, deskErrorCodeEnum.CLIENT_VERSION_UNSUPPORTED))
+            .toBe('pages.clientVersion.unsupported');
+        expect(deskErrorKey(CLIENT_VERSION_ERROR_KEYS, deskErrorCodeEnum.CLIENT_VERSION_REJECTED))
+            .toBe('pages.clientVersion.rejected');
+
+        expect(clientVersionErrorMessage(t, deskErrorCodeEnum.CLIENT_VERSION_UNSUPPORTED, 'too old'))
+            .toBe('t:pages.clientVersion.unsupported');
+        expect(clientVersionErrorMessage(t, deskErrorCodeEnum.CLIENT_VERSION_REJECTED, 'Upgrade to build 43+'))
+            .toBe('t:pages.clientVersion.rejected (Upgrade to build 43+)');
     });
 });

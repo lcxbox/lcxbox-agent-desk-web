@@ -1,5 +1,7 @@
-use crate::controller::signaling::browser_auth_context;
-use crate::controller::signaling::{resolve_browser_identity, trusted_browser_display_name};
+use crate::controller::signaling::{
+    browser_auth_context, insert_server_api_version_header, resolve_browser_identity,
+    trusted_browser_display_name,
+};
 use crate::request_remote_authorizer::DbDeviceGenerationLookup;
 use crate::terminal_start_authorizer::SignalTerminalStartAuthorizer;
 use crate::{model::SharedConnectionMap, service::SignalingContext};
@@ -8,6 +10,7 @@ use actix_web::{HttpRequest, HttpResponse, get, rt, web};
 use desk_signal_facade::model::{
     signal::{RemoteDeskTypeEnum, SignalingModel, SignalingType, TurnProvider},
     terminal::{StartTerminalPath, StartTerminalSession},
+    version::{check_minimum_client_version, parse_ws_version_info_and_report},
 };
 use desk_signal_facade::service::{
     CredentialPolicy, RequestRemoteOutcome, TerminalStartAuthorizer,
@@ -37,7 +40,6 @@ pub async fn open_terminal_session(
     req: HttpRequest,
     path: web::Path<StartTerminalPath>,
     query_list: web::Query<StartTerminalSession>,
-    version: Option<web::Query<desk_signal_facade::model::version::VersionInfo>>,
     connection_map: web::Data<SharedConnectionMap>,
     session: Session,
     stream: web::Payload,
@@ -58,10 +60,48 @@ pub async fn open_terminal_session(
         ));
     }
 
+    let (version_info_opt, client_version_report) =
+        parse_ws_version_info_and_report(req.query_string(), req.headers())
+            .map_err(actix_web::error::ErrorBadRequest)?;
+    let peer_query =
+        web::Query::<desk_signal_facade::model::peer::PeerQuery>::from_query(req.query_string())
+            .map_err(|_| actix_web::error::ErrorBadRequest("Invalid browser report"))?
+            .into_inner();
+    let client_version_info = peer_query
+        .into_peer(
+            version_info_opt,
+            RemoteDeskTypeEnum::Browser,
+            actor_display_name,
+        )
+        .map_err(actix_web::error::ErrorBadRequest)?;
+
+    if let Err(rejection) =
+        check_minimum_client_version(RemoteDeskTypeEnum::Browser, client_version_report.as_ref())
+    {
+        let (mut res, mut ws_session, _stream) = actix_ws::handle(&req, stream)?;
+        insert_server_api_version_header(&mut res);
+        rt::spawn(async move {
+            if let Ok(frame) = SignalingModel::error(
+                &Uuid::new_v4().to_string(),
+                SignalingType::Error,
+                None,
+                None,
+                rejection.code,
+                &rejection.message,
+            ) && let Ok(text) = serde_json::to_string(&frame)
+            {
+                let _ = ws_session.text(text).await;
+            }
+            let _ = ws_session.close(None).await;
+        });
+        return Ok(res);
+    }
+
     let to_connection_id = path.connection_id.clone();
 
     info!("Proxying terminal connection to desk: {}", to_connection_id);
-    let (res, ws_session, stream) = actix_ws::handle(&req, stream)?;
+    let (mut res, ws_session, stream) = actix_ws::handle(&req, stream)?;
+    insert_server_api_version_header(&mut res);
     let stream = stream
         // Match the signaling endpoint's per-frame ceiling (above the actix-ws
         // 64 KiB default) so a large terminal frame is not rejected with
@@ -77,19 +117,6 @@ pub async fn open_terminal_session(
         .connection_info()
         .realip_remote_addr()
         .map(|s| s.to_string());
-
-    // the web socket is from browser
-    let peer_query =
-        web::Query::<desk_signal_facade::model::peer::PeerQuery>::from_query(req.query_string())
-            .map_err(|_| actix_web::error::ErrorBadRequest("Invalid browser report"))?
-            .into_inner();
-    let client_version_info = peer_query
-        .into_peer(
-            version.map(|v| v.into_inner()),
-            RemoteDeskTypeEnum::Browser,
-            actor_display_name,
-        )
-        .map_err(actix_web::error::ErrorBadRequest)?;
 
     let random_uuid = Uuid::new_v4();
     let connection_id = String::from(random_uuid);
@@ -200,4 +227,119 @@ pub async fn open_terminal_session(
     });
 
     Ok(res)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use actix_session::{SessionMiddleware, storage::CookieSessionStore};
+    use actix_web::{App, HttpServer};
+    use desk_server_user::{model::CurrentUser, service::UserSessionAccessor};
+    use desk_signal_facade::model::version::{
+        HEADER_CLIENT_API_VERSION, HEADER_CLIENT_BUILD_NUMBER, HEADER_CLIENT_OS,
+        HEADER_SERVER_API_VERSION,
+    };
+    use futures_util::StreamExt;
+
+    #[actix_web::test]
+    async fn terminal_ws_enforces_strict_version_parse_126_and_upgrade_header() {
+        let connections = web::Data::new(SharedConnectionMap::new());
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = HttpServer::new({
+            let connections = connections.clone();
+            move || {
+                App::new()
+                    .app_data(connections.clone())
+                    .wrap(
+                        SessionMiddleware::builder(
+                            CookieSessionStore::default(),
+                            actix_web::cookie::Key::generate(),
+                        )
+                        .cookie_secure(false)
+                        .build(),
+                    )
+                    .route(
+                        "/fixture-login",
+                        web::get().to(|session: Session| async move {
+                            session
+                                .set_current_user(&CurrentUser::new_admin("owner"))
+                                .unwrap();
+                            HttpResponse::Ok().finish()
+                        }),
+                    )
+                    .service(open_terminal_session)
+            }
+        })
+        .workers(1)
+        .listen(listener)
+        .unwrap()
+        .run();
+        let server_handle = server.handle();
+        actix_web::rt::spawn(server);
+
+        let client = awc::Client::new();
+        let login = client
+            .get(format!("http://{addr}/fixture-login"))
+            .send()
+            .await
+            .unwrap();
+        let cookie = login
+            .headers()
+            .get("set-cookie")
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_string();
+
+        // Malformed/partial version query returns 400 BAD_REQUEST before WS upgrade.
+        let bad = client
+            .get(format!(
+                "http://{addr}/terminal/target-1?command=bash&api_version=1&remote_desk_type=browser"
+            ))
+            .insert_header(("Cookie", cookie.clone()))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bad.status(), actix_web::http::StatusCode::BAD_REQUEST);
+
+        // api_version=0 yields X-Lcxbox-Server-Api-Version: 1, sends Error(126), and closes.
+        let (ws_resp, mut framed) = client
+            .ws(format!(
+                "ws://{addr}/terminal/target-1?command=bash&remote_desk_type=browser"
+            ))
+            .set_header("Cookie", cookie)
+            .set_header(HEADER_CLIENT_API_VERSION, "0")
+            .set_header(HEADER_CLIENT_BUILD_NUMBER, "3")
+            .set_header(HEADER_CLIENT_OS, "Web")
+            .connect()
+            .await
+            .unwrap();
+        assert_eq!(
+            ws_resp
+                .headers()
+                .get(HEADER_SERVER_API_VERSION)
+                .and_then(|v| v.to_str().ok()),
+            Some("1")
+        );
+        let msg = framed.next().await.unwrap().unwrap();
+        let awc::ws::Frame::Text(bytes) = msg else {
+            panic!("expected Error(126) text frame");
+        };
+        let err_model: SignalingModel = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(err_model.signaling_type, SignalingType::Error);
+        assert_eq!(
+            err_model.response_state.as_ref().map(|s| s.error_code),
+            Some(desk_utils::error::DeskErrorCode::CLIENT_VERSION_UNSUPPORTED.code())
+        );
+        assert!(matches!(
+            framed.next().await,
+            Some(Ok(awc::ws::Frame::Close(_))) | None
+        ));
+
+        server_handle.stop(false).await;
+    }
 }

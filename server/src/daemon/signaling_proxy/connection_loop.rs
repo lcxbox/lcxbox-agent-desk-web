@@ -18,6 +18,32 @@ pub(super) fn is_correlated_heartbeat_ack(model: &SignalingModel, request_id: &s
     model.request_id == request_id && model.signaling_type == SignalingType::HeartbeatAcknowledged
 }
 
+#[derive(Clone, Default)]
+pub(super) enum LinkStateHandle {
+    #[default]
+    None,
+    Manager(Arc<ManagerLinkState>),
+    RemoteSignal(Arc<RemoteSignalingLinkState>),
+}
+
+impl LinkStateHandle {
+    async fn clear(&self) {
+        match self {
+            Self::None => {}
+            Self::Manager(state) => state.clear().await,
+            Self::RemoteSignal(state) => state.clear().await,
+        }
+    }
+
+    async fn record_fatal(&self, error_code: i32, message: String) {
+        match self {
+            Self::None => {}
+            Self::Manager(state) => state.record_fatal(error_code, message).await,
+            Self::RemoteSignal(state) => state.record_fatal(error_code, message).await,
+        }
+    }
+}
+
 pub(super) async fn teardown_manager_members(
     router_ctx: &RouterContext,
     members: &[String],
@@ -47,18 +73,111 @@ pub(super) async fn teardown_manager_members(
     }
 }
 
+async fn teardown_link_sessions(
+    router_ctx: &RouterContext,
+    identity: &str,
+    extra_members: &[String],
+    reason: &str,
+) {
+    let mut ids = std::collections::BTreeSet::new();
+    ids.extend(
+        router_ctx
+            .pc_registry
+            .connections_for_origin(&router_ctx.admission_origin)
+            .await,
+    );
+    ids.extend(router_ctx.upstreams.end_active_for_identity(identity));
+    ids.extend(extra_members.iter().cloned());
+    let members: Vec<String> = ids.into_iter().collect();
+    for connection_id in &members {
+        if router_ctx
+            .pc_registry
+            .is_terminal_connection(connection_id)
+            .await
+        {
+            let payload = desk_ipc_protocol::message::CloseTerminalPayload {
+                connection_id: connection_id.clone(),
+            };
+            if let Err(error) = router_ctx
+                .worker_mgr
+                .send_to_connection_worker(
+                    connection_id,
+                    desk_ipc_protocol::message::ServiceToWorker::CloseTerminal(payload),
+                )
+                .await
+            {
+                debug!("[Proxy] failed to close terminal {connection_id} on {reason}: {error}");
+            }
+        }
+    }
+    teardown_manager_members(router_ctx, &members, reason).await;
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn maintain_proxy_connection(
     settings: web::Data<SharedSettings>,
     router_ctx: &RouterContext,
     signaling_url: String,
     auth_token: String,
-    // True only on the manager link (`remote_mgr_handle`); a fatal device-quota
-    // `Error` then stops auto-reconnect. Never set for the local loopback or the
-    // remote-signaling link.
-    fatal_quota_reject_enabled: bool,
-    // Records the fatal rejection for the host UI when the link is the manager link.
-    manager_link_state: Option<Arc<ManagerLinkState>>,
+    link_state: LinkStateHandle,
+    manager_link_enabled_rx: Option<watch::Receiver<bool>>,
+    remote_access_central_link: RemoteAccessCentralLink,
+    credential_scopes: &crate::daemon::manager_credential_scope::ManagerCredentialScopeRegistry,
+    exec_pty_carriers: Arc<crate::daemon::exec_pty_carrier::ExecPtyCarrierRegistry>,
+) -> Result<ProxyConnectionOutcome, Box<dyn std::error::Error>> {
+    maintain_proxy_connection_inner(
+        settings,
+        router_ctx,
+        signaling_url,
+        auth_token,
+        link_state,
+        manager_link_enabled_rx,
+        remote_access_central_link,
+        credential_scopes,
+        exec_pty_carriers,
+        #[cfg(test)]
+        None,
+    )
+    .await
+}
+
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn maintain_proxy_connection_with_pty_link_for_test(
+    settings: web::Data<SharedSettings>,
+    router_ctx: &RouterContext,
+    signaling_url: String,
+    auth_token: String,
+    link_state: LinkStateHandle,
+    manager_link_enabled_rx: Option<watch::Receiver<bool>>,
+    remote_access_central_link: RemoteAccessCentralLink,
+    credential_scopes: &crate::daemon::manager_credential_scope::ManagerCredentialScopeRegistry,
+    exec_pty_carriers: Arc<crate::daemon::exec_pty_carrier::ExecPtyCarrierRegistry>,
+    pty_link_tx: tokio::sync::oneshot::Sender<crate::daemon::exec_pty_carrier::PtyCarrierLinkId>,
+) -> Result<ProxyConnectionOutcome, Box<dyn std::error::Error>> {
+    maintain_proxy_connection_inner(
+        settings,
+        router_ctx,
+        signaling_url,
+        auth_token,
+        link_state,
+        manager_link_enabled_rx,
+        remote_access_central_link,
+        credential_scopes,
+        exec_pty_carriers,
+        Some(pty_link_tx),
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn maintain_proxy_connection_inner(
+    settings: web::Data<SharedSettings>,
+    router_ctx: &RouterContext,
+    signaling_url: String,
+    auth_token: String,
+    // Records the fatal rejection for the host UI on Manager or RemoteSignal links.
+    link_state: LinkStateHandle,
     // Set only for the manager and support upstreams. When present, the current
     // connection is torn down the moment the shared `ManagerLinkGate` flips to
     // `false` (the host disabling the manager connection at runtime). `None` for
@@ -70,6 +189,9 @@ pub(super) async fn maintain_proxy_connection(
     remote_access_central_link: RemoteAccessCentralLink,
     credential_scopes: &crate::daemon::manager_credential_scope::ManagerCredentialScopeRegistry,
     exec_pty_carriers: Arc<crate::daemon::exec_pty_carrier::ExecPtyCarrierRegistry>,
+    #[cfg(test)] pty_link_tx: Option<
+        tokio::sync::oneshot::Sender<crate::daemon::exec_pty_carrier::PtyCarrierLinkId>,
+    >,
 ) -> Result<ProxyConnectionOutcome, Box<dyn std::error::Error>> {
     // Whether the host refuses a plaintext dial to a *public* signaling / manager
     // address. Loopback / private / LAN targets (the local loopback link, a
@@ -210,17 +332,36 @@ pub(super) async fn maintain_proxy_connection(
                             .rustls_0_23(tls_config),
                     )
                     .finish();
-                let (_resp, framed) = client
+                let (resp, framed) = client
                     .ws(&connect_url)
                     .connect()
                     .await
                     .map_err(|_| "WebSocket connect failed".to_string())?;
-                Ok(framed)
+                let peer_server_api_version =
+                    desk_signal_facade::model::version::parse_server_api_version_header(
+                        resp.headers(),
+                    )
+                    .map_err(|error| {
+                        format!(
+                            "invalid {} header: {error}",
+                            desk_signal_facade::model::version::HEADER_SERVER_API_VERSION
+                        )
+                    })?;
+                if let Some(version) = peer_server_api_version
+                    && version < desk_server_version::MIN_SERVER_API_VERSION
+                {
+                    return Err(format!(
+                        "peer server API version {version} is below minimum {}",
+                        desk_server_version::MIN_SERVER_API_VERSION
+                    ));
+                }
+                Ok((framed, peer_server_api_version))
             }
         },
     )
     .await;
-    let Some((framed, dialed_addr, advertised_registration)) = dialed else {
+    let Some(((framed, peer_server_api_version), dialed_addr, advertised_registration)) = dialed
+    else {
         return Err("WebSocket connect failed".into());
     };
 
@@ -237,8 +378,13 @@ pub(super) async fn maintain_proxy_connection(
     };
     let mut credential_expiry_rx = credential_scopes.subscribe_expirations();
     let pty_link_id = crate::daemon::exec_pty_carrier::PtyCarrierLinkId::new();
+    #[cfg(test)]
+    if let Some(tx) = pty_link_tx {
+        let _ = tx.send(pty_link_id);
+    }
     let (pty_binary_tx, mut pty_binary_rx) =
         tokio::sync::mpsc::channel(crate::daemon::exec_pty_carrier::CARRIER_OUTPUT_QUEUE_CAP);
+    let identity_ref = identity.clone();
     let effective_router_ctx = RouterContext {
         connection_tx: Some(connection_tx),
         file_recovery_authority: Some(identity),
@@ -258,6 +404,7 @@ pub(super) async fn maintain_proxy_connection(
                 crate::daemon::pc_manager::AdmissionOrigin::Local
             }
         },
+        peer_server_api_version,
         manager_credential_link: manager_credential_link.clone(),
         receives_secrets: advertised_registration.receives_secrets,
         exec_pty_link: Some(crate::daemon::exec_pty_carrier::ExecPtyLinkContext {
@@ -271,9 +418,7 @@ pub(super) async fn maintain_proxy_connection(
 
     // A successful (re)connection clears any prior fatal rejection so the host UI
     // stops showing the blocked state once registration goes through.
-    if let Some(state) = manager_link_state.as_ref() {
-        state.clear().await;
-    }
+    link_state.clear().await;
 
     let (mut sink, mut stream) = framed.split();
     let mut heartbeat_tick = tokio::time::interval(Duration::from_secs(30));
@@ -286,9 +431,12 @@ pub(super) async fn maintain_proxy_connection(
     let mut agent_capability_reconcile = tokio::time::interval(Duration::from_secs(2));
     agent_capability_reconcile.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut ai_policy_changes = router_ctx.settings_coordinator.subscribe_ai_policy();
+    let mut loop_outcome: Option<ProxyConnectionOutcome> = None;
+    let mut credential_expired = false;
+
     // Close a race where the manager link is disabled after `connect()` but
     // before this read loop parks on the gate: read the current value first and
-    // bail out immediately if the link should no longer be up.
+    // bail out cleanly through the shared PTY cleanup tail.
     if let Some(rx) = manager_link_enabled_rx.as_ref()
         && !*rx.borrow()
     {
@@ -296,174 +444,239 @@ pub(super) async fn maintain_proxy_connection(
             "[Proxy] Manager link disabled; closing {}",
             redact_token_in_url(&signaling_url)
         );
+        let members = if let Some(link) = manager_credential_link.as_ref() {
+            link.invalidate(crate::daemon::manager_credential_scope::CredentialScopeState::Revoked)
+                .await
+        } else {
+            Vec::new()
+        };
+        teardown_link_sessions(router_ctx, &identity_ref, &members, "manager-link-disabled").await;
         let _ = sink.send(awc::ws::Message::Close(None)).await;
-        return Ok(ProxyConnectionOutcome::Closed);
+        loop_outcome = Some(ProxyConnectionOutcome::Closed);
     }
 
-    let mut credential_expired = false;
-    loop {
-        tokio::select! {
-            ws_msg = stream.next() => {
-                match ws_msg {
-                    Some(Ok(frame)) => {
-                        match frame {
-                            awc::ws::Frame::Text(text) => {
-                                let Some(model) = parse_inbound(&text, router_ctx) else { continue };
-                                if let Some(link) = manager_credential_link.as_ref()
-                                    && outstanding_heartbeat.as_ref().is_some_and(|heartbeat| {
-                                        is_correlated_heartbeat_ack(
-                                            &model,
-                                            &heartbeat.request_id,
-                                        )
-                                    })
-                                {
-                                    if model
-                                            .response_state
-                                            .as_ref()
-                                            .is_some_and(SignalingResponseState::is_success)
+    if loop_outcome.is_none() {
+        loop {
+            tokio::select! {
+                ws_msg = stream.next() => {
+                    match ws_msg {
+                        Some(Ok(frame)) => {
+                            match frame {
+                                awc::ws::Frame::Text(text) => {
+                                    let Some(model) = parse_inbound(&text, router_ctx) else { continue };
+                                    if let Some(link) = manager_credential_link.as_ref()
+                                        && outstanding_heartbeat.as_ref().is_some_and(|heartbeat| {
+                                            is_correlated_heartbeat_ack(
+                                                &model,
+                                                &heartbeat.request_id,
+                                            )
+                                        })
                                     {
-                                        outstanding_heartbeat = None;
-                                        let proof = model
-                                            .get_data_with_type::<
-                                                desk_signal_facade::model::credential_heartbeat::ManagerCredentialHeartbeatProof,
-                                            >()
-                                            .ok()
-                                            .flatten();
-                                        if proof.is_some_and(|proof| proof.is_supported())
-                                            && link.accept_proof().await
+                                        if model
+                                                .response_state
+                                                .as_ref()
+                                                .is_some_and(SignalingResponseState::is_success)
                                         {
-                                            accelerated_remaining = 0;
-                                            accelerated_at = None;
-                                        } else {
-                                            link.proof_unavailable().await;
-                                            if accelerated_remaining == 0 {
-                                                accelerated_remaining = 3;
-                                                accelerated_at = Some(
-                                                    tokio::time::Instant::now()
-                                                        + accelerated_probe_phase(
-                                                            rand::random::<u64>(),
-                                                        ),
-                                                );
-                                            } else if accelerated_remaining > 0 {
-                                                accelerated_at = Some(
-                                                    tokio::time::Instant::now()
-                                                        + Duration::from_secs(10),
-                                                );
+                                            outstanding_heartbeat = None;
+                                            let proof = model
+                                                .get_data_with_type::<
+                                                    desk_signal_facade::model::credential_heartbeat::ManagerCredentialHeartbeatProof,
+                                                >()
+                                                .ok()
+                                                .flatten();
+                                            if proof.is_some_and(|proof| proof.is_supported())
+                                                && link.accept_proof().await
+                                            {
+                                                accelerated_remaining = 0;
+                                                accelerated_at = None;
+                                            } else {
+                                                link.proof_unavailable().await;
+                                                if accelerated_remaining == 0 {
+                                                    accelerated_remaining = 3;
+                                                    accelerated_at = Some(
+                                                        tokio::time::Instant::now()
+                                                            + accelerated_probe_phase(
+                                                                rand::random::<u64>(),
+                                                            ),
+                                                    );
+                                                } else if accelerated_remaining > 0 {
+                                                    accelerated_at = Some(
+                                                        tokio::time::Instant::now()
+                                                            + Duration::from_secs(10),
+                                                    );
+                                                }
                                             }
+                                            continue;
                                         }
-                                        continue;
-                                    }
-                                    if let Some(response) = model.response_state.as_ref()
-                                        && (response.error_code
-                                            == DeskErrorCode::MANAGER_CREDENTIAL_REVOKED.code()
-                                            || response.error_code
-                                                == DeskErrorCode::MANAGER_CREDENTIAL_SUSPENDED.code())
-                                    {
-                                        let suspended = response.error_code
-                                            == DeskErrorCode::MANAGER_CREDENTIAL_SUSPENDED.code();
-                                        let scope_state = if suspended {
-                                            crate::daemon::manager_credential_scope::CredentialScopeState::Suspended
-                                        } else {
-                                            crate::daemon::manager_credential_scope::CredentialScopeState::Revoked
-                                        };
-                                        let members = link.invalidate(scope_state).await;
-                                        teardown_manager_members(
-                                            router_ctx,
-                                            &members,
-                                            if suspended {
+                                        if let Some(response) = model.response_state.as_ref()
+                                            && (response.error_code
+                                                == DeskErrorCode::MANAGER_CREDENTIAL_REVOKED.code()
+                                                || response.error_code
+                                                    == DeskErrorCode::MANAGER_CREDENTIAL_SUSPENDED
+                                                        .code()
+                                                || response.error_code
+                                                    == DeskErrorCode::CLIENT_VERSION_REJECTED.code())
+                                        {
+                                            let suspended = response.error_code
+                                                == DeskErrorCode::MANAGER_CREDENTIAL_SUSPENDED.code();
+                                            let version_rejected = response.error_code
+                                                == DeskErrorCode::CLIENT_VERSION_REJECTED.code();
+                                            let scope_state = if suspended {
+                                                crate::daemon::manager_credential_scope::CredentialScopeState::Suspended
+                                            } else {
+                                                crate::daemon::manager_credential_scope::CredentialScopeState::Revoked
+                                            };
+                                            let members = link.invalidate(scope_state).await;
+                                            let reason = if suspended {
                                                 "manager-credential-suspended"
+                                            } else if version_rejected {
+                                                "manager-client-version-rejected"
                                             } else {
                                                 "manager-credential-revoked"
-                                            },
-                                        )
-                                        .await;
-                                        let message = response.message.clone().unwrap_or_else(|| {
-                                            if suspended {
-                                                "Manager credential is temporarily suspended"
-                                            } else {
-                                                "Manager credential is no longer valid"
-                                            }
-                                            .to_string()
-                                        });
-                                        if let Some(state) = manager_link_state.as_ref() {
-                                            state
+                                            };
+                                            teardown_link_sessions(
+                                                router_ctx,
+                                                &identity_ref,
+                                                &members,
+                                                reason,
+                                            )
+                                            .await;
+                                            let message = response.message.clone().unwrap_or_else(|| {
+                                                if suspended {
+                                                    "Manager credential is temporarily suspended"
+                                                } else if version_rejected {
+                                                    "Host client version rejected by central policy"
+                                                } else {
+                                                    "Manager credential is no longer valid"
+                                                }
+                                                .to_string()
+                                            });
+                                            link_state
                                                 .record_fatal(response.error_code, message.clone())
                                                 .await;
+                                            let _ = sink.send(awc::ws::Message::Close(None)).await;
+                                            loop_outcome = Some(if suspended {
+                                                ProxyConnectionOutcome::CredentialSuspended {
+                                                    error_code: response.error_code,
+                                                    message,
+                                                }
+                                            } else {
+                                                ProxyConnectionOutcome::FatalReject {
+                                                    error_code: response.error_code,
+                                                    message,
+                                                }
+                                            });
+                                            break;
                                         }
-                                        let _ = sink.send(awc::ws::Message::Close(None)).await;
-                                        return if suspended {
-                                            Ok(ProxyConnectionOutcome::CredentialSuspended {
-                                                error_code: response.error_code,
-                                                message,
-                                            })
-                                        } else {
-                                            Ok(ProxyConnectionOutcome::FatalReject {
-                                                error_code: response.error_code,
-                                                message,
-                                            })
-                                        };
                                     }
-                                }
-                                if consume_remote_access_ack(
-                                    &model, &router_ctx.host_control_hub, &settings, remote_access_central_link,
-                                ).await {
-                                    continue;
-                                }
-                                match handle_inbound_frame(
-                                    model,
-                                    router_ctx,
-                                    fatal_quota_reject_enabled,
-                                )
-                                .await
-                                {
-                                    InboundOutcome::Continue => {}
-                                    InboundOutcome::FatalReject { error_code, message } => {
-                                        warn!(
-                                            "[Proxy] Manager rejected registration (code {error_code}); stopping auto-reconnect until manual retry"
-                                        );
-                                        if let Some(state) = manager_link_state.as_ref() {
-                                            state.record_fatal(error_code, message.clone()).await;
-                                        }
-                                        let _ = sink.send(awc::ws::Message::Close(None)).await;
-                                        return Ok(ProxyConnectionOutcome::FatalReject {
-                                            error_code,
-                                            message,
-                                        });
+                                    if consume_remote_access_ack(
+                                        &model, &router_ctx.host_control_hub, &settings, remote_access_central_link,
+                                    ).await {
+                                        continue;
                                     }
-                                }
-                            }
-                            awc::ws::Frame::Binary(bytes) => {
-                                let frame = match desk_agent_protocol::exec_pty_wire::decode(&bytes) {
-                                    Ok(frame) => frame,
-                                    Err(error) => {
-                                        warn!(
-                                            "[exec-pty] invalid binary frame on upstream link; closing link: {error}"
-                                        );
-                                        break;
-                                    }
-                                };
-                                let stream_id = frame.stream_id().to_string();
-                                let generation = frame.execution_generation().to_string();
-                                match exec_pty_carriers.accept_upstream_frame(pty_link_id, frame) {
-                                    Ok(crate::daemon::exec_pty_carrier::CarrierDispatch::Worker {
-                                        worker_key,
-                                        command,
-                                    }) => {
-                                        let dispatch = match worker_key.as_ref() {
-                                            Some(key) => router_ctx
-                                                .worker_mgr
-                                                .send_to_session_worker(&key.session, command)
-                                                .await,
-                                            None => router_ctx.worker_mgr.send_to_worker(command).await,
-                                        };
-                                        if let Err(error) = dispatch {
+                                    match handle_inbound_frame(model, router_ctx).await {
+                                        InboundOutcome::Continue => {}
+                                        InboundOutcome::FatalReject { error_code, message } => {
                                             warn!(
-                                                "[exec-pty] input dispatch failed generation={} stream={} error={}",
+                                                "[Proxy] Upstream rejected registration (code {error_code}); stopping auto-reconnect until manual retry"
+                                            );
+                                            let members = if let Some(link) =
+                                                manager_credential_link.as_ref()
+                                            {
+                                                link.invalidate(
+                                                    crate::daemon::manager_credential_scope::CredentialScopeState::Revoked,
+                                                )
+                                                .await
+                                            } else {
+                                                Vec::new()
+                                            };
+                                            teardown_link_sessions(
+                                                router_ctx,
+                                                &identity_ref,
+                                                &members,
+                                                "fatal-registration-reject",
+                                            )
+                                            .await;
+                                            link_state.record_fatal(error_code, message.clone()).await;
+                                            let _ = sink.send(awc::ws::Message::Close(None)).await;
+                                            loop_outcome = Some(ProxyConnectionOutcome::FatalReject {
+                                                error_code,
+                                                message,
+                                            });
+                                            break;
+                                        }
+                                    }
+                                }
+                                awc::ws::Frame::Binary(bytes) => {
+                                    let frame = match desk_agent_protocol::exec_pty_wire::decode(&bytes) {
+                                        Ok(frame) => frame,
+                                        Err(error) => {
+                                            warn!(
+                                                "[exec-pty] invalid binary frame on upstream link; closing link: {error}"
+                                            );
+                                            break;
+                                        }
+                                    };
+                                    let stream_id = frame.stream_id().to_string();
+                                    let generation = frame.execution_generation().to_string();
+                                    match exec_pty_carriers.accept_upstream_frame(pty_link_id, frame) {
+                                        Ok(crate::daemon::exec_pty_carrier::CarrierDispatch::Worker {
+                                            worker_key,
+                                            command,
+                                        }) => {
+                                            let dispatch = match worker_key.as_ref() {
+                                                Some(key) => router_ctx
+                                                    .worker_mgr
+                                                    .send_to_session_worker(&key.session, command)
+                                                    .await,
+                                                None => router_ctx.worker_mgr.send_to_worker(command).await,
+                                            };
+                                            if let Err(error) = dispatch {
+                                                warn!(
+                                                    "[exec-pty] input dispatch failed generation={} stream={} error={}",
+                                                    generation, stream_id, error
+                                                );
+                                                if let Some(cancel) = exec_pty_carriers.remove_stream(
+                                                    &stream_id,
+                                                    desk_agent_protocol::exec_pty::PtyCloseReason::SessionStale,
+                                                ) {
+                                                    super::cancel_pty_worker(
+                                                        &router_ctx.worker_mgr,
+                                                        cancel,
+                                                    )
+                                                    .await;
+                                                }
+                                            }
+                                        }
+                                        Ok(crate::daemon::exec_pty_carrier::CarrierDispatch::Daemon {
+                                            control,
+                                            frame,
+                                        }) => {
+                                            if control.try_send(frame).is_err() {
+                                                warn!(
+                                                    "[exec-pty] daemon control lane unavailable generation={} stream={}",
+                                                    generation, stream_id
+                                                );
+                                                if let Some(cancel) = exec_pty_carriers.remove_stream(
+                                                    &stream_id,
+                                                    desk_agent_protocol::exec_pty::PtyCloseReason::SlowConsumer,
+                                                ) {
+                                                    super::cancel_pty_worker(
+                                                        &router_ctx.worker_mgr,
+                                                        cancel,
+                                                    )
+                                                    .await;
+                                                }
+                                            }
+                                        }
+                                        Err(error) => {
+                                            warn!(
+                                                "[exec-pty] upstream frame rejected generation={} stream={} error={}",
                                                 generation, stream_id, error
                                             );
                                             if let Some(cancel) = exec_pty_carriers.remove_stream(
                                                 &stream_id,
-                                                desk_agent_protocol::exec_pty::PtyCloseReason::SessionStale,
+                                                error.close_reason(),
                                             ) {
                                                 super::cancel_pty_worker(
                                                     &router_ctx.worker_mgr,
@@ -471,211 +684,196 @@ pub(super) async fn maintain_proxy_connection(
                                                 )
                                                 .await;
                                             }
-                                        }
-                                    }
-                                    Ok(crate::daemon::exec_pty_carrier::CarrierDispatch::Daemon {
-                                        control,
-                                        frame,
-                                    }) => {
-                                        if control.try_send(frame).is_err() {
-                                            warn!(
-                                                "[exec-pty] daemon control lane unavailable generation={} stream={}",
-                                                generation, stream_id
-                                            );
-                                            if let Some(cancel) = exec_pty_carriers.remove_stream(
-                                                &stream_id,
-                                                desk_agent_protocol::exec_pty::PtyCloseReason::SlowConsumer,
-                                            ) {
-                                                super::cancel_pty_worker(
-                                                    &router_ctx.worker_mgr,
-                                                    cancel,
-                                                )
-                                                .await;
-                                            }
-                                        }
-                                    }
-                                    Err(error) => {
-                                        warn!(
-                                            "[exec-pty] upstream frame rejected generation={} stream={} error={}",
-                                            generation, stream_id, error
-                                        );
-                                        if let Some(cancel) = exec_pty_carriers.remove_stream(
-                                            &stream_id,
-                                            error.close_reason(),
-                                        ) {
-                                            super::cancel_pty_worker(
-                                                &router_ctx.worker_mgr,
-                                                cancel,
-                                            )
-                                            .await;
                                         }
                                     }
                                 }
+                                awc::ws::Frame::Ping(data) => {
+                                    let _ = sink.send(awc::ws::Message::Pong(data)).await;
+                                }
+                                awc::ws::Frame::Close(_) => {
+                                    info!("[Proxy] WS close frame received");
+                                    break;
+                                }
+                                _ => {}
                             }
-                            awc::ws::Frame::Ping(data) => {
-                                let _ = sink.send(awc::ws::Message::Pong(data)).await;
-                            }
-                            awc::ws::Frame::Close(_) => {
-                                info!("[Proxy] WS close frame received");
-                                break;
-                            }
-                            _ => {}
+                        }
+                        Some(Err(e)) => {
+                            error!("[Proxy] WS error: {e}");
+                            break;
+                        }
+                        None => {
+                            warn!("[Proxy] WS stream closed");
+                            break;
                         }
                     }
-                    Some(Err(e)) => {
-                        error!("[Proxy] WS error: {e}");
+                }
+
+                private = connection_rx.recv() => {
+                    // The context holds a sender for as long as this loop runs.
+                    let Some(text) = private else {
+                        break;
+                    };
+                    if let Err(e) = sink.send(awc::ws::Message::Text(text.into())).await {
+                        error!("[Proxy] WS send error: {e}");
                         break;
                     }
-                    None => {
-                        warn!("[Proxy] WS stream closed");
+                }
+
+                pty_binary = pty_binary_rx.recv() => {
+                    let Some(frame) = pty_binary else {
+                        break;
+                    };
+                    if let Err(error) = sink.send(awc::ws::Message::Binary(frame.into())).await {
+                        warn!("[exec-pty] upstream binary send failed: {error}");
                         break;
                     }
                 }
-            }
 
-            private = connection_rx.recv() => {
-                // The context holds a sender for as long as this loop runs.
-                let Some(text) = private else {
-                    break;
-                };
-                if let Err(e) = sink.send(awc::ws::Message::Text(text.into())).await {
-                    error!("[Proxy] WS send error: {e}");
-                    break;
+                _ = heartbeat_tick.tick(), if manager_credential_link.is_some()
+                    && outstanding_heartbeat.is_none()
+                    && accelerated_remaining == 0 => {
+                    let heartbeat = SignalingModel::new_request::<()>(
+                        SignalingType::SendHeartbeat,
+                        None,
+                        None,
+                    )
+                    .map_err(|error| format!("could not build manager heartbeat: {error}"))?;
+                    let request_id = heartbeat.request_id.clone();
+                    sink.send(awc::ws::Message::Text(
+                        serde_json::to_string(&heartbeat)?.into(),
+                    ))
+                    .await?;
+                    outstanding_heartbeat = Some(OutstandingHeartbeat {
+                        request_id,
+                        deadline: tokio::time::Instant::now() + Duration::from_secs(5),
+                    });
                 }
-            }
 
-            pty_binary = pty_binary_rx.recv() => {
-                let Some(frame) = pty_binary else {
-                    break;
-                };
-                if let Err(error) = sink.send(awc::ws::Message::Binary(frame.into())).await {
-                    warn!("[exec-pty] upstream binary send failed: {error}");
-                    break;
+                _ = async {
+                    match accelerated_at {
+                        Some(deadline) => tokio::time::sleep_until(deadline).await,
+                        None => std::future::pending::<()>().await,
+                    }
+                }, if manager_credential_link.is_some()
+                    && outstanding_heartbeat.is_none()
+                    && accelerated_remaining > 0 => {
+                    let heartbeat = SignalingModel::new_request::<()>(
+                        SignalingType::SendHeartbeat,
+                        None,
+                        None,
+                    )
+                    .map_err(|error| format!("could not build manager heartbeat: {error}"))?;
+                    let request_id = heartbeat.request_id.clone();
+                    sink.send(awc::ws::Message::Text(
+                        serde_json::to_string(&heartbeat)?.into(),
+                    ))
+                    .await?;
+                    accelerated_remaining = accelerated_remaining.saturating_sub(1);
+                    accelerated_at = None;
+                    outstanding_heartbeat = Some(OutstandingHeartbeat {
+                        request_id,
+                        deadline: tokio::time::Instant::now() + Duration::from_secs(5),
+                    });
                 }
-            }
 
-            _ = heartbeat_tick.tick(), if manager_credential_link.is_some()
-                && outstanding_heartbeat.is_none()
-                && accelerated_remaining == 0 => {
-                let heartbeat = SignalingModel::new_request::<()>(
-                    SignalingType::SendHeartbeat,
-                    None,
-                    None,
-                )
-                .map_err(|error| format!("could not build manager heartbeat: {error}"))?;
-                let request_id = heartbeat.request_id.clone();
-                sink.send(awc::ws::Message::Text(
-                    serde_json::to_string(&heartbeat)?.into(),
-                ))
-                .await?;
-                outstanding_heartbeat = Some(OutstandingHeartbeat {
-                    request_id,
-                    deadline: tokio::time::Instant::now() + Duration::from_secs(5),
-                });
-            }
-
-            _ = async {
-                match accelerated_at {
-                    Some(deadline) => tokio::time::sleep_until(deadline).await,
-                    None => std::future::pending::<()>().await,
-                }
-            }, if manager_credential_link.is_some()
-                && outstanding_heartbeat.is_none()
-                && accelerated_remaining > 0 => {
-                let heartbeat = SignalingModel::new_request::<()>(
-                    SignalingType::SendHeartbeat,
-                    None,
-                    None,
-                )
-                .map_err(|error| format!("could not build manager heartbeat: {error}"))?;
-                let request_id = heartbeat.request_id.clone();
-                sink.send(awc::ws::Message::Text(
-                    serde_json::to_string(&heartbeat)?.into(),
-                ))
-                .await?;
-                accelerated_remaining = accelerated_remaining.saturating_sub(1);
-                accelerated_at = None;
-                outstanding_heartbeat = Some(OutstandingHeartbeat {
-                    request_id,
-                    deadline: tokio::time::Instant::now() + Duration::from_secs(5),
-                });
-            }
-
-            _ = async {
-                match outstanding_heartbeat.as_ref() {
-                    Some(heartbeat) => tokio::time::sleep_until(heartbeat.deadline).await,
-                    None => std::future::pending::<()>().await,
-                }
-            }, if manager_credential_link.is_some() && outstanding_heartbeat.is_some() => {
-                outstanding_heartbeat = None;
-                if let Some(link) = manager_credential_link.as_ref() {
-                    link.proof_unavailable().await;
-                    if accelerated_remaining == 0 {
-                        accelerated_remaining = 3;
-                        accelerated_at = Some(
-                            tokio::time::Instant::now()
-                                + accelerated_probe_phase(rand::random::<u64>()),
-                        );
-                    } else if accelerated_remaining > 0 {
-                        accelerated_at = Some(
-                            tokio::time::Instant::now() + Duration::from_secs(10),
-                        );
+                _ = async {
+                    match outstanding_heartbeat.as_ref() {
+                        Some(heartbeat) => tokio::time::sleep_until(heartbeat.deadline).await,
+                        None => std::future::pending::<()>().await,
+                    }
+                }, if manager_credential_link.is_some() && outstanding_heartbeat.is_some() => {
+                    outstanding_heartbeat = None;
+                    if let Some(link) = manager_credential_link.as_ref() {
+                        link.proof_unavailable().await;
+                        if accelerated_remaining == 0 {
+                            accelerated_remaining = 3;
+                            accelerated_at = Some(
+                                tokio::time::Instant::now()
+                                    + accelerated_probe_phase(rand::random::<u64>()),
+                            );
+                        } else if accelerated_remaining > 0 {
+                            accelerated_at = Some(
+                                tokio::time::Instant::now() + Duration::from_secs(10),
+                            );
+                        }
                     }
                 }
-            }
 
-            expiry = credential_expiry_rx.recv(), if manager_credential_link.is_some() => {
-                if let (Ok(expiry), Some(link)) = (expiry, manager_credential_link.as_ref())
-                    && expiry.belongs_to(link)
-                {
-                    let _ = sink.send(awc::ws::Message::Close(None)).await;
-                    credential_expired = true;
-                    break;
+                expiry = credential_expiry_rx.recv(), if manager_credential_link.is_some() => {
+                    if let (Ok(expiry), Some(link)) = (expiry, manager_credential_link.as_ref())
+                        && expiry.belongs_to(link)
+                    {
+                        teardown_link_sessions(
+                            router_ctx,
+                            &identity_ref,
+                            &expiry.members,
+                            "manager-credential-proof-expired",
+                        )
+                        .await;
+                        let _ = sink.send(awc::ws::Message::Close(None)).await;
+                        credential_expired = true;
+                        break;
+                    }
                 }
-            }
 
-            _ = remote_access_reconcile.tick(), if remote_access_central_link != RemoteAccessCentralLink::None => {
-                if remote_access_link_is_primary(&settings, remote_access_central_link).await
-                    && let Some(frame) = pending_remote_access_frame(&router_ctx.host_control_hub)
-                    && let Err(error) = sink.send(awc::ws::Message::Text(frame.into())).await
-                {
-                    error!("[remote-access] central mirror send failed: {error}");
-                    break;
+                _ = remote_access_reconcile.tick(), if remote_access_central_link != RemoteAccessCentralLink::None => {
+                    if remote_access_link_is_primary(&settings, remote_access_central_link).await
+                        && let Some(frame) = pending_remote_access_frame(&router_ctx.host_control_hub)
+                        && let Err(error) = sink.send(awc::ws::Message::Text(frame.into())).await
+                    {
+                        error!("[remote-access] central mirror send failed: {error}");
+                        break;
+                    }
                 }
-            }
 
-            // These values are registration metadata used by the central model
-            // schema, the plan sealer and the secret release. Reconnect when the
-            // locally authoritative settings change so new work never observes
-            // stale connection-time capabilities. A saved AI policy is checked at
-            // once; the timer is the backstop for every other change.
-            _ = registration_recheck(&mut agent_capability_reconcile, &mut ai_policy_changes) => {
-                let current_registration = {
-                    let settings = settings.read().await;
-                    RegistrationMetadata::current(&settings, dialed_addr.ip(), scheme_is_tls)
-                };
-                if current_registration != advertised_registration {
+                // These values are registration metadata used by the central model
+                // schema, the plan sealer and the secret release. Reconnect when the
+                // locally authoritative settings change so new work never observes
+                // stale connection-time capabilities. A saved AI policy is checked at
+                // once; the timer is the backstop for every other change.
+                _ = registration_recheck(&mut agent_capability_reconcile, &mut ai_policy_changes) => {
+                    let current_registration = {
+                        let settings = settings.read().await;
+                        RegistrationMetadata::current(&settings, dialed_addr.ip(), scheme_is_tls)
+                    };
+                    if current_registration != advertised_registration {
+                        info!(
+                            "[agent-exec] registration metadata changed from {:?} to {:?}; reconnecting {}",
+                            advertised_registration,
+                            current_registration,
+                            redact_token_in_url(&signaling_url)
+                        );
+                        let _ = sink.send(awc::ws::Message::Close(None)).await;
+                        break;
+                    }
+                }
+
+                // Manager / support upstreams only: tear the connection down when the
+                // host disables the manager link at runtime. `None` links resolve a
+                // never-completing future, so this branch is inert for them.
+                _ = wait_manager_link_disabled(&mut manager_link_enabled_rx) => {
                     info!(
-                        "[agent-exec] registration metadata changed from {:?} to {:?}; reconnecting {}",
-                        advertised_registration,
-                        current_registration,
+                        "[Proxy] Manager link disabled; closing {}",
                         redact_token_in_url(&signaling_url)
                     );
+                    let members = if let Some(link) = manager_credential_link.as_ref() {
+                        link.invalidate(
+                            crate::daemon::manager_credential_scope::CredentialScopeState::Revoked,
+                        )
+                        .await
+                    } else {
+                        Vec::new()
+                    };
+                    teardown_link_sessions(
+                        router_ctx,
+                        &identity_ref,
+                        &members,
+                        "manager-link-disabled",
+                    )
+                    .await;
                     let _ = sink.send(awc::ws::Message::Close(None)).await;
                     break;
                 }
-            }
-
-            // Manager / support upstreams only: tear the connection down when the
-            // host disables the manager link at runtime. `None` links resolve a
-            // never-completing future, so this branch is inert for them.
-            _ = wait_manager_link_disabled(&mut manager_link_enabled_rx) => {
-                info!(
-            "[Proxy] Manager link disabled; closing {}",
-            redact_token_in_url(&signaling_url)
-        );
-                let _ = sink.send(awc::ws::Message::Close(None)).await;
-                break;
             }
         }
     }
@@ -688,6 +886,9 @@ pub(super) async fn maintain_proxy_connection(
         "[Proxy] Connection to {} ended",
         redact_token_in_url(&signaling_url)
     );
+    if let Some(outcome) = loop_outcome {
+        return Ok(outcome);
+    }
     Ok(if credential_expired {
         ProxyConnectionOutcome::CredentialExpired
     } else {

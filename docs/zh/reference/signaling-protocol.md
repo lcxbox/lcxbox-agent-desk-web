@@ -36,3 +36,18 @@ OSS 与 Manager 的 `GET /api/desk/connections` 使用相同的 `RestResponse` �
 Server 连接的 `device_id` 稳定：OSS 使用持久客户端身份，Manager 使用已登记设备 UUID。该标识不授予访问权限；每次重连的 `connection_id` 会变化。浏览器扩展通过本机 Chrome Native Messaging 直接接入，不再经由 HTTP 查验 `ServerInfo` 进行本地配对。
 
 浏览器桌面、文件与终端连接共用真实客户端构建报告。`ServerInfo.ai_agent.device_settings` 明确表示当前 HTTP 服务是否实现设备级 AI 设置更新，客户端不能根据设备 ID 是否存在来推断该能力。
+
+## 协议主版本、版本请求头与握手门禁
+
+- **当前协议主版本**：`api_version = 1`。
+- **客户端版本上报**：HTTP 请求（含 REST、Kubb 与支持流式 SSE）统一携带 `X-Lcxbox-Api-Version`、`X-Lcxbox-Build-Number` 与 `X-Lcxbox-Os` 请求头；主信令、独立终端与 Exec-PTY WebSocket 握手在查询参数中上报 `api_version`、`build_number` 与 `operation_system`。
+- **服务端响应头与底线门禁（`126`）**：REST 与信令接口返回 `X-Lcxbox-Server-Api-Version`。低于服务端最低协议主版本或版本号非法的请求返回 `CLIENT_VERSION_UNSUPPORTED`（错误码 `126`），客户端收到后停止自动重连并提示升级。
+- **Manager 访问策略（`127`）**：Manager 上的平台管理员拒绝规则命中时返回 `CLIENT_VERSION_REJECTED`（错误码 `127`），并清退匹配的在线会话。
+
+## 独立远端信令链路状态与恢复
+
+在开源或独立被控端上，出站远端信令（`signaling_url`）提供独立的链路状态查询与手动恢复接口（`GET /api/desk/remote-signaling-link/status` 返回 `RemoteSignalingLinkStatus`，`POST /api/desk/remote-signaling-link/retry` 触发重试），与 Manager 链路状态展示和重连彼此隔离。遇到 `126`/`127` 或鉴权暂停时，可独立查看远端信令停连原因并手动恢复。
+
+## 视频编码器能力协商与非视频降级
+
+`RemoteAccessInitializedData.video_encoder_capabilities` 与 `SuggestedSessionSettings.video_encoder` 采用前向兼容线缆项。控制端区分“未上报（旧对端回退）”“已知兼容交集”以及“显式空集/全部未知/交集为空”四种状态：无兼容视频编码器时不发出不兼容的视频 Offer，但保留无视频通道的文件管理 Offer。

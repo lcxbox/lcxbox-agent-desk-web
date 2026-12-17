@@ -536,6 +536,16 @@ desk_error_codes! {
     /// or belong to a different owner.
     AI_UPLOAD_UNAVAILABLE = 125,
 
+    // ---- Client version admission ----
+    /// The client's reported `api_version` is below the server's minimum
+    /// supported API version. Carried in `RestResponse.code` / signaling error,
+    /// never an HTTP status.
+    CLIENT_VERSION_UNSUPPORTED = 126,
+    /// The client matched an active administrator-configured client version
+    /// deny rule on Manager. Carried in `RestResponse.code` / signaling error,
+    /// never an HTTP status.
+    CLIENT_VERSION_REJECTED = 127,
+
     // ---- Two-factor authentication (TOTP + recovery codes) ----
     /// Password or OAuth authentication succeeded, but the account has 2FA
     /// enabled and must complete a TOTP or recovery-code challenge before a
@@ -884,6 +894,49 @@ mod tests {
             "2FA error codes must be distinct"
         );
         assert!(!codes.contains(&DeskErrorCode::AI_UPLOAD_UNAVAILABLE.code()));
+        assert!(!codes.contains(&DeskErrorCode::CLIENT_VERSION_UNSUPPORTED.code()));
+        assert!(!codes.contains(&DeskErrorCode::CLIENT_VERSION_REJECTED.code()));
+    }
+
+    #[test]
+    fn client_version_codes_are_stable_and_distinct() {
+        assert_eq!(DeskErrorCode::CLIENT_VERSION_UNSUPPORTED.code(), 126);
+        assert_eq!(DeskErrorCode::CLIENT_VERSION_REJECTED.code(), 127);
+        assert_ne!(
+            DeskErrorCode::CLIENT_VERSION_UNSUPPORTED,
+            DeskErrorCode::CLIENT_VERSION_REJECTED
+        );
+        assert_ne!(
+            DeskErrorCode::CLIENT_VERSION_UNSUPPORTED,
+            DeskErrorCode::AI_UPLOAD_UNAVAILABLE
+        );
+        assert_ne!(
+            DeskErrorCode::CLIENT_VERSION_REJECTED,
+            DeskErrorCode::TWO_FACTOR_REQUIRED
+        );
+
+        let all_positions: Vec<_> = DeskErrorCode::ALL
+            .iter()
+            .filter(|(name, _)| {
+                matches!(
+                    *name,
+                    "AI_UPLOAD_UNAVAILABLE"
+                        | "CLIENT_VERSION_UNSUPPORTED"
+                        | "CLIENT_VERSION_REJECTED"
+                        | "TWO_FACTOR_REQUIRED"
+                )
+            })
+            .copied()
+            .collect();
+        assert_eq!(
+            all_positions,
+            [
+                ("AI_UPLOAD_UNAVAILABLE", 125),
+                ("CLIENT_VERSION_UNSUPPORTED", 126),
+                ("CLIENT_VERSION_REJECTED", 127),
+                ("TWO_FACTOR_REQUIRED", 128),
+            ]
+        );
     }
 
     #[test]

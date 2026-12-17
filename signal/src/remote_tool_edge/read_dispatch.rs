@@ -42,6 +42,16 @@ impl SignalAiAgentTools {
             self.verify_current_readiness(capability).await
         })
         .await?;
+        if !targetless && capability.wire.execution_locality != ExecutionLocality::Central {
+            desk_diagnose_core::future::boxed(|| {
+                ensure_target_version_if_connected(
+                    &self.connections,
+                    &self.target_connection_id,
+                    TargetVersionGate::RemoteTool,
+                )
+            })
+            .await?;
+        }
 
         let session =
             desk_diagnose_core::future::boxed(|| async { self.authoritative_session().await })
@@ -311,6 +321,16 @@ impl SignalAiAgentTools {
                     &server_call_id,
                 )
             } else if risk_tier == CapabilityRiskTier::R0 {
+                if !targetless && capability.wire.execution_locality != ExecutionLocality::Central {
+                    desk_diagnose_core::future::boxed(|| {
+                        require_connected_target_version(
+                            &self.connections,
+                            &self.target_connection_id,
+                            TargetVersionGate::RemoteTool,
+                        )
+                    })
+                    .await?;
+                }
                 let grant_id = format!(
                     "policy-auto-{:x}",
                     Sha256::digest(server_call_id.as_bytes())
@@ -435,6 +455,16 @@ impl SignalAiAgentTools {
                 }
                 self.observe_ready_with_preflight(call, &session, work.work_id, Some(preflight_ms))
             }
+        }
+        if !targetless && capability.wire.execution_locality != ExecutionLocality::Central {
+            desk_diagnose_core::future::boxed(|| {
+                require_connected_target_version(
+                    &self.connections,
+                    &self.target_connection_id,
+                    TargetVersionGate::RemoteTool,
+                )
+            })
+            .await?;
         }
         let dispatch_id = match desk_diagnose_core::future::boxed(|| async {
             store.record_dispatch_intent_for_target(prepare(now_unix_ms), self.selected_device_fence.as_ref()).await

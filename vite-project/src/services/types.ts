@@ -8129,6 +8129,8 @@ export const deskErrorCodeEnum = {
     AI_UPLOAD_UNSUPPORTED: 123,
     AI_UPLOAD_LIMIT_REACHED: 124,
     AI_UPLOAD_UNAVAILABLE: 125,
+    CLIENT_VERSION_UNSUPPORTED: 126,
+    CLIENT_VERSION_REJECTED: 127,
     TWO_FACTOR_REQUIRED: 128,
     TWO_FACTOR_INVALID_CODE: 129,
     TWO_FACTOR_CHALLENGE_EXPIRED: 130,
@@ -11311,7 +11313,7 @@ export type ManagerLinkStatus = {
     */
     blocked: boolean;
     /**
-     * @description `DeskErrorCode` of the rejection (`46` quota exceeded, `47` missing client\nid), when blocked.
+     * @description `DeskErrorCode` of the rejection (`46` quota exceeded, `47` missing client\nid, `126` version unsupported, `127` version rejected), when blocked.
      * @type integer,null, int32
     */
     error_code?: number | null;
@@ -13909,6 +13911,11 @@ export type SessionSettingsCapabilities = {
     video_quality: SessionSettingApplyMode;
 };
 
+/**
+ * @description Forward-compatible wire wrapper for `SuggestedSessionSettings.video_encoder`.
+*/
+export type SuggestedVideoEncoder = (VideoEncoderId | string);
+
 export type SuggestedSessionSettings = {
     /**
      * @type boolean
@@ -13940,7 +13947,7 @@ export type SuggestedSessionSettings = {
      * @type string,null
     */
     video_device_name?: string | null;
-    video_encoder?: (null | VideoEncoderId);
+    video_encoder?: (null | SuggestedVideoEncoder);
     /**
      * @minLength 0
      * @type integer, int32
@@ -13961,6 +13968,11 @@ export type VideoEncoderCapability = {
     id: VideoEncoderId;
     input_support: EncoderInputSupport;
 };
+
+/**
+ * @description Wire wrapper for `RemoteAccessInitializedData.video_encoder_capabilities`\nso unknown encoder capabilities from newer hosts survive decoding without\nbreaking the flat JSON item shape.
+*/
+export type VideoEncoderCapabilityWireItem = (VideoEncoderCapability | any);
 
 /**
  * @description RemoteAccessInitializedData is used to initialize signaling data.\ndesk server -> signaling server -> web browser\nSee <https://github.com/webrtc-rs/webrtc/blob/254bdd5d970933e847dc000de9545040ce16f19f/webrtc/src/peer_connection/configuration.rs>.
@@ -14008,22 +14020,22 @@ export type RemoteAccessInitializedData = {
     */
     operation_system?: OperationSystemEnum;
     /**
-     * @type object
+     * @type object | undefined
     */
-    physical_display_capabilities: {
+    physical_display_capabilities?: {
         [key: string]: {
             [key: string]: PhysicalDisplayCapability;
         };
     };
     /**
-     * @type array
+     * @type array | undefined
     */
-    physical_display_external_changes: string[];
+    physical_display_external_changes?: string[];
     /**
      * @description The host has a physical-display mode provider for this OS. Each\nselected display is rechecked in the interactive worker before use.
-     * @type boolean
+     * @type boolean | undefined
     */
-    physical_display_mode_supported: boolean;
+    physical_display_mode_supported?: boolean;
     /**
      * @type object
     */
@@ -14046,10 +14058,10 @@ export type RemoteAccessInitializedData = {
         [key: string]: DisplayInfo[];
     };
     /**
-     * @description Concrete encoder input constraints. Empty means a legacy host.
-     * @type array | undefined
+     * @description Concrete encoder input constraints. `None` means a legacy host.
+     * @type array,null
     */
-    video_encoder_capabilities?: VideoEncoderCapability[];
+    video_encoder_capabilities?: VideoEncoderCapabilityWireItem[] | null;
     /**
      * @description Video encoder list
      * @type array
@@ -14187,6 +14199,24 @@ export type RemoteSessionSettingsApplied = {
      * @type object
     */
     runtime_overrides: RemoteSessionSettingsRuntimeOverrides;
+};
+
+export type RemoteSignalingLinkStatus = {
+    /**
+     * @description True when OSS remote signaling registration is fatally blocked (`126`)\nand auto-reconnect is paused.
+     * @type boolean
+    */
+    blocked: boolean;
+    /**
+     * @description `DeskErrorCode` of the rejection (`126` version unsupported), when blocked.
+     * @type integer,null, int32
+    */
+    error_code?: number | null;
+    /**
+     * @description Human-readable reason, when blocked.
+     * @type string,null
+    */
+    message?: string | null;
 };
 
 /**
@@ -17840,7 +17870,7 @@ export type RestResponseManagerLinkStatus = {
         */
         blocked: boolean;
         /**
-         * @description `DeskErrorCode` of the rejection (`46` quota exceeded, `47` missing client\nid), when blocked.
+         * @description `DeskErrorCode` of the rejection (`46` quota exceeded, `47` missing client\nid, `126` version unsupported, `127` version rejected), when blocked.
          * @type integer,null, int32
         */
         error_code?: number | null;
@@ -18654,6 +18684,41 @@ export type RestResponseRedeemCodeResult = {
     success: boolean;
 };
 
+export type RestResponseRemoteSignalingLinkStatus = {
+    /**
+     * @type integer, int32
+    */
+    code: number;
+    /**
+     * @type object | undefined
+    */
+    data?: {
+        /**
+         * @description True when OSS remote signaling registration is fatally blocked (`126`)\nand auto-reconnect is paused.
+         * @type boolean
+        */
+        blocked: boolean;
+        /**
+         * @description `DeskErrorCode` of the rejection (`126` version unsupported), when blocked.
+         * @type integer,null, int32
+        */
+        error_code?: number | null;
+        /**
+         * @description Human-readable reason, when blocked.
+         * @type string,null
+        */
+        message?: string | null;
+    };
+    /**
+     * @type string,null
+    */
+    message?: string | null;
+    /**
+     * @type boolean
+    */
+    success: boolean;
+};
+
 /**
  * @description Per-run and per-day limits for scheduled tasks.
 */
@@ -18968,6 +19033,11 @@ export type RestResponseServerInfo = {
         */
         is_admin: boolean;
         macos_permissions?: (null | MacosPermissions);
+        /**
+         * @description Minimum client API version supported by this server.
+         * @type integer,null, int32
+        */
+        min_client_api_version?: number | null;
         /**
          * @description Rust target operating-system name used for local host UI branching.
          * @type string
@@ -22511,6 +22581,11 @@ export type ServerInfo = {
     is_admin: boolean;
     macos_permissions?: (null | MacosPermissions);
     /**
+     * @description Minimum client API version supported by this server.
+     * @type integer,null, int32
+    */
+    min_client_api_version?: number | null;
+    /**
      * @description Rust target operating-system name used for local host UI branching.
      * @type string
     */
@@ -25017,6 +25092,30 @@ export type RedeemCodeMutationResponse = RedeemCode200;
 export type RedeemCodeMutation = {
     Response: RedeemCode200;
     Request: RedeemCodeMutationRequest;
+    Errors: any;
+};
+
+/**
+ * @description Retry requested
+*/
+export type RetryRemoteSignalingLink200 = RestResponseBool;
+
+export type RetryRemoteSignalingLinkMutationResponse = RetryRemoteSignalingLink200;
+
+export type RetryRemoteSignalingLinkMutation = {
+    Response: RetryRemoteSignalingLink200;
+    Errors: any;
+};
+
+/**
+ * @description Remote signaling link status
+*/
+export type QueryRemoteSignalingLinkStatus200 = RestResponseRemoteSignalingLinkStatus;
+
+export type QueryRemoteSignalingLinkStatusQueryResponse = QueryRemoteSignalingLinkStatus200;
+
+export type QueryRemoteSignalingLinkStatusQuery = {
+    Response: QueryRemoteSignalingLinkStatus200;
     Errors: any;
 };
 

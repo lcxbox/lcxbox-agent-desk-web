@@ -6,9 +6,13 @@ use desk_agent_protocol::exec_pty_wire::MAX_PTY_WIRE_FRAME_BYTES;
 use futures_util::StreamExt;
 use tokio::sync::mpsc;
 
-use crate::controller::signaling::resolve_browser_identity;
+use crate::controller::signaling::{insert_server_api_version_header, resolve_browser_identity};
 use crate::exec_pty_carrier::{BROWSER_OUTPUT_QUEUE_CAP, global_exec_pty_carriers};
 use crate::model::SharedConnectionMap;
+use desk_signal_facade::model::{
+    signal::RemoteDeskTypeEnum,
+    version::{check_minimum_client_version, parse_ws_version_info_and_report},
+};
 
 pub const TAG: &str = "Exec PTY";
 
@@ -38,7 +42,28 @@ pub async fn open_exec_pty_carrier(
         ));
     }
 
-    let (response, mut browser_session, browser_stream) = actix_ws::handle(&req, stream)?;
+    let (_version_info_opt, client_version_report) =
+        parse_ws_version_info_and_report(req.query_string(), req.headers())
+            .map_err(actix_web::error::ErrorBadRequest)?;
+    if let Err(rejection) =
+        check_minimum_client_version(RemoteDeskTypeEnum::Browser, client_version_report.as_ref())
+    {
+        let (mut response, mut browser_session, _browser_stream) = actix_ws::handle(&req, stream)?;
+        insert_server_api_version_header(&mut response);
+        rt::spawn(async move {
+            send_error(
+                &mut browser_session,
+                "client_version_unsupported",
+                &rejection.message,
+            )
+            .await;
+            let _ = browser_session.close(None).await;
+        });
+        return Ok(response);
+    }
+
+    let (mut response, mut browser_session, browser_stream) = actix_ws::handle(&req, stream)?;
+    insert_server_api_version_header(&mut response);
     let mut browser_stream = browser_stream
         .max_frame_size(MAX_PTY_WIRE_FRAME_BYTES)
         .aggregate_continuations()
@@ -221,5 +246,118 @@ mod tests {
             "http://localhost:5174",
             &[("X-Forwarded-Proto", "wss")]
         )));
+    }
+
+    #[actix_web::test]
+    async fn exec_pty_ws_enforces_strict_version_parse_126_and_upgrade_header() {
+        use actix_session::{Session, SessionMiddleware, storage::CookieSessionStore};
+        use actix_web::{App, HttpResponse, HttpServer, web};
+        use desk_agent_protocol::exec_pty::PtyCarrierServerMessage;
+        use desk_server_user::{model::CurrentUser, service::UserSessionAccessor};
+        use desk_signal_facade::model::version::{
+            HEADER_CLIENT_API_VERSION, HEADER_CLIENT_BUILD_NUMBER, HEADER_CLIENT_OS,
+            HEADER_SERVER_API_VERSION,
+        };
+        use futures_util::StreamExt;
+
+        let connections = web::Data::new(crate::model::SharedConnectionMap::new());
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = HttpServer::new({
+            let connections = connections.clone();
+            move || {
+                App::new()
+                    .app_data(connections.clone())
+                    .wrap(
+                        SessionMiddleware::builder(
+                            CookieSessionStore::default(),
+                            actix_web::cookie::Key::generate(),
+                        )
+                        .cookie_secure(false)
+                        .build(),
+                    )
+                    .route(
+                        "/fixture-login",
+                        web::get().to(|session: Session| async move {
+                            session
+                                .set_current_user(&CurrentUser::new_admin("owner"))
+                                .unwrap();
+                            HttpResponse::Ok().finish()
+                        }),
+                    )
+                    .service(super::open_exec_pty_carrier)
+            }
+        })
+        .workers(1)
+        .listen(listener)
+        .unwrap()
+        .run();
+        let server_handle = server.handle();
+        actix_web::rt::spawn(server);
+
+        let client = awc::Client::new();
+        let login = client
+            .get(format!("http://{addr}/fixture-login"))
+            .send()
+            .await
+            .unwrap();
+        let cookie = login
+            .headers()
+            .get("set-cookie")
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_string();
+        let origin = format!("http://{addr}");
+
+        // Partial version headers -> 400 BAD_REQUEST before WS upgrade.
+        let bad = client
+            .get(format!("http://{addr}/api/desk/exec-pty"))
+            .insert_header(("Cookie", cookie.clone()))
+            .insert_header(("Origin", origin.as_str()))
+            .insert_header((HEADER_CLIENT_API_VERSION, "1"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bad.status(), actix_web::http::StatusCode::BAD_REQUEST);
+
+        // api_version=0 -> WS upgrade with X-Lcxbox-Server-Api-Version: 1,
+        // PtyCarrierServerMessage::Error { code: "client_version_unsupported" }, then close.
+        let (ws_resp, mut framed) = client
+            .ws(format!("ws://{addr}/api/desk/exec-pty"))
+            .set_header("Cookie", cookie)
+            .set_header("Origin", origin.as_str())
+            .set_header(HEADER_CLIENT_API_VERSION, "0")
+            .set_header(HEADER_CLIENT_BUILD_NUMBER, "3")
+            .set_header(HEADER_CLIENT_OS, "Web")
+            .connect()
+            .await
+            .unwrap();
+        assert_eq!(
+            ws_resp
+                .headers()
+                .get(HEADER_SERVER_API_VERSION)
+                .and_then(|v| v.to_str().ok()),
+            Some("1")
+        );
+        let msg = framed.next().await.unwrap().unwrap();
+        let awc::ws::Frame::Text(bytes) = msg else {
+            panic!("expected PtyCarrierServerMessage::Error text frame");
+        };
+        let err_msg: PtyCarrierServerMessage = serde_json::from_slice(&bytes).unwrap();
+        assert!(matches!(
+            err_msg,
+            PtyCarrierServerMessage::Error { ref code, .. }
+                if code == "client_version_unsupported"
+        ));
+        assert!(matches!(
+            framed.next().await,
+            Some(Ok(awc::ws::Frame::Close(_))) | None
+        ));
+
+        server_handle.stop(false).await;
     }
 }
