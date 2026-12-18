@@ -22,7 +22,8 @@ afterEach(() => vi.unstubAllGlobals());
 
 it('accepts server memory pages above the former client count and still rejects duplicate identities', async () => {
     const memories = Array.from({ length: 51 }, (_, index) => ({ memory_id: nativeId('mem', index), revision: 1,
-        scope: 'personal', content: 'Saved fact', context: null, status: 'active', source_ids: [agentSourceId(index + 1)] }));
+        scope: 'personal', summary: `Saved fact ${index}`, content: 'Saved fact', context: null, status: 'active',
+        last_accessed_at_unix_ms: 100, source_ids: [agentSourceId(index + 1)] }));
     const page = { memories, next_cursor: null, memory_state_generation: 1, control_generation: 1 };
     respond(page);
     expect((await listAgentMemories()).memories).toHaveLength(51);

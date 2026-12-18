@@ -6,7 +6,9 @@ use crate::ai_agent::{
 };
 use desk_agent_protocol::ai_agent::{
     history::{ConversationReadResult, ConversationSearchResult},
-    memory::{MemoryHistoryResult, MemorySearchResult, MemoryStatus},
+    memory::{
+        MemoryHistoryResult, MemoryReadResult, MemorySearchResult, MemoryStatus, MemoryUsePurpose,
+    },
     source::{AgentSourceResolution, SourceAvailability},
 };
 use std::collections::BTreeSet;
@@ -97,11 +99,17 @@ pub(super) fn validate(
             if result.memories.len() > request.limit as usize
                 || result.memory_state_generation != usage.memory_state_generation
                 || result.has_more != result.next_cursor.is_some()
+                || usage
+                    .memories
+                    .iter()
+                    .any(|memory| memory.purpose == MemoryUsePurpose::SummaryIndex)
             {
                 return Err("memory result changed its original bounds");
             }
             for memory in result.memories {
-                if !returned_memories.insert((memory.memory_id.clone(), memory.revision)) {
+                if memory.summary.trim().is_empty()
+                    || !returned_memories.insert((memory.memory_id.clone(), memory.revision))
+                {
                     return Err("memory result contains duplicate versions");
                 }
                 if memory.source_ids.is_empty() {
@@ -112,21 +120,70 @@ pub(super) fn validate(
                 }
             }
         }
+        ParsedDataCall::ReadMemories(request) => {
+            let result: MemoryReadResult =
+                serde_json::from_str(content).map_err(|_| "invalid stored memory-read result")?;
+            if result.memory_state_generation != usage.memory_state_generation
+                || usage
+                    .memories
+                    .iter()
+                    .any(|memory| memory.purpose != MemoryUsePurpose::BodyRead)
+            {
+                return Err("memory read changed its original bounds");
+            }
+            let expected_ids = request
+                .memory_ids
+                .iter()
+                .map(String::as_str)
+                .collect::<BTreeSet<_>>();
+            let mut seen_ids = BTreeSet::new();
+            for memory in result.memories {
+                if memory.summary.trim().is_empty()
+                    || memory.content.is_empty()
+                    || !expected_ids.contains(memory.memory_id.as_str())
+                    || !seen_ids.insert(memory.memory_id.clone())
+                    || !returned_memories.insert((memory.memory_id.clone(), memory.revision))
+                {
+                    return Err("memory read contains invalid or duplicate record");
+                }
+                if memory.source_ids.is_empty() {
+                    return Err("memory read has no bounded retained evidence");
+                }
+                for source in memory.source_ids {
+                    add_by_id(usage, &mut returned, &source)?;
+                }
+            }
+            for id in result.missing_ids.iter().chain(result.omitted_ids.iter()) {
+                if !expected_ids.contains(id.as_str()) || !seen_ids.insert(id.clone()) {
+                    return Err("memory read partitioned ids inconsistently");
+                }
+            }
+            if seen_ids.len() != expected_ids.len() {
+                return Err("memory read did not account for all requested ids");
+            }
+        }
         ParsedDataCall::ReadMemoryHistory(request) => {
             let result: MemoryHistoryResult = serde_json::from_str(content)
                 .map_err(|_| "invalid stored memory-history result")?;
             if result.memory_id != request.memory_id
                 || result.current_revision == 0
-                || usage.memories.iter().any(|memory| memory.purpose != desk_agent_protocol::ai_agent::memory::MemoryUsePurpose::HistoricalReference)
+                || usage
+                    .memories
+                    .iter()
+                    .any(|memory| memory.purpose != MemoryUsePurpose::HistoricalReference)
                 || result.versions.len() > request.limit as usize
                 || result.has_more != result.next_cursor.is_some()
-                || result.versions.windows(2).any(|pair| pair[0].revision <= pair[1].revision)
+                || result
+                    .versions
+                    .windows(2)
+                    .any(|pair| pair[0].revision <= pair[1].revision)
             {
                 return Err("memory history changed its original bounds");
             }
             for version in result.versions {
                 if version.revision == 0
                     || version.revision > result.current_revision
+                    || version.summary.trim().is_empty()
                     || version.content.is_empty()
                     || version.recorded_at_unix_ms == 0
                     || version.status == MemoryStatus::Forgotten

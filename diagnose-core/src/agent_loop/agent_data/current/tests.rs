@@ -12,7 +12,7 @@ use crate::{
 };
 use async_trait::async_trait;
 use desk_agent_protocol::ai_agent::{
-    memory::{MemoryRecord, MemoryScope, MemorySearchRequest, MemorySearchResult, MemoryStatus},
+    memory::{MemoryReadRequest, MemoryReadResult, MemorySearchRequest, MemorySearchResult},
     source::{AgentSourceResolution, HistoryDependency},
     user_instructions::AgentDataSettings,
 };
@@ -41,20 +41,10 @@ impl Port {
         let data = session.agent_data.as_ref().unwrap();
         let memory = native_ids::stable(Kind::Memory, &"loop-current-fact");
         let source = native_ids::fixture_source_id(&"loop-current-evidence");
-        let mut record = MemoryRecord {
+        let mut summary = crate::ai_agent::current_memory::CurrentMemorySummary {
             memory_id: memory.clone(),
-            revision: 1,
-            scope: MemoryScope::Personal,
-            source_device: None,
-
-            content: "中文".into(),
-            context: Some("本人明确偏好".into()),
-            status: MemoryStatus::Active,
-            source_ids: vec![source.clone()],
-            observed_at_unix_ms: 800,
-            updated_at_unix_ms: 900,
-            valid_from_unix_ms: 900,
-            valid_until_unix_ms: None,
+            device: None,
+            summary: "中文偏好".into(),
         };
         let usage = AgentDataReadUse {
             projection_id: native_ids::stable(Kind::AgentReadProjection, &"loop-candidate"),
@@ -81,61 +71,67 @@ impl Port {
             memories: vec![CurrentMemoryUse {
                 memory_id: memory,
                 revision: 1,
-                purpose: MemoryUsePurpose::CurrentFact,
+                purpose: MemoryUsePurpose::SummaryIndex,
             }],
             expires_at_unix_ms: None,
         };
         if self.large_batch {
-            record.content = "汉\\\"".repeat(200);
+            summary.summary = "汉\\\"".repeat(80);
         }
-        let mut candidates = vec![(record.clone(), usage.clone())];
+        let mut candidates = vec![(summary.clone(), usage.clone())];
         if self.large_batch {
-            for index in 1..8 {
-                let mut record = record.clone();
+            for index in 1..32 {
+                let mut summary = summary.clone();
                 let mut usage = usage.clone();
-                record.memory_id = native_ids::stable(Kind::Memory, &("loop-current-fact", index));
-                record.source_ids = vec![native_ids::fixture_source_id(&(
-                    "loop-current-evidence",
-                    index,
-                ))];
+                summary.memory_id = native_ids::stable(Kind::Memory, &("loop-current-fact", index));
+                let src_id = native_ids::fixture_source_id(&("loop-current-evidence", index));
                 usage.projection_id =
                     native_ids::stable(Kind::AgentReadProjection, &("loop-candidate", index));
-                usage.memories[0].memory_id = record.memory_id.clone();
-                usage.roots[0].source_id = record.source_ids[0].clone();
-                usage.history_dependencies[0].source_id = record.source_ids[0].clone();
+                usage.memories[0].memory_id = summary.memory_id.clone();
+                usage.roots[0].source_id = src_id.clone();
+                usage.history_dependencies[0].source_id = src_id;
                 usage.history_dependencies[0].origin_id =
                     native_ids::fixture_origin_id(&("loop-current-origin", index));
-                candidates.push((record, usage));
+                candidates.push((summary, usage));
             }
         }
-        let mut records = Vec::new();
+        let mut summaries = Vec::new();
         let mut selected = Vec::new();
-        for (record, usage) in candidates {
-            records.push(record);
-            if CurrentMemoryPayload::new(data.memory_state_generation, records.clone())
-                .encode(maximum, now)
-                .unwrap()
-                .is_some()
+        let mut has_more = false;
+        let candidate_total = candidates.len();
+        for (summary, usage) in candidates {
+            summaries.push(summary);
+            if CurrentMemoryPayload::new(
+                data.memory_state_generation,
+                summaries.len() < candidate_total,
+                summaries.clone(),
+            )
+            .encode(maximum, now)
+            .unwrap()
+            .is_some()
             {
                 selected.push(usage);
             } else {
-                records.pop();
+                summaries.pop();
+                has_more = true;
                 break;
             }
         }
-        if records.is_empty() {
+        if summaries.is_empty() {
             return CurrentMemoryBlock {
                 memory_state_generation: data.memory_state_generation,
-                records,
+                has_more: candidate_total > 0,
+                summaries,
                 source_envelopes: Vec::new(),
                 uses: Vec::new(),
             };
         }
         let access = access(session);
-        let body = CurrentMemoryPayload::new(data.memory_state_generation, records.clone())
-            .encode(maximum, now)
-            .unwrap()
-            .unwrap();
+        let body =
+            CurrentMemoryPayload::new(data.memory_state_generation, has_more, summaries.clone())
+                .encode(maximum, now)
+                .unwrap()
+                .unwrap();
         let proof = ReadProjectionProof::for_current_memories(
             CurrentMemoryPreparation {
                 session,
@@ -152,7 +148,8 @@ impl Port {
         .unwrap();
         let mut block = CurrentMemoryBlock {
             memory_state_generation: data.memory_state_generation,
-            records,
+            has_more,
+            summaries,
             source_envelopes: vec![proof.source_envelope],
             uses: vec![proof.usage],
         };
@@ -177,8 +174,15 @@ impl MemorySeam for Port {
         let block = self.block(session, destination, preparation, maximum, now);
         self.calls
             .borrow_mut()
-            .push((preparation.into(), maximum, block.records.len()));
+            .push((preparation.into(), maximum, block.summaries.len()));
         Ok(block)
+    }
+    async fn read_memories(
+        &self,
+        _: AgentDataCall<'_>,
+        _: &MemoryReadRequest,
+    ) -> Result<AgentDataRead<MemoryReadResult>, AgentError> {
+        unreachable!()
     }
     async fn search_memories(
         &self,
@@ -919,7 +923,7 @@ async fn an_actual_wire_overrun_gets_one_smaller_complete_fact_preparation_and_p
     let preview = store
         .port
         .block(&session, &destination(), "preview", first_maximum, 1000);
-    assert!(preview.records.len() > 1);
+    assert!(preview.summaries.len() > 1);
     let preview = project(&session, &access(&session), preview, first_maximum, 1000).unwrap();
     let first_payload_bytes =
         current_memory::framed_bytes(&preview.message.as_ref().unwrap().text).unwrap();
@@ -970,7 +974,6 @@ async fn an_actual_wire_overrun_gets_one_smaller_complete_fact_preparation_and_p
     let data = session.agent_data.as_ref().unwrap();
     assert_eq!(data.read_uses.len(), 1);
     assert_eq!(data.current_memories.len(), calls[1].2);
-    assert_eq!(data.history_dependencies.len(), calls[1].2);
     assert_eq!(store.saves.get(), 1);
     assert_eq!(model.calls.get(), 0);
 }
@@ -1019,7 +1022,29 @@ async fn later_budget_omission_clears_only_the_current_selection_and_keeps_older
     )
     .await
     .unwrap();
-    let previous = session.agent_data.as_ref().unwrap().clone();
+    let tool_ref = crate::ai_agent::seam::AgentDataProjectionRef {
+        kind: crate::ai_agent::read_projection::ReadProjectionKind::Tool,
+        projection_id: native_ids::stable(Kind::AgentReadProjection, &"tool-read-ref"),
+        source_envelope_id: "tool-envelope".into(),
+        purpose: desk_agent_protocol::ai_agent::source::SourceReadPurpose::ModelMemory,
+        retrieval_episode_id: session
+            .agent_data
+            .as_ref()
+            .unwrap()
+            .retrieval_budget
+            .episode_id
+            .clone(),
+        policy_revision: 1,
+        control_generation: 1,
+        memory_state_generation: 1,
+        expires_at_unix_ms: None,
+    };
+    session
+        .agent_data
+        .as_mut()
+        .unwrap()
+        .read_uses
+        .insert(0, tool_ref.clone());
     model.measurable.set(false);
     assert_eq!(
         prepare(
@@ -1034,8 +1059,7 @@ async fn later_budget_omission_clears_only_the_current_selection_and_keeps_older
     );
     let data = session.agent_data.as_ref().unwrap();
     assert!(data.current_memories.is_empty());
-    assert_eq!(data.read_uses, previous.read_uses);
-    assert_eq!(data.history_dependencies, previous.history_dependencies);
+    assert_eq!(data.read_uses, vec![tool_ref]);
     assert!(
         request
             .messages
@@ -1050,6 +1074,13 @@ async fn later_budget_omission_clears_only_the_current_selection_and_keeps_older
 #[tokio::test]
 async fn current_memory_injection_uses_platform_headroom_above_eight_kib_without_model_calls() {
     let (mut session, mut store, model, mut request) = fixture(Mode::Valid, false);
+    session
+        .agent_data
+        .as_mut()
+        .unwrap()
+        .limits
+        .memory
+        .current_summary_bytes = 131_072;
     store.port.large_batch = true;
     model.maximum.set(262_144);
     let tools = Tools;
@@ -1064,7 +1095,7 @@ async fn current_memory_injection_uses_platform_headroom_above_eight_kib_without
     .unwrap();
     assert!(added > 8192);
     assert_eq!(store.port.calls.borrow()[0].1, 131_072);
-    assert_eq!(store.port.calls.borrow()[0].2, 8);
+    assert_eq!(store.port.calls.borrow()[0].2, 32);
     assert!(
         model
             .prepare_request(&request)
@@ -1080,6 +1111,13 @@ async fn current_memory_injection_uses_platform_headroom_above_eight_kib_without
 fn large_current_memory_context_assembly_fits_one_and_two_mib_stacks() {
     for stack_bytes in [1024 * 1024, 2 * 1024 * 1024] {
         let (mut session, mut store, model, mut request) = fixture(Mode::Valid, false);
+        session
+            .agent_data
+            .as_mut()
+            .unwrap()
+            .limits
+            .memory
+            .current_summary_bytes = 131_072;
         store.port.large_batch = true;
         model.maximum.set(262_144);
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -1109,7 +1147,7 @@ fn large_current_memory_context_assembly_fits_one_and_two_mib_stacks() {
                     .unwrap();
                 assert!(added > 8192);
                 assert_eq!(store.port.calls.borrow()[0].1, 131_072);
-                assert_eq!(store.port.calls.borrow()[0].2, 8);
+                assert_eq!(store.port.calls.borrow()[0].2, 32);
                 assert_eq!(model.calls.get(), 0);
             })
             .unwrap()

@@ -36,6 +36,7 @@ pub mod proposal_review;
 pub mod retrieval_cache;
 pub mod schedule;
 pub mod secret_store;
+pub mod session_projection;
 pub mod skill_package;
 pub mod skill_store;
 pub mod source_lifecycle;
@@ -54,7 +55,9 @@ use sea_orm::{
 pub enum AgentStoreError {
     Inaccessible,
     SourceUnavailable,
+    UnobservedMemoryTarget,
     Capacity,
+    ReplyBudget(&'static str),
     Invalid(&'static str),
     Stale { current_revision: u64 },
     Backend(DbErr),
@@ -74,7 +77,13 @@ impl AgentStoreError {
             Self::Inaccessible => (Internal, "agent data is inaccessible", false, false),
             Self::SourceUnavailable => (
                 InvalidInput,
-                "Requested source is unavailable. Use a source_id returned earlier in this conversation: from search_memories, read_memory_history or current memories for read_memory_source, and from search_conversations for read_conversation.",
+                "Requested source is unavailable. Use a source_id returned earlier in this conversation: from read_memories, search_memories or read_memory_history for read_memory_source, and from search_conversations for read_conversation.",
+                false,
+                true,
+            ),
+            Self::UnobservedMemoryTarget => (
+                InvalidInput,
+                "Cannot update or forget a memory before reading its current content in this conversation. Call read_memories or search_memories first, then retry.",
                 false,
                 true,
             ),
@@ -84,6 +93,7 @@ impl AgentStoreError {
                 false,
                 true,
             ),
+            Self::ReplyBudget(message) => (InvalidInput, message, false, true),
             Self::Invalid(message) => (Internal, message, false, false),
             Self::Stale { .. } => (
                 Internal,

@@ -442,6 +442,7 @@ async fn settle_expired_fresh_task<C: ConnectionTrait, H: ScheduleHostStores<C>>
             error_code: None,
         });
     }
+    let projection = crate::session_projection::AgentSessionProjection::from_session(&session);
     let state_json = session
         .encode_json_for_storage()
         .map_err(|_| ScheduleStoreError::Invalid)?;
@@ -461,6 +462,7 @@ async fn settle_expired_fresh_task<C: ConnectionTrait, H: ScheduleHostStores<C>>
                 lease_deadline_ms: Some(None),
                 updated_at_ms: Some(now),
                 turn_state: Some(session.turn_state.as_str()),
+                projection: Some(&projection),
             },
         )
         .await?;

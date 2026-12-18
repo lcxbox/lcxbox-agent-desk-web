@@ -3,11 +3,12 @@ use std::sync::Mutex;
 
 use super::*;
 use crate::entity::{
-    agent_control_receipt as control_receipt, agent_history as history, agent_memory as memory,
-    agent_memory_revision as revision, agent_memory_source as source,
-    agent_memory_tombstone as tombstone, agent_memory_use as memory_use, agent_origin as origin,
-    agent_quota as quota, agent_runtime as runtime, agent_search_document as search_doc,
-    agent_search_term as search_term,
+    agent_control_receipt as control_receipt, agent_data_authorization as authorization,
+    agent_history as history, agent_memory as memory, agent_memory_revision as revision,
+    agent_memory_source as source, agent_memory_tombstone as tombstone,
+    agent_memory_use as memory_use, agent_origin as origin, agent_quota as quota,
+    agent_runtime as runtime, agent_search_document as search_doc,
+    agent_search_term as search_term, agent_source_use as source_use,
 };
 use crate::memory_control::{
     ForgetGroupRequest, clear_on, delete_on, prepare_forget_group_on, targets_are_stale_on,
@@ -27,7 +28,7 @@ use desk_agent_protocol::ai_agent::{
 use desk_diagnose_core::ai_agent::memory_control::KnownMemorySource;
 use desk_diagnose_core::ai_agent::source::owner_text_policy;
 use desk_diagnose_core::native_ids::{Kind, stable};
-use sea_orm::{ActiveModelTrait, ActiveValue::Set, PaginatorTrait};
+use sea_orm::{ActiveModelTrait, ActiveValue::Set, PaginatorTrait, sea_query::Expr};
 
 const DAY_MS: u64 = 86_400_000;
 
@@ -72,7 +73,10 @@ async fn init_actor(db: &sea_orm::DatabaseConnection, actor: &str) {
         "CREATE UNIQUE INDEX IF NOT EXISTS uq_agent_control_operation ON agent_control_receipt (actor_id, operation_id)",
         "CREATE UNIQUE INDEX IF NOT EXISTS uq_agent_memory_forget ON agent_memory_tombstone (actor_id, operation_id, memory_id)",
         "CREATE INDEX IF NOT EXISTS idx_agent_memory_actor_status_updated ON agent_memory (actor_id, status, updated_at_ms, id)",
-        "CREATE INDEX IF NOT EXISTS idx_agent_memory_use_activity ON agent_memory_use (actor_id, memory_id, created_at_ms DESC)",
+        "CREATE INDEX IF NOT EXISTS idx_agent_memory_actor_status_accessed ON agent_memory (actor_id, status, last_accessed_at_ms, memory_id)",
+        "CREATE UNIQUE INDEX IF NOT EXISTS uq_agent_memory_use ON agent_memory_use (actor_id, projection_id, memory_id, memory_revision, purpose)",
+        "CREATE UNIQUE INDEX IF NOT EXISTS uq_agent_source_use ON agent_source_use (actor_id, projection_id, source_id, source_revision, purpose)",
+        "CREATE INDEX IF NOT EXISTS idx_agent_authorization_projection ON agent_data_authorization (actor_id, projection_id, id)",
         "CREATE INDEX IF NOT EXISTS idx_agent_memory_revision_expiry ON agent_memory_revision (actor_id, expires_at_ms, id) WHERE expires_at_ms IS NOT NULL",
     ] {
         db.execute_unprepared(ddl).await.unwrap();
@@ -214,6 +218,7 @@ async fn write_memory(
 ) -> Result<desk_agent_protocol::ai_agent::memory::MemoryWriteResult, AgentStoreError> {
     let req = MemoryWriteRequest::Remember {
         kind: MemoryKind::Fact,
+        summary: format!("summary: {content}"),
         content: content.into(),
         context: None,
         source_refs: test_source_refs(origin_row),
@@ -253,6 +258,7 @@ async fn update_memory(
         memory_id: memory_id.into(),
         expected_revision,
         kind: MemoryKind::Fact,
+        summary: format!("summary: {content}"),
         content: content.into(),
         context: None,
         source_refs: test_source_refs(origin_row),
@@ -296,6 +302,45 @@ async fn apply_gc_finish(db: &sea_orm::DatabaseConnection, actor: &str, refund: 
     .unwrap();
 }
 
+async fn seed_authorization(
+    db: &sea_orm::DatabaseConnection,
+    actor: &str,
+    projection_id: &str,
+    conv_id: &str,
+    call_id: &str,
+    created_at_ms: i64,
+    revoked_at_ms: Option<i64>,
+) {
+    let auth_id = stable(
+        Kind::AgentReadAuthorization,
+        &(actor, projection_id, conv_id, call_id),
+    );
+    if authorization::Entity::find()
+        .filter(authorization::Column::AuthorizationId.eq(&auth_id))
+        .one(db)
+        .await
+        .unwrap()
+        .is_none()
+    {
+        authorization::ActiveModel {
+            authorization_id: Set(auth_id),
+            actor_id: Set(actor.into()),
+            physical_call_id: Set(call_id.into()),
+            consumer_conversation_id: Set(conv_id.into()),
+            projection_id: Set(projection_id.into()),
+            purpose: Set("model_memory".into()),
+            proof_json: Set("{}".into()),
+            authorized_at_ms: Set(created_at_ms),
+            expires_at_ms: Set(created_at_ms + 86_400_000),
+            revoked_at_ms: Set(revoked_at_ms),
+            ..Default::default()
+        }
+        .insert(db)
+        .await
+        .unwrap();
+    }
+}
+
 async fn add_memory_use(
     db: &sea_orm::DatabaseConnection,
     actor: &str,
@@ -305,19 +350,39 @@ async fn add_memory_use(
     call_id: &str,
     created_at_ms: i64,
 ) {
+    let projection_id = stable(
+        Kind::AgentReadProjection,
+        &(actor, memory_id, conv_id, call_id),
+    );
+    seed_authorization(
+        db,
+        actor,
+        &projection_id,
+        conv_id,
+        call_id,
+        created_at_ms,
+        None,
+    )
+    .await;
     memory_use::ActiveModel {
         actor_id: Set(actor.into()),
-        physical_call_id: Set(call_id.into()),
-        consumer_conversation_id: Set(conv_id.into()),
+        projection_id: Set(projection_id),
         memory_id: Set(memory_id.into()),
         memory_revision: Set(revision_num),
-        purpose: Set("current_fact".into()),
-        authorization_id: Set(format!("auth-{call_id}-{memory_id}")),
+        purpose: Set("summary_index".into()),
         created_at_ms: Set(created_at_ms),
         expires_at_ms: Set(Some(created_at_ms + 86_400_000)),
         ..Default::default()
     }
     .insert(db)
+    .await
+    .unwrap();
+    crate::memory_write::touch_last_accessed_on(
+        db,
+        actor,
+        &[memory_id.to_owned()],
+        created_at_ms as u64,
+    )
     .await
     .unwrap();
 }
@@ -433,6 +498,7 @@ async fn forgotten_gc_respects_pins_same_ms_expiry_multi_target_receipts_and_sec
         .unwrap()
         .unwrap();
     assert_eq!(stub_b.status, "forgotten");
+    assert_eq!(stub_b.summary, "");
     assert_eq!(stub_b.body, "");
     let rev_b = revision::Entity::find()
         .filter(revision::Column::MemoryId.eq(&id_b))
@@ -440,6 +506,7 @@ async fn forgotten_gc_respects_pins_same_ms_expiry_multi_target_receipts_and_sec
         .await
         .unwrap()
         .unwrap();
+    assert_eq!(rev_b.summary, "");
     assert_eq!(rev_b.body, "");
     assert_eq!(rev_b.expires_at_ms, None);
     let src_b = source::Entity::find()
@@ -957,4 +1024,384 @@ async fn write_lru_evicts_least_recently_used_skips_stubs_and_preserves_update_t
     assert_eq!(q_end.memory_body_bytes, 0);
     assert_eq!(q_end.term_records, 0);
     assert!(q_end.metadata_bytes >= 8192);
+}
+
+#[tokio::test]
+async fn duplicate_active_summary_rejects_before_write_lru_reclamation_and_touch_is_monotonic() {
+    let store = setup().await;
+    init_actor(&store.db, "owner").await;
+    let origin_row = seed_origin(&store.db, "owner", "msg-1", 1000).await;
+    let mut policy = AgentDataPolicy {
+        max_memory_records: 2,
+        memory_idle_ttl_days: 0,
+        ..Default::default()
+    };
+
+    let t0 = 50 * DAY_MS;
+    let m1 = write_memory(
+        &store.db,
+        "owner",
+        &origin_row,
+        "c1",
+        "t1",
+        "first memory",
+        &policy,
+        t0,
+    )
+    .await
+    .unwrap()
+    .memory
+    .unwrap()
+    .memory_id;
+    let m2 = write_memory(
+        &store.db,
+        "owner",
+        &origin_row,
+        "c2",
+        "t2",
+        "second memory",
+        &policy,
+        t0 + 100,
+    )
+    .await
+    .unwrap()
+    .memory
+    .unwrap()
+    .memory_id;
+
+    // Duplicate summary must reject BEFORE LRU evicts `m1`.
+    let dup_req = MemoryWriteRequest::Remember {
+        kind: MemoryKind::Fact,
+        summary: "summary: first memory".into(),
+        content: "brand new body".into(),
+        context: None,
+        source_refs: test_source_refs(&origin_row),
+        scope: MemoryWriteScope::Personal,
+        target_ref: None,
+    };
+    let dup_res = apply_test_write_on(
+        &store.db,
+        TestWriteSpec {
+            actor: "owner",
+            origin_row: &origin_row,
+            call_id: "c-dup",
+            tool_id: "t-dup",
+            content: "brand new body",
+            policy: &policy,
+            now: t0 + 200,
+        },
+        dup_req,
+    )
+    .await
+    .unwrap();
+    assert_eq!(dup_res.outcome, MemoryWriteOutcome::Conflict);
+    assert_eq!(dup_res.reason.as_deref(), Some("duplicate_summary"));
+    assert!(
+        memory::Entity::find()
+            .filter(memory::Column::MemoryId.eq(&m1))
+            .one(&store.db)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        memory::Entity::find()
+            .filter(memory::Column::MemoryId.eq(&m2))
+            .one(&store.db)
+            .await
+            .unwrap()
+            .is_some()
+    );
+
+    // Updating m2 to keep its own summary succeeds, while updating m2 to m1's summary fails.
+    let dup_upd = apply_test_write_on(
+        &store.db,
+        TestWriteSpec {
+            actor: "owner",
+            origin_row: &origin_row,
+            call_id: "c-upd-dup",
+            tool_id: "t-upd-dup",
+            content: "updated body",
+            policy: &policy,
+            now: t0 + 300,
+        },
+        MemoryWriteRequest::Update {
+            memory_id: m2.clone(),
+            expected_revision: 1,
+            kind: MemoryKind::Fact,
+            summary: "summary: first memory".into(),
+            content: "updated body".into(),
+            context: None,
+            source_refs: test_source_refs(&origin_row),
+            scope: MemoryWriteScope::Personal,
+            target_ref: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(dup_upd.outcome, MemoryWriteOutcome::Conflict);
+    assert_eq!(dup_upd.reason.as_deref(), Some("duplicate_summary"));
+
+    // Monotonic touch advances forward only and does not regress on older timestamps.
+    crate::memory_write::touch_last_accessed_on(
+        &store.db,
+        "owner",
+        std::slice::from_ref(&m1),
+        t0 + 900,
+    )
+    .await
+    .unwrap();
+    crate::memory_write::touch_last_accessed_on(
+        &store.db,
+        "owner",
+        std::slice::from_ref(&m1),
+        t0 + 500,
+    )
+    .await
+    .unwrap();
+    let touched = memory::Entity::find()
+        .filter(memory::Column::MemoryId.eq(&m1))
+        .one(&store.db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(touched.last_accessed_at_ms, (t0 + 900) as i64);
+
+    // Deleting m1 frees its summary for reuse even if `policy.max_memory_records` is reached.
+    policy.max_memory_records = 10;
+    delete_on(
+        &store.db,
+        "owner",
+        &MemoryDeleteRequest {
+            memory_id: m1,
+            expected_revision: 1,
+            operation_id: "del-reuse".into(),
+        },
+        t0 + 950,
+    )
+    .await
+    .unwrap();
+    let reused = write_memory(
+        &store.db,
+        "owner",
+        &origin_row,
+        "c-reuse",
+        "t-reuse",
+        "first memory",
+        &policy,
+        t0 + 960,
+    )
+    .await
+    .unwrap();
+    assert_eq!(reused.outcome, MemoryWriteOutcome::Applied);
+}
+
+#[tokio::test]
+async fn gc_pins_live_sessions_and_calls_via_projection_id_even_when_authorization_is_revoked() {
+    let store = setup().await;
+    init_actor(&store.db, "owner").await;
+    let origin_row = seed_origin(&store.db, "owner", "msg-proj-gc", 1000).await;
+    let policy = AgentDataPolicy {
+        memory_idle_ttl_days: 0,
+        ..Default::default()
+    };
+    let t0 = 10_000_u64;
+    let written = write_memory(
+        &store.db,
+        "owner",
+        &origin_row,
+        "c-proj",
+        "t-proj",
+        "pinned via source projection",
+        &policy,
+        t0,
+    )
+    .await
+    .unwrap();
+    let mem_id = written.memory.unwrap().memory_id;
+    let src_row = source::Entity::find()
+        .filter(source::Column::MemoryId.eq(&mem_id))
+        .one(&store.db)
+        .await
+        .unwrap()
+        .unwrap();
+    let projection_id = stable(Kind::AgentReadProjection, &("owner", "src-proj-gc"));
+    source_use::ActiveModel {
+        actor_id: Set("owner".into()),
+        projection_id: Set(projection_id.clone()),
+        source_id: Set(src_row.source_id()),
+        source_revision: Set(src_row.memory_revision),
+        purpose: Set("model_memory".into()),
+        created_at_ms: Set(t0 as i64),
+        expires_at_ms: Set(Some(t0 as i64 + 86_400_000)),
+        ..Default::default()
+    }
+    .insert(&store.db)
+    .await
+    .unwrap();
+    seed_authorization(
+        &store.db,
+        "owner",
+        &projection_id,
+        "conv-live-src",
+        "call-live-src",
+        t0 as i64,
+        Some(t0 as i64 + 100),
+    )
+    .await;
+
+    delete_on(
+        &store.db,
+        "owner",
+        &MemoryDeleteRequest {
+            memory_id: mem_id.clone(),
+            expected_revision: 1,
+            operation_id: "del-src-pinned".into(),
+        },
+        t0 + 100,
+    )
+    .await
+    .unwrap();
+
+    let live = MockSessionLiveness::with_live(&["conv-live-src"]);
+    let pass1 = collect_scheduled_on(&store.db, "owner", &policy, t0 + 200, 10, &live)
+        .await
+        .unwrap();
+    apply_gc_finish(&store.db, "owner", pass1.refunded).await;
+    let stub = memory::Entity::find()
+        .filter(memory::Column::MemoryId.eq(&mem_id))
+        .one(&store.db)
+        .await
+        .unwrap()
+        .expect(
+            "pinned memory must become a stub while live session still holds its source projection",
+        );
+    assert_eq!(stub.status, "forgotten");
+    assert!(stub.body.is_empty());
+
+    live.clear_live();
+    let pass2 = collect_scheduled_on(&store.db, "owner", &policy, t0 + 300, 10, &live)
+        .await
+        .unwrap();
+    apply_gc_finish(&store.db, "owner", pass2.refunded).await;
+    assert!(
+        memory::Entity::find()
+            .filter(memory::Column::MemoryId.eq(&mem_id))
+            .one(&store.db)
+            .await
+            .unwrap()
+            .is_none(),
+        "once live conversation ends, stub must be reclaimed"
+    );
+}
+
+#[tokio::test]
+async fn known_sources_non_empty_or_corrupt_with_empty_dependencies_still_protects_sources() {
+    let store = setup().await;
+    init_actor(&store.db, "owner").await;
+    let origin_row = seed_origin(&store.db, "owner", "msg-known-gc", 1000).await;
+    let policy = AgentDataPolicy {
+        memory_idle_ttl_days: 0,
+        ..Default::default()
+    };
+    let t0 = 10_000_u64;
+
+    let w_target = write_memory(
+        &store.db,
+        "owner",
+        &origin_row,
+        "c-target",
+        "t-target",
+        "target fact",
+        &policy,
+        t0,
+    )
+    .await
+    .unwrap()
+    .memory
+    .unwrap();
+    let target_src = source::Entity::find()
+        .filter(source::Column::ActorId.eq("owner"))
+        .filter(source::Column::MemoryId.eq(&w_target.memory_id))
+        .one(&store.db)
+        .await
+        .unwrap()
+        .unwrap();
+    let target_src_id = target_src.source_id();
+
+    let w_keeper = write_memory(
+        &store.db,
+        "owner",
+        &origin_row,
+        "c-keeper",
+        "t-keeper",
+        "keeper fact",
+        &policy,
+        t0,
+    )
+    .await
+    .unwrap()
+    .memory
+    .unwrap();
+
+    // Case 1: dependencies_json = "[]", known_sources_json references target_src_id -> target is protected.
+    let known = serde_json::to_string(&vec![KnownMemorySource {
+        source_id: target_src_id.clone(),
+        revision: 1,
+        origin_id: target_src.origin_id,
+    }])
+    .unwrap();
+    source::Entity::update_many()
+        .col_expr(source::Column::DependenciesJson, Expr::value("[]"))
+        .col_expr(source::Column::KnownSourcesJson, Expr::value(known))
+        .filter(source::Column::MemoryId.eq(&w_keeper.memory_id))
+        .exec(&store.db)
+        .await
+        .unwrap();
+
+    delete_on(
+        &store.db,
+        "owner",
+        &MemoryDeleteRequest {
+            memory_id: w_target.memory_id.clone(),
+            expected_revision: 1,
+            operation_id: "del-target-protected".into(),
+        },
+        t0 + 10,
+    )
+    .await
+    .unwrap();
+
+    let no_live = MockSessionLiveness::none();
+    let out1 = collect_scheduled_on(&store.db, "owner", &policy, t0 + 20, 10, &no_live)
+        .await
+        .unwrap();
+    apply_gc_finish(&store.db, "owner", out1.refunded).await;
+    // Target body cleared but stub stays because keeper's known_sources_json references it.
+    let kept = memory::Entity::find()
+        .filter(memory::Column::MemoryId.eq(&w_target.memory_id))
+        .one(&store.db)
+        .await
+        .unwrap();
+    assert!(kept.is_some());
+
+    // Case 2: corrupt known_sources_json with dependencies_json = "[]" also conservatively protects.
+    source::Entity::update_many()
+        .col_expr(source::Column::KnownSourcesJson, Expr::value("{corrupt"))
+        .filter(source::Column::MemoryId.eq(&w_keeper.memory_id))
+        .exec(&store.db)
+        .await
+        .unwrap();
+    let out2 = collect_scheduled_on(&store.db, "owner", &policy, t0 + 30, 10, &no_live)
+        .await
+        .unwrap();
+    apply_gc_finish(&store.db, "owner", out2.refunded).await;
+    assert!(
+        memory::Entity::find()
+            .filter(memory::Column::MemoryId.eq(&w_target.memory_id))
+            .one(&store.db)
+            .await
+            .unwrap()
+            .is_some()
+    );
 }

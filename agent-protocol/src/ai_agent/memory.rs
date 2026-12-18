@@ -75,6 +75,7 @@ pub enum MemoryKind {
 pub struct MemoryDraft {
     #[serde(default)]
     pub kind: MemoryKind,
+    pub summary: String,
     pub content: String,
     pub context: Option<String>,
     #[serde(default)]
@@ -85,12 +86,27 @@ pub struct MemoryDraft {
     pub target_ref: Option<String>,
 }
 
+pub fn validate_memory_summary(summary: &str) -> Result<&str, &'static str> {
+    if summary.chars().any(char::is_control) {
+        return Err(
+            "Invalid input at $.summary: expected a single-line summary without control characters",
+        );
+    }
+    let trimmed = summary.trim();
+    if trimmed.is_empty() {
+        return Err("Invalid input at $.summary: expected non-whitespace memory summary");
+    }
+    Ok(trimmed)
+}
+
 fn validate_draft_fields(
+    summary: &str,
     content: &str,
     source_refs: &[AgentSourceRef],
     scope: MemoryWriteScope,
     target_ref: Option<&str>,
 ) -> Result<(), &'static str> {
+    validate_memory_summary(summary)?;
     if content.trim().is_empty() {
         return Err("Invalid input at $.content: expected non-whitespace memory text");
     }
@@ -112,11 +128,18 @@ fn validate_draft_fields(
 }
 
 fn validate_draft_limits(
+    summary_bytes: usize,
     content_bytes: usize,
     context_bytes: usize,
     source_count: usize,
     limits: &super::limits::AgentMemoryLimits,
 ) -> Result<(), String> {
+    if summary_bytes > limits.summary_bytes as usize {
+        return Err(format!(
+            "Invalid input at $.summary: maximum {} UTF-8 bytes; observed {summary_bytes}",
+            limits.summary_bytes
+        ));
+    }
     let total = content_bytes.saturating_add(context_bytes);
     if total > limits.draft_bytes as usize {
         return Err(format!(
@@ -136,6 +159,7 @@ fn validate_draft_limits(
 impl MemoryDraft {
     pub fn validate(&self) -> Result<(), &'static str> {
         validate_draft_fields(
+            &self.summary,
             &self.content,
             &self.source_refs,
             self.scope,
@@ -148,6 +172,7 @@ impl MemoryDraft {
     ) -> Result<(), String> {
         self.validate()?;
         validate_draft_limits(
+            self.summary.trim().len(),
             self.content.len(),
             self.context.as_ref().map_or(0, String::len),
             self.source_refs.len(),
@@ -164,6 +189,7 @@ pub enum MemoryWriteRequest {
     Remember {
         #[serde(default)]
         kind: MemoryKind,
+        summary: String,
         content: String,
         context: Option<String>,
         #[serde(default)]
@@ -178,6 +204,7 @@ pub enum MemoryWriteRequest {
         expected_revision: u64,
         #[serde(default)]
         kind: MemoryKind,
+        summary: String,
         content: String,
         context: Option<String>,
         #[serde(default)]
@@ -198,6 +225,7 @@ impl MemoryWriteRequest {
         match self {
             Self::Remember {
                 kind,
+                summary,
                 content,
                 context,
                 source_refs,
@@ -206,6 +234,7 @@ impl MemoryWriteRequest {
             }
             | Self::Update {
                 kind,
+                summary,
                 content,
                 context,
                 source_refs,
@@ -214,6 +243,7 @@ impl MemoryWriteRequest {
                 ..
             } => Some(MemoryDraft {
                 kind: *kind,
+                summary: summary.clone(),
                 content: content.clone(),
                 context: context.clone(),
                 source_refs: source_refs.clone(),
@@ -227,15 +257,19 @@ impl MemoryWriteRequest {
     pub fn validate(&self) -> Result<(), &'static str> {
         match self {
             Self::Remember {
+                summary,
                 content,
                 source_refs,
                 scope,
                 target_ref,
                 ..
-            } => validate_draft_fields(content, source_refs, *scope, target_ref.as_deref()),
+            } => {
+                validate_draft_fields(summary, content, source_refs, *scope, target_ref.as_deref())
+            }
             Self::Update {
                 memory_id,
                 expected_revision,
+                summary,
                 content,
                 source_refs,
                 scope,
@@ -243,7 +277,7 @@ impl MemoryWriteRequest {
                 ..
             } => {
                 validate_target(memory_id, *expected_revision)?;
-                validate_draft_fields(content, source_refs, *scope, target_ref.as_deref())
+                validate_draft_fields(summary, content, source_refs, *scope, target_ref.as_deref())
             }
             Self::Forget {
                 memory_id,
@@ -258,17 +292,20 @@ impl MemoryWriteRequest {
         self.validate()?;
         match self {
             Self::Remember {
+                summary,
                 content,
                 context,
                 source_refs,
                 ..
             }
             | Self::Update {
+                summary,
                 content,
                 context,
                 source_refs,
                 ..
             } => validate_draft_limits(
+                summary.trim().len(),
                 content.len(),
                 context.as_ref().map_or(0, String::len),
                 source_refs.len(),
@@ -353,7 +390,7 @@ pub struct MemoryQuotaUsage {
     pub active_records: u64,
     pub pending_cleanup_records: u64,
     pub max_revisions_per_fact: u32,
-    pub current_facts_limit: u32,
+    pub current_summaries_limit: u32,
     pub old_revision_days: u32,
     pub idle_ttl_days: u32,
 }
@@ -431,7 +468,8 @@ pub enum MemoryStatus {
 )]
 #[serde(rename_all = "snake_case")]
 pub enum MemoryUsePurpose {
-    CurrentFact,
+    SummaryIndex,
+    BodyRead,
     HistoricalReference,
 }
 
@@ -445,14 +483,64 @@ pub struct MemoryRecord {
     pub scope: MemoryScope,
     pub source_device: Option<AgentSourceDevice>,
 
+    pub summary: String,
     pub content: String,
     pub context: Option<String>,
     pub status: MemoryStatus,
     pub source_ids: Vec<String>,
     pub observed_at_unix_ms: u64,
     pub updated_at_unix_ms: u64,
+    pub last_accessed_at_unix_ms: u64,
     pub valid_from_unix_ms: u64,
     pub valid_until_unix_ms: Option<u64>,
+}
+
+#[derive(
+    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
+)]
+#[serde(deny_unknown_fields)]
+pub struct MemoryReadRequest {
+    pub memory_ids: Vec<String>,
+}
+
+impl MemoryReadRequest {
+    pub fn validate(&self) -> Result<(), &'static str> {
+        if self.memory_ids.is_empty()
+            || self
+                .memory_ids
+                .iter()
+                .any(|id| super::source::validate_source_id(id).is_err())
+        {
+            return Err("Invalid input at $.memory_ids: expected non-empty valid memory ids");
+        }
+        Ok(())
+    }
+
+    pub fn validate_with_limits(
+        &self,
+        limits: &super::limits::AgentMemoryLimits,
+    ) -> Result<(), String> {
+        self.validate()?;
+        if self.memory_ids.len() > limits.read_batch as usize {
+            return Err(format!(
+                "Invalid input at $.memory_ids: maximum {} memory ids; observed {}",
+                limits.read_batch,
+                self.memory_ids.len()
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[derive(
+    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
+)]
+#[serde(deny_unknown_fields)]
+pub struct MemoryReadResult {
+    pub memories: Vec<MemoryRecord>,
+    pub missing_ids: Vec<String>,
+    pub omitted_ids: Vec<String>,
+    pub memory_state_generation: u64,
 }
 
 #[derive(
@@ -509,6 +597,7 @@ impl MemoryHistoryRequest {
 #[serde(deny_unknown_fields)]
 pub struct MemoryHistoryEntry {
     pub revision: u64,
+    pub summary: String,
     pub content: String,
     pub context: Option<String>,
     pub status: MemoryStatus,

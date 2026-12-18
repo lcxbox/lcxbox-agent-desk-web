@@ -140,22 +140,33 @@ impl SignalAgentSessionStore {
         } else {
             None
         };
+        let projection = super::AgentSessionProjection::from_session(&session);
         let new_version = row.version + 1;
         session.version = new_version;
         let state_json = session
             .encode_json_for_storage()
             .map_err(|e| internal(format!("encode lapsed agent session: {e}")))?;
-        let result = agent_session::Entity::update_many()
-            .col_expr(agent_session::Column::StateJson, Expr::value(state_json))
-            .col_expr(agent_session::Column::Version, Expr::value(new_version))
-            .col_expr(
-                agent_session::Column::LeaseDeadline,
-                Expr::value(Option::<sea_orm::prelude::DateTimeUtc>::None),
-            )
-            .col_expr(agent_session::Column::UpdatedAt, Expr::value(now))
-            .filter(agent_session::Column::Id.eq(row.id))
-            .filter(agent_session::Column::Version.eq(row.version))
-            .filter(agent_session::Column::StateJson.eq(&row.state_json))
+        let mut update = super::apply_projection_to_update(
+            agent_session::Entity::update_many()
+                .col_expr(agent_session::Column::StateJson, Expr::value(state_json))
+                .col_expr(agent_session::Column::Version, Expr::value(new_version))
+                .col_expr(
+                    agent_session::Column::LeaseDeadline,
+                    Expr::value(Option::<sea_orm::prelude::DateTimeUtc>::None),
+                )
+                .col_expr(agent_session::Column::UpdatedAt, Expr::value(now))
+                .filter(agent_session::Column::Id.eq(row.id))
+                .filter(agent_session::Column::ActorId.eq(&row.actor_id))
+                .filter(agent_session::Column::DeviceId.eq(&row.device_id))
+                .filter(agent_session::Column::Version.eq(row.version))
+                .filter(agent_session::Column::LeaseToken.eq(row.lease_token)),
+            &projection,
+        );
+        update = match row.lease_deadline {
+            Some(deadline) => update.filter(agent_session::Column::LeaseDeadline.eq(deadline)),
+            None => update.filter(agent_session::Column::LeaseDeadline.is_null()),
+        };
+        let result = update
             .exec(&txn)
             .await
             .map_err(|e| internal(format!("settle lapsed agent session: {e}")))?;

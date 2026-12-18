@@ -140,7 +140,6 @@ async fn request(frame: &mut Frame) -> ModelRequest {
     data.memory_state_generation = access.memory_state_generation;
     data.current_memories.clear();
     data.read_uses.clear();
-    data.history_dependencies.clear();
     SessionSeam::save(&host, &mut frame.session).await.unwrap();
     let mut request = ModelRequest::text_only(
         frame.session.model_conversation().into_owned(),
@@ -513,13 +512,16 @@ async fn next_owner_input_clears_only_ephemeral_memory_proofs_and_keeps_saved_sn
         .unwrap();
     let proof = read.projection.as_ref().unwrap();
     let data = frame.session.agent_data.as_mut().unwrap();
-    data.read_uses.push(proof.usage.reference());
-    data.history_dependencies = proof.usage.history_dependencies.clone();
+    data.read_uses.push(
+        proof
+            .usage
+            .reference(desk_diagnose_core::ai_agent::read_projection::ReadProjectionKind::Tool),
+    );
     data.current_memories.push(
         desk_diagnose_core::ai_agent::data_control::CurrentMemoryUse {
             memory_id: "previous-current-memory".into(),
             revision: 1,
-            purpose: desk_agent_protocol::ai_agent::memory::MemoryUsePurpose::CurrentFact,
+            purpose: desk_agent_protocol::ai_agent::memory::MemoryUsePurpose::SummaryIndex,
         },
     );
     let old_episode = data.retrieval_budget.episode_id.clone();
@@ -530,11 +532,7 @@ async fn next_owner_input_clears_only_ephemeral_memory_proofs_and_keeps_saved_sn
         .unwrap();
     txn.commit().await.unwrap();
     let data = frame.session.agent_data.as_ref().unwrap();
-    assert!(
-        data.read_uses.is_empty()
-            && data.history_dependencies.is_empty()
-            && data.current_memories.is_empty()
-    );
+    assert!(data.read_uses.is_empty() && data.current_memories.is_empty());
     assert_ne!(data.retrieval_budget.episode_id, old_episode);
     assert!(frame.session.conversation.contains(&saved));
     assert!(

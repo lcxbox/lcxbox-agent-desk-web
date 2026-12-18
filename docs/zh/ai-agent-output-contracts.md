@@ -36,6 +36,7 @@
 | `load_skill` | `SkillLoadReceipt` | 1 | inline |
 | `read_conversation_attachment` | `ReadPage` | 1 | inline |
 | `load_conversation_history` | `HistoryPage` | 1 | inline |
+| `read_memories` | `MemoryReadResult` | 1 | inline |
 | `search_memories` | `MemorySearchResult` | 1 | inline |
 | `read_memory_history` | `MemoryHistoryResult` | 1 | inline |
 | `manage_memories` | `MemoryWriteResult` | 1 | inline |

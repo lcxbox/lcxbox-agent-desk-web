@@ -51,6 +51,7 @@ pub async fn record_decision_on<C: ConnectionTrait, H: ScheduleHostStores<C>>(
         .checked_add(1)
         .ok_or(ScheduleStoreError::Invalid)?;
     session.updated_at = timestamp(now_ms)?.to_rfc3339();
+    let projection = crate::session_projection::AgentSessionProjection::from_session(session);
     let state_json = session
         .encode_json_for_storage()
         .map_err(|_| ScheduleStoreError::Invalid)?;
@@ -66,6 +67,7 @@ pub async fn record_decision_on<C: ConnectionTrait, H: ScheduleHostStores<C>>(
                 state_json: Some(&state_json),
                 version: Some(session.version),
                 updated_at_ms: Some(now_ms),
+                projection: Some(&projection),
                 ..Default::default()
             },
         )
@@ -229,6 +231,48 @@ pub async fn withdraw_on<C: ConnectionTrait>(
         DecisionKind::OwnerQuestion => crate::owner_question::withdraw_on(txn, &pause.id).await?,
     }
     supersede_conversation_on(txn, &session.conversation_id, now_ms).await
+}
+
+/// Batched retention cleanup for settled (`done` / `superseded`) resume rows
+/// older than `cutoff_ms`, rechecking terminal state and timestamp on delete.
+pub async fn purge_terminal_before_on<C: ConnectionTrait>(
+    db: &C,
+    cutoff_ms: i64,
+    batch_size: u64,
+    max_batches: usize,
+) -> Result<u64, sea_orm::DbErr> {
+    if batch_size == 0 || max_batches == 0 {
+        return Ok(0);
+    }
+    let mut total = 0_u64;
+    for _ in 0..max_batches {
+        let ids: Vec<i64> = resume::Entity::find()
+            .select_only()
+            .column(resume::Column::Id)
+            .filter(resume::Column::State.is_in([DONE, SUPERSEDED]))
+            .filter(resume::Column::UpdatedAtMs.lt(cutoff_ms))
+            .order_by_asc(resume::Column::Id)
+            .limit(batch_size)
+            .into_tuple()
+            .all(db)
+            .await?;
+        if ids.is_empty() {
+            break;
+        }
+        let full_batch = ids.len() as u64 == batch_size;
+        let deleted = resume::Entity::delete_many()
+            .filter(resume::Column::Id.is_in(ids))
+            .filter(resume::Column::State.is_in([DONE, SUPERSEDED]))
+            .filter(resume::Column::UpdatedAtMs.lt(cutoff_ms))
+            .exec(db)
+            .await?
+            .rows_affected;
+        total = total.saturating_add(deleted);
+        if !full_batch || deleted == 0 {
+            break;
+        }
+    }
+    Ok(total)
 }
 
 #[cfg(test)]

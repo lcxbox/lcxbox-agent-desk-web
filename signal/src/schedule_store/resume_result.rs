@@ -228,7 +228,9 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
+        let projection = crate::agent_session_store::AgentSessionProjection::from_session(&session);
         let mut row: agent_session::ActiveModel = row.into();
+        crate::agent_session_store::apply_projection_to_active(&mut row, &projection);
         row.state_json = Set(session.encode_json_for_storage().unwrap());
 
         let before_session = row.update(&store.db).await.unwrap();

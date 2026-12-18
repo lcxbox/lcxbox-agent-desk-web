@@ -22,9 +22,12 @@ function samplePolicy(overrides: Partial<AgentDataPolicy> = {}): AgentDataPolicy
         memory_idle_ttl_days: 180,
         limits: {
             memory: {
+                summary_bytes: 160,
                 draft_bytes: 2048,
                 source_refs: 8,
-                current_facts: 8,
+                current_summaries: 48,
+                current_summary_bytes: 12288,
+                read_batch: 8,
                 user_instructions_bytes: 8192,
             },
             conversation: {

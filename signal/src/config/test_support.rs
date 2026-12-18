@@ -59,7 +59,13 @@ pub struct Database;
 impl Database {
     pub async fn connect<C: Into<ConnectOptions>>(options: C) -> Result<DatabaseConnection, DbErr> {
         let options = options.into();
-        let configuration = if let Some(path) = options.get_url().strip_prefix("sqlite://") {
+        let url = options.get_url().to_owned();
+        let is_file_sqlite = url.starts_with("sqlite://")
+            && !url.contains(":memory:")
+            && !url.contains("mode=memory");
+        let configuration = if let Some(path) = url.strip_prefix("sqlite://")
+            && is_file_sqlite
+        {
             let path = PathBuf::from(path.split('?').next().unwrap()).with_extension("config.toml");
             static CONTEXTS: OnceLock<tokio::sync::Mutex<HashMap<PathBuf, Weak<ConfigContext>>>> =
                 OnceLock::new();
@@ -78,8 +84,24 @@ impl Database {
         } else {
             context().await
         };
-        Ok(DatabaseConnection::new(
-            sea_orm::Database::connect(options).await?,
+        let writer = sea_orm::Database::connect(options).await?;
+        let read_inner = if is_file_sqlite {
+            use sea_orm::ConnectionTrait;
+            writer
+                .execute_unprepared(
+                    "PRAGMA journal_mode = WAL;
+                     PRAGMA synchronous = FULL;
+                     PRAGMA foreign_keys = ON;
+                     PRAGMA busy_timeout = 5000;",
+                )
+                .await?;
+            Some(sea_orm::Database::connect(crate::db::sqlite_read_connection_options(&url)).await?)
+        } else {
+            None
+        };
+        Ok(DatabaseConnection::with_read_pool(
+            writer,
+            read_inner,
             configuration,
         ))
     }

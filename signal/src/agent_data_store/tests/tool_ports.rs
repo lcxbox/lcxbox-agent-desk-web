@@ -367,7 +367,7 @@ async fn memory_mutation_host_and_context_gates_reject_without_durable_side_effe
     use desk_diagnose_core::ai_agent::seam::MemoryMutationSeam;
     let frame = Frame::new("host-memory-mutation-scope", true).await;
     let request: MemoryWriteRequest = serde_json::from_value(serde_json::json!({
-        "operation":"remember", "content":"Prefer concise responses",
+        "operation":"remember", "summary":"Concise response preference", "content":"Prefer concise responses",
         "source_refs":[{"kind":"input","id":"unobserved-source","role":"evidence"}]
     }))
     .unwrap();
@@ -455,7 +455,7 @@ async fn native_callbacks_refresh_context_without_acquiring_memory_or_history_to
                 .is_err()
         );
         let request: MemoryWriteRequest = serde_json::from_value(serde_json::json!({
-            "operation":"remember", "content":"Must remain unauthorized",
+            "operation":"remember", "summary":"Unauthorized memory", "content":"Must remain unauthorized",
             "source_refs":[{"kind":"input", "id":"unobserved", "role":"evidence"}]
         }))
         .unwrap();

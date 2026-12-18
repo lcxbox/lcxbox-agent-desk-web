@@ -454,7 +454,6 @@ pub(crate) mod tests {
                 false,
             )
             .unwrap(),
-            history_dependencies: vec![],
             read_uses: vec![],
         }));
         agent_session::ActiveModel {

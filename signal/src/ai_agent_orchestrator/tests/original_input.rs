@@ -4299,7 +4299,7 @@ async fn personal_input_writes_memory_only_for_the_selected_device() {
             capture_request_with_tool_or_describe(&listener, "manage_memories", |_| {
                 memory_sse(json!({"tool_calls":[{"index":0,"id":tool_id,"type":"function","function":{
                     "name":"manage_memories","arguments":json!({
-                        "operation":"remember","scope":"current_device","target_ref":reference,"content":content,
+                        "operation":"remember","scope":"current_device","target_ref":reference,"summary":"Release slim runner","content":content,
                     }).to_string()
                 }}]}), "tool_calls")
             }).await;
@@ -4345,7 +4345,10 @@ async fn personal_input_writes_memory_only_for_the_selected_device() {
                     })
                     .any(|message| {
                         message["memories"].as_array().is_some_and(|memories| {
-                            memories.iter().any(|entry| entry["content"] == content)
+                            memories.iter().any(|entry| {
+                                entry["summary"] == "Release slim runner"
+                                    && entry.get("content").is_none()
+                            })
                         })
                     });
                 assert_eq!(found, expected);
@@ -4476,25 +4479,55 @@ async fn owner_memory_turn(update: bool, device_id: &'static str) {
     let (arrived, ready) = tokio::sync::oneshot::channel();
     let (release, resume) = tokio::sync::oneshot::channel();
     let gateway = actix_web::rt::spawn(async move {
-        let first = capture_request_with_tool_or_describe(&listener, "manage_memories", |request| {
-            let mut arguments = json!({"operation":"remember","content":"The owner prefers concise Chinese replies"});
-            if let Some(target) = &target {
+        let mut captured = Vec::new();
+        if let Some(target) = &target {
+            let read_request = capture_request_with_tool_or_describe(&listener, "read_memories", |request| {
                 let alias = {
-                            let messages = &request["messages"];
-                            assert!(!messages.to_string().contains(target), "the wire shows the alias, not the native id");
-                            messages.as_array().unwrap().iter()
-                                .filter_map(|message| serde_json::from_str::<Value>(message["content"].as_str()?).ok())
-                                .find_map(|content| content["memories"].as_array().filter(|memories| memories.len() == 1)
-                                    .and_then(|memories| memories[0]["memory_id"].as_str().map(str::to_owned)))
-                                .filter(|alias| alias.starts_with("mem"))
-                                .expect("the update target is observed as a current-memory alias")
-                        };
-                arguments["operation"] = json!("update"); arguments["memory_id"] = json!(alias);
+                    let messages = &request["messages"];
+                    assert!(!messages.to_string().contains(target), "the wire shows the alias, not the native id");
+                    messages.as_array().unwrap().iter()
+                        .filter_map(|message| serde_json::from_str::<Value>(message["content"].as_str()?).ok())
+                        .find_map(|content| content["memories"].as_array().filter(|memories| memories.len() == 1)
+                            .and_then(|memories| memories[0]["memory_id"].as_str().map(str::to_owned)))
+                        .filter(|alias| alias.starts_with("mem"))
+                        .expect("the update target is observed as a current-memory alias")
+                };
+                assert!(
+                    request["messages"].as_array().unwrap().iter()
+                        .filter_map(|message| serde_json::from_str::<Value>(message["content"].as_str()?).ok())
+                        .find_map(|content| content["memories"].as_array().filter(|memories| memories.len() == 1).cloned())
+                        .is_some_and(|memories| memories[0]["summary"].is_string() && memories[0].get("content").is_none())
+                );
+                memory_sse(json!({"tool_calls":[{"index":0,"id":"owner-memory-read","type":"function","function":{
+                    "name":"read_memories","arguments":json!({"memory_ids":[alias]}).to_string()}}]}), "tool_calls")
+            }).await;
+            captured.push(read_request);
+        }
+        let first = capture_request_with_tool_or_describe(&listener, "manage_memories", |request| {
+            let mut arguments = json!({"operation":"remember","summary":"Owner concise Chinese reply preference","content":"The owner prefers concise Chinese replies"});
+            if target.is_some() {
+                let read_tool = request["messages"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|message| {
+                        message["role"] == "tool" && message["tool_call_id"] == "owner-memory-read"
+                    })
+                    .expect("read_memories result must precede update");
+                let read_result: Value =
+                    serde_json::from_str(read_tool["content"].as_str().unwrap()).unwrap();
+                let alias = read_result["memories"][0]["memory_id"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned();
+                arguments["operation"] = json!("update");
+                arguments["memory_id"] = json!(alias);
                 arguments["expected_revision"] = json!(1);
             }
             memory_sse(json!({"tool_calls":[{"index":0,"id":"owner-memory-write","type":"function","function":{
                 "name":"manage_memories","arguments":arguments.to_string()}}]}), "tool_calls")
         }).await;
+        captured.push(first);
         let final_request = capture_one_openai_request_with_reply_paused(
             &listener,
             |body| {
@@ -4518,7 +4551,8 @@ async fn owner_memory_turn(update: bool, device_id: &'static str) {
             Some((arrived, resume)),
         )
         .await;
-        vec![first, final_request]
+        captured.push(final_request);
+        captured
     });
     let ask = AiAgentAsk {
         client_timezone: "UTC".into(),
@@ -4588,14 +4622,14 @@ async fn owner_memory_turn(update: bool, device_id: &'static str) {
             .await
             .unwrap()
             .len(),
-        3
+        if update { 5 } else { 3 }
     );
     release.send(()).unwrap();
     tokio::time::timeout(SCENARIO_TIMEOUT, running)
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(gateway.await.unwrap().len(), 2);
+    assert_eq!(gateway.await.unwrap().len(), if update { 3 } else { 2 });
     let run_id = session_key(if update {
         "memory-update-entry"
     } else {
@@ -4644,8 +4678,9 @@ async fn owner_memory_turn(update: bool, device_id: &'static str) {
         capture_request_with_tool_or_describe(&listener, "search_memories", |request| {
             assert!(request["messages"].as_array().unwrap().iter().any(|message|
                 message["role"] == "user" && message["content"].as_str().is_some_and(|text|
-                    text.contains("The owner prefers concise Chinese replies"))),
-                "a new conversation must receive the saved memory, not just the write receipt");
+                    text.contains("Owner concise Chinese reply preference")
+                        && !text.contains("The owner prefers concise Chinese replies"))),
+                "a new conversation must receive the saved memory summary, not its body or write receipt");
             memory_sse(json!({"tool_calls":[{"index":0,"id":"recall-memory","type":"function","function":{
                 "name":"search_memories","arguments":json!({"queries":["Chinese"],"limit":5}).to_string()}}]}), "tool_calls")
         }).await;

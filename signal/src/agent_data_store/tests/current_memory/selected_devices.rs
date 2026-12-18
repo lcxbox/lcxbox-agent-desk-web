@@ -187,7 +187,7 @@ async fn personal_input_selects_current_facts_by_device_and_rechecks_before_mode
     .await
     .unwrap();
     let ids = remaining
-        .records
+        .summaries
         .iter()
         .map(|memory| memory.memory_id.as_str())
         .collect::<std::collections::BTreeSet<_>>();

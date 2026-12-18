@@ -20,7 +20,7 @@ use desk_diagnose_core::{
     },
     native_ids::{self, Kind},
 };
-use sea_orm::{PaginatorTrait, sea_query::Expr};
+use sea_orm::{PaginatorTrait, QueryOrder, sea_query::Expr};
 
 // These rows store query metadata only. They do not authorize any source read.
 fn source(label: &str) -> QuerySourceVersion {
@@ -691,4 +691,60 @@ async fn configured_longer_query_round_trips_its_original_absolute_deadline() {
     .unwrap()
     .unwrap();
     assert_eq!(loaded.proof.snapshot.expires_at_unix_ms, 3_601_000);
+}
+
+#[tokio::test]
+async fn collect_expired_on_batches_refunds_and_flags_corrupt_rows() {
+    let store = setup().await;
+    let policy = AgentDataPolicy::default();
+    let mut first = fixture("gc-first", 1_000);
+    first.snapshot.expires_at_unix_ms = 2_000;
+    let mut second = fixture("gc-second", 1_000);
+    second.snapshot.expires_at_unix_ms = 2_500;
+    let mut third = fixture("gc-third", 1_000);
+    third.snapshot.expires_at_unix_ms = 9_000;
+
+    let txn = store.db.begin().await.unwrap();
+    prepare_on(&txn, &first, &policy, 1_100).await.unwrap();
+    prepare_on(&txn, &second, &policy, 1_101).await.unwrap();
+    prepare_on(&txn, &third, &policy, 1_102).await.unwrap();
+    txn.commit().await.unwrap();
+
+    // Corrupt one expired row so collect_expired_on records it under `invalid`
+    // without removing it or refunding quota for corrupt metadata.
+    query::Entity::update_many()
+        .col_expr(query::Column::ProofJson, Expr::value("{not-json"))
+        .filter(query::Column::QueryId.eq(&first.snapshot.query_id))
+        .exec(&store.db)
+        .await
+        .unwrap();
+
+    let second_row = query::Entity::find()
+        .filter(query::Column::QueryId.eq(&second.snapshot.query_id))
+        .one(&store.db)
+        .await
+        .unwrap()
+        .unwrap();
+    let expected_refund = cache::metadata_bytes(&second_row).unwrap();
+
+    let gc = cache::collect_expired_on(&store.db, "1", 3_000, 10)
+        .await
+        .unwrap();
+    assert_eq!(gc.reclaimed, 1);
+    assert_eq!(gc.refunded_bytes, expected_refund);
+    assert_eq!(gc.invalid, 1);
+    assert!(!gc.has_more);
+
+    let remaining_ids: Vec<String> = query::Entity::find()
+        .order_by_asc(query::Column::Id)
+        .all(&store.db)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|r| r.query_id)
+        .collect();
+    assert_eq!(
+        remaining_ids,
+        vec![first.snapshot.query_id, third.snapshot.query_id]
+    );
 }

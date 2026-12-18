@@ -325,6 +325,18 @@ fn visit_record_ids(value: &mut Value, visitor: &mut impl FnMut(&str, &str) -> O
             }
         }
     }
+    for list in ["missing_ids", "omitted_ids"] {
+        if let Some(items) = value.get_mut(list).and_then(Value::as_array_mut) {
+            for id in items {
+                if let Some(native) = id.as_str()
+                    && crate::native_ids::is(crate::native_ids::Kind::Memory, native)
+                    && let Some(alias) = visitor("memory_id", native)
+                {
+                    *id = Value::String(alias);
+                }
+            }
+        }
+    }
 }
 
 fn selector_alias_shape(id: &str) -> bool {
@@ -1622,19 +1634,17 @@ impl UiReferenceState {
                     *id = Value::String(alias.into());
                 }
                 if let Some(device) = memory
-                    .get_mut("source_device")
-                    .and_then(Value::as_object_mut)
-                    && let Some(native) = device
-                        .get("device_ref")
-                        .and_then(Value::as_str)
-                        .map(str::to_owned)
+                    .get("device")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+                    && let Some(object) = memory.as_object_mut()
                 {
-                    match self.device_alias_for_source(&native) {
+                    match self.device_alias_for_source(&device) {
                         Some(alias) => {
-                            device.insert("device_ref".into(), Value::String(alias.into()));
+                            object.insert("device".into(), Value::String(alias.into()));
                         }
                         None => {
-                            device.remove("device_ref");
+                            object.remove("device");
                         }
                     }
                 }
@@ -1682,6 +1692,13 @@ impl UiReferenceState {
             });
             for (field, _) in RECORD_FIELDS {
                 if let Some(id) = value.get(*field).and_then(Value::as_str) {
+                    found.push(id.to_owned());
+                }
+            }
+            if tool == crate::ai_agent::data_tools::READ_MEMORIES
+                && let Some(ids) = value.get("memory_ids").and_then(Value::as_array)
+            {
+                for id in ids.iter().filter_map(Value::as_str) {
                     found.push(id.to_owned());
                 }
             }
@@ -2909,6 +2926,47 @@ mod record_tests {
             state.record_aliases("memory_id", std::iter::once(native.as_str())),
             BTreeSet::from(["mem1".to_owned()])
         );
+
+        // read_memories result projects missing_ids/omitted_ids and call retains memory_ids aliases.
+        let native2 = crate::native_ids::stable(crate::native_ids::Kind::Memory, &"fact-missing");
+        let mut rm_result = schedule_result("rm-res", &[]);
+        rm_result.tool_call_id = Some("rm-call".into());
+        rm_result.text = serde_json::json!({
+            "memories": [],
+            "missing_ids": [native],
+            "omitted_ids": [native2],
+            "memory_state_generation": 1
+        })
+        .to_string();
+        rm_result.data_envelope = crate::model_message_labels::named_envelope(
+            &crate::model_content::ModelContent::builder()
+                .unverified(&crate::model_content::Unverified::new(&rm_result.text))
+                .build(),
+            rm_result.data_envelope.as_ref(),
+            "rm-res",
+            crate::ai_agent::data_tools::READ_MEMORIES,
+            false,
+        )
+        .unwrap();
+        let rm_call = ChatMessage::agent_tool_calls(
+            "rm-caller",
+            "",
+            vec![crate::chat::ToolCallRef {
+                id: "rm-call".into(),
+                name: crate::ai_agent::data_tools::READ_MEMORIES.into(),
+                arguments_json: serde_json::json!({"memory_ids": ["mem1", "mem2"]}).to_string(),
+            }],
+        );
+        state
+            .observe(&[rm_call.clone(), rm_result.clone()])
+            .unwrap();
+        let mut projected_rm = rm_result;
+        state.project_message(&mut projected_rm);
+        let shown_rm: Value = serde_json::from_str(&projected_rm.text).unwrap();
+        assert_eq!(shown_rm["missing_ids"][0], "mem1");
+        assert_eq!(shown_rm["omitted_ids"][0], "mem2");
+        let retained = state.retained_call_aliases(&[rm_call], &[]);
+        assert!(retained.contains("mem1") && retained.contains("mem2"));
     }
 
     #[test]

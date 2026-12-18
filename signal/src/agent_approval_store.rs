@@ -72,7 +72,11 @@ impl From<DbErr> for ReviewStartError {
     }
 }
 
-pub(crate) async fn default_reviewer_available(db: &DatabaseConnection) -> Result<bool, DbErr> {
+pub(crate) async fn default_reviewer_available<
+    C: sea_orm::ConnectionTrait + crate::config::ConfigConnection,
+>(
+    db: &C,
+) -> Result<bool, DbErr> {
     Ok(crate::approval_model_provider::load(db)
         .await?
         .destination_identity()
@@ -97,6 +101,8 @@ pub async fn pending_permission_reviews(
     now_unix_ms: u64,
 ) -> Result<(Vec<PendingPermissionReview>, Option<i64>), DbErr> {
     use desk_diagnose_core::dynamic_run::PermissionRequestState;
+    let read_db = db.read();
+    let db = &read_db;
     let page_size = limit.clamp(1, 64);
     let rows = delegation_row::Entity::find()
         .filter(delegation_row::Column::Id.gt(after_id))
@@ -142,19 +148,49 @@ pub async fn pending_permission_reviews(
         );
         let mut seen = std::collections::BTreeSet::new();
         conversations.retain(|conversation| seen.insert(conversation.clone()));
+        let goal_open_ids: Vec<String> = crate::entity::agent_goal_open_request::Entity::find()
+            .select_only()
+            .column(crate::entity::agent_goal_open_request::Column::ConversationId)
+            .filter(crate::entity::agent_goal_open_request::Column::ActorId.eq(&owner_id))
+            .filter(crate::entity::agent_goal_open_request::Column::DeviceId.eq(&row.device_id))
+            .filter(crate::entity::agent_goal_open_request::Column::Status.eq("pending"))
+            .filter(
+                crate::entity::agent_goal_open_request::Column::ExpiresAt
+                    .gt(i64::try_from(now_unix_ms).unwrap_or(i64::MAX)),
+            )
+            .filter(
+                crate::entity::agent_goal_open_request::Column::ConversationId
+                    .is_in(conversations.clone()),
+            )
+            .into_tuple()
+            .all(db)
+            .await?;
+        let mut candidate_cond = sea_orm::Condition::any()
+            .add(agent_session::Column::HasDecisionPause.eq(true))
+            .add(agent_session::Column::PendingApprovalCount.gt(0));
+        if !goal_open_ids.is_empty() {
+            candidate_cond =
+                candidate_cond.add(agent_session::Column::ConversationId.is_in(goal_open_ids));
+        }
+        let session_rows = agent_session::Entity::find()
+            .filter(
+                agent_session::Column::ConversationSchemaVersion.eq(i32::from(
+                    desk_diagnose_core::session::CONVERSATION_SCHEMA_VERSION,
+                )),
+            )
+            .filter(agent_session::Column::ConversationId.is_in(conversations.clone()))
+            .filter(agent_session::Column::ActorId.eq(&owner_id))
+            .filter(agent_session::Column::DeviceId.eq(&row.device_id))
+            .filter(candidate_cond)
+            .all(db)
+            .await?;
+        let mut sessions_by_id: std::collections::HashMap<String, agent_session::Model> =
+            session_rows
+                .into_iter()
+                .map(|session_row| (session_row.conversation_id.clone(), session_row))
+                .collect();
         for conversation_id in conversations {
-            let session_row = agent_session::Entity::find()
-                .filter(
-                    agent_session::Column::ConversationSchemaVersion.eq(i32::from(
-                        desk_diagnose_core::session::CONVERSATION_SCHEMA_VERSION,
-                    )),
-                )
-                .filter(agent_session::Column::ConversationId.eq(&conversation_id))
-                .filter(agent_session::Column::ActorId.eq(&owner_id))
-                .filter(agent_session::Column::DeviceId.eq(&row.device_id))
-                .one(db)
-                .await?;
-            let Some(session_row) = session_row else {
+            let Some(session_row) = sessions_by_id.remove(&conversation_id) else {
                 continue;
             };
             let Ok(session) = PersistedAgentSession::decode_boxed_json(&session_row.state_json)
@@ -1887,6 +1923,8 @@ pub async fn load_active_for_subject(
     owner_id: &str,
     device_id: &str,
 ) -> Result<Option<ApprovalDelegation>, DbErr> {
+    let read_db = db.read();
+    let db = &read_db;
     let session = agent_session::Entity::find()
         .filter(agent_session::Column::ConversationId.eq(conversation_id))
         .filter(agent_session::Column::ActorId.eq(owner_id.to_owned()))
@@ -1929,8 +1967,10 @@ pub async fn load_active_for_subject(
 }
 
 /// Restore content-free evidence selection and verify the frozen review digest.
-pub(crate) async fn check_permission_target_on(
-    txn: &DatabaseTransaction,
+pub(crate) async fn check_permission_target_on<
+    C: sea_orm::ConnectionTrait + crate::config::ConfigConnection,
+>(
+    txn: &C,
     session: &PersistedAgentSession,
     request: &desk_diagnose_core::dynamic_run::PermissionRequest,
 ) -> Result<(), DbErr> {
@@ -2189,6 +2229,8 @@ pub async fn load_latest_for_subject(
     owner_id: &str,
     device_id: &str,
 ) -> Result<Option<ApprovalDelegation>, DbErr> {
+    let read_db = db.read();
+    let db = &read_db;
     let session = agent_session::Entity::find()
         .filter(agent_session::Column::ConversationId.eq(conversation_id))
         .filter(agent_session::Column::ActorId.eq(owner_id.to_owned()))
@@ -2303,18 +2345,22 @@ async fn append_audit_on(
         status: delegation.status,
     };
     event.validate_for(delegation).map_err(|_| invalid())?;
-    let changed = agent_session::Entity::update_many()
-        .col_expr(
-            agent_session::Column::StateJson,
-            Expr::value(session.encode_json_for_storage().map_err(|_| invalid())?),
-        )
-        .col_expr(agent_session::Column::Version, Expr::value(session.version))
-        .col_expr(agent_session::Column::UpdatedAt, Expr::value(now))
-        .filter(agent_session::Column::Id.eq(row.id))
-        .filter(agent_session::Column::Version.eq(row.version))
-        .filter(agent_session::Column::LeaseToken.eq(row.lease_token))
-        .exec(txn)
-        .await?;
+    let projection = crate::agent_session_store::AgentSessionProjection::from_session(session);
+    let changed = crate::agent_session_store::apply_projection_to_update(
+        agent_session::Entity::update_many()
+            .col_expr(
+                agent_session::Column::StateJson,
+                Expr::value(session.encode_json_for_storage().map_err(|_| invalid())?),
+            )
+            .col_expr(agent_session::Column::Version, Expr::value(session.version))
+            .col_expr(agent_session::Column::UpdatedAt, Expr::value(now))
+            .filter(agent_session::Column::Id.eq(row.id))
+            .filter(agent_session::Column::Version.eq(row.version))
+            .filter(agent_session::Column::LeaseToken.eq(row.lease_token)),
+        &projection,
+    )
+    .exec(txn)
+    .await?;
     if changed.rows_affected != 1 {
         return Err(invalid());
     }
@@ -2616,18 +2662,22 @@ async fn save_directory_decision_on(
         .ok_or_else(|| invalid())?;
     let timestamp = timestamp.max(session_row.updated_at);
     next.updated_at = timestamp.to_rfc3339();
-    let changed = agent_session::Entity::update_many()
-        .col_expr(
-            agent_session::Column::StateJson,
-            Expr::value(next.encode_json_for_storage().map_err(|_| invalid())?),
-        )
-        .col_expr(agent_session::Column::Version, Expr::value(next.version))
-        .col_expr(agent_session::Column::UpdatedAt, Expr::value(timestamp))
-        .filter(agent_session::Column::Id.eq(session_row.id))
-        .filter(agent_session::Column::Version.eq(session_row.version))
-        .filter(agent_session::Column::LeaseToken.eq(session_row.lease_token))
-        .exec(txn)
-        .await?;
+    let projection = crate::agent_session_store::AgentSessionProjection::from_session(&next);
+    let changed = crate::agent_session_store::apply_projection_to_update(
+        agent_session::Entity::update_many()
+            .col_expr(
+                agent_session::Column::StateJson,
+                Expr::value(next.encode_json_for_storage().map_err(|_| invalid())?),
+            )
+            .col_expr(agent_session::Column::Version, Expr::value(next.version))
+            .col_expr(agent_session::Column::UpdatedAt, Expr::value(timestamp))
+            .filter(agent_session::Column::Id.eq(session_row.id))
+            .filter(agent_session::Column::Version.eq(session_row.version))
+            .filter(agent_session::Column::LeaseToken.eq(session_row.lease_token)),
+        &projection,
+    )
+    .exec(txn)
+    .await?;
     if changed.rows_affected != 1 {
         return Err(invalid());
     }

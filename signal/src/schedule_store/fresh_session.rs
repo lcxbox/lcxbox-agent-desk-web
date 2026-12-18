@@ -336,7 +336,8 @@ impl ScheduleStore {
         })
         .await?;
         session.version = 1;
-        agent_session::Entity::insert(agent_session::ActiveModel {
+        let projection = crate::agent_session_store::AgentSessionProjection::from_session(&session);
+        let mut active = agent_session::ActiveModel {
             conversation_id: Set(session.conversation_id.clone()),
             actor_id: Set(session.actor_id.clone()),
             device_id: Set(session.device_id.clone()),
@@ -351,11 +352,12 @@ impl ScheduleStore {
             lease_deadline: Set(Some(deadline)),
             created_at: Set(now),
             updated_at: Set(now),
-
             ..Default::default()
-        })
-        .exec_without_returning(txn)
-        .await?;
+        };
+        crate::agent_session_store::apply_projection_to_active(&mut active, &projection);
+        agent_session::Entity::insert(active)
+            .exec_without_returning(txn)
+            .await?;
         // Inserting can wait on a uniqueness lock; recheck expiry before returning.
         let after = Box::new(
             desk_diagnose_core::future::send_phase(|| {
@@ -768,11 +770,7 @@ pub(crate) mod tests {
             data.retrieval_task_id.as_deref(),
             Some(work.run_id.as_str())
         );
-        assert!(
-            data.current_memories.is_empty()
-                && data.read_uses.is_empty()
-                && data.history_dependencies.is_empty()
-        );
+        assert!(data.current_memories.is_empty() && data.read_uses.is_empty());
         assert_eq!(session.conversation.len(), 1);
         assert!(
             !session

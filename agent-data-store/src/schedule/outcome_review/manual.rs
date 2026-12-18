@@ -129,6 +129,7 @@ pub(super) async fn evidence<C: ConnectionTrait, H: ScheduleHostStores<C>>(
             .version
             .checked_add(1)
             .ok_or(ScheduleStoreError::Invalid)?;
+        let projection = crate::session_projection::AgentSessionProjection::from_session(&session);
         let state_json = session
             .encode_json_for_storage()
             .map_err(|_| ScheduleStoreError::Invalid)?;
@@ -145,6 +146,7 @@ pub(super) async fn evidence<C: ConnectionTrait, H: ScheduleHostStores<C>>(
                     state_json: Some(&state_json),
                     version: Some(session.version),
                     updated_at_ms: Some(now),
+                    projection: Some(&projection),
                     ..Default::default()
                 },
             )

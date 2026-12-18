@@ -150,8 +150,8 @@ pub struct TurnUsageBucket {
 /// Query per-device rollups whose `hour_bucket` falls in `[from, to)`, aggregated to
 /// the requested granularity (hour is identity; day folds hours into the UTC day),
 /// ordered by bucket then device.
-pub async fn query_turn_usage(
-    db: &DatabaseConnection,
+pub async fn query_turn_usage<C: sea_orm::ConnectionTrait>(
+    db: &C,
     from: DateTimeUtc,
     to: DateTimeUtc,
     granularity: Granularity,

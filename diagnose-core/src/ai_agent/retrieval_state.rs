@@ -59,7 +59,9 @@ impl RetrievalQueryBinding {
             SourceReadPurpose::ModelMemory
                 if matches!(
                     call.tool_call.name.as_str(),
-                    super::data_tools::SEARCH_MEMORIES | super::data_tools::READ_MEMORY_HISTORY
+                    super::data_tools::SEARCH_MEMORIES
+                        | super::data_tools::READ_MEMORIES
+                        | super::data_tools::READ_MEMORY_HISTORY
                 ) =>
             {
                 let scope =

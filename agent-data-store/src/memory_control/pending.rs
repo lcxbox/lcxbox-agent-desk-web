@@ -42,19 +42,38 @@ pub async fn prepare_forget_group_on<C: ConnectionTrait>(
     if request.owner_input_seq > unsigned(state.input_seq)? {
         return Err(AgentStoreError::Inaccessible);
     }
+    let mut loaded_memories = std::collections::HashMap::with_capacity(request.targets.len());
+    let target_ids: Vec<String> = request
+        .targets
+        .iter()
+        .map(|t| t.memory_id.clone())
+        .collect();
+    for chunk in target_ids.chunks(128) {
+        if chunk.is_empty() {
+            continue;
+        }
+        for row in memory::Entity::find()
+            .filter(memory::Column::ActorId.eq(actor))
+            .filter(memory::Column::MemoryId.is_in(chunk.iter().cloned()))
+            .all(db)
+            .await?
+        {
+            loaded_memories.insert(row.memory_id.clone(), row);
+        }
+    }
     let mut rows = Vec::with_capacity(request.targets.len());
     for target in &request.targets {
-        let row = memory::Entity::find()
-            .filter(memory::Column::ActorId.eq(actor))
-            .filter(memory::Column::MemoryId.eq(&target.memory_id))
-            .one(db)
-            .await?;
-        let Some(row) = row.filter(|row| {
-            unsigned(row.revision).ok() == Some(target.expected_revision)
-                && row.status != "forgotten"
-                && !row.body.is_empty()
-                && unsigned(row.accepted_input_seq).is_ok_and(|seq| seq <= request.owner_input_seq)
-        }) else {
+        let Some(row) = loaded_memories
+            .get(&target.memory_id)
+            .cloned()
+            .filter(|row| {
+                unsigned(row.revision).ok() == Some(target.expected_revision)
+                    && row.status != "forgotten"
+                    && !row.body.is_empty()
+                    && unsigned(row.accepted_input_seq)
+                        .is_ok_and(|seq| seq <= request.owner_input_seq)
+            })
+        else {
             return Ok(ControlPreparation::Unchanged(stale(
                 &request.operation_id,
                 DataControlReason::MemoryForget,
@@ -87,25 +106,36 @@ pub async fn targets_are_stale_on<C: ConnectionTrait>(
     owner_input_seq: u64,
     targets: &[MemoryForgetTarget],
 ) -> Result<bool, AgentStoreError> {
-    for target in targets {
-        let row = memory::Entity::find()
+    if targets.is_empty() {
+        return Ok(false);
+    }
+    let mut rows = std::collections::HashMap::with_capacity(targets.len());
+    let ids: Vec<String> = targets.iter().map(|t| t.memory_id.clone()).collect();
+    for chunk in ids.chunks(128) {
+        for row in memory::Entity::find()
             .select_only()
+            .column(memory::Column::MemoryId)
             .column(memory::Column::Revision)
             .column(memory::Column::Status)
             .column(memory::Column::Body)
             .column(memory::Column::AcceptedInputSeq)
             .filter(memory::Column::ActorId.eq(actor))
-            .filter(memory::Column::MemoryId.eq(&target.memory_id))
-            .into_tuple::<(i64, String, String, i64)>()
-            .one(db)
-            .await?;
-        let Some((revision, status, body, accepted_input_seq)) = row else {
+            .filter(memory::Column::MemoryId.is_in(chunk.iter().cloned()))
+            .into_tuple::<(String, i64, String, String, i64)>()
+            .all(db)
+            .await?
+        {
+            rows.insert(row.0, (row.1, row.2, row.3, row.4));
+        }
+    }
+    for target in targets {
+        let Some((revision, status, body, accepted_input_seq)) = rows.get(&target.memory_id) else {
             return Ok(true);
         };
-        if unsigned(revision)? != target.expected_revision
+        if unsigned(*revision)? != target.expected_revision
             || status == "forgotten"
             || body.is_empty()
-            || unsigned(accepted_input_seq)? > owner_input_seq
+            || unsigned(*accepted_input_seq)? > owner_input_seq
         {
             return Ok(true);
         }
@@ -260,9 +290,23 @@ impl PendingControl {
                 .await?
                 .as_ref()
                 != Some(&self.expected_memories[index])
-                || sources_on(db, &self.actor, memory_id, *revision).await?
+                || sources_on(
+                    db,
+                    &self.actor,
+                    memory_id,
+                    *revision,
+                    Some(self.expected_sources[index].len() as u64 + 1),
+                )
+                .await?
                     != self.expected_sources[index]
-                || revisions_on(db, &self.actor, memory_id, *revision).await?
+                || revisions_on(
+                    db,
+                    &self.actor,
+                    memory_id,
+                    *revision,
+                    Some(self.expected_revisions[index].len() as u64 + 1),
+                )
+                .await?
                     != self.expected_revisions[index]
             {
                 return Err(AgentStoreError::Inaccessible);
@@ -272,6 +316,7 @@ impl PendingControl {
             .filter(tombstone::Column::ActorId.eq(&self.actor))
             .filter(tombstone::Column::OperationId.eq(&self.row.operation_id))
             .order_by_asc(tombstone::Column::Id)
+            .limit(self.expected_tombstones.len() as u64 + 1)
             .all(db)
             .await?;
         if stones != self.expected_tombstones {
@@ -317,28 +362,34 @@ pub(super) async fn sources_on<C: ConnectionTrait>(
     actor: &str,
     memory_id: &str,
     before: i64,
+    limit: Option<u64>,
 ) -> Result<Vec<source::Model>, AgentStoreError> {
-    Ok(source::Entity::find()
+    let mut query = source::Entity::find()
         .filter(source::Column::ActorId.eq(actor))
         .filter(source::Column::MemoryId.eq(memory_id))
         .filter(source::Column::MemoryRevision.lte(before))
-        .order_by_asc(source::Column::Id)
-        .all(db)
-        .await?)
+        .order_by_asc(source::Column::Id);
+    if let Some(limit) = limit {
+        query = query.limit(limit);
+    }
+    Ok(query.all(db).await?)
 }
 pub(super) async fn revisions_on<C: ConnectionTrait>(
     db: &C,
     actor: &str,
     memory_id: &str,
     before: i64,
+    limit: Option<u64>,
 ) -> Result<Vec<revision::Model>, AgentStoreError> {
-    Ok(revision::Entity::find()
+    let mut query = revision::Entity::find()
         .filter(revision::Column::ActorId.eq(actor))
         .filter(revision::Column::MemoryId.eq(memory_id))
         .filter(revision::Column::Revision.lte(before))
-        .order_by_asc(revision::Column::Id)
-        .all(db)
-        .await?)
+        .order_by_asc(revision::Column::Id);
+    if let Some(limit) = limit {
+        query = query.limit(limit);
+    }
+    Ok(query.all(db).await?)
 }
 
 use crate::entity::agent_source_suppression as source_suppression;

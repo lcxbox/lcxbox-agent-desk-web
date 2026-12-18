@@ -400,6 +400,7 @@ async fn persist_fresh_children_close<C: ConnectionTrait, H: ScheduleHostStores<
         .checked_add(1)
         .ok_or(ScheduleStoreError::Invalid)?;
     session.updated_at = timestamp.to_rfc3339();
+    let projection = crate::session_projection::AgentSessionProjection::from_session(&session);
     let state_json = session
         .encode_json_for_storage()
         .map_err(|_| ScheduleStoreError::Invalid)?;
@@ -420,6 +421,7 @@ async fn persist_fresh_children_close<C: ConnectionTrait, H: ScheduleHostStores<
                 lease_deadline_ms: Some(None),
                 updated_at_ms: Some(now),
                 turn_state: Some(session.turn_state.as_str()),
+                projection: Some(&projection),
             },
         )
         .await?;

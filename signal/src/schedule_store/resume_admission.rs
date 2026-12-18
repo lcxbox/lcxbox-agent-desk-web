@@ -204,7 +204,10 @@ mod tests {
                     since: "2026-09-06T00:00:00Z".into(),
                 };
             }
+            let projection =
+                crate::agent_session_store::AgentSessionProjection::from_session(&session);
             let mut row: agent_session::ActiveModel = row.into();
+            crate::agent_session_store::apply_projection_to_active(&mut row, &projection);
             row.state_json = Set(session.encode_json_for_storage().unwrap());
 
             row.update(&store.db).await.unwrap();
@@ -412,7 +415,10 @@ mod tests {
                     } else {
                         session.current_turn_id = Some("next-turn".into());
                     }
+                    let projection =
+                        crate::agent_session_store::AgentSessionProjection::from_session(&session);
                     let mut row: agent_session::ActiveModel = row.into();
+                    crate::agent_session_store::apply_projection_to_active(&mut row, &projection);
                     row.state_json = Set(session.encode_json_for_storage().unwrap());
                     row.lease_token = Set(session.lease_token as i64);
                     row.update(&store.db).await.unwrap();

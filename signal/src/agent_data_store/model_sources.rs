@@ -464,17 +464,20 @@ async fn memory_sources_with_control_on<C: ConnectionTrait + crate::config::Conf
     {
         return Err(AgentStoreError::Inaccessible);
     }
-    if reference.purpose == MemoryUsePurpose::CurrentFact
-        && (fact.status != "active"
-            || reference.revision != unsigned(fact.revision)?
-            || fact.valid_from_ms < 0
-            || fact.valid_from_ms as u64 > now
-            || fact
-                .valid_until_ms
-                .is_some_and(|until| until <= 0 || until as u64 <= now)
-            || (memory_devices.is_none()
-                && !fact.device_ref.is_empty()
-                && fact.device_ref != current_device))
+    if matches!(
+        reference.purpose,
+        MemoryUsePurpose::SummaryIndex | MemoryUsePurpose::BodyRead
+    ) && (fact.status != "active"
+        || reference.revision != unsigned(fact.revision)?
+        || fact.valid_from_ms < 0
+        || fact.valid_from_ms as u64 > now
+        || fact
+            .valid_until_ms
+            .is_some_and(|until| until <= 0 || until as u64 <= now)
+        || (reference.purpose == MemoryUsePurpose::SummaryIndex
+            && memory_devices.is_none()
+            && !fact.device_ref.is_empty()
+            && fact.device_ref != current_device))
     {
         return Err(AgentStoreError::Inaccessible);
     }
@@ -493,7 +496,8 @@ async fn memory_sources_with_control_on<C: ConnectionTrait + crate::config::Conf
     if !matches!(
         original.status.as_str(),
         "active" | "pending_conflict" | "superseded"
-    ) || original.body.trim().is_empty()
+    ) || original.summary.trim().is_empty()
+        || original.body.trim().is_empty()
         || original.accepted_input_seq <= 0
         || original.created_at_ms <= 0
         || original
@@ -504,7 +508,8 @@ async fn memory_sources_with_control_on<C: ConnectionTrait + crate::config::Conf
         return Err(AgentStoreError::Inaccessible);
     }
     if reference.revision == unsigned(fact.revision)?
-        && (original.body != fact.body
+        && (original.summary != fact.summary
+            || original.body != fact.body
             || original.context != fact.context
             || original.status != fact.status
             || original.accepted_input_seq != fact.accepted_input_seq
@@ -526,7 +531,10 @@ async fn memory_sources_with_control_on<C: ConnectionTrait + crate::config::Conf
     Ok((
         rows,
         dependencies,
-        if reference.purpose == MemoryUsePurpose::CurrentFact {
+        if matches!(
+            reference.purpose,
+            MemoryUsePurpose::SummaryIndex | MemoryUsePurpose::BodyRead
+        ) {
             earlier(expiry, fact.valid_until_ms.map(unsigned).transpose()?)
         } else {
             expiry

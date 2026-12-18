@@ -719,7 +719,7 @@ async fn producer_on(
             super::projection::load_on(db, &context.session.actor_id, &grant.projection_id)
                 .await?
                 .ok_or(AgentStoreError::Inaccessible)?;
-        if !data.read_uses.contains(&source.proof.usage.reference()) {
+        if !data.read_uses.contains(&source.proof.reference()) {
             return Err(AgentStoreError::Inaccessible);
         }
         if matches!(original, OriginalAgentDataCall::MemoryControl(_)) {
@@ -750,44 +750,51 @@ async fn producer_on(
     for source in observed_reads {
         if let OriginalAgentDataCall::MemoryControl(group) = original {
             for reference in &source.usage.memories {
-                if group.targets().iter().any(|target| {
-                    target.memory_id == reference.memory_id
-                        && target.expected_revision == reference.revision
-                }) {
+                if reference.purpose
+                    == desk_agent_protocol::ai_agent::memory::MemoryUsePurpose::BodyRead
+                    && group.targets().iter().any(|target| {
+                        target.memory_id == reference.memory_id
+                            && target.expected_revision == reference.revision
+                    })
+                {
                     observed_control_targets
                         .insert((reference.memory_id.clone(), reference.revision));
                 }
             }
         }
-        for root in source
-            .usage
-            .roots
-            .iter()
-            .chain(&source.usage.decision_roots)
+        if source.kind
+            != desk_diagnose_core::ai_agent::read_projection::ReadProjectionKind::CurrentMemories
         {
-            if !source.usage.history_dependencies.iter().any(|dependency| {
-                dependency.source_id == root.source_id
-                    && dependency.source_revision == root.source_revision
-            }) {
-                return Err(AgentStoreError::Inaccessible);
-            }
-            let version = QuerySourceVersion {
-                source_id: root.source_id.clone(),
-                revision: root.source_revision,
-            };
-            if let Some(previous) = observed.insert(
-                (root.source_id.clone(), root.source_revision),
-                version.clone(),
-            ) && previous != version
+            for root in source
+                .usage
+                .roots
+                .iter()
+                .chain(&source.usage.decision_roots)
             {
-                return Err(AgentStoreError::Inaccessible);
+                if !source.usage.history_dependencies.iter().any(|dependency| {
+                    dependency.source_id == root.source_id
+                        && dependency.source_revision == root.source_revision
+                }) {
+                    return Err(AgentStoreError::Inaccessible);
+                }
+                let version = QuerySourceVersion {
+                    source_id: root.source_id.clone(),
+                    revision: root.source_revision,
+                };
+                if let Some(previous) = observed.insert(
+                    (root.source_id.clone(), root.source_revision),
+                    version.clone(),
+                ) && previous != version
+                {
+                    return Err(AgentStoreError::Inaccessible);
+                }
             }
         }
     }
     if let OriginalAgentDataCall::MemoryControl(group) = original
         && observed_control_targets.len() != group.targets().len()
     {
-        return Err(AgentStoreError::Inaccessible);
+        return Err(AgentStoreError::UnobservedMemoryTarget);
     }
     control_grants.sort_by_key(|row| row.id);
     Ok((

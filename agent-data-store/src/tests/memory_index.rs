@@ -21,9 +21,9 @@ async fn complete_memory_index_replacement_and_removal_preserve_all_terms_and_re
     );
     let mut fact: memory::Model = serde_json::from_value(serde_json::json!({
         "id":1, "memory_id":"memory", "actor_id":"owner", "scope_key":"personal",
-        "device_ref":"", "body":body, "context":null, "content_sha256":"a".repeat(64),
+        "device_ref":"", "summary":"test summary", "body":body, "context":null, "content_sha256":"a".repeat(64),
         "revision":1, "state_generation":1, "status":"active",
-        "accepted_input_seq":1, "observed_at_ms":1, "updated_at_ms":1,
+        "accepted_input_seq":1, "observed_at_ms":1, "updated_at_ms":1, "last_accessed_at_ms":1,
         "valid_from_ms":1, "valid_until_ms":null
     }))
     .unwrap();

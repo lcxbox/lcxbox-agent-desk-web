@@ -15,10 +15,65 @@ async fn write_frame_with_memory(
     unseen: bool,
     include_memory: bool,
 ) -> Frame {
+    if update && include_memory {
+        let frame = Frame::with_call_scope(
+            label,
+            accepted,
+            None,
+            true,
+            true,
+            None,
+            async |_, session| {
+                let seen = &session.agent_data.as_ref().unwrap().current_memories[0];
+                vec![ToolCall {
+                    id: "read-memory-for-update".into(),
+                    name: data_tools::READ_MEMORIES.into(),
+                    arguments_json: serde_json::json!({ "memory_ids": [seen.memory_id] })
+                        .to_string(),
+                }]
+            },
+        )
+        .await;
+        let data_tools::ParsedDataCall::ReadMemories(read_request) =
+            data_tools::parse(frame.context().tool_call).unwrap()
+        else {
+            unreachable!()
+        };
+        let read =
+            super::super::super::memory_read::read(&frame.store.db, frame.context(), &read_request)
+                .await
+                .unwrap();
+        let source = history::Entity::find()
+            .filter(history::Column::NativeId.eq("interactive-owner-input"))
+            .one(&frame.store.db)
+            .await
+            .unwrap()
+            .unwrap();
+        return frame
+            .after_search(read, None, move |session, _| {
+                let seen = &session.agent_data.as_ref().unwrap().current_memories[0];
+                let arguments = serde_json::json!({
+                    "operation": "update",
+                    "memory_id": seen.memory_id,
+                    "expected_revision": seen.revision + u64::from(unseen),
+                    "summary": "偏好简洁中文回复",
+                    "content": "用户偏好中文且简明的回复",
+                    "context": "用于日常回答的风格偏好",
+                    "source_refs": [{"kind": "input", "id": source.source_id(), "revision": source.revision, "role": "evidence"}]
+                });
+                vec![ToolCall {
+                    id: "interactive-write-call".into(),
+                    name: data_tools::MANAGE_MEMORIES.into(),
+                    arguments_json: arguments.to_string(),
+                }]
+            })
+            .await;
+    }
     Frame::with_call_scope(label, accepted, None, true, include_memory, None, async |store, session| {
         let source = history::Entity::find().filter(history::Column::NativeId.eq("interactive-owner-input"))
             .one(&store.db).await.unwrap().unwrap();
         let mut arguments = serde_json::json!({"operation": if update {"update"} else {"remember"},
+            "summary":"偏好简洁中文回复",
             "content":"用户偏好中文且简明的回复", "context":"用于日常回答的风格偏好",
             "source_refs":[{"kind":"input","id":source.source_id(),"revision":source.revision,"role":"evidence"}]});
         if update {
@@ -78,7 +133,7 @@ async fn native_memory_writes_commit_exact_content_and_replay_without_another_mo
         let reference = desk_diagnose_core::ai_agent::data_control::CurrentMemoryUse {
             memory_id: committed.memory_id.clone(),
             revision: committed.revision,
-            purpose: desk_agent_protocol::ai_agent::memory::MemoryUsePurpose::CurrentFact,
+            purpose: desk_agent_protocol::ai_agent::memory::MemoryUsePurpose::BodyRead,
         };
         let data = frame.session.agent_data.as_ref().unwrap();
         let (sources, _, _) = super::super::super::model_sources::memory_sources_on(
@@ -265,8 +320,45 @@ async fn unobserved_existing_update_target_cannot_be_overwritten() {
         let target = memories::Entity::find().one(&store.db).await.unwrap().unwrap();
         vec![ToolCall { id:"unobserved-write".into(), name:data_tools::MANAGE_MEMORIES.into(),
             arguments_json:serde_json::json!({"operation":"update","memory_id":target.memory_id,"expected_revision":target.revision,
-                "content":"Do not replace an unseen memory"}).to_string() }]
+                "summary":"Do not replace unseen memory", "content":"Do not replace an unseen memory"}).to_string() }]
     }).await;
+    let before = memories::Entity::find().all(&frame.store.db).await.unwrap();
+    let result = crate::agent_data_store::memory_write::write(
+        &frame.store.db,
+        frame.context(),
+        &request(&frame),
+    )
+    .await
+    .unwrap();
+    assert_eq!(result.result.outcome, MemoryWriteOutcome::Rejected);
+    assert_eq!(result.result.reason.as_deref(), Some("target_not_observed"));
+    assert_eq!(
+        memories::Entity::find().all(&frame.store.db).await.unwrap(),
+        before
+    );
+}
+
+#[tokio::test]
+async fn summary_index_alone_cannot_update_existing_memory_without_body_read() {
+    let frame = Frame::with_call_scope("direct-summary-only-existing", true, None, true, true, None, async |store, session| {
+        let source = history::Entity::find().filter(history::Column::NativeId.eq("interactive-owner-input"))
+            .one(&store.db).await.unwrap().unwrap();
+        let seen = &session.agent_data.as_ref().unwrap().current_memories[0];
+        vec![ToolCall {
+            id: "summary-only-write".into(),
+            name: data_tools::MANAGE_MEMORIES.into(),
+            arguments_json: serde_json::json!({
+                "operation": "update",
+                "memory_id": seen.memory_id,
+                "expected_revision": seen.revision,
+                "summary": "Should not overwrite without BodyRead",
+                "content": "Should not overwrite without reading body",
+                "source_refs": [{"kind": "input", "id": source.source_id(), "revision": source.revision, "role": "evidence"}]
+            })
+            .to_string(),
+        }]
+    })
+    .await;
     let before = memories::Entity::find().all(&frame.store.db).await.unwrap();
     let result = crate::agent_data_store::memory_write::write(
         &frame.store.db,
@@ -377,6 +469,7 @@ async fn owner_input_references_resolve_to_the_captured_history_row() {
         None,
         async |_store, _session| {
             let arguments = serde_json::json!({"operation":"remember",
+                "summary":"偏好中文简洁回复",
                 "content":"用户偏好中文且简明的回复", "context":"用于日常回答的风格偏好",
                 "source_refs":[{"kind":"input","id":"input:0","role":"evidence"}]});
             vec![ToolCall {

@@ -227,14 +227,30 @@ fn bytes(slots: usize, enums: usize, texts: &[&str]) -> Result<i64, AgentStoreEr
         .map_err(|_| AgentStoreError::Capacity)
 }
 pub fn memory_body(row: &memory::Model) -> Result<i64, AgentStoreError> {
-    bytes(0, 0, &[&row.body, row.context.as_deref().unwrap_or("")])
+    bytes(
+        0,
+        0,
+        &[
+            &row.summary,
+            &row.body,
+            row.context.as_deref().unwrap_or(""),
+        ],
+    )
 }
 pub fn version_body(row: &revision::Model) -> Result<i64, AgentStoreError> {
-    bytes(0, 0, &[&row.body, row.context.as_deref().unwrap_or("")])
+    bytes(
+        0,
+        0,
+        &[
+            &row.summary,
+            &row.body,
+            row.context.as_deref().unwrap_or(""),
+        ],
+    )
 }
 pub fn memory_metadata(row: &memory::Model) -> Result<i64, AgentStoreError> {
     bytes(
-        10,
+        11,
         2,
         &[
             &row.memory_id,

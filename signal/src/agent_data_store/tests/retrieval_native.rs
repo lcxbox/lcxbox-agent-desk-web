@@ -217,6 +217,7 @@ impl Frame {
                     search_call_kind(&request)
                 }
                 data_tools::ParsedDataCall::ReadConversation(_)
+                | data_tools::ParsedDataCall::ReadMemories(_)
                 | data_tools::ParsedDataCall::ReadMemoryHistory(_)
                 | data_tools::ParsedDataCall::ReadMemorySource { .. } => RetrievalCallKind::Read,
                 _ => RetrievalCallKind::Relevance,

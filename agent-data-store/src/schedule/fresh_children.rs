@@ -275,6 +275,7 @@ async fn persist_children_claim<C: ConnectionTrait, H: ScheduleHostStores<C>>(
     if changed.rows_affected != 1 {
         return Err(ScheduleStoreError::Conflict);
     }
+    let projection = crate::session_projection::AgentSessionProjection::from_session(&session);
     let state_json = session
         .encode_json_for_storage()
         .map_err(|_| ScheduleStoreError::Invalid)?;
@@ -295,6 +296,7 @@ async fn persist_children_claim<C: ConnectionTrait, H: ScheduleHostStores<C>>(
                 lease_deadline_ms: Some(Some(until)),
                 updated_at_ms: Some(now),
                 turn_state: Some(TurnState::Running.as_str()),
+                projection: Some(&projection),
             },
         )
         .await?;

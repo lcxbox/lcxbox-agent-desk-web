@@ -37,6 +37,12 @@ async fn deliver_next_with_authority(
     automatic: impl AsyncFn(&DatabaseTransaction, &FrozenIssueReply) -> Result<Option<u64>, AgentError>,
 ) -> Result<bool, AgentError> {
     let now = jiff::Timestamp::now().as_millisecond();
+    if !crate::issue_replies::issue_reply::has_pending_work(&db.read(), now)
+        .await
+        .map_err(|err| err.into_agent_error())?
+    {
+        return Ok(false);
+    }
     let txn = crate::db::begin_write(db, agent_issue_reply::Entity)
         .await
         .map_err(|_| unavailable())?;

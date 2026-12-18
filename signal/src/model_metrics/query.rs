@@ -183,6 +183,7 @@ impl Store {
             .map_err(|reason| DbErr::Custom(reason.into()))?;
         let txn = self
             .db
+            .read()
             .begin_with_config(
                 Some(IsolationLevel::RepeatableRead),
                 Some(AccessMode::ReadOnly),
@@ -252,6 +253,7 @@ impl Store {
             .map_err(|reason| DbErr::Custom(reason.into()))?;
         let txn = self
             .db
+            .read()
             .begin_with_config(
                 Some(IsolationLevel::RepeatableRead),
                 Some(AccessMode::ReadOnly),
@@ -316,6 +318,7 @@ impl Store {
         }
         let txn = self
             .db
+            .read()
             .begin_with_config(
                 Some(IsolationLevel::RepeatableRead),
                 Some(AccessMode::ReadOnly),
@@ -502,6 +505,7 @@ impl Store {
             .map_err(|reason| DbErr::Custom(reason.into()))?;
         let txn = self
             .db
+            .read()
             .begin_with_config(
                 Some(IsolationLevel::RepeatableRead),
                 Some(AccessMode::ReadOnly),
@@ -615,6 +619,7 @@ impl Store {
             .map_err(|reason| DbErr::Custom(reason.into()))?;
         let txn = self
             .db
+            .read()
             .begin_with_config(
                 Some(IsolationLevel::RepeatableRead),
                 Some(AccessMode::ReadOnly),
@@ -841,6 +846,7 @@ impl Store {
             .map_err(|reason| DbErr::Custom(reason.into()))?;
         let txn = self
             .db
+            .read()
             .begin_with_config(
                 Some(IsolationLevel::RepeatableRead),
                 Some(AccessMode::ReadOnly),
@@ -981,6 +987,7 @@ impl Store {
     ) -> Result<Option<SessionCachePage>, DbErr> {
         let txn = self
             .db
+            .read()
             .begin_with_config(
                 Some(IsolationLevel::RepeatableRead),
                 Some(AccessMode::ReadOnly),
@@ -1042,6 +1049,7 @@ impl Store {
         }
         let txn = self
             .db
+            .read()
             .begin_with_config(
                 Some(IsolationLevel::RepeatableRead),
                 Some(AccessMode::ReadOnly),
@@ -1103,6 +1111,7 @@ impl Store {
     pub async fn status(&self, now: i64) -> Result<MetricsStatus, DbErr> {
         let txn = self
             .db
+            .read()
             .begin_with_config(
                 Some(IsolationLevel::RepeatableRead),
                 Some(AccessMode::ReadOnly),
@@ -1293,6 +1302,7 @@ impl Store {
         use desk_signal_facade::model::model_usage::*;
         let txn = self
             .db
+            .read()
             .begin_with_config(
                 Some(IsolationLevel::RepeatableRead),
                 Some(AccessMode::ReadOnly),
@@ -1436,6 +1446,7 @@ impl Store {
         let query = ResolvedQuery::resolve(&raw, now).map_err(|e| DbErr::Custom(e.into()))?;
         let txn = self
             .db
+            .read()
             .begin_with_config(
                 Some(IsolationLevel::RepeatableRead),
                 Some(AccessMode::ReadOnly),

@@ -70,7 +70,7 @@ it('updates one nested limit without mutating the live policy or dropping siblin
     vi.mocked(api.updateAgentDataPolicy).mockResolvedValue(ok({}));
     const key = 'agent_data_policy.limits.retrieval.episode.read_calls';
     const rows = await fields(key);
-    expect(Object.keys(rows)).toHaveLength(62);
+    expect(Object.keys(rows)).toHaveLength(65);
     await rows[key].save!(0, confirm);
     expect(api.updateAgentDataPolicy).toHaveBeenCalledWith({ expected_revision: 4,
         policy: { revision: 4, limits: { retrieval: { episode: { read_calls: 0, read_bytes: 1000 } } } } });

@@ -272,7 +272,6 @@ fn native_resume_binding_keeps_prior_context_and_rechecks_without_refilling_spen
     let original = prior.agent_data.as_ref().unwrap();
     assert_eq!(data.instructions, original.instructions);
     assert_eq!(data.read_uses, original.read_uses);
-    assert_eq!(data.history_dependencies, original.history_dependencies);
     assert_eq!(data.current_memories, original.current_memories);
     assert_eq!(
         data.current_actor_input_seq,
@@ -374,7 +373,7 @@ fn fresh_context_inherits_original_personalization_and_scopes_without_old_transc
         .push(super::super::data_control::CurrentMemoryUse {
             memory_id: "old-memory".into(),
             revision: 1,
-            purpose: desk_agent_protocol::ai_agent::memory::MemoryUsePurpose::CurrentFact,
+            purpose: desk_agent_protocol::ai_agent::memory::MemoryUsePurpose::SummaryIndex,
         });
     data.retrieval_budget
         .reserve(
@@ -402,11 +401,7 @@ fn fresh_context_inherits_original_personalization_and_scopes_without_old_transc
         data.instructions,
         source.agent_data.as_ref().unwrap().instructions
     );
-    assert!(
-        data.current_memories.is_empty()
-            && data.read_uses.is_empty()
-            && data.history_dependencies.is_empty()
-    );
+    assert!(data.current_memories.is_empty() && data.read_uses.is_empty());
     assert_eq!(data.retrieval_budget.relevance_calls, 0);
     assert_eq!(data.retrieval_task_id.as_deref(), Some(run.run_id));
     assert_eq!(

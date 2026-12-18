@@ -12,14 +12,11 @@ pub struct Model {
     #[sea_orm(indexed)]
     pub actor_id: String,
     #[sea_orm(indexed)]
-    pub physical_call_id: String,
-    #[sea_orm(indexed)]
-    pub consumer_conversation_id: String,
+    pub projection_id: String,
     #[sea_orm(indexed)]
     pub memory_id: String,
     pub memory_revision: i64,
     pub purpose: String,
-    pub authorization_id: String,
     pub created_at_ms: i64,
     pub expires_at_ms: Option<i64>,
 }

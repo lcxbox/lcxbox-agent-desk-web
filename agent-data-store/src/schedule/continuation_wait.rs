@@ -176,6 +176,7 @@ pub async fn cancel_continuation_wait_on<C: ConnectionTrait, H: ScheduleHostStor
     let wait_ends = pre_wait_ends.retain_closed(&closed_wait_ids);
     desk_diagnose_core::ai_agent::scheduled_retrieval::restore_owner_retrieval(&mut session)
         .map_err(|_| ScheduleStoreError::Invalid)?;
+    let projection = crate::session_projection::AgentSessionProjection::from_session(&session);
     let state_json = session
         .encode_json_for_storage()
         .map_err(|_| ScheduleStoreError::Invalid)?;
@@ -193,6 +194,7 @@ pub async fn cancel_continuation_wait_on<C: ConnectionTrait, H: ScheduleHostStor
                 version: Some(session.version),
                 lease_deadline_ms: Some(None),
                 updated_at_ms: Some(now),
+                projection: Some(&projection),
                 ..Default::default()
             },
         )

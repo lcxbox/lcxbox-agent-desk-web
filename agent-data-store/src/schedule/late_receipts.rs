@@ -139,6 +139,7 @@ pub async fn reconcile_late_task_receipts_on<C: ConnectionTrait, H: ScheduleHost
         .checked_add(1)
         .ok_or(ScheduleStoreError::Invalid)?;
     session.updated_at = timestamp.to_rfc3339();
+    let projection = crate::session_projection::AgentSessionProjection::from_session(&session);
     let state_json = session
         .encode_json_for_storage()
         .map_err(|_| ScheduleStoreError::Invalid)?;
@@ -155,6 +156,7 @@ pub async fn reconcile_late_task_receipts_on<C: ConnectionTrait, H: ScheduleHost
                 state_json: Some(&state_json),
                 version: Some(session.version),
                 updated_at_ms: Some(now),
+                projection: Some(&projection),
                 ..Default::default()
             },
         )

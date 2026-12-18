@@ -113,11 +113,11 @@ fn candidate_identity_is_not_a_proof_and_unselected_session_caches_do_not_become
     let id = native_ids::stable(Kind::AgentReadProjection, &"candidate-only");
     let data = session.agent_data.as_mut().unwrap();
     data.read_uses.push(AgentDataProjectionRef {
+        kind: crate::ai_agent::read_projection::ReadProjectionKind::CurrentMemories,
         projection_id: id.clone(),
         source_envelope_id: envelope.envelope_id.clone(),
         purpose: SourceReadPurpose::ModelMemory,
         retrieval_episode_id: data.retrieval_budget.episode_id.clone(),
-        scope: Box::default(),
         policy_revision: 1,
         control_generation: 1,
         memory_state_generation: 1,

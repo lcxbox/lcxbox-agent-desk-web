@@ -176,6 +176,14 @@ async fn history_reads_exact_old_bodies_and_background_with_native_proof_and_ide
         .await
         .unwrap()
         .unwrap();
+    let after_first = memory::Entity::find().all(&frame.store.db).await.unwrap();
+    assert_eq!(after_first.len(), before.len());
+    for (prev, curr) in before.iter().zip(after_first.iter()) {
+        assert!(curr.last_accessed_at_ms > prev.last_accessed_at_ms);
+        let mut expected = prev.clone();
+        expected.last_accessed_at_ms = curr.last_accessed_at_ms;
+        assert_eq!(curr, &expected);
+    }
     let replay = host
         .memory()
         .unwrap()
@@ -194,7 +202,7 @@ async fn history_reads_exact_old_bodies_and_background_with_native_proof_and_ide
     );
     assert_eq!(
         memory::Entity::find().all(&frame.store.db).await.unwrap(),
-        before
+        after_first
     );
     let current = host
         .memory()
@@ -208,9 +216,9 @@ async fn history_reads_exact_old_bodies_and_background_with_native_proof_and_ide
         )
         .await
         .unwrap();
-    assert_eq!(current.records.len(), 1);
-    assert!(current.records[0].content.contains("yyy"));
-    assert_eq!(current.records[0].revision, 2);
+    assert_eq!(current.summaries.len(), 1);
+    assert!(!current.summaries[0].summary.is_empty());
+    assert_eq!(current.uses[0].memories[0].revision, 2);
 }
 
 #[tokio::test]
@@ -252,13 +260,16 @@ async fn another_host_resumes_the_persisted_history_cursor_and_reads_its_old_evi
         .await
         .unwrap();
     let body = "A newer preference after the query";
+    let summary = "Newer preference summary";
     later.id = sea_orm::ActiveValue::NotSet;
     later.revision = Set(4);
+    later.summary = Set(summary.into());
     later.body = Set(body.into());
     later.insert(&frame.store.db).await.unwrap();
     memory::Entity::update_many()
         .filter(memory::Column::Id.eq(head.id))
         .col_expr(memory::Column::Revision, Expr::value(4_i64))
+        .col_expr(memory::Column::Summary, Expr::value(summary))
         .col_expr(memory::Column::Body, Expr::value(body))
         .exec(&frame.store.db)
         .await

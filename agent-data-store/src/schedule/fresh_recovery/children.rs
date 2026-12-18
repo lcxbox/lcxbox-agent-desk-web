@@ -134,6 +134,7 @@ pub(in crate::schedule) async fn recover<C: ConnectionTrait, H: ScheduleHostStor
         session.handled_input_seq = session.latest_input_seq;
     }
     session.updated_at = timestamp.to_rfc3339();
+    let projection = crate::session_projection::AgentSessionProjection::from_session(&session);
     let state_json = session
         .encode_json_for_storage()
         .map_err(|_| ScheduleStoreError::Invalid)?;
@@ -153,6 +154,7 @@ pub(in crate::schedule) async fn recover<C: ConnectionTrait, H: ScheduleHostStor
                 lease_deadline_ms: Some(None),
                 updated_at_ms: Some(now),
                 turn_state: Some(session.turn_state.as_str()),
+                projection: Some(&projection),
             },
         )
         .await?;

@@ -349,3 +349,201 @@ async fn owner_uploads_use_insert_in_two_mib_read_content_and_lru_unavailable_id
     db.close().await.unwrap();
     std::fs::remove_dir_all(directory).unwrap();
 }
+
+#[tokio::test]
+async fn cleanup_two_phase_crash_preserves_live_tombstones_and_drains_pending_delete() {
+    let directory =
+        std::env::temp_dir().join(format!("attachment-two-phase-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&directory).unwrap();
+    let url = format!("sqlite://{}?mode=rwc", directory.join("test.db").display());
+    let db = crate::config::test_support::Database::connect(&url)
+        .await
+        .unwrap();
+    let schema = Schema::new(db.get_database_backend());
+    db.execute(&schema.entity_table(agent_session::Entity))
+        .await
+        .unwrap();
+    db.execute(&schema.entity_table(crate::entity::agent_goal_run::Entity))
+        .await
+        .unwrap();
+    db.execute(&schema.entity_table(attachment::Entity))
+        .await
+        .unwrap();
+
+    let scope = AgentScope {
+        granted: vec![],
+        expires_at: None,
+        policy_name: None,
+    };
+    let mut live_session =
+        PersistedAgentSession::new("live-conv", "owner", "device", 1, scope.clone(), "now");
+    live_session.adopt_client_metadata(Some("client"), AgentSessionSurface::AiAgent);
+    agent_session::ActiveModel {
+        conversation_id: Set(live_session.conversation_id.clone()),
+        actor_id: Set(live_session.actor_id.clone()),
+        device_id: Set(live_session.device_id.clone()),
+        state_json: Set(live_session.encode_json_for_storage().unwrap()),
+        version: Set(live_session.version),
+        lease_token: Set(live_session.lease_token as i64),
+        created_at: Set(desk_agent_data_store::datetime::utc_now()),
+        updated_at: Set(desk_agent_data_store::datetime::utc_now()),
+        ..Default::default()
+    }
+    .insert(&db)
+    .await
+    .unwrap();
+
+    let mut orphan_session =
+        PersistedAgentSession::new("orphan-conv", "owner", "device", 1, scope, "now");
+    orphan_session.adopt_client_metadata(Some("client"), AgentSessionSurface::AiAgent);
+    agent_session::ActiveModel {
+        conversation_id: Set(orphan_session.conversation_id.clone()),
+        actor_id: Set(orphan_session.actor_id.clone()),
+        device_id: Set(orphan_session.device_id.clone()),
+        state_json: Set(orphan_session.encode_json_for_storage().unwrap()),
+        version: Set(orphan_session.version),
+        lease_token: Set(orphan_session.lease_token as i64),
+        created_at: Set(desk_agent_data_store::datetime::utc_now()),
+        updated_at: Set(desk_agent_data_store::datetime::utc_now()),
+        ..Default::default()
+    }
+    .insert(&db)
+    .await
+    .unwrap();
+
+    let live_prepared = prepare_delivery(
+        &DeliveryIdentity {
+            conversation_id: "live-conv",
+            actor_id: "owner",
+            device_id: "device",
+            message_id: "m-live",
+            tool_call_id: "c-live",
+        },
+        vec![OutputPart {
+            name: "stdout".into(),
+            content: PartContent::Text("live-data".repeat(2000)),
+            source_truncated: false,
+        }],
+        1,
+    )
+    .unwrap();
+    let live_saved = store_batch(&db, &live_session, &live_prepared.attachments)
+        .await
+        .unwrap();
+
+    let orphan_prepared = prepare_delivery(
+        &DeliveryIdentity {
+            conversation_id: "orphan-conv",
+            actor_id: "owner",
+            device_id: "device",
+            message_id: "m-orphan",
+            tool_call_id: "c-orphan",
+        },
+        vec![OutputPart {
+            name: "stdout".into(),
+            content: PartContent::Text("orphan-data".repeat(2000)),
+            source_truncated: false,
+        }],
+        1,
+    )
+    .unwrap();
+    let orphan_saved = store_batch(&db, &orphan_session, &orphan_prepared.attachments)
+        .await
+        .unwrap();
+
+    // Delete live attachment (leaves tombstone), delete orphan's parent session (row stays available=true).
+    delete(
+        &db,
+        "live-conv",
+        "owner",
+        &[live_saved[0].attachment_id.clone()],
+    )
+    .await
+    .unwrap();
+    agent_session::Entity::delete_many()
+        .filter(agent_session::Column::ConversationId.eq("orphan-conv"))
+        .exec(&db)
+        .await
+        .unwrap();
+
+    let root = content_root(&db).await.unwrap();
+    let live_row = attachment::Entity::find_by_id(&live_saved[0].attachment_id)
+        .one(&db)
+        .await
+        .unwrap()
+        .unwrap();
+    let orphan_row = attachment::Entity::find_by_id(&orphan_saved[0].attachment_id)
+        .one(&db)
+        .await
+        .unwrap()
+        .unwrap();
+    let live_file = content_path(&root, live_row.content_key.as_deref().unwrap()).unwrap();
+    let orphan_file = content_path(&root, orphan_row.content_key.as_deref().unwrap()).unwrap();
+    assert!(live_file.exists());
+    assert!(orphan_file.exists());
+
+    // Simulate a leftover file in `.pending-delete/` from an interrupted Part 2 unlink.
+    let pending_dir = root.join(".pending-delete");
+    std::fs::create_dir_all(&pending_dir).unwrap();
+    let leftover_pending = pending_dir.join("crashed-orphan");
+    std::fs::write(&leftover_pending, b"leftover").unwrap();
+
+    // Simulate concurrent slow `insert_in` holding the SQLite writer lock while cleanup runs.
+    let writer_txn = crate::db::begin_write(&db, agent_session::Entity)
+        .await
+        .unwrap();
+    let new_prepared = prepare_delivery(
+        &DeliveryIdentity {
+            conversation_id: "live-conv",
+            actor_id: "owner",
+            device_id: "device",
+            message_id: "m-new",
+            tool_call_id: "c-new",
+        },
+        vec![OutputPart {
+            name: "stdout".into(),
+            content: PartContent::Text("new-live".repeat(3000)),
+            source_truncated: false,
+        }],
+        2,
+    )
+    .unwrap();
+    let inserted = insert_in(&writer_txn, &live_session, &new_prepared.attachments)
+        .await
+        .unwrap();
+    // Run cleanup while the write lock is still held, then commit insert_in cleanly.
+    let cleanup_db = db.clone();
+    let cleanup_handle = tokio::spawn(async move { cleanup(&cleanup_db).await });
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    writer_txn.commit().await.unwrap();
+    cleanup_handle.await.unwrap().unwrap();
+
+    assert!(!live_file.exists());
+    assert!(!orphan_file.exists());
+    assert!(!leftover_pending.exists());
+
+    // Live tombstone row stays present with content_key = None; orphan row is fully deleted.
+    let live_tombstone = attachment::Entity::find_by_id(&live_saved[0].attachment_id)
+        .one(&db)
+        .await
+        .unwrap()
+        .expect("live session tombstone must remain");
+    assert!(!live_tombstone.available);
+    assert!(live_tombstone.content_key.is_none());
+    assert!(
+        attachment::Entity::find_by_id(&orphan_saved[0].attachment_id)
+            .one(&db)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    // Concurrent insert's live file was untouched.
+    assert!(
+        read(&db, "live-conv", "owner", &inserted[0].attachment_id, false)
+            .await
+            .is_ok()
+    );
+
+    db.close().await.unwrap();
+    std::fs::remove_dir_all(directory).unwrap();
+}

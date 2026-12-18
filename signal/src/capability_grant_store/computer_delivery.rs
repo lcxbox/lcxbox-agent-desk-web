@@ -284,18 +284,23 @@ impl SignalCapabilityGrantStore {
                     binding: None,
                 });
             }
+            let projection =
+                crate::agent_session_store::AgentSessionProjection::from_session(&session);
             session.version = row.version.checked_add(1).ok_or_else(invalid)?;
-            let changed = agent_session::Entity::update_many()
-                .filter(agent_session::Column::Id.eq(row.id))
-                .filter(agent_session::Column::Version.eq(row.version))
-                .col_expr(
-                    agent_session::Column::StateJson,
-                    Expr::value(session.encode_json_for_storage().map_err(|_| invalid())?),
-                )
-                .col_expr(agent_session::Column::Version, Expr::value(session.version))
-                .col_expr(agent_session::Column::UpdatedAt, Expr::value(now))
-                .exec(&txn)
-                .await?;
+            let changed = crate::agent_session_store::apply_projection_to_update(
+                agent_session::Entity::update_many()
+                    .filter(agent_session::Column::Id.eq(row.id))
+                    .filter(agent_session::Column::Version.eq(row.version))
+                    .col_expr(
+                        agent_session::Column::StateJson,
+                        Expr::value(session.encode_json_for_storage().map_err(|_| invalid())?),
+                    )
+                    .col_expr(agent_session::Column::Version, Expr::value(session.version))
+                    .col_expr(agent_session::Column::UpdatedAt, Expr::value(now)),
+                &projection,
+            )
+            .exec(&txn)
+            .await?;
             if changed.rows_affected != 1 {
                 return Err(invalid());
             }
@@ -721,15 +726,19 @@ impl SignalCapabilityGrantStore {
                 return Err(invalid());
             }
             refresh_control_label(&mut session, &binding.origin.tool_call_id)?;
+            let projection = crate::agent_session_store::AgentSessionProjection::from_session(&session);
             session.version = row.version.checked_add(1).ok_or_else(invalid)?;
-            let changed = agent_session::Entity::update_many()
-                .filter(agent_session::Column::Id.eq(row.id))
-                .filter(agent_session::Column::Version.eq(row.version))
-                .col_expr(agent_session::Column::StateJson,
-                    Expr::value(session.encode_json_for_storage().map_err(|_| invalid())?))
-                .col_expr(agent_session::Column::Version, Expr::value(session.version))
-                .col_expr(agent_session::Column::UpdatedAt, Expr::value(now))
-                .exec(&txn).await?;
+            let changed = crate::agent_session_store::apply_projection_to_update(
+                agent_session::Entity::update_many()
+                    .filter(agent_session::Column::Id.eq(row.id))
+                    .filter(agent_session::Column::Version.eq(row.version))
+                    .col_expr(agent_session::Column::StateJson,
+                        Expr::value(session.encode_json_for_storage().map_err(|_| invalid())?))
+                    .col_expr(agent_session::Column::Version, Expr::value(session.version))
+                    .col_expr(agent_session::Column::UpdatedAt, Expr::value(now)),
+                &projection,
+            )
+            .exec(&txn).await?;
             if changed.rows_affected != 1 { return Err(invalid()); }
             Ok(())
         }.await;

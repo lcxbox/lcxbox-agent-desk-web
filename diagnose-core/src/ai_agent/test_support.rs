@@ -61,7 +61,6 @@ pub(crate) fn personal_session(actor: &str, root: &str, device: &str) -> Persist
             false,
         )
         .unwrap(),
-        history_dependencies: Vec::new(),
         read_uses: Vec::new(),
     }));
     session

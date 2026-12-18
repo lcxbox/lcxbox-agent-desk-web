@@ -1,6 +1,6 @@
 //! Scheduled-task storage rules shared by Manager and standalone Signal.
 //! Callers own transactions, locks taken before a rule, and policy sources.
-use crate::entity::{agent_schedule, agent_task_budget_reservation as ledger};
+use crate::entity::{agent_schedule, agent_schedule_run, agent_task_budget_reservation as ledger};
 #[cfg(test)]
 use crate::entity_table::EntityTableExt;
 use desk_diagnose_core::ai_agent::scheduled_retrieval::TaskRetrievalConsent;
@@ -109,10 +109,10 @@ pub use resume_result::{
     CommittedResult, SettlementLease, committed_result, record_committed_continuation_on,
 };
 pub use scan::{
-    ScanCursors, ScanWarning, ScheduleScanOps, ScheduleScanReport, scan_action_cancellations_once,
-    scan_calendar_once, scan_children_wait_settlement_once, scan_committed_recovery_once,
-    scan_fresh_recovery_once, scan_late_receipts_once, scan_pending_expiry_once, scan_tick,
-    scan_wait_expiry_once,
+    CancelPropagationOutcome, ScanCursors, ScanWarning, ScheduleScanOps, ScheduleScanReport,
+    scan_action_cancellations_once, scan_calendar_once, scan_children_wait_settlement_once,
+    scan_committed_recovery_once, scan_fresh_recovery_once, scan_late_receipts_once,
+    scan_pending_expiry_once, scan_tick, scan_wait_expiry_once,
 };
 pub use search::search;
 pub use settlement::{
@@ -244,6 +244,40 @@ pub async fn ensure_indexes<C: ConnectionTrait>(db: &C) -> Result<(), DbErr> {
         .col(ledger::Column::UtcDay)
         .to_owned();
     db.execute(&budget_window).await?;
+    for index in [
+        Index::create()
+            .if_not_exists()
+            .name("idx_agent_schedule_source_conversation")
+            .table(agent_schedule::Entity)
+            .col(agent_schedule::Column::SourceConversationId)
+            .to_owned(),
+        Index::create()
+            .if_not_exists()
+            .name("idx_agent_schedule_active_run")
+            .table(agent_schedule::Entity)
+            .col(agent_schedule::Column::ActiveRunId)
+            .to_owned(),
+        Index::create()
+            .if_not_exists()
+            .name("idx_agent_schedule_run_conversation")
+            .table(agent_schedule_run::Entity)
+            .col(agent_schedule_run::Column::ConversationId)
+            .to_owned(),
+        Index::create()
+            .if_not_exists()
+            .name("idx_agent_schedule_run_owner")
+            .table(agent_schedule_run::Entity)
+            .col(agent_schedule_run::Column::OwnerUserId)
+            .to_owned(),
+    ] {
+        db.execute(&index).await?;
+    }
+    db.execute_unprepared(
+        "CREATE INDEX IF NOT EXISTS idx_agent_schedule_run_cancel_pending \
+         ON agent_schedule_run (id) \
+         WHERE cancel_requested_at IS NOT NULL AND cancel_propagated_at IS NULL",
+    )
+    .await?;
     Ok(())
 }
 
@@ -277,10 +311,39 @@ mod tests {
         db.execute(&schema.entity_table(agent_schedule::Entity))
             .await
             .unwrap();
+        db.execute(&schema.entity_table(agent_schedule_run::Entity))
+            .await
+            .unwrap();
         db.execute(&schema.entity_table(ledger::Entity))
             .await
             .unwrap();
         ensure_indexes(&db).await.unwrap();
         ensure_indexes(&db).await.unwrap();
+
+        let rows = db
+            .query_all_raw(sea_orm::Statement::from_string(
+                db.get_database_backend(),
+                "SELECT name FROM sqlite_master WHERE type = 'index'".to_owned(),
+            ))
+            .await
+            .unwrap();
+        let names: std::collections::HashSet<String> = rows
+            .into_iter()
+            .filter_map(|row| row.try_get("", "name").ok())
+            .collect();
+        for expected in [
+            "idx_agent_schedule_due",
+            "idx_task_budget_schedule_day",
+            "idx_agent_schedule_source_conversation",
+            "idx_agent_schedule_active_run",
+            "idx_agent_schedule_run_conversation",
+            "idx_agent_schedule_run_owner",
+            "idx_agent_schedule_run_cancel_pending",
+        ] {
+            assert!(
+                names.contains(expected),
+                "missing schedule index {expected}"
+            );
+        }
     }
 }

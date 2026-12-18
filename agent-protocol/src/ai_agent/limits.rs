@@ -6,6 +6,7 @@ use wincode::{SchemaRead, SchemaWrite};
 
 pub const DEFAULT_QUERY_TTL_MS: u64 = 30 * 60 * 1000;
 pub const DEFAULT_UNUSED_PROJECTION_TTL_MS: u64 = 30 * 60 * 1000;
+pub const MAX_MEMORY_SUMMARY_BYTES: u32 = 512;
 
 #[derive(
     Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
@@ -13,9 +14,12 @@ pub const DEFAULT_UNUSED_PROJECTION_TTL_MS: u64 = 30 * 60 * 1000;
 #[serde(default, deny_unknown_fields)]
 pub struct AgentMemoryLimits {
     pub draft_bytes: u32,
+    pub summary_bytes: u32,
 
     pub source_refs: u32,
-    pub current_facts: u32,
+    pub current_summaries: u32,
+    pub current_summary_bytes: u32,
+    pub read_batch: u32,
     pub user_instructions_bytes: u32,
 }
 
@@ -23,9 +27,12 @@ impl Default for AgentMemoryLimits {
     fn default() -> Self {
         Self {
             draft_bytes: 2048,
+            summary_bytes: 160,
 
             source_refs: 8,
-            current_facts: 8,
+            current_summaries: 48,
+            current_summary_bytes: 12 * 1024,
+            read_batch: 8,
             user_instructions_bytes: 8192,
         }
     }

@@ -189,9 +189,14 @@ pub struct ConnectionLifecycle {
     admitted_policy_revision: AtomicU64,
     terminal_target_connection_id: std::sync::RwLock<Option<String>>,
     wake: Notify,
+    provider_dispatch_order: tokio::sync::Mutex<()>,
 }
 
 impl ConnectionLifecycle {
+    pub async fn lock_provider_dispatch(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.provider_dispatch_order.lock().await
+    }
+
     pub fn is_retired(&self) -> bool {
         self.retired.load(Ordering::Acquire)
     }

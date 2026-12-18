@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     ai_agent::{
-        current_memory::CurrentMemoryPayload,
+        current_memory::{CurrentMemoryPayload, CurrentMemorySummary},
         data_access::AgentDataToolAccess,
         output_archive::ArchivedAgentOutput,
         read_projection::CurrentMemoryPreparation,
@@ -18,9 +18,7 @@ use crate::{
     prompt::ResponseFormatSpec,
     seam::ModelRequest,
 };
-use desk_agent_protocol::ai_agent::memory::{
-    MemoryRecord, MemoryScope, MemoryStatus, MemoryUsePurpose,
-};
+use desk_agent_protocol::ai_agent::memory::MemoryUsePurpose;
 
 fn original() -> (
     PersistedAgentSession,
@@ -67,25 +65,16 @@ fn original_with_turn(
     selected.usage.memories = vec![crate::ai_agent::data_control::CurrentMemoryUse {
         memory_id: memory_id.clone(),
         revision: 1,
-        purpose: MemoryUsePurpose::CurrentFact,
+        purpose: MemoryUsePurpose::SummaryIndex,
     }];
     selected.usage.expires_at_unix_ms = Some(5000);
     let payload = CurrentMemoryPayload::new(
         1,
-        vec![MemoryRecord {
+        false,
+        vec![CurrentMemorySummary {
             memory_id,
-            revision: 1,
-            scope: MemoryScope::Personal,
-            source_device: None,
-
-            content: "Prefer Chinese".into(),
-            context: Some("A stable owner preference".into()),
-            status: MemoryStatus::Active,
-            source_ids: vec![source_id],
-            observed_at_unix_ms: 100,
-            updated_at_unix_ms: 100,
-            valid_from_unix_ms: 100,
-            valid_until_unix_ms: None,
+            device: None,
+            summary: "Prefer Chinese".into(),
         }],
     );
     let content = payload.encode(8192, 1000).unwrap().unwrap();
@@ -193,11 +182,11 @@ fn owner_copy_retains_original_identity_without_new_consent_settings_or_model_au
     assert_eq!(view.input_envelope(), &proof.source_envelope);
     assert_eq!(view.usage(), &proof.usage);
     assert_eq!(view.usage().expires_at_unix_ms, Some(5000));
-    // This is still the original CurrentFact declaration, never a rewritten
+    // This is still the original SummaryIndex declaration, never a rewritten
     // current-input projection that can be passed to model-purpose validators.
     assert_eq!(
         view.usage().memories[0].purpose,
-        MemoryUsePurpose::CurrentFact
+        MemoryUsePurpose::SummaryIndex
     );
     assert_eq!((proof, grant, archive), before);
 }
@@ -390,7 +379,7 @@ fn a_tool_read_binds_the_actual_producer_result_label_and_original_consumed_call
     let mut result = ChatMessage::tool_result("query-result", &tool.id, content);
     result.data_envelope = Some(label.clone());
     session.conversation.push(result);
-    session.agent_data.as_mut().unwrap().read_uses = vec![proof.usage.reference()];
+    session.agent_data.as_mut().unwrap().read_uses = vec![proof.reference()];
     let egress = ModelEgressPolicy {
         destination: parent.source_set.destination.clone(),
         selected_source_tools: Default::default(),

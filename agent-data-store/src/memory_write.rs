@@ -14,8 +14,8 @@ use desk_diagnose_core::{
     native_ids::{self, Kind},
 };
 use sea_orm::{
-    ActiveModelTrait, ActiveValue, ColumnTrait, ConnectionTrait, EntityTrait, PaginatorTrait,
-    QueryFilter, sea_query::Expr,
+    ActiveModelTrait, ActiveValue, ColumnTrait, ConnectionTrait, DatabaseBackend, DbErr,
+    EntityTrait, PaginatorTrait, QueryFilter, QuerySelect, SqlErr, sea_query::Expr,
 };
 
 pub mod receipts;
@@ -195,6 +195,35 @@ pub async fn apply_on<C: ConnectionTrait>(
     {
         return Ok(result(MemoryWriteOutcome::Rejected, "scope_changed", None));
     }
+    let normalized_summary = desk_diagnose_core::ai_agent::memory_content::validate_summary(
+        &draft.summary,
+        write.policy.limits.memory.summary_bytes as usize,
+    )
+    .map_err(AgentStoreError::Invalid)?;
+    let mut dup_query = memory::Entity::find()
+        .select_only()
+        .column(memory::Column::Id)
+        .filter(memory::Column::ActorId.eq(write.actor))
+        .filter(memory::Column::ScopeKey.eq(&scope_key))
+        .filter(memory::Column::Summary.eq(&normalized_summary))
+        .filter(memory::Column::Status.eq("active"))
+        .filter(memory::Column::Body.ne(""));
+    if let Some(previous) = &old {
+        dup_query = dup_query.filter(memory::Column::MemoryId.ne(&previous.memory_id));
+    }
+    if dup_query
+        .limit(1)
+        .into_tuple::<i64>()
+        .one(db)
+        .await?
+        .is_some()
+    {
+        return Ok(result(
+            MemoryWriteOutcome::Conflict,
+            "duplicate_summary",
+            None,
+        ));
+    }
     let now = signed(write.now)?;
     let mut total_reclaim = quota::FactQuotaDelta::default();
     if let Some(previous) = &old {
@@ -245,6 +274,7 @@ pub async fn apply_on<C: ConnectionTrait>(
         actor_id: write.actor.into(),
         scope_key,
         device_ref: device.into(),
+        summary: normalized_summary,
         body: draft.content.clone(),
         context: draft.context.clone(),
         revision: number,
@@ -253,6 +283,9 @@ pub async fn apply_on<C: ConnectionTrait>(
         accepted_input_seq: signed(write.accepted_input_seq)?,
         observed_at_ms: primary.origin.created_at_ms,
         updated_at_ms: now,
+        last_accessed_at_ms: old
+            .as_ref()
+            .map_or(now, |row| row.last_accessed_at_ms.max(now)),
         valid_from_ms: primary.origin.created_at_ms,
         valid_until_ms: None,
     };
@@ -267,6 +300,7 @@ pub async fn apply_on<C: ConnectionTrait>(
         tool_call_id: write.tool_call.into(),
         logical_mutation_id: logical.clone(),
         write_outcome: "applied".into(),
+        summary: next.summary.clone(),
         body: next.body.clone(),
         context: next.context.clone(),
         status: "active".into(),
@@ -344,7 +378,12 @@ pub async fn apply_on<C: ConnectionTrait>(
             expires_at_ms: proof.hard_expires_at_unix_ms.map(signed).transpose()?,
         });
     }
-    let text = format!("{}\n{}", next.body, next.context.as_deref().unwrap_or(""));
+    let text = format!(
+        "{}\n{}\n{}",
+        next.summary,
+        next.body,
+        next.context.as_deref().unwrap_or("")
+    );
     let index = memory_index::prepare_on(
         db,
         memory_index::MemoryIndexInput {
@@ -496,6 +535,85 @@ pub fn result(
         control_receipt: None,
     }
 }
+
+/// Identifies a unique constraint violation specifically targeting
+/// `uq_agent_memory_active_summary` after a transaction rollback.
+pub fn is_duplicate_summary_db_error(backend: DatabaseBackend, error: &DbErr) -> bool {
+    let message = error.to_string();
+    let is_unique = matches!(error.sql_err(), Some(SqlErr::UniqueConstraintViolation(_)));
+    match backend {
+        DatabaseBackend::Postgres => {
+            (is_unique
+                || message.contains("23505")
+                || message.contains("duplicate key value violates unique constraint"))
+                && message.contains("uq_agent_memory_active_summary")
+        }
+        DatabaseBackend::Sqlite => {
+            (is_unique || message.contains("2067") || message.contains("UNIQUE constraint failed"))
+                && message
+                    .contains("agent_memory.actor_id, agent_memory.scope_key, agent_memory.summary")
+        }
+        _ => false,
+    }
+}
+
+/// Monotonically advances `last_accessed_at_ms` only for memories that were
+/// actually returned to the model by an active read operation.
+pub async fn touch_last_accessed_on<C: ConnectionTrait>(
+    db: &C,
+    actor: &str,
+    memory_ids: &[String],
+    now: u64,
+) -> Result<(), AgentStoreError> {
+    if memory_ids.is_empty() {
+        return Ok(());
+    }
+    let now_i64 = signed(now)?;
+    let ordered_ids: Vec<String> = memory_ids
+        .iter()
+        .cloned()
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    if db.get_database_backend() == DatabaseBackend::Postgres {
+        use sea_orm::{QueryOrder, QuerySelect};
+        for chunk in ordered_ids.chunks(256) {
+            let locked_ids = memory::Entity::find()
+                .select_only()
+                .column(memory::Column::MemoryId)
+                .filter(memory::Column::ActorId.eq(actor))
+                .filter(memory::Column::MemoryId.is_in(chunk.iter().cloned()))
+                .filter(memory::Column::LastAccessedAtMs.lt(now_i64))
+                .order_by_asc(memory::Column::ActorId)
+                .order_by_asc(memory::Column::MemoryId)
+                .lock_exclusive()
+                .into_tuple::<String>()
+                .all(db)
+                .await?;
+            if locked_ids.is_empty() {
+                continue;
+            }
+            memory::Entity::update_many()
+                .col_expr(memory::Column::LastAccessedAtMs, Expr::value(now_i64))
+                .filter(memory::Column::ActorId.eq(actor))
+                .filter(memory::Column::MemoryId.is_in(locked_ids))
+                .filter(memory::Column::LastAccessedAtMs.lt(now_i64))
+                .exec(db)
+                .await?;
+        }
+        return Ok(());
+    }
+    for chunk in ordered_ids.chunks(256) {
+        memory::Entity::update_many()
+            .col_expr(memory::Column::LastAccessedAtMs, Expr::value(now_i64))
+            .filter(memory::Column::ActorId.eq(actor))
+            .filter(memory::Column::MemoryId.is_in(chunk.iter().cloned()))
+            .filter(memory::Column::LastAccessedAtMs.lt(now_i64))
+            .exec(db)
+            .await?;
+    }
+    Ok(())
+}
 fn json<T: serde::Serialize>(value: &T) -> Result<String, AgentStoreError> {
     serde_json::to_string(value).map_err(|_| AgentStoreError::Inaccessible)
 }
@@ -526,5 +644,114 @@ mod owner_input_policy_tests {
             owner_input_policy([("input", &device)].into_iter()),
             Ok(None)
         );
+    }
+
+    #[tokio::test]
+    async fn duplicate_summary_error_detector_matches_pg_and_sqlite_targets_strictly() {
+        use sea_orm::{Database, Schema};
+
+        let pg_hit = DbErr::Custom(
+            "error returned from database: duplicate key value violates unique constraint \"uq_agent_memory_active_summary\"".into(),
+        );
+        assert!(is_duplicate_summary_db_error(
+            DatabaseBackend::Postgres,
+            &pg_hit
+        ));
+        assert!(!is_duplicate_summary_db_error(
+            DatabaseBackend::Sqlite,
+            &pg_hit
+        ));
+
+        let pg_other = DbErr::Custom(
+            "error returned from database: duplicate key value violates unique constraint \"uq_agent_memory_commit\"".into(),
+        );
+        assert!(!is_duplicate_summary_db_error(
+            DatabaseBackend::Postgres,
+            &pg_other
+        ));
+
+        let db = Database::connect("sqlite::memory:").await.unwrap();
+        crate::entity::register_schema(sea_orm::SchemaBuilder::new(Schema::new(
+            DatabaseBackend::Sqlite,
+        )))
+        .sync(&db)
+        .await
+        .unwrap();
+        db.execute_unprepared(
+            "CREATE UNIQUE INDEX IF NOT EXISTS uq_agent_memory_active_summary ON agent_memory (actor_id, scope_key, summary) WHERE status = 'active' AND body != ''",
+        )
+        .await
+        .unwrap();
+        let insert_stmt = "INSERT INTO agent_memory (memory_id, actor_id, scope_key, device_ref, summary, body, context, revision, state_generation, status, accepted_input_seq, observed_at_ms, updated_at_ms, last_accessed_at_ms, valid_from_ms, valid_until_ms) VALUES ('m1', 'actor-1', 'personal', '', 'same-summary', 'body-1', NULL, 1, 1, 'active', 1, 100, 100, 100, 100, NULL)";
+        db.execute_unprepared(insert_stmt).await.unwrap();
+        let dup_err = db
+            .execute_unprepared(
+                "INSERT INTO agent_memory (memory_id, actor_id, scope_key, device_ref, summary, body, context, revision, state_generation, status, accepted_input_seq, observed_at_ms, updated_at_ms, last_accessed_at_ms, valid_from_ms, valid_until_ms) VALUES ('m2', 'actor-1', 'personal', '', 'same-summary', 'body-2', NULL, 1, 2, 'active', 2, 100, 100, 100, 100, NULL)",
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            is_duplicate_summary_db_error(DatabaseBackend::Sqlite, &dup_err),
+            "{dup_err}"
+        );
+
+        let unrelated_err = db
+            .execute_unprepared(
+                "INSERT INTO agent_memory (memory_id, actor_id, scope_key, device_ref, summary, body, context, revision, state_generation, status, accepted_input_seq, observed_at_ms, updated_at_ms, last_accessed_at_ms, valid_from_ms, valid_until_ms) VALUES ('m1', 'actor-2', 'personal', '', 'other-summary', 'body-2', NULL, 1, 2, 'active', 2, 100, 100, 100, 100, NULL)",
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            !is_duplicate_summary_db_error(DatabaseBackend::Sqlite, &unrelated_err),
+            "{unrelated_err}"
+        );
+    }
+
+    #[tokio::test]
+    async fn touch_last_accessed_on_deduplicates_unsorted_ids_and_is_monotonic() {
+        use sea_orm::{Database, Schema};
+
+        let db = Database::connect("sqlite::memory:").await.unwrap();
+        crate::entity::register_schema(sea_orm::SchemaBuilder::new(Schema::new(
+            DatabaseBackend::Sqlite,
+        )))
+        .sync(&db)
+        .await
+        .unwrap();
+        for (id, summary, last_ts) in [("m1", "s1", 100), ("m2", "s2", 120), ("m3", "s3", 180)] {
+            db.execute_unprepared(&format!(
+                "INSERT INTO agent_memory (memory_id, actor_id, scope_key, device_ref, summary, body, context, revision, state_generation, status, accepted_input_seq, observed_at_ms, updated_at_ms, last_accessed_at_ms, valid_from_ms, valid_until_ms) VALUES ('{id}', 'actor-1', 'personal', '', '{summary}', 'body-{id}', NULL, 1, 1, 'active', 1, 100, 100, {last_ts}, 100, NULL)"
+            ))
+            .await
+            .unwrap();
+        }
+        // Unsorted + duplicate IDs advance everything below 200 to 200.
+        touch_last_accessed_on(
+            &db,
+            "actor-1",
+            &[
+                "m3".to_string(),
+                "m1".to_string(),
+                "m3".to_string(),
+                "m2".to_string(),
+            ],
+            200,
+        )
+        .await
+        .unwrap();
+        // An older timestamp must never move last_accessed_at_ms backwards.
+        touch_last_accessed_on(&db, "actor-1", &["m2".to_string(), "m1".to_string()], 150)
+            .await
+            .unwrap();
+        for id in ["m1", "m2", "m3"] {
+            let row = memory::Entity::find()
+                .filter(memory::Column::ActorId.eq("actor-1"))
+                .filter(memory::Column::MemoryId.eq(id))
+                .one(&db)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(row.last_accessed_at_ms, 200);
+        }
     }
 }

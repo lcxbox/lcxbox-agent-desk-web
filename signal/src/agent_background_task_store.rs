@@ -631,20 +631,25 @@ impl SignalBackgroundTaskStore {
             update.validate().map_err(|error| {
                 DbErr::Custom(format!("invalid cancel-delivered event: {error}"))
             })?;
+            let projection =
+                crate::agent_session_store::AgentSessionProjection::from_session(&session);
             let new_version = old_version + 1;
             session.version = new_version;
             let state_json = session
                 .encode_json_for_storage()
                 .map_err(|error| DbErr::Custom(format!("encode cancel delivery: {error}")))?;
             let now = parse_time(delivered_at);
-            let saved = agent_session::Entity::update_many()
-                .col_expr(agent_session::Column::StateJson, Expr::value(state_json))
-                .col_expr(agent_session::Column::Version, Expr::value(new_version))
-                .col_expr(agent_session::Column::UpdatedAt, Expr::value(now))
-                .filter(agent_session::Column::ConversationId.eq(&record.task.run_id))
-                .filter(agent_session::Column::Version.eq(old_version))
-                .exec(&txn)
-                .await?;
+            let saved = crate::agent_session_store::apply_projection_to_update(
+                agent_session::Entity::update_many()
+                    .col_expr(agent_session::Column::StateJson, Expr::value(state_json))
+                    .col_expr(agent_session::Column::Version, Expr::value(new_version))
+                    .col_expr(agent_session::Column::UpdatedAt, Expr::value(now))
+                    .filter(agent_session::Column::ConversationId.eq(&record.task.run_id))
+                    .filter(agent_session::Column::Version.eq(old_version)),
+                &projection,
+            )
+            .exec(&txn)
+            .await?;
             if saved.rows_affected != 1 {
                 txn.rollback().await.ok();
                 continue;
@@ -1123,18 +1128,22 @@ async fn persist_transition<C: sea_orm::ConnectionTrait + crate::config::ConfigC
         return Ok(false);
     }
 
+    let projection = crate::agent_session_store::AgentSessionProjection::from_session(session);
     session.version = old_session_version + 1;
     let state_json = session
         .encode_json_for_storage()
         .map_err(|error| DbErr::Custom(format!("encode background task run: {error}")))?;
-    let run = agent_session::Entity::update_many()
-        .col_expr(agent_session::Column::StateJson, Expr::value(state_json))
-        .col_expr(agent_session::Column::Version, Expr::value(session.version))
-        .col_expr(agent_session::Column::UpdatedAt, Expr::value(now))
-        .filter(agent_session::Column::ConversationId.eq(&event.run_id))
-        .filter(agent_session::Column::Version.eq(old_session_version))
-        .exec(db)
-        .await?;
+    let run = crate::agent_session_store::apply_projection_to_update(
+        agent_session::Entity::update_many()
+            .col_expr(agent_session::Column::StateJson, Expr::value(state_json))
+            .col_expr(agent_session::Column::Version, Expr::value(session.version))
+            .col_expr(agent_session::Column::UpdatedAt, Expr::value(now))
+            .filter(agent_session::Column::ConversationId.eq(&event.run_id))
+            .filter(agent_session::Column::Version.eq(old_session_version)),
+        &projection,
+    )
+    .exec(db)
+    .await?;
     if run.rows_affected != 1 {
         return Ok(false);
     }
@@ -1254,7 +1263,8 @@ mod tests {
         );
         session.input_revision = 1;
         session.version = 1;
-        agent_session::ActiveModel {
+        let projection = crate::agent_session_store::AgentSessionProjection::from_session(&session);
+        let mut active = agent_session::ActiveModel {
             conversation_id: Set(session.conversation_id.clone()),
             actor_id: Set(session.actor_id.clone()),
             device_id: Set(session.device_id.clone()),
@@ -1264,10 +1274,9 @@ mod tests {
             created_at: Set(parse_time("2026-08-26T00:00:00Z")),
             updated_at: Set(parse_time("2026-08-26T00:00:00Z")),
             ..Default::default()
-        }
-        .insert(&db)
-        .await
-        .unwrap();
+        };
+        crate::agent_session_store::apply_projection_to_active(&mut active, &projection);
+        active.insert(&db).await.unwrap();
         db
     }
 

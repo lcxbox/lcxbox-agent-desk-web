@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 
 use desk_diagnose_core::dynamic_run::PermissionRequestState;
 use desk_diagnose_core::session::{AgentSessionSurface, PersistedAgentSession};
-use sea_orm::{ColumnTrait, DbErr, EntityTrait, QueryFilter};
+use sea_orm::{ColumnTrait, Condition, DbErr, EntityTrait, QueryFilter, QuerySelect};
 
 use crate::entity::{
     agent_approval_delegation, agent_goal_open_request, agent_goal_run, agent_session,
@@ -18,6 +18,8 @@ pub async fn list_goal_attention(
     actor_id: &str,
     now_unix_ms: u64,
 ) -> Result<Vec<AiAgentAttentionItemDto>, DbErr> {
+    let read_db = db.read();
+    let db = &read_db;
     let goal_rows = agent_goal_run::Entity::find()
         .filter(agent_goal_run::Column::ActorId.eq(actor_id))
         .filter(agent_goal_run::Column::Status.is_not_in(["completed", "failed", "cancelled"]))
@@ -75,9 +77,14 @@ pub async fn list_goal_attention(
                 desk_diagnose_core::session::CONVERSATION_SCHEMA_VERSION,
             )),
         )
+        .filter(
+            Condition::any()
+                .add(agent_session::Column::HasDecisionPause.eq(true))
+                .add(agent_session::Column::PendingApprovalCount.gt(0)),
+        )
         .all(db)
         .await?;
-    let mut client_conversations = HashMap::new();
+    let mut client_conversations: HashMap<String, Option<String>> = HashMap::new();
     for row in sessions {
         let Ok(session) = PersistedAgentSession::decode_json(&row.state_json) else {
             // Invalid current-format data must not block unrelated conversations.
@@ -137,6 +144,32 @@ pub async fn list_goal_attention(
                     u64::try_from(row.updated_at.timestamp_millis()).unwrap_or_default(),
                 ));
             }
+        }
+    }
+    let missing_ids: Vec<String> = items
+        .iter()
+        .map(|item| item.session_id.clone())
+        .filter(|id| !client_conversations.contains_key(id))
+        .collect::<HashSet<_>>()
+        .into_iter()
+        .collect();
+    if !missing_ids.is_empty() {
+        let pairs: Vec<(String, Option<String>)> = agent_session::Entity::find()
+            .select_only()
+            .column(agent_session::Column::ConversationId)
+            .column(agent_session::Column::ClientConversationId)
+            .filter(agent_session::Column::ActorId.eq(actor_id))
+            .filter(
+                agent_session::Column::ConversationSchemaVersion.eq(i32::from(
+                    desk_diagnose_core::session::CONVERSATION_SCHEMA_VERSION,
+                )),
+            )
+            .filter(agent_session::Column::ConversationId.is_in(missing_ids))
+            .into_tuple()
+            .all(db)
+            .await?;
+        for (conversation_id, client_conversation_id) in pairs {
+            client_conversations.insert(conversation_id, client_conversation_id);
         }
     }
     for item in &mut items {

@@ -121,27 +121,30 @@ pub(crate) async fn persist_on<C: ConnectionTrait>(
         None
     };
     let original = original.or(absent_scope.as_deref());
-    let mut query = agent_session::Entity::update_many()
-        .col_expr(
-            agent_session::Column::StateJson,
-            Expr::value(state_json.to_owned()),
-        )
-        .col_expr(agent_session::Column::Version, Expr::value(new_version))
-        .col_expr(
-            agent_session::Column::LeaseDeadline,
-            Expr::value(lease_deadline),
-        )
-        .col_expr(agent_session::Column::UpdatedAt, Expr::value(now))
-        .filter(agent_session::Column::ConversationId.eq(&session.conversation_id))
-        .filter(agent_session::Column::Version.eq(session.version))
-        .filter(agent_session::Column::LeaseToken.eq(session.lease_token as i64));
+    let projection = super::AgentSessionProjection::from_session(session);
+    let mut query = super::apply_projection_to_update(
+        agent_session::Entity::update_many()
+            .col_expr(
+                agent_session::Column::StateJson,
+                Expr::value(state_json.to_owned()),
+            )
+            .col_expr(agent_session::Column::Version, Expr::value(new_version))
+            .col_expr(
+                agent_session::Column::LeaseDeadline,
+                Expr::value(lease_deadline),
+            )
+            .col_expr(agent_session::Column::UpdatedAt, Expr::value(now))
+            .filter(agent_session::Column::ConversationId.eq(&session.conversation_id))
+            .filter(agent_session::Column::Version.eq(session.version))
+            .filter(agent_session::Column::LeaseToken.eq(session.lease_token as i64)),
+        &projection,
+    );
 
     if let Some(row) = original {
         query = query
             .filter(agent_session::Column::Id.eq(row.id))
             .filter(agent_session::Column::ActorId.eq(&row.actor_id))
-            .filter(agent_session::Column::DeviceId.eq(&row.device_id))
-            .filter(agent_session::Column::StateJson.eq(&row.state_json));
+            .filter(agent_session::Column::DeviceId.eq(&row.device_id));
     }
     let result = query.exec(db).await?;
     if result.rows_affected == 1 && session.owner_question.is_some() {

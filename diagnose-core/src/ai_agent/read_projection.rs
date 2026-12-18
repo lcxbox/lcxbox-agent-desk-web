@@ -90,6 +90,27 @@ impl ReadProjectionProof {
         Ok(proof)
     }
 
+    /// Compact session reference matching this proof's explicit projection kind.
+    pub fn reference(&self) -> crate::ai_agent::seam::AgentDataProjectionRef {
+        self.usage.reference(self.kind)
+    }
+
+    pub fn validate_current_proof_budget(&self) -> Result<(), &'static str> {
+        if self.kind != ReadProjectionKind::CurrentMemories {
+            return Ok(());
+        }
+        if self.usage.history_dependencies.len()
+            > super::current_memory::MAX_CURRENT_MEMORY_PROOF_DEPENDENCIES
+        {
+            return Err("current memory proof dependency count exceeds budget");
+        }
+        let encoded = serde_json::to_vec(self).map_err(|_| "invalid current-memory proof")?;
+        if encoded.len() > super::current_memory::MAX_CURRENT_MEMORY_PROOF_BYTES {
+            return Err("current memory proof size exceeds budget");
+        }
+        Ok(())
+    }
+
     /// Hash the immutable proof after its boundary validation.
     pub fn fingerprint(&self) -> Result<String, &'static str> {
         let bytes = serde_json::to_vec(self).map_err(|_| "invalid agent read proof encoding")?;
@@ -180,6 +201,7 @@ impl ReadProjectionProof {
                     || !matches!(
                         self.tool_name.as_str(),
                         super::data_tools::SEARCH_MEMORIES
+                            | super::data_tools::READ_MEMORIES
                             | super::data_tools::READ_MEMORY_HISTORY
                             | super::data_tools::MANAGE_MEMORIES
                             | super::data_tools::READ_MEMORY_SOURCE
@@ -209,10 +231,11 @@ impl ReadProjectionProof {
                         .usage
                         .memories
                         .iter()
-                        .any(|memory| memory.purpose != MemoryUsePurpose::CurrentFact)
+                        .any(|memory| memory.purpose != MemoryUsePurpose::SummaryIndex)
                 {
                     return Err("current memory preparation cannot impersonate a tool result");
                 }
+                self.validate_current_proof_budget()?;
             }
         }
         Ok(())
@@ -259,7 +282,7 @@ impl ReadProjectionProof {
             .agent_data
             .as_ref()
             .ok_or("missing agent read session")?;
-        if !data.read_uses.contains(&self.usage.reference()) {
+        if !data.read_uses.contains(&self.reference()) {
             return Err("agent read is not retained by its source session");
         }
         let expected = match self.kind {
@@ -493,7 +516,7 @@ mod tests {
             .as_mut()
             .unwrap()
             .read_uses
-            .push(proof.usage.reference());
+            .push(proof.reference());
         let request = crate::seam::ModelRequest::text_only(
             vec![result],
             crate::prompt::ResponseFormatSpec::None,
@@ -548,7 +571,7 @@ mod tests {
             .as_mut()
             .unwrap()
             .read_uses
-            .push(proof.usage.reference());
+            .push(proof.reference());
         let mut message = crate::chat::ChatMessage::text(
             "memory-block",
             crate::chat::ChatRole::User,
@@ -700,11 +723,12 @@ mod tests {
     #[test]
     fn session_reference_keeps_identity_and_generations_without_copying_proof_arrays() {
         let proof = proof();
-        let reference = proof.usage.reference();
+        let reference = proof.reference();
         reference.validate().unwrap();
         assert_eq!(reference.projection_id, proof.usage.projection_id);
-        assert_eq!(reference.scope, proof.usage.scope);
+        assert_eq!(reference.kind, proof.kind);
         let encoded = serde_json::to_value(reference).unwrap();
+        assert!(encoded.get("scope").is_none());
         assert!(encoded.get("history_dependencies").is_none());
         assert!(encoded.get("memories").is_none());
         assert!(encoded.get("roots").is_none());

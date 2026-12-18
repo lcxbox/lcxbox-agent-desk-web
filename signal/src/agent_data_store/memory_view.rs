@@ -113,7 +113,7 @@ pub(crate) async fn read_on<C: ConnectionTrait + crate::config::ConfigConnection
         || unsigned(row.state_generation)? > context.observation_generation
         || (!row.device_ref.is_empty()
             && (!context.requested_devices.contains(&row.device_ref)
-                || ((purpose == MemoryUsePurpose::CurrentFact
+                || ((purpose == MemoryUsePurpose::SummaryIndex
                     || context.scope.device_rule == AgentDeviceScope::CurrentDevice)
                     && !context
                         .scope
@@ -143,6 +143,34 @@ pub(crate) async fn read_on<C: ConnectionTrait + crate::config::ConfigConnection
     Ok(Box::new(AuthorizedMemoryView { row, record, usage }))
 }
 
+/// Authorizes a search hit with `BodyRead` when current and active, or
+/// `HistoricalReference` when expired/pending/superseded.
+pub(crate) async fn read_for_search_on<C: ConnectionTrait + crate::config::ConfigConnection>(
+    db: &C,
+    context: &MemoryReadAuthorization<'_>,
+    version: &QuerySourceVersion,
+) -> Result<Box<AuthorizedMemoryView>, AgentStoreError> {
+    validate_context_on(db, context).await?;
+    let row = memory::Entity::find()
+        .filter(memory::Column::ActorId.eq(context.actor_id))
+        .filter(memory::Column::MemoryId.eq(&version.source_id))
+        .one(db)
+        .await?
+        .ok_or(AgentStoreError::Inaccessible)?;
+    let purpose = if row.status == "active"
+        && row.valid_from_ms > 0
+        && row.valid_from_ms as u64 <= context.now_unix_ms
+        && row
+            .valid_until_ms
+            .is_none_or(|until| until > 0 && until as u64 > context.now_unix_ms)
+    {
+        MemoryUsePurpose::BodyRead
+    } else {
+        MemoryUsePurpose::HistoricalReference
+    };
+    read_on(db, context, version, purpose).await
+}
+
 async fn read_proof_on<C: ConnectionTrait + crate::config::ConfigConnection>(
     db: &C,
     context: &MemoryReadAuthorization<'_>,
@@ -158,7 +186,10 @@ async fn read_proof_on<C: ConnectionTrait + crate::config::ConfigConnection>(
     let (sources, producer, until) = super::model_sources::memory_sources_on(
         db,
         context.actor_id,
-        if purpose == MemoryUsePurpose::CurrentFact {
+        if matches!(
+            purpose,
+            MemoryUsePurpose::SummaryIndex | MemoryUsePurpose::BodyRead
+        ) {
             &row.device_ref
         } else {
             context.current_device_ref
@@ -227,8 +258,10 @@ async fn read_proof_on<C: ConnectionTrait + crate::config::ConfigConnection>(
         memories: vec![reference],
         expires_at_unix_ms: expiry,
     };
-    usage.expires_at_unix_ms = if purpose == MemoryUsePurpose::CurrentFact
-        || !context.scope.request_device_refs.is_empty()
+    usage.expires_at_unix_ms = if matches!(
+        purpose,
+        MemoryUsePurpose::SummaryIndex | MemoryUsePurpose::BodyRead
+    ) || !context.scope.request_device_refs.is_empty()
     {
         super::model_sources::validate_memory_devices_on(
             db,
@@ -309,6 +342,7 @@ pub(crate) async fn read_history_on<C: ConnectionTrait + crate::config::ConfigCo
     };
     let entry = MemoryHistoryEntry {
         revision: version.revision,
+        summary: stored.summary,
         content: stored.body,
         context: stored.context,
         status,

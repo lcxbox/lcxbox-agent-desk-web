@@ -283,12 +283,14 @@ for _package in ('desk-signal', 'lcxbox-agent-desk-manager'):
 
 
 
-# Historical reads preserve exact version/source polls in both host contexts.
-REQUIRED['desk-diagnose-core'].append(
-    '^desk_diagnose_core::ai_agent::retrieval_response::fit_memory_history$')
+# Historical and structured memory reads preserve exact version/source polls in both host contexts.
+REQUIRED['desk-diagnose-core'].extend([
+    '^desk_diagnose_core::ai_agent::retrieval_response::fit_memory_history$',
+    '^desk_diagnose_core::ai_agent::retrieval_response::fit_memory_reads$',
+])
 for _package, _host in [('desk-signal', 'desk_signal'),
                         ('lcxbox-agent-desk-manager', 'lcxbox_agent_desk_manager::service')]:
-    for _path in ('memory_history::read_on',
+    for _path in ('memory_read::read_on', 'memory_history::read_on',
                   'memory_view::read_history_on', 'memory_view::read_proof_on'):
         REQUIRED[_package].append('^' + _host + '::agent_data_store::' + _path + r'::_\{\{closure\}\}$')
     for _path in ('head_on', 'page_on', 'scan_on'):

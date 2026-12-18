@@ -7,7 +7,7 @@ use super::{
 };
 use desk_agent_protocol::ai_agent::{
     history::{ConversationReadResult, ConversationSearchResult},
-    memory::{MemoryHistoryResult, MemorySearchResult},
+    memory::{MemoryHistoryResult, MemoryReadResult, MemoryRecord, MemorySearchResult},
     source::validate_source_id,
 };
 use serde::Serialize;
@@ -191,6 +191,73 @@ pub fn fit_memories(
         if result.memories.pop().is_none() {
             return Err("response budget cannot fit the required memory metadata");
         }
+    }
+}
+
+pub struct PreparedMemoryReadReply {
+    pub result: MemoryReadResult,
+    pub framed: FramedToolReply,
+    pub selected_count: usize,
+}
+
+/// Pack as many full `MemoryRecord` items as fit within `ToolReplyBudget`,
+/// moving overflowing memory IDs into `omitted_ids` while keeping `missing_ids`
+/// intact. Both `missing_ids` and `omitted_ids` are included in the measured JSON frame.
+pub fn fit_memory_reads(
+    memories: Vec<MemoryRecord>,
+    missing_ids: Vec<String>,
+    memory_state_generation: u64,
+    requested_count: usize,
+    budget: &ToolReplyBudget<'_>,
+) -> Result<PreparedMemoryReadReply, &'static str> {
+    if memories
+        .iter()
+        .any(|record| record.summary.trim().is_empty() || record.content.is_empty())
+    {
+        return Err("invalid original memory read candidates");
+    }
+    let initial_readable = memories.len();
+    let mut result = MemoryReadResult {
+        memories,
+        missing_ids,
+        omitted_ids: Vec::new(),
+        memory_state_generation,
+    };
+    let mut dropped_reversed = Vec::new();
+    loop {
+        result.omitted_ids = dropped_reversed.iter().rev().cloned().collect();
+        if let Some(framed) = budget.try_encode(&result)? {
+            if initial_readable > 0 && result.memories.is_empty() {
+                if requested_count > 1 {
+                    return Err(
+                        "response budget cannot fit the requested memories; call read_memories with fewer memory_ids",
+                    );
+                }
+                return Err(
+                    "current available response budget is insufficient to fit this memory; do not repeat the same request",
+                );
+            }
+            let selected_count = result.memories.len();
+            return Ok(PreparedMemoryReadReply {
+                result,
+                framed,
+                selected_count,
+            });
+        }
+        let Some(popped) = result.memories.pop() else {
+            if initial_readable > 0 {
+                if requested_count > 1 {
+                    return Err(
+                        "response budget cannot fit the requested memories; call read_memories with fewer memory_ids",
+                    );
+                }
+                return Err(
+                    "current available response budget is insufficient to fit this memory; do not repeat the same request",
+                );
+            }
+            return Err("response budget cannot fit the required memory read metadata");
+        };
+        dropped_reversed.push(popped.memory_id);
     }
 }
 

@@ -73,7 +73,10 @@ function ScopedExplorer({ scope, identity, resolve, readOnly, load, labelFor, us
         const platformLabel = labelFor?.(key);
         if (platformLabel) return t(platformLabel, { defaultValue: '' });
         if (key === 'model_metrics.enabled') return t('modelMetrics.enabled');
-        if (key === 'agent_data_policy.limits.memory.current_facts') return t('pages.aiAgentDataPolicy.fields.currentFactsLimit');
+        if (key === 'agent_data_policy.limits.memory.summary_bytes') return t('pages.aiAgentDataPolicy.fields.memorySummaryBytes');
+        if (key === 'agent_data_policy.limits.memory.current_summaries') return t('pages.aiAgentDataPolicy.fields.currentSummariesLimit');
+        if (key === 'agent_data_policy.limits.memory.current_summary_bytes') return t('pages.aiAgentDataPolicy.fields.currentSummaryBytes');
+        if (key === 'agent_data_policy.limits.memory.read_batch') return t('pages.aiAgentDataPolicy.fields.memoryReadBatch');
         if (key.startsWith('agent_data_policy.')) {
             const field = key.slice('agent_data_policy.'.length);
             if (!field.includes('.')) return t('pages.aiAgentDataPolicy.fields.' + field.replace(/_([a-z])/g, (_, letter: string) => letter.toUpperCase()), { defaultValue: '' });

@@ -196,8 +196,10 @@ fn current_decision<'a>(
         .ok_or_else(invalid)
 }
 
-pub(crate) async fn validate_permission_device_on(
-    txn: &DatabaseTransaction,
+pub(crate) async fn validate_permission_device_on<
+    C: sea_orm::ConnectionTrait + crate::config::ConfigConnection,
+>(
+    txn: &C,
     session: &PersistedAgentSession,
     request: &PermissionRequest,
 ) -> Result<(), AgentError> {
@@ -209,8 +211,10 @@ pub(crate) async fn validate_permission_device_on(
 
 /// Whether the request's target device is still on the roster and admitted.
 /// `Err` is a storage failure only.
-pub(crate) async fn permission_device_current_on(
-    txn: &DatabaseTransaction,
+pub(crate) async fn permission_device_current_on<
+    C: sea_orm::ConnectionTrait + crate::config::ConfigConnection,
+>(
+    txn: &C,
     session: &PersistedAgentSession,
     request: &PermissionRequest,
 ) -> Result<bool, AgentError> {
@@ -232,8 +236,10 @@ pub(crate) async fn permission_device_current_on(
     Ok(true)
 }
 
-pub(crate) async fn permission_work_current(
-    txn: &DatabaseTransaction,
+pub(crate) async fn permission_work_current<
+    C: sea_orm::ConnectionTrait + crate::config::ConfigConnection,
+>(
+    txn: &C,
     session: &PersistedAgentSession,
     request: &PermissionRequest,
 ) -> Result<bool, AgentError> {
@@ -252,8 +258,8 @@ pub(crate) async fn permission_work_current(
     Ok(true)
 }
 
-async fn permission_roster_current(
-    txn: &DatabaseTransaction,
+async fn permission_roster_current<C: sea_orm::ConnectionTrait>(
+    txn: &C,
     session: &PersistedAgentSession,
     request: &PermissionRequest,
 ) -> Result<bool, AgentError> {
@@ -595,18 +601,22 @@ impl SignalAgentSessionStore {
                     .version
                     .checked_add(1)
                     .ok_or_else(|| ClaimError::Backend(invalid()))?;
+                let projection = super::AgentSessionProjection::from_session(&stopped);
                 let encoded = stopped
                     .encode_json_for_storage()
                     .map_err(|_| ClaimError::Backend(invalid()))?;
-                let changed = agent_session::Entity::update_many()
-                    .col_expr(agent_session::Column::StateJson, Expr::value(encoded))
-                    .col_expr(agent_session::Column::Version, Expr::value(stopped.version))
-                    .col_expr(agent_session::Column::UpdatedAt, Expr::value(now))
-                    .filter(agent_session::Column::Id.eq(row.id))
-                    .filter(agent_session::Column::Version.eq(row.version))
-                    .exec(&txn)
-                    .await
-                    .map_err(|e| ClaimError::Backend(storage(e)))?;
+                let changed = super::apply_projection_to_update(
+                    agent_session::Entity::update_many()
+                        .col_expr(agent_session::Column::StateJson, Expr::value(encoded))
+                        .col_expr(agent_session::Column::Version, Expr::value(stopped.version))
+                        .col_expr(agent_session::Column::UpdatedAt, Expr::value(now))
+                        .filter(agent_session::Column::Id.eq(row.id))
+                        .filter(agent_session::Column::Version.eq(row.version)),
+                    &projection,
+                )
+                .exec(&txn)
+                .await
+                .map_err(|e| ClaimError::Backend(storage(e)))?;
                 if changed.rows_affected != 1 {
                     return Err(ClaimError::Busy);
                 }
@@ -677,33 +687,37 @@ impl SignalAgentSessionStore {
             .version
             .checked_add(1)
             .ok_or_else(|| ClaimError::Backend(invalid()))?;
+        let projection = super::AgentSessionProjection::from_session(&session);
         let encoded = session
             .encode_json_for_storage()
             .map_err(|_| ClaimError::Backend(invalid()))?;
-        let changed = agent_session::Entity::update_many()
-            .col_expr(agent_session::Column::StateJson, Expr::value(encoded))
-            .col_expr(agent_session::Column::Version, Expr::value(session.version))
-            .col_expr(
-                agent_session::Column::LeaseToken,
-                Expr::value(
-                    i64::try_from(session.lease_token)
-                        .map_err(|_| ClaimError::Backend(invalid()))?,
-                ),
-            )
-            .col_expr(
-                agent_session::Column::LeaseDeadline,
-                Expr::value(Some(
-                    now + desk_agent_data_store::datetime::database_interval(
-                        jiff::SignedDuration::from_secs(LEASE_TTL_SECS),
+        let changed = super::apply_projection_to_update(
+            agent_session::Entity::update_many()
+                .col_expr(agent_session::Column::StateJson, Expr::value(encoded))
+                .col_expr(agent_session::Column::Version, Expr::value(session.version))
+                .col_expr(
+                    agent_session::Column::LeaseToken,
+                    Expr::value(
+                        i64::try_from(session.lease_token)
+                            .map_err(|_| ClaimError::Backend(invalid()))?,
                     ),
-                )),
-            )
-            .col_expr(agent_session::Column::UpdatedAt, Expr::value(now))
-            .filter(agent_session::Column::Id.eq(row.id))
-            .filter(agent_session::Column::Version.eq(row.version))
-            .exec(&txn)
-            .await
-            .map_err(|e| ClaimError::Backend(storage(e)))?;
+                )
+                .col_expr(
+                    agent_session::Column::LeaseDeadline,
+                    Expr::value(Some(
+                        now + desk_agent_data_store::datetime::database_interval(
+                            jiff::SignedDuration::from_secs(LEASE_TTL_SECS),
+                        ),
+                    )),
+                )
+                .col_expr(agent_session::Column::UpdatedAt, Expr::value(now))
+                .filter(agent_session::Column::Id.eq(row.id))
+                .filter(agent_session::Column::Version.eq(row.version)),
+            &projection,
+        )
+        .exec(&txn)
+        .await
+        .map_err(|e| ClaimError::Backend(storage(e)))?;
         if changed.rows_affected != 1 {
             return Err(ClaimError::Busy);
         }

@@ -370,10 +370,81 @@ pub async fn list_on<C: ConnectionTrait>(
         .order_by_asc(skill::Column::Name)
         .all(db)
         .await?;
+    if rows.is_empty() {
+        return Ok(Vec::new());
+    }
+    let versions = batch_current_versions_on(db, &rows).await?;
+    let proposal_ids: std::collections::BTreeSet<String> = versions
+        .values()
+        .filter_map(|v| v.proposal_id.clone())
+        .collect();
+    let decisions = batch_decisions_on(db, &proposal_ids).await?;
     let mut out = Vec::with_capacity(rows.len());
     for row in rows {
-        let current = current_of(db, &row).await?;
-        out.push(summary_of(db, &row, &current).await?);
+        let current = versions
+            .get(&(row.skill_id.clone(), row.current_version))
+            .ok_or_else(invalid_row)?;
+        let decision_source = current
+            .proposal_id
+            .as_deref()
+            .and_then(|id| decisions.get(id).copied().flatten());
+        out.push(SkillSummary {
+            skill_id: row.skill_id,
+            scope: scope_of(&row.scope_key),
+            name: row.name,
+            description: current.description.clone(),
+            enabled: row.enabled,
+            current_version: row.current_version as u64,
+            revision: row.revision as u64,
+            origin: parse_origin(&current.origin),
+            decision_source,
+            updated_at_ms: row.updated_at_ms,
+        });
+    }
+    Ok(out)
+}
+
+async fn batch_current_versions_on<C: ConnectionTrait>(
+    db: &C,
+    rows: &[skill::Model],
+) -> Result<std::collections::HashMap<(String, i64), version::Model>, SkillStoreError> {
+    let mut out = std::collections::HashMap::with_capacity(rows.len());
+    for chunk in rows.chunks(64) {
+        let mut cond = sea_orm::Condition::any();
+        for row in chunk {
+            cond = cond.add(
+                sea_orm::Condition::all()
+                    .add(version::Column::SkillId.eq(&row.skill_id))
+                    .add(version::Column::Version.eq(row.current_version)),
+            );
+        }
+        for model in version::Entity::find().filter(cond).all(db).await? {
+            out.insert((model.skill_id.clone(), model.version), model);
+        }
+    }
+    Ok(out)
+}
+
+async fn batch_decisions_on<C: ConnectionTrait>(
+    db: &C,
+    proposal_ids: &std::collections::BTreeSet<String>,
+) -> Result<std::collections::HashMap<String, Option<SkillDecisionSource>>, SkillStoreError> {
+    let mut out = std::collections::HashMap::with_capacity(proposal_ids.len());
+    if proposal_ids.is_empty() {
+        return Ok(out);
+    }
+    let ids: Vec<String> = proposal_ids.iter().cloned().collect();
+    for chunk in ids.chunks(128) {
+        for p in proposal::Entity::find()
+            .filter(proposal::Column::ProposalId.is_in(chunk.iter().cloned()))
+            .all(db)
+            .await?
+        {
+            out.insert(
+                p.proposal_id,
+                p.decision_source.as_deref().and_then(parse_decision),
+            );
+        }
     }
     Ok(out)
 }
@@ -762,19 +833,47 @@ pub async fn catalog_on<C: ConnectionTrait>(
     db: &C,
     scope_keys: &[String],
 ) -> Result<Vec<CatalogRow>, SkillStoreError> {
+    if scope_keys.is_empty() {
+        return Ok(Vec::new());
+    }
     let rows = skill::Entity::find()
         .filter(skill::Column::ScopeKey.is_in(scope_keys.iter().cloned()))
         .filter(skill::Column::Enabled.eq(true))
         .order_by_asc(skill::Column::Name)
         .all(db)
         .await?;
-    let mut out = Vec::with_capacity(rows.len());
-    for row in rows {
-        let current = version::Entity::find()
-            .filter(version::Column::SkillId.eq(&row.skill_id))
-            .filter(version::Column::Version.eq(row.current_version))
+    if rows.is_empty() {
+        return Ok(Vec::new());
+    }
+    type CatalogVersionTuple = (
+        String,
+        i64,
+        String,
+        String,
+        i64,
+        String,
+        bool,
+        bool,
+        Option<String>,
+        Option<String>,
+        String,
+    );
+    let mut versions = std::collections::HashMap::with_capacity(rows.len());
+    for chunk in rows.chunks(64) {
+        let mut cond = sea_orm::Condition::any();
+        for row in chunk {
+            cond = cond.add(
+                sea_orm::Condition::all()
+                    .add(version::Column::SkillId.eq(&row.skill_id))
+                    .add(version::Column::Version.eq(row.current_version)),
+            );
+        }
+        for row in version::Entity::find()
+            .filter(cond)
             .select_only()
             .columns([
+                version::Column::SkillId,
+                version::Column::Version,
                 version::Column::Description,
                 version::Column::Origin,
                 version::Column::SizeBytes,
@@ -785,33 +884,37 @@ pub async fn catalog_on<C: ConnectionTrait>(
                 version::Column::WhenToUse,
                 version::Column::ExecutionContext,
             ])
-            .into_tuple::<(
-                String,
-                String,
-                i64,
-                String,
-                bool,
-                bool,
-                Option<String>,
-                Option<String>,
-                String,
-            )>()
-            .one(db)
+            .into_tuple::<CatalogVersionTuple>()
+            .all(db)
             .await?
+        {
+            let key = (row.0, row.1);
+            versions.insert(
+                key,
+                (
+                    row.2, row.3, row.4, row.5, row.6, row.7, row.8, row.9, row.10,
+                ),
+            );
+        }
+    }
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        let current = versions
+            .get(&(row.skill_id.clone(), row.current_version))
             .ok_or_else(invalid_row)?;
         out.push(CatalogRow {
             skill_id: row.skill_id,
             scope: scope_of(&row.scope_key),
             name: row.name,
-            description: current.0,
+            description: current.0.clone(),
             version: row.current_version as u64,
             origin: parse_origin(&current.1),
             size_bytes: current.2 as u64,
             resources: serde_json::from_str(&current.3).map_err(|_| invalid_row())?,
             disable_model_invocation: current.4,
             user_invocable: current.5,
-            argument_hint: current.6,
-            when_to_use: current.7,
+            argument_hint: current.6.clone(),
+            when_to_use: current.7.clone(),
             execution_context: parse_execution_context(&current.8),
         });
     }

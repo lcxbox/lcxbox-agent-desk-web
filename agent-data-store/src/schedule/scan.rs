@@ -20,13 +20,27 @@ pub struct ScheduleScanReport {
     pub next_cursor: Option<i64>,
 }
 
+/// Outcome of propagating one cancelled run's actions and subagents.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CancelPropagationOutcome {
+    /// Terminal propagation verified in DB and stamped with `cancel_propagated_at`.
+    Completed { count: usize },
+    /// Partial failure, active subagents/actions, or still-spawning turn; retry next scan.
+    Pending { count: usize },
+    /// Another worker already completed/stamped propagation for this run.
+    HandedOff,
+}
+
 /// Per-row operations of the calendar pump. Each host forwards to its own
 /// transactional store; candidate queries run on `connection`.
 #[async_trait::async_trait]
 pub trait ScheduleScanOps: Sync {
     type Conn: ConnectionTrait;
     fn connection(&self) -> &Self::Conn;
-    async fn propagate_task_cancellation(&self, run_id: &str) -> Result<usize, ScheduleStoreError>;
+    async fn propagate_task_cancellation(
+        &self,
+        run_id: &str,
+    ) -> Result<CancelPropagationOutcome, ScheduleStoreError>;
     async fn reconcile_late_task_receipts(&self, run_id: &str) -> Result<bool, ScheduleStoreError>;
     async fn recover_action_free_fresh_task(
         &self,
@@ -61,9 +75,14 @@ pub async fn scan_action_cancellations_once<S: ScheduleScanOps>(
     };
     for candidate in candidates {
         match store.propagate_task_cancellation(&candidate.run_id).await {
-            Ok(count) if count > 0 => report.recovered += count,
-            Ok(_) | Err(ScheduleStoreError::Conflict | ScheduleStoreError::NotFound) => {
-                report.deferred += 1
+            Ok(CancelPropagationOutcome::Completed { count }) => report.recovered += count,
+            Ok(CancelPropagationOutcome::Pending { count }) => {
+                report.recovered += count;
+                report.deferred += 1;
+            }
+            Ok(CancelPropagationOutcome::HandedOff) => {}
+            Err(ScheduleStoreError::Conflict | ScheduleStoreError::NotFound) => {
+                report.deferred += 1;
             }
             Err(_) => report.failed += 1,
         }
@@ -294,6 +313,7 @@ async fn action_cancel_candidates<C: ConnectionTrait>(
     Ok(run::Entity::find()
         .filter(run::Column::Id.gt(after))
         .filter(run::Column::CancelRequestedAt.is_not_null())
+        .filter(run::Column::CancelPropagatedAt.is_null())
         .order_by_asc(run::Column::Id)
         .limit(limit)
         .all(db)
@@ -511,5 +531,64 @@ mod tests {
                 "[schedule] calendar scan unavailable; retrying",
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn action_cancel_candidates_excludes_propagated_rows() {
+        use crate::entity_table::EntityTableExt;
+        use sea_orm::{ActiveModelTrait, Database, Schema, Set};
+        let db = Database::connect("sqlite::memory:").await.unwrap();
+        let schema = Schema::new(db.get_database_backend());
+        db.execute(&schema.entity_table(run::Entity)).await.unwrap();
+
+        let base = |id: i64, run_id: &str, cancel: Option<i64>, propagated: Option<i64>| {
+            run::ActiveModel {
+                id: Set(id),
+                run_id: Set(run_id.into()),
+                schedule_id: Set("sched".into()),
+                owner_user_id: Set(1),
+                occurrence_identity: Set(format!("{run_id}:id")),
+                source: Set("manual".into()),
+                scheduled_at: Set(None),
+                requested_at: Set(1),
+                schedule_revision: Set(1),
+                recovery_epoch: Set(0),
+                task_snapshot_json: Set("{}".into()),
+                conversation_id: Set(run_id.into()),
+                turn_id: Set(format!("{run_id}-turn")),
+                status: Set("cancelled".into()),
+                start_deadline: Set(100),
+                lease_epoch: Set(1),
+                lease_owner: Set(None),
+                lease_deadline: Set(None),
+                attempt: Set(1),
+                failure_accounted: Set(true),
+                error_kind: Set(None),
+                result_ref: Set(None),
+                missed_count: Set(0),
+                started_at: Set(Some(2)),
+                finished_at: Set(Some(3)),
+                receipts_reconciled_at: Set(None),
+                outcome_review_json: Set(None),
+                cancel_requested_at: Set(cancel),
+                cancel_propagated_at: Set(propagated),
+                budget_policy_json: Set(None),
+                created_at: Set(1),
+                updated_at: Set(2),
+            }
+        };
+        base(1, "run-open", Some(10), None)
+            .insert(&db)
+            .await
+            .unwrap();
+        base(2, "run-done", Some(10), Some(20))
+            .insert(&db)
+            .await
+            .unwrap();
+        base(3, "run-none", None, None).insert(&db).await.unwrap();
+
+        let candidates = action_cancel_candidates(&db, 0, 32).await.unwrap();
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0].run_id, "run-open");
     }
 }

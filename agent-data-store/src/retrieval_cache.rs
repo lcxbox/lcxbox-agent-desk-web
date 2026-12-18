@@ -11,10 +11,9 @@ use desk_diagnose_core::ai_agent::retrieval_state::{
     FrozenRetrievalQuery, FrozenRetrievalRequest, QueryCursor, RetrievalQueryBinding,
 };
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter, sea_query::Expr,
+    ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseBackend, EntityTrait, QueryFilter,
+    QueryOrder, QuerySelect, sea_query::Expr,
 };
-#[cfg(test)]
-use sea_orm::{DatabaseBackend, QueryOrder, QuerySelect};
 
 pub struct StoredQuery {
     pub row: query::Model,
@@ -220,6 +219,73 @@ pub async fn update_on<C: ConnectionTrait>(
         return Err(AgentStoreError::Inaccessible);
     }
     decode_row(row)
+}
+
+pub struct RetrievalQueryGc {
+    pub reclaimed: u64,
+    pub refunded_bytes: i64,
+    pub has_more: bool,
+    pub invalid: u64,
+}
+
+/// Collect expired retrieval queries for `actor` without running a standalone
+/// quota update so the caller folds `refunded_bytes` into its `finish_quota_on` txn.
+pub async fn collect_expired_on<C: ConnectionTrait>(
+    db: &C,
+    actor: &str,
+    now: u64,
+    maximum: u64,
+) -> Result<RetrievalQueryGc, AgentStoreError> {
+    if maximum == 0 {
+        return Ok(RetrievalQueryGc {
+            reclaimed: 0,
+            refunded_bytes: 0,
+            has_more: false,
+            invalid: 0,
+        });
+    }
+    let mut select = query::Entity::find()
+        .filter(query::Column::ActorId.eq(actor))
+        .filter(query::Column::ExpiresAtMs.lte(signed(now)?))
+        .order_by_asc(query::Column::ExpiresAtMs)
+        .order_by_asc(query::Column::Id)
+        .limit(maximum.saturating_add(1));
+    if db.get_database_backend() == DatabaseBackend::Postgres {
+        select = select.lock_exclusive();
+    }
+    let mut rows = select.all(db).await?;
+    let has_more = rows.len() as u64 > maximum;
+    rows.truncate(maximum as usize);
+    let mut plan = RetrievalQueryGc {
+        reclaimed: 0,
+        refunded_bytes: 0,
+        has_more,
+        invalid: 0,
+    };
+    for row in rows {
+        if decode_row(row.clone()).is_err() {
+            plan.invalid += 1;
+            continue;
+        }
+        let bytes = metadata_bytes(&row)?;
+        let removed = query::Entity::delete_many()
+            .filter(query::Column::Id.eq(row.id))
+            .filter(query::Column::ActorId.eq(actor))
+            .filter(query::Column::Revision.eq(row.revision))
+            .filter(query::Column::ProofJson.eq(&row.proof_json))
+            .exec(db)
+            .await?;
+        if removed.rows_affected != 1 {
+            return Err(AgentStoreError::Inaccessible);
+        }
+        plan.reclaimed += 1;
+        plan.refunded_bytes = plan
+            .refunded_bytes
+            .checked_add(bytes)
+            .ok_or(AgentStoreError::Capacity)?;
+    }
+    plan.has_more &= plan.invalid == 0;
+    Ok(plan)
 }
 
 /// End-of-transaction metadata cleanup only. Independent read proofs and source

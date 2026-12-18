@@ -32,7 +32,7 @@ impl Fixture {
             id: "write".into(),
             name: data_tools::MANAGE_MEMORIES.into(),
             arguments_json: serde_json::json!({
-                "operation": "remember", "content": "用户偏好中文回答",
+                "operation": "remember", "summary": "中文回答偏好", "content": "用户偏好中文回答",
                 "source_refs": [{"kind": "input", "role": "evidence",
                     "id": native_ids::fixture_source_id(&"owner-input"), "revision": 1}]
             })
@@ -206,7 +206,7 @@ fn data_call_resolution_preserves_original_argument_bytes_and_rejects_changes() 
         (
             data_tools::MANAGE_MEMORIES,
             format!(
-                r#"{{ "operation": "remember", "content": "Concise Chinese replies", "source_refs": [{{ "kind": "input", "id": "{source}", "revision": 1, "role": "evidence" }}] }}"#
+                r#"{{ "operation": "remember", "summary": "Chinese reply preference", "content": "Concise Chinese replies", "source_refs": [{{ "kind": "input", "id": "{source}", "revision": 1, "role": "evidence" }}] }}"#
             ),
         ),
     ];

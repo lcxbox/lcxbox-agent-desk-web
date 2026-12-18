@@ -4,7 +4,6 @@ use crate::chat::ChatMessage;
 use desk_agent_protocol::ai_agent::{
     history::HistoryAccessScope,
     memory::{AgentDataControlReceipt, MemoryUsePurpose},
-    source::HistoryDependency,
     user_instructions::UserInstructionsSnapshot,
 };
 use serde::{Deserialize, Serialize};
@@ -43,7 +42,6 @@ pub struct AgentDataSession {
     pub retrieval_task_id: Option<String>,
     pub history_access_scope: Option<Box<HistoryAccessScope>>,
     pub memory_access_scope: Option<Box<super::memory_access::MemoryAccessScope>>,
-    pub history_dependencies: Vec<HistoryDependency>,
     pub read_uses: Vec<super::seam::AgentDataProjectionRef>,
 }
 
@@ -68,8 +66,7 @@ impl AgentDataSession {
                 || self.history_access_scope.is_some()
                 || self.memory_access_scope.is_some()
                 || !self.current_memories.is_empty()
-                || !self.read_uses.is_empty()
-                || !self.history_dependencies.is_empty()))
+                || !self.read_uses.is_empty()))
             || self.current_input_recorded_at_unix_ms == 0
             || self.current_input_recorded_at_unix_ms > i64::MAX as u64
             || self.current_input_timezone.len() > 128
@@ -96,7 +93,6 @@ impl AgentDataSession {
         }
         if self.temporary
             && (!self.current_memories.is_empty()
-                || !self.history_dependencies.is_empty()
                 || !self.read_uses.is_empty()
                 || self.history_access_scope.is_some()
                 || self.memory_access_scope.is_some())
@@ -134,16 +130,6 @@ impl AgentDataSession {
             usage.validate()?;
             if !projections.insert((&usage.projection_id, &usage.source_envelope_id)) {
                 return Err("duplicate agent read projection");
-            }
-        }
-        for dependency in &self.history_dependencies {
-            desk_agent_protocol::ai_agent::source::validate_source_id(&dependency.source_id)?;
-            if dependency.origin_id <= 0
-                || dependency.source_revision == 0
-                || dependency.origin_deletion_generation == 0
-                || dependency.policy_revision == 0
-            {
-                return Err("invalid external history dependency");
             }
         }
         Ok(())

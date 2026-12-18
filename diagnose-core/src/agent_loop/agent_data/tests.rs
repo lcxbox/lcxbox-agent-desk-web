@@ -10,6 +10,7 @@ use std::cell::{Cell, RefCell};
 
 struct Store {
     stale: bool,
+    unobserved: bool,
     current_access: Option<AgentDataToolAccess>,
     commits: Cell<u32>,
     saves: Cell<u32>,
@@ -94,6 +95,21 @@ impl MemorySeam for Store {
     ) -> Result<CurrentMemoryBlock, AgentError> {
         unreachable!()
     }
+    async fn read_memories(
+        &self,
+        _: AgentDataCall<'_>,
+        request: &MemoryReadRequest,
+    ) -> Result<AgentDataRead<MemoryReadResult>, AgentError> {
+        Ok(AgentDataRead {
+            result: MemoryReadResult {
+                memories: Vec::new(),
+                missing_ids: request.memory_ids.clone(),
+                omitted_ids: Vec::new(),
+                memory_state_generation: 1,
+            },
+            projection: None,
+        })
+    }
     async fn search_memories(
         &self,
         _: AgentDataCall<'_>,
@@ -117,6 +133,7 @@ impl MemorySeam for Store {
                 .into_iter()
                 .map(|(revision, name, status)| MemoryHistoryEntry {
                     revision,
+                    summary: format!("Summary {name}"),
                     content: format!("Call me {name}"),
                     context: Some("Owner preference".into()),
                     status,
@@ -164,7 +181,15 @@ impl MemoryMutationSeam for Store {
         &self,
         session: &mut PersistedAgentSession,
         call: &crate::ai_agent::seam::MemoryForgetCall<'_>,
-    ) -> Result<AgentDataControlReceipt, AgentError> {
+    ) -> Result<crate::ai_agent::seam::MemoryForgetOutcome, AgentError> {
+        if self.unobserved {
+            return Ok(
+                crate::ai_agent::seam::MemoryForgetOutcome::UnobservedTarget {
+                    message: "Cannot forget an unobserved memory target; call read_memories first."
+                        .into(),
+                },
+            );
+        }
         self.commits.set(self.commits.get() + 1);
         let data = session.agent_data.as_ref().unwrap();
         let receipt = AgentDataControlReceipt {
@@ -199,7 +224,9 @@ impl MemoryMutationSeam for Store {
             .unwrap();
             *self.stored.borrow_mut() = session.clone();
         }
-        Ok(receipt)
+        Ok(crate::ai_agent::seam::MemoryForgetOutcome::Committed(
+            receipt,
+        ))
     }
 }
 
@@ -288,6 +315,7 @@ async fn exercise(stale: bool, exposed: bool, prior: u32) {
     );
     let store = Store {
         stale,
+        unobserved: false,
         current_access: None,
         commits: Cell::new(0),
         saves: Cell::new(0),
@@ -387,7 +415,7 @@ async fn a_skipped_write_uses_original_scope_without_rewriting_generations_or_re
         id: "write-call".into(),
         name: data_tools::MANAGE_MEMORIES.into(),
         arguments_json:
-            serde_json::json!({"operation":"remember", "content":"a stable fact", "source_refs":[{
+            serde_json::json!({"operation":"remember", "summary":"Stable fact", "content":"a stable fact", "source_refs":[{
             "kind":"input", "id":crate::native_ids::fixture_source_id(&"owner-input"),
             "role":"evidence", "revision":1}]})
             .to_string(),
@@ -419,6 +447,7 @@ async fn a_skipped_write_uses_original_scope_without_rewriting_generations_or_re
     let data = session.agent_data.as_ref().unwrap();
     let store = Store {
         stale: false,
+        unobserved: false,
         current_access: Some(AgentDataToolAccess {
             settings: desk_agent_protocol::ai_agent::user_instructions::AgentDataSettings {
                 automatic_memory_enabled: false,
@@ -512,6 +541,7 @@ async fn a_frozen_narrower_memory_scope_is_reported_to_the_model() {
     session.conversation.push(producer);
     let store = Store {
         stale: false,
+        unobserved: false,
         current_access: None,
         commits: Cell::new(0),
         saves: Cell::new(0),
@@ -724,6 +754,7 @@ async fn exercise_data_followup(history_mode: bool) {
         let scope = session.scope_snapshot.clone();
         let store = Store {
             stale: false,
+            unobserved: false,
             current_access: None,
             commits: Cell::new(0),
             saves: Cell::new(0),
@@ -879,4 +910,72 @@ fn shown_memory_alias(request: &crate::seam::ModelRequest, native: &str) -> Stri
         .expect("registered memory alias");
     assert!(alias.starts_with("mem") && alias != native, "{alias}");
     alias
+}
+
+#[tokio::test]
+async fn unobserved_forget_returns_recoverable_tool_error_and_continues_turn() {
+    let mut session = personal_session("owner", "root", "device");
+    session.turn_state = crate::session::TurnState::Running;
+    session.current_turn_id = Some("turn".into());
+    session.input_revision = 1;
+    let id = crate::native_ids::stable(crate::native_ids::Kind::Memory, &"unobserved");
+    let call = ToolCall {
+        id: "forget-1".into(),
+        name: data_tools::MANAGE_MEMORIES.into(),
+        arguments_json: serde_json::json!({
+            "operation": "forget",
+            "memory_id": id,
+            "expected_revision": 1
+        })
+        .to_string(),
+    };
+    session.conversation.push(
+        ChatMessage::agent_tool_calls("producer", "", vec![call.to_ref()]).with_turn_id("turn"),
+    );
+    let store = Store {
+        stale: false,
+        unobserved: true,
+        current_access: None,
+        commits: Cell::new(0),
+        saves: Cell::new(0),
+        stored: RefCell::new(session.clone()),
+    };
+    let clock = || "1970-01-01T00:00:01Z".into();
+    let deps = deps(&store, &clock);
+    let targets = [desk_agent_protocol::ai_agent::memory::MemoryForgetTarget {
+        memory_id: id,
+        expected_revision: 1,
+    }];
+    let batch = crate::model_observability::tool::ToolBatch::new(
+        None,
+        std::slice::from_ref(&call),
+        &Default::default(),
+    );
+    let mut sink = Sink::default();
+    let outcome = crate::future::boxed(|| {
+        dispatch_forget(
+            &deps,
+            &mut session,
+            std::slice::from_ref(&call),
+            &targets,
+            "producer",
+            true,
+            0,
+            &batch,
+            &mut sink,
+        )
+    })
+    .await
+    .unwrap();
+    assert!(outcome.is_none());
+    assert_eq!(store.commits.get(), 0);
+    assert_eq!(store.saves.get(), 1);
+    let msg = session
+        .conversation
+        .iter()
+        .find(|m| m.tool_call_id.as_deref() == Some("forget-1"))
+        .unwrap();
+    assert_eq!(msg.tool_ok, Some(false));
+    assert!(msg.text.contains("read_memories"), "{}", msg.text);
+    assert_eq!(sink.finished, vec![false]);
 }

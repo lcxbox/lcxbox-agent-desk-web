@@ -146,7 +146,7 @@ pub(crate) async fn list_on<C: ConnectionTrait + ConfigConnection>(
             active_records,
             pending_cleanup_records,
             max_revisions_per_fact: policy.max_memory_revisions_per_fact,
-            current_facts_limit: policy.limits.memory.current_facts,
+            current_summaries_limit: policy.limits.memory.current_summaries,
             old_revision_days: policy.old_memory_revision_days,
             idle_ttl_days: policy.memory_idle_ttl_days,
         }),
@@ -162,6 +162,7 @@ pub(crate) async fn owner_record_on<C: ConnectionTrait + ConfigConnection>(
     if row.actor_id != actor
         || !native_ids::is(Kind::Memory, &row.memory_id)
         || row.revision <= 0
+        || row.summary.is_empty()
         || row.body.is_empty()
     {
         return Ok(None);
@@ -192,7 +193,8 @@ pub(crate) async fn owner_record_on<C: ConnectionTrait + ConfigConnection>(
     else {
         return Ok(None);
     };
-    if current_revision.body != row.body
+    if current_revision.summary != row.summary
+        || current_revision.body != row.body
         || current_revision.context != row.context
         || current_revision.status != row.status
         || current_revision.accepted_input_seq != row.accepted_input_seq
@@ -227,13 +229,14 @@ pub(crate) async fn owner_record_on<C: ConnectionTrait + ConfigConnection>(
         revision: unsigned(row.revision)?,
         scope,
         source_device,
-
+        summary: row.summary.clone(),
         content: row.body.clone(),
         context: row.context.clone(),
         status,
         source_ids,
         observed_at_unix_ms: unsigned(row.observed_at_ms)?,
         updated_at_unix_ms: unsigned(row.updated_at_ms)?,
+        last_accessed_at_unix_ms: unsigned(row.last_accessed_at_ms)?,
         valid_from_unix_ms: unsigned(row.valid_from_ms)?,
         valid_until_unix_ms: row.valid_until_ms.map(unsigned).transpose()?,
     }))

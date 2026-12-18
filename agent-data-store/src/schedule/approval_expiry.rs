@@ -184,6 +184,7 @@ pub async fn expire_fresh_approval_wait_on<C: ConnectionTrait, H: ScheduleHostSt
     }
     .ok_or(ScheduleStoreError::Conflict)?;
     let wait_ends = pre_wait_ends.retain_closed(&closed_wait_ids);
+    let projection = crate::session_projection::AgentSessionProjection::from_session(&session);
     let state_json = session
         .encode_json_for_storage()
         .map_err(|_| ScheduleStoreError::Invalid)?;
@@ -202,6 +203,7 @@ pub async fn expire_fresh_approval_wait_on<C: ConnectionTrait, H: ScheduleHostSt
                 lease_deadline_ms: Some(None),
                 updated_at_ms: Some(now),
                 turn_state: Some(if cancelled { "cancelled" } else { "failed" }),
+                projection: Some(&projection),
                 ..Default::default()
             },
         )

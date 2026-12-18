@@ -100,7 +100,7 @@ pub struct Store {
     pub node_id: String,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, PartialEq, Eq)]
 pub struct BatchResult {
     pub applied: u32,
     pub discarded: u32,
@@ -297,6 +297,21 @@ impl Store {
     }
 
     pub async fn aggregate(&self, now: i64) -> Result<BatchResult, DbErr> {
+        {
+            let read_db = self.db.read();
+            let has_unapplied = event::Entity::find()
+                .select_only()
+                .column(event::Column::Id)
+                .filter(event::Column::Applied.eq(false))
+                .limit(1)
+                .into_tuple::<i64>()
+                .one(&read_db)
+                .await?
+                .is_some();
+            if !has_unapplied && self.association_candidates(&read_db, now).await?.is_empty() {
+                return Ok(BatchResult::default());
+            }
+        }
         let txn = self.db.begin_named().await?;
         if !self.claim(&txn, now).await? {
             txn.rollback().await?;
@@ -1267,6 +1282,21 @@ impl Store {
                 "metrics physical measurement unavailable".into(),
             ));
         }
+        if let Some((existing_bytes, sampled_at)) = settings::Entity::find()
+            .select_only()
+            .columns([
+                settings::Column::PhysicalAllocatedBytes,
+                settings::Column::PhysicalSampledAtMs,
+            ])
+            .filter(settings::Column::Id.eq(1))
+            .into_tuple::<(Option<i64>, Option<i64>)>()
+            .one(&self.db.read())
+            .await?
+            && existing_bytes == Some(bytes)
+            && sampled_at.is_some_and(|ts| now.saturating_sub(ts) < 300_000)
+        {
+            return Ok(());
+        }
         settings::Entity::update_many()
             .set(settings::ActiveModel {
                 physical_allocated_bytes: Set(Some(bytes)),
@@ -1427,4 +1457,113 @@ mod tests {
         env!("CARGO_MANIFEST_DIR"),
         "/../signal-facade/tests/fixtures/approval_metrics.rs"
     ));
+
+    #[tokio::test]
+    async fn idle_ticks_avoid_lease_and_cleanup_writes_while_due_associations_progress() {
+        let now = 472_223 * HOUR;
+        let store = fixture_store(now).await;
+        // Initialize the freeze boundary once, then verify 65s of idle ticks produce zero writes.
+        store.cleanup(now).await.unwrap();
+        let initial_gen = lease::Entity::find_by_id(1)
+            .one(&store.db)
+            .await
+            .unwrap()
+            .unwrap()
+            .generation;
+        for step in 1..=65 {
+            let ts = now + step * 1_000;
+            assert_eq!(store.aggregate(ts).await.unwrap(), BatchResult::default());
+            store.cleanup(ts).await.unwrap();
+        }
+        let gen_after_idle = lease::Entity::find_by_id(1)
+            .one(&store.db)
+            .await
+            .unwrap()
+            .unwrap()
+            .generation;
+        assert_eq!(gen_after_idle, initial_gen);
+
+        store
+            .record_physical_allocation(4096, now + 1_000)
+            .await
+            .unwrap();
+        store
+            .record_physical_allocation(4096, now + 60_000)
+            .await
+            .unwrap();
+        let settings_row = settings::Entity::find_by_id(1)
+            .one(&store.db)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(settings_row.physical_sampled_at_ms, Some(now + 1_000));
+        // Updated byte size or >= 300s interval writes again.
+        store
+            .record_physical_allocation(8192, now + 65_000)
+            .await
+            .unwrap();
+        let settings_row = settings::Entity::find_by_id(1)
+            .one(&store.db)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(settings_row.physical_allocated_bytes, Some(8192));
+        assert_eq!(settings_row.physical_sampled_at_ms, Some(now + 65_000));
+
+        // Seed compact + a delayed due association_pending event and verify aggregate wakes up.
+        compact::ActiveModel {
+            storage_bytes: Set(0),
+            object_id: Set("op-1".into()),
+            call_id: Set(None),
+            kind: Set("binding".into()),
+            started_at_ms: Set(now),
+            updated_at_ms: Set(now),
+            snapshot_json: Set("{}".into()),
+            contribution_json: Set("{}".into()),
+            state_revision: Set(1),
+            detail_trimmed: Set(false),
+        }
+        .insert(&store.db)
+        .await
+        .unwrap();
+        let retry_at = now + 10_000;
+        event::ActiveModel {
+            event_id: Set("ev-delayed-assoc".into()),
+            phase_slot: Set("slot-delayed".into()),
+            binding: Set(0),
+            object_id: Set("call-missing".into()),
+            occurred_at_ms: Set(now),
+            received_at_ms: Set(now),
+            storage_bytes: Set(0),
+            payload_json: Set("{}".into()),
+            schema_version: Set(EVENT_SCHEMA_VERSION as i32),
+            applied: Set(true),
+            association_pending: Set(true),
+            association_alias: Set(Some("op-1".into())),
+            requires_operation_start: Set(false),
+            next_association_at_ms: Set(retry_at),
+            ..Default::default()
+        }
+        .insert(&store.db)
+        .await
+        .unwrap();
+        // Before retry_at, aggregate still skips acquiring a write lease.
+        let _ = store.aggregate(retry_at - 1).await.unwrap();
+        let gen_before_due = lease::Entity::find_by_id(1)
+            .one(&store.db)
+            .await
+            .unwrap()
+            .unwrap()
+            .generation;
+        assert_eq!(gen_before_due, initial_gen);
+        // At retry_at, association_candidates is non-empty and claims the lease.
+        let _ = store.aggregate(retry_at).await.unwrap();
+        let gen_after_due = lease::Entity::find_by_id(1)
+            .one(&store.db)
+            .await
+            .unwrap()
+            .unwrap()
+            .generation;
+        assert!(gen_after_due > gen_before_due);
+    }
 }

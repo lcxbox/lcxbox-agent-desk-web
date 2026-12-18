@@ -84,7 +84,7 @@ async fn list(
                 .in_subquery(device_roster::configured_conversation_ids()),
         )
         .order_by_asc(agent_session::Column::Id)
-        .all(db)
+        .all(&db.read())
         .await?;
     Ok(rows
         .into_iter()
@@ -136,7 +136,10 @@ async fn create(
     let now = desk_agent_data_store::datetime::utc_now();
     let (state_json, version, lease_token) =
         workbench::initial_state(actor, &view, &now.to_rfc3339())?;
-    agent_session::ActiveModel {
+    let projection = desk_diagnose_core::session::PersistedAgentSession::decode_json(&state_json)
+        .map(|session| crate::agent_session_store::AgentSessionProjection::from_session(&session))
+        .unwrap_or_else(|_| crate::agent_session_store::AgentSessionProjection::legacy_default());
+    let mut active = agent_session::ActiveModel {
         conversation_id: Set(view.workbench_id.clone()),
         actor_id: Set(actor.into()),
         device_id: Set(String::new()),
@@ -148,9 +151,9 @@ async fn create(
         created_at: Set(now),
         updated_at: Set(now),
         ..Default::default()
-    }
-    .insert(&txn)
-    .await?;
+    };
+    crate::agent_session_store::apply_projection_to_active(&mut active, &projection);
+    active.insert(&txn).await?;
     txn.commit().await?;
     Ok(view)
 }

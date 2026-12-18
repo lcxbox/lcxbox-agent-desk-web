@@ -5,7 +5,7 @@ use crate::agent_data_store as store;
 use desk_agent_protocol::{
     ai_agent::{
         memory::{
-            AgentDataControlReceipt, MemoryHistoryRequest, MemoryHistoryResult,
+            MemoryHistoryRequest, MemoryHistoryResult, MemoryReadRequest, MemoryReadResult,
             MemorySearchRequest, MemorySearchResult, MemoryWriteRequest, MemoryWriteResult,
         },
         source::AgentSourceResolution,
@@ -13,7 +13,8 @@ use desk_agent_protocol::{
     data_lineage::DestinationIdentity,
 };
 use desk_diagnose_core::ai_agent::seam::{
-    AgentDataCall, AgentDataRead, CurrentMemoryBlock, MemoryMutationSeam, MemorySeam,
+    AgentDataCall, AgentDataRead, CurrentMemoryBlock, MemoryForgetOutcome, MemoryMutationSeam,
+    MemorySeam,
 };
 
 #[async_trait(?Send)]
@@ -37,6 +38,16 @@ impl MemorySeam for SignalAgentSessionStore {
         })
         .await
         .map_err(store::AgentStoreError::into_agent_error)
+    }
+
+    async fn read_memories(
+        &self,
+        context: AgentDataCall<'_>,
+        request: &MemoryReadRequest,
+    ) -> Result<AgentDataRead<MemoryReadResult>, AgentError> {
+        desk_diagnose_core::future::boxed(|| store::read_memories(&self.db, context, request))
+            .await
+            .map_err(store::AgentStoreError::into_agent_error)
     }
 
     async fn search_memories(
@@ -90,8 +101,8 @@ impl MemoryMutationSeam for SignalAgentSessionStore {
         &self,
         session: &mut PersistedAgentSession,
         call: &desk_diagnose_core::ai_agent::seam::MemoryForgetCall<'_>,
-    ) -> Result<AgentDataControlReceipt, AgentError> {
-        let (receipt, closed) = desk_diagnose_core::future::boxed(|| {
+    ) -> Result<MemoryForgetOutcome, AgentError> {
+        let (outcome, closed) = desk_diagnose_core::future::boxed(|| {
             store::forget_native_memory(&self.db, session, call)
         })
         .await
@@ -99,6 +110,6 @@ impl MemoryMutationSeam for SignalAgentSessionStore {
         if let Some(closed) = closed {
             *session = *closed;
         }
-        Ok(receipt)
+        Ok(outcome)
     }
 }

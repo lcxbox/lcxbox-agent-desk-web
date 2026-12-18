@@ -260,6 +260,15 @@ async fn read_on(
         retrieval_result::store_on(pending, &fence.policy, stored_at)
     })
     .await?;
+    if !result.result.versions.is_empty() {
+        desk_agent_data_store::memory_write::touch_last_accessed_on(
+            db,
+            &fence.context.session.actor_id,
+            std::slice::from_ref(&request.memory_id),
+            stored_at,
+        )
+        .await?;
+    }
     query
         .mark_delivered(context.logical_call_id)
         .map_err(AgentStoreError::Invalid)?;

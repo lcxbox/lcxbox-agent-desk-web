@@ -67,24 +67,31 @@ impl SubAgentStore {
                     sea_orm::prelude::DateTimeUtc::from_timestamp_millis(authority.verified_at())
                         .ok_or_else(|| invalid())?
                         .to_rfc3339();
+                let projection =
+                    crate::agent_session_store::AgentSessionProjection::from_session(&current);
                 let changed = desk_diagnose_core::future::boxed(|| async {
-                    session_row::Entity::update_many()
-                        .set(session_row::ActiveModel {
-                            state_json: Set(current
-                                .encode_json_for_storage()
-                                .map_err(|_| invalid())?),
-                            version: Set(current.version),
-                            updated_at: Set(sea_orm::prelude::DateTimeUtc::from_timestamp_millis(
-                                authority.verified_at(),
-                            )
-                            .ok_or_else(|| invalid())?),
-                            ..Default::default()
-                        })
-                        .filter(session_row::Column::Id.eq(row.id))
-                        .filter(session_row::Column::Version.eq(row.version))
-                        .filter(session_row::Column::LeaseToken.eq(row.lease_token))
-                        .exec(&txn)
-                        .await
+                    crate::agent_session_store::apply_projection_to_update(
+                        session_row::Entity::update_many()
+                            .set(session_row::ActiveModel {
+                                state_json: Set(current
+                                    .encode_json_for_storage()
+                                    .map_err(|_| invalid())?),
+                                version: Set(current.version),
+                                updated_at: Set(
+                                    sea_orm::prelude::DateTimeUtc::from_timestamp_millis(
+                                        authority.verified_at(),
+                                    )
+                                    .ok_or_else(|| invalid())?,
+                                ),
+                                ..Default::default()
+                            })
+                            .filter(session_row::Column::Id.eq(row.id))
+                            .filter(session_row::Column::Version.eq(row.version))
+                            .filter(session_row::Column::LeaseToken.eq(row.lease_token)),
+                        &projection,
+                    )
+                    .exec(&txn)
+                    .await
                 })
                 .await?;
                 if changed.rows_affected != 1 {

@@ -103,6 +103,7 @@ pub(crate) async fn claim_workbench_on(
         return Ok(true);
     }
     root.coordinating_work = Some(request_id.into());
+    let projection = crate::agent_session_store::AgentSessionProjection::from_session(&root);
     root.version = row
         .version
         .checked_add(1)
@@ -110,15 +111,20 @@ pub(crate) async fn claim_workbench_on(
     let json = root
         .encode_json_for_storage()
         .map_err(|_| internal("invalid workbench coordination state"))?;
-    let changed = agent_session::Entity::update_many()
-        .col_expr(agent_session::Column::Version, Expr::value(root.version))
-        .col_expr(agent_session::Column::StateJson, Expr::value(json))
-        .filter(agent_session::Column::Id.eq(row.id))
-        .filter(agent_session::Column::Version.eq(row.version))
-        .filter(agent_session::Column::StateJson.eq(row.state_json))
-        .exec(txn)
-        .await
-        .map_err(|_| internal("workbench coordination storage is unavailable"))?;
+    let changed = crate::agent_session_store::apply_projection_to_update(
+        agent_session::Entity::update_many()
+            .col_expr(agent_session::Column::Version, Expr::value(root.version))
+            .col_expr(agent_session::Column::StateJson, Expr::value(json))
+            .filter(agent_session::Column::Id.eq(row.id))
+            .filter(agent_session::Column::ActorId.eq(&row.actor_id))
+            .filter(agent_session::Column::DeviceId.eq(&row.device_id))
+            .filter(agent_session::Column::Version.eq(row.version))
+            .filter(agent_session::Column::LeaseToken.eq(row.lease_token)),
+        &projection,
+    )
+    .exec(txn)
+    .await
+    .map_err(|_| internal("workbench coordination storage is unavailable"))?;
     Ok(changed.rows_affected == 1)
 }
 

@@ -99,7 +99,7 @@ impl AgentModelDataManifest {
                 .usage
                 .memories
                 .iter()
-                .filter(|memory| memory.purpose == MemoryUsePurpose::CurrentFact)
+                .filter(|memory| memory.purpose == MemoryUsePurpose::SummaryIndex)
             {
                 if !data.current_memories.contains(memory)
                     || memories

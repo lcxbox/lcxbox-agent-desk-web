@@ -1650,9 +1650,20 @@ mod tests {
         )
         .unwrap_err();
         assert!(
-            remember_err.message.contains("$.content"),
+            remember_err.message.contains("$.summary"),
             "{}",
             remember_err.message
+        );
+        let remember_content_err = validate_format_reported(
+            crate::ai_agent::data_tools::MANAGE_MEMORIES,
+            schema,
+            &json!({"operation": "remember", "summary": "User preference"}),
+        )
+        .unwrap_err();
+        assert!(
+            remember_content_err.message.contains("$.content"),
+            "{}",
+            remember_content_err.message
         );
 
         let update_err = validate_format_reported(
@@ -1689,13 +1700,13 @@ mod tests {
         validate_format_reported(
             crate::ai_agent::data_tools::MANAGE_MEMORIES,
             schema,
-            &json!({"operation": "remember", "content": "User prefers Rust"}),
+            &json!({"operation": "remember", "summary": "User prefers Rust", "content": "User prefers Rust"}),
         )
         .unwrap();
         validate_format_reported(
             crate::ai_agent::data_tools::MANAGE_MEMORIES,
             schema,
-            &json!({"operation": "update", "memory_id": "mem1", "expected_revision": 2, "content": "User prefers Rust 2024"}),
+            &json!({"operation": "update", "memory_id": "mem1", "expected_revision": 2, "summary": "User prefers Rust 2024", "content": "User prefers Rust 2024"}),
         )
         .unwrap();
         validate_format_reported(
@@ -1706,7 +1717,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             example_for_input(schema, None),
-            json!({"operation": "remember", "content": "<value>"})
+            json!({"operation": "remember", "summary": "<short unique line>", "content": "<value>"})
         );
     }
 

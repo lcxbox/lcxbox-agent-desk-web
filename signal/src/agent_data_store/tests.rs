@@ -22,6 +22,7 @@ mod history_scan;
 mod history_view;
 mod keyword_search;
 mod memory_history;
+mod memory_read;
 mod memory_search;
 mod memory_source;
 mod model_gate;

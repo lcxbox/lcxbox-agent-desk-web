@@ -504,6 +504,7 @@ pub async fn record_committed_continuation_on<C: ConnectionTrait, H: ScheduleHos
             .ok_or(ScheduleStoreError::Invalid)?;
         desk_diagnose_core::image_input::strip_session_images(&mut session.conversation);
         desk_diagnose_core::visual_evidence::strip_previews(&mut session.visual_evidence);
+        let projection = crate::session_projection::AgentSessionProjection::from_session(&session);
         let state_json = session
             .encode_json_for_storage()
             .map_err(|_| ScheduleStoreError::Invalid)?;
@@ -522,6 +523,7 @@ pub async fn record_committed_continuation_on<C: ConnectionTrait, H: ScheduleHos
                     lease_deadline_ms: Some(None),
                     updated_at_ms: Some(now),
                     turn_state: Some(session.turn_state.as_str()),
+                    projection: Some(&projection),
                     ..Default::default()
                 },
             )

@@ -357,6 +357,7 @@ pub(crate) async fn commit_tool_receipt_on<C: ConnectionTrait, H: ScheduleHostSt
         .ok_or(ScheduleStoreError::Invalid)?;
     let timestamp = timestamp(now)?;
     next.updated_at = timestamp.to_rfc3339();
+    let projection = crate::session_projection::AgentSessionProjection::from_session(&next);
     let state_json = next
         .encode_json_for_storage()
         .map_err(|_| ScheduleStoreError::Invalid)?;
@@ -373,6 +374,7 @@ pub(crate) async fn commit_tool_receipt_on<C: ConnectionTrait, H: ScheduleHostSt
                 version: Some(next.version),
                 state_json: Some(&state_json),
                 updated_at_ms: Some(now),
+                projection: Some(&projection),
                 ..Default::default()
             },
         )

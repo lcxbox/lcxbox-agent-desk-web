@@ -241,27 +241,31 @@ impl SignalAgentSessionStore {
         let old_version = row.version;
         let new_version = old_version + 1;
         session.version = new_version;
+        let projection = super::AgentSessionProjection::from_session(&session);
         let state_json = session.encode_json_for_storage().map_err(|e| {
             ClaimError::Backend(internal(format!("encode agent session state: {e}")))
         })?;
-        let update = agent_session::Entity::update_many()
-            .col_expr(agent_session::Column::StateJson, Expr::value(state_json))
-            .col_expr(agent_session::Column::Version, Expr::value(new_version))
-            .col_expr(
-                agent_session::Column::LeaseToken,
-                Expr::value(session.lease_token as i64),
-            )
-            .col_expr(
-                agent_session::Column::LeaseDeadline,
-                Expr::value(Some(
-                    now + desk_agent_data_store::datetime::database_interval(
-                        jiff::SignedDuration::from_secs(LEASE_TTL_SECS),
-                    ),
-                )),
-            )
-            .col_expr(agent_session::Column::UpdatedAt, Expr::value(now))
-            .filter(agent_session::Column::Id.eq(row.id))
-            .filter(agent_session::Column::Version.eq(old_version));
+        let update = super::apply_projection_to_update(
+            agent_session::Entity::update_many()
+                .col_expr(agent_session::Column::StateJson, Expr::value(state_json))
+                .col_expr(agent_session::Column::Version, Expr::value(new_version))
+                .col_expr(
+                    agent_session::Column::LeaseToken,
+                    Expr::value(session.lease_token as i64),
+                )
+                .col_expr(
+                    agent_session::Column::LeaseDeadline,
+                    Expr::value(Some(
+                        now + desk_agent_data_store::datetime::database_interval(
+                            jiff::SignedDuration::from_secs(LEASE_TTL_SECS),
+                        ),
+                    )),
+                )
+                .col_expr(agent_session::Column::UpdatedAt, Expr::value(now))
+                .filter(agent_session::Column::Id.eq(row.id))
+                .filter(agent_session::Column::Version.eq(old_version)),
+            &projection,
+        );
         let result = if let Some((request_id, message_id)) = &self.queued_input {
             let txn = crate::db::begin_write(&self.db, agent_session::Entity)
                 .await
@@ -397,18 +401,22 @@ impl SignalAgentSessionStore {
                 .map_err(|e| ClaimError::Backend(internal(format!("decode claim: {e}"))))?;
             if stored.remove_pending_auto_trigger(event_id) {
                 stored.version = row.version + 1;
+                let projection = super::AgentSessionProjection::from_session(&stored);
                 let state_json = stored.encode_json_for_storage().map_err(|e| {
                     ClaimError::Backend(internal(format!("encode claim prune: {e}")))
                 })?;
-                agent_session::Entity::update_many()
-                    .col_expr(agent_session::Column::StateJson, Expr::value(state_json))
-                    .col_expr(agent_session::Column::Version, Expr::value(row.version + 1))
-                    .col_expr(agent_session::Column::UpdatedAt, Expr::value(now))
-                    .filter(agent_session::Column::Id.eq(row.id))
-                    .filter(agent_session::Column::Version.eq(row.version))
-                    .exec(&txn)
-                    .await
-                    .map_err(|error| ClaimError::Backend(internal(error.to_string())))?;
+                super::apply_projection_to_update(
+                    agent_session::Entity::update_many()
+                        .col_expr(agent_session::Column::StateJson, Expr::value(state_json))
+                        .col_expr(agent_session::Column::Version, Expr::value(row.version + 1))
+                        .col_expr(agent_session::Column::UpdatedAt, Expr::value(now))
+                        .filter(agent_session::Column::Id.eq(row.id))
+                        .filter(agent_session::Column::Version.eq(row.version)),
+                    &projection,
+                )
+                .exec(&txn)
+                .await
+                .map_err(|error| ClaimError::Backend(internal(error.to_string())))?;
                 txn.commit()
                     .await
                     .map_err(|error| ClaimError::Backend(internal(error.to_string())))?;
@@ -506,7 +514,8 @@ impl SignalAgentSessionStore {
         {
             return Err(ClaimError::Backend(internal("conversation was deleted")));
         }
-        let inserted = agent_session::ActiveModel {
+        let projection = super::AgentSessionProjection::from_session(&session);
+        let mut active = agent_session::ActiveModel {
             conversation_id: Set(session.conversation_id.clone()),
             actor_id: Set(session.actor_id.clone()),
             device_id: Set(session.device_id.clone()),
@@ -524,9 +533,9 @@ impl SignalAgentSessionStore {
             created_at: Set(now),
             updated_at: Set(now),
             ..Default::default()
-        }
-        .insert(&txn)
-        .await;
+        };
+        super::apply_projection_to_active(&mut active, &projection);
+        let inserted = active.insert(&txn).await;
         let inserted = match inserted {
             Ok(value) => {
                 txn.commit().await.map_err(|error| {

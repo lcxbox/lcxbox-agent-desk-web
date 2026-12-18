@@ -25,7 +25,7 @@ pub(super) struct PreparedUnassociated {
 impl Store {
     pub(super) async fn association_candidates(
         &self,
-        txn: &DatabaseTransaction,
+        db: &impl sea_orm::ConnectionTrait,
         now: i64,
     ) -> Result<Vec<event::Model>, DbErr> {
         let aliases = compact::Entity::find()
@@ -51,7 +51,7 @@ impl Store {
             .order_by_asc(event::Column::NextAssociationAtMs)
             .order_by_asc(event::Column::Id)
             .limit(20)
-            .all(txn)
+            .all(db)
             .await
     }
 

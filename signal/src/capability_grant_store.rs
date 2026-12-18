@@ -536,15 +536,20 @@ impl SignalCapabilityGrantStore {
                 .map_err(|_| DbErr::Custom("invalid directory session".into()))?;
             if desk_diagnose_core::work_directory::revoke(&mut state, grant_id) {
                 state.version = row.version + 1;
+                let projection =
+                    crate::agent_session_store::AgentSessionProjection::from_session(&state);
                 let json = state
                     .encode_json_for_storage()
                     .map_err(|_| DbErr::Custom("encode directory revocation".into()))?;
-                agent_session::Entity::update_many()
-                    .col_expr(agent_session::Column::StateJson, Expr::value(json))
-                    .col_expr(agent_session::Column::Version, Expr::value(state.version))
-                    .filter(agent_session::Column::ConversationId.eq(&grant.run_id))
-                    .exec(&txn)
-                    .await?;
+                crate::agent_session_store::apply_projection_to_update(
+                    agent_session::Entity::update_many()
+                        .col_expr(agent_session::Column::StateJson, Expr::value(json))
+                        .col_expr(agent_session::Column::Version, Expr::value(state.version))
+                        .filter(agent_session::Column::ConversationId.eq(&grant.run_id)),
+                    &projection,
+                )
+                .exec(&txn)
+                .await?;
             }
         }
         txn.commit().await?;

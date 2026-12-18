@@ -8,7 +8,15 @@ const PARENT_TEXT: &str = "Independent answer without retrieved memory";
 mod schedule;
 
 async fn chain(label: &str) -> (TestStore, DataEnvelope, DataEnvelope) {
-    let (store, mut session, _, parent, _) = admitted_plain(label).await;
+    let (store, mut session, _, parent, unused) = admitted_plain(label).await;
+    desk_agent_data_store::projection::reclaim_expired_unused_on(
+        &store.db,
+        "1",
+        unused.unused_until_unix_ms + 1,
+        16,
+    )
+    .await
+    .unwrap();
     SignalModelEgressStore::new(store.db.clone())
         .mark_succeeded("plain-native", &parent)
         .await

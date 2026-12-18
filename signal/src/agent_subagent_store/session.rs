@@ -55,25 +55,29 @@ pub(crate) async fn write_child_session_on(
             90,
         )),
     );
-    let changed = session_row::Entity::update_many()
-        .set(session_row::ActiveModel {
-            state_json: Set(stored.encode_json_for_storage().map_err(|_| invalid())?),
-            version: Set(version),
-            lease_deadline: Set(deadline),
-            updated_at: Set(now),
+    let projection = crate::agent_session_store::AgentSessionProjection::from_session(&stored);
+    let changed = crate::agent_session_store::apply_projection_to_update(
+        session_row::Entity::update_many()
+            .set(session_row::ActiveModel {
+                state_json: Set(stored.encode_json_for_storage().map_err(|_| invalid())?),
+                version: Set(version),
+                lease_deadline: Set(deadline),
+                updated_at: Set(now),
 
-            ..Default::default()
-        })
-        .filter(session_row::Column::ConversationId.eq(&session.conversation_id))
-        .filter(session_row::Column::ActorId.eq(&session.actor_id))
-        .filter(session_row::Column::DeviceId.eq(&session.device_id))
-        .filter(session_row::Column::Version.eq(session.version))
-        .filter(
-            session_row::Column::LeaseToken
-                .eq(i64::try_from(session.lease_token).map_err(|_| invalid())?),
-        )
-        .exec(txn)
-        .await?;
+                ..Default::default()
+            })
+            .filter(session_row::Column::ConversationId.eq(&session.conversation_id))
+            .filter(session_row::Column::ActorId.eq(&session.actor_id))
+            .filter(session_row::Column::DeviceId.eq(&session.device_id))
+            .filter(session_row::Column::Version.eq(session.version))
+            .filter(
+                session_row::Column::LeaseToken
+                    .eq(i64::try_from(session.lease_token).map_err(|_| invalid())?),
+            ),
+        &projection,
+    )
+    .exec(txn)
+    .await?;
     if changed.rows_affected != 1 {
         return Err(invalid());
     }

@@ -227,6 +227,71 @@ pub async fn recover(db: &impl ConnectionTrait, now_ms: i64) -> Result<(), Agent
     Ok(())
 }
 
+/// Fast read-only check matching `claim_next`'s due expiry, lease recovery,
+/// and delivery availability predicates so idle hosts skip opening write txns.
+pub async fn has_pending_work(
+    db: &impl ConnectionTrait,
+    now_ms: i64,
+) -> Result<bool, AgentStoreError> {
+    let expiry_due = crate::entity::agent_issue_admission::Entity::find()
+        .select_only()
+        .column(crate::entity::agent_issue_admission::Column::Id)
+        .filter(crate::entity::agent_issue_admission::Column::RetiredAtMs.is_null())
+        .filter(crate::entity::agent_issue_admission::Column::ContentExpiresAtMs.lte(now_ms))
+        .limit(1)
+        .into_tuple::<i64>()
+        .one(db)
+        .await?
+        .is_some()
+        || reply::Entity::find()
+            .select_only()
+            .column(reply::Column::Id)
+            .filter(reply::Column::RetiredAtMs.is_null())
+            .filter(reply::Column::ContentExpiresAtMs.lte(now_ms))
+            .limit(1)
+            .into_tuple::<i64>()
+            .one(db)
+            .await?
+            .is_some();
+    if expiry_due {
+        return Ok(true);
+    }
+    let recovery_due = reply::Entity::find()
+        .select_only()
+        .column(reply::Column::Id)
+        .filter(reply::Column::State.is_in([CLAIMED, DISPATCHED]))
+        .filter(reply::Column::LeaseExpiresAtMs.lte(now_ms))
+        .limit(1)
+        .into_tuple::<i64>()
+        .one(db)
+        .await?
+        .is_some();
+    if recovery_due {
+        return Ok(true);
+    }
+    let delivery_due = reply::Entity::find()
+        .select_only()
+        .column(reply::Column::Id)
+        .filter(reply::Column::State.is_in([READY, UNKNOWN]))
+        .filter(
+            Condition::any()
+                .add(reply::Column::Reason.is_null())
+                .add(reply::Column::Reason.ne("artifact_invalid")),
+        )
+        .filter(reply::Column::NextAttemptAtMs.lte(now_ms))
+        .filter(
+            Condition::any()
+                .add(reply::Column::LeaseExpiresAtMs.is_null())
+                .add(reply::Column::LeaseExpiresAtMs.lte(now_ms)),
+        )
+        .limit(1)
+        .into_tuple::<i64>()
+        .one(db)
+        .await?
+        .is_some();
+    Ok(delivery_due)
+}
+
 /// Random claim tokens are minted by the host. The shared row is authoritative
 /// across instances; the single-node host uses its ordinary writer transaction.
 pub async fn claim_next(
@@ -261,13 +326,17 @@ pub async fn claim_next(
                     .add(reply::Column::LeaseExpiresAtMs.lte(now_ms)),
             )
     };
-    for row in reply::Entity::find()
+    let mut select = reply::Entity::find()
         .filter(available())
         .order_by_asc(reply::Column::Id)
-        .limit(16)
-        .all(db)
-        .await?
-    {
+        .limit(16);
+    if db.get_database_backend() == sea_orm::DatabaseBackend::Postgres {
+        select = select.lock_with_behavior(
+            sea_orm::sea_query::LockType::Update,
+            sea_orm::sea_query::LockBehavior::SkipLocked,
+        );
+    }
+    for row in select.all(db).await? {
         let (artifact, receipt) = match claim_data(&row) {
             Ok(data) => data,
             Err(_) => {

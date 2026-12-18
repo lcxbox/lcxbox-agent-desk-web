@@ -140,6 +140,26 @@ async fn collect_on(
         .invalid
         .checked_add(citations.invalid)
         .ok_or(AgentStoreError::Capacity)?;
+    let queries = desk_agent_data_store::retrieval_cache::collect_expired_on(
+        db,
+        actor,
+        unsigned(now)?,
+        maximum,
+    )
+    .await?;
+    outcome.removed = outcome
+        .removed
+        .checked_add(queries.reclaimed)
+        .ok_or(AgentStoreError::Capacity)?;
+    outcome.refunded_metadata_bytes = outcome
+        .refunded_metadata_bytes
+        .checked_add(queries.refunded_bytes)
+        .ok_or(AgentStoreError::Capacity)?;
+    outcome.cycle_finished &= !queries.has_more;
+    outcome.invalid = outcome
+        .invalid
+        .checked_add(queries.invalid)
+        .ok_or(AgentStoreError::Capacity)?;
     let archive_receipt_citation_refund = outcome.refunded_metadata_bytes;
     let memory_gc = desk_agent_data_store::memory_gc::collect_scheduled_on(
         db,
@@ -150,15 +170,25 @@ async fn collect_on(
         &super::super::HostMemorySessionLiveness,
     )
     .await?;
+    let unused_projections = desk_agent_data_store::projection::reclaim_expired_unused_on(
+        db,
+        actor,
+        unsigned(now)?,
+        maximum,
+    )
+    .await?;
     outcome.removed = outcome
         .removed
-        .checked_add(memory_gc.reclaimed_records + memory_gc.cleared_stubs)
+        .checked_add(
+            memory_gc.reclaimed_records + memory_gc.cleared_stubs + unused_projections.reclaimed,
+        )
         .ok_or(AgentStoreError::Capacity)?;
     outcome.refunded_metadata_bytes = outcome
         .refunded_metadata_bytes
         .checked_add(-memory_gc.refunded.metadata_bytes)
+        .and_then(|bytes| bytes.checked_add(unused_projections.refunded_bytes))
         .ok_or(AgentStoreError::Capacity)?;
-    outcome.cycle_finished &= !memory_gc.has_more;
+    outcome.cycle_finished &= !memory_gc.has_more && !unused_projections.has_more;
     let mut total_refund = memory_gc.refunded;
     total_refund.metadata_bytes = total_refund
         .metadata_bytes

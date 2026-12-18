@@ -113,10 +113,13 @@ export async function saveAgentDataSettings(body: AgentDataSettingsUpdate): Prom
 
 function fact(value: MemoryRecord): boolean {
     return typeof value?.memory_id === 'string' && /^mem_[\w-]{22}$/.test(value.memory_id)
-        && positive(value.revision) && typeof value.content === 'string' && value.content.trim().length > 0
+        && positive(value.revision)
+        && typeof value.summary === 'string' && value.summary.trim().length > 0
+        && typeof value.content === 'string' && value.content.trim().length > 0
         && (value.context == null || typeof value.context === 'string')
         && ['personal', 'device'].includes(value.scope)
         && ['active', 'pending_conflict', 'superseded'].includes(value.status)
+        && positive(value.last_accessed_at_unix_ms)
         && Array.isArray(value.source_ids)
         && value.source_ids.every(id => typeof id === 'string' && agentSourceIdPattern.test(id));
 }
@@ -131,7 +134,7 @@ function memoryQuota(value: unknown): value is MemoryQuotaUsage {
         && nonnegative(quota.active_records)
         && nonnegative(quota.pending_cleanup_records)
         && positive(quota.max_revisions_per_fact)
-        && positive(quota.current_facts_limit)
+        && positive(quota.current_summaries_limit)
         && positive(quota.old_revision_days)
         && nonnegative(quota.idle_ttl_days);
 }

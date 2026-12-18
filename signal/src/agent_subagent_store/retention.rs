@@ -721,18 +721,22 @@ async fn redact_child_on(
         .reset_for_input(session.input_revision);
     session.pending_visual_verification = None;
     session.task_status_projection = None;
+    let projection = crate::agent_session_store::AgentSessionProjection::from_session(&session);
     session.version = child.version.checked_add(1).ok_or_else(invalid)?;
-    let updated = session_row::Entity::update_many()
-        .set(session_row::ActiveModel {
-            state_json: Set(session.encode_json_for_storage().map_err(|_| invalid())?),
-            version: Set(session.version),
-            ..Default::default()
-        })
-        .filter(session_row::Column::Id.eq(child.id))
-        .filter(session_row::Column::Version.eq(child.version))
-        .filter(session_row::Column::LeaseToken.eq(child.lease_token))
-        .exec(txn)
-        .await?;
+    let updated = crate::agent_session_store::apply_projection_to_update(
+        session_row::Entity::update_many()
+            .set(session_row::ActiveModel {
+                state_json: Set(session.encode_json_for_storage().map_err(|_| invalid())?),
+                version: Set(session.version),
+                ..Default::default()
+            })
+            .filter(session_row::Column::Id.eq(child.id))
+            .filter(session_row::Column::Version.eq(child.version))
+            .filter(session_row::Column::LeaseToken.eq(child.lease_token)),
+        &projection,
+    )
+    .exec(txn)
+    .await?;
     if updated.rows_affected != 1 {
         return Err(invalid());
     }

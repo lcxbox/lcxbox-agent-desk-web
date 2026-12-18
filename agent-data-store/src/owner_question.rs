@@ -203,6 +203,7 @@ pub async fn settle_on<C: ConnectionTrait, H: ScheduleHostStores<C>>(
     session.last_event_seq = session.last_event_seq.checked_add(1).ok_or(Invalid)?;
     session.version = row.version.checked_add(1).ok_or(Invalid)?;
     session.updated_at = timestamp(now)?.to_rfc3339();
+    let projection = crate::session_projection::AgentSessionProjection::from_session(&session);
     let json = session.encode_json_for_storage().map_err(|_| Invalid)?;
     let count = host
         .write_session(
@@ -210,9 +211,9 @@ pub async fn settle_on<C: ConnectionTrait, H: ScheduleHostStores<C>>(
             SessionGuard {
                 id: Some(row.id),
                 actor: Some(&row.actor_id),
+                device: Some(&row.device_id),
                 version: Some(row.version),
                 lease_token: Some(row.lease_token),
-                state_json: Some(&row.state_json),
                 lease_deadline_null: true,
                 ..SessionGuard::any()
             },
@@ -220,6 +221,7 @@ pub async fn settle_on<C: ConnectionTrait, H: ScheduleHostStores<C>>(
                 state_json: Some(&json),
                 version: Some(session.version),
                 updated_at_ms: Some(now),
+                projection: Some(&projection),
                 ..Default::default()
             },
         )
@@ -455,6 +457,7 @@ pub async fn recover_unpublished_on<C: ConnectionTrait, H: ScheduleHostStores<C>
         .version
         .checked_add(1)
         .ok_or(ScheduleStoreError::Invalid)?;
+    let projection = crate::session_projection::AgentSessionProjection::from_session(&session);
     let json = session
         .encode_json_for_storage()
         .map_err(|_| ScheduleStoreError::Invalid)?;
@@ -464,9 +467,9 @@ pub async fn recover_unpublished_on<C: ConnectionTrait, H: ScheduleHostStores<C>
             SessionGuard {
                 id: Some(row.id),
                 actor: Some(&row.actor_id),
+                device: Some(&row.device_id),
                 version: Some(row.version),
                 lease_token: Some(row.lease_token),
-                state_json: Some(&row.state_json),
                 ..SessionGuard::any()
             },
             SessionPatch {
@@ -475,6 +478,7 @@ pub async fn recover_unpublished_on<C: ConnectionTrait, H: ScheduleHostStores<C>
                 lease_deadline_ms: Some(None),
                 turn_state: Some("idle"),
                 updated_at_ms: Some(now),
+                projection: Some(&projection),
                 ..Default::default()
             },
         )

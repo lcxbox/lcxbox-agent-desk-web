@@ -8,7 +8,7 @@ use desk_agent_protocol::ai_agent::{
 use desk_diagnose_core::ai_agent::read_projection::{ReadProjectionKind, ReadProjectionProof};
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseBackend, EntityTrait, QueryFilter,
-    QuerySelect, sea_query::Expr,
+    QueryOrder, QuerySelect, sea_query::Expr,
 };
 
 pub struct StoredProjection {
@@ -26,6 +26,131 @@ pub async fn prepare_on<C: ConnectionTrait>(
     policy: &AgentDataPolicy,
     now: u64,
 ) -> Result<StoredProjection, AgentStoreError> {
+    validate_prepare_inputs(proof, content, policy, now)?;
+    if let Some(old) = find_logical_projection_on(db, proof).await? {
+        return validate_replayable_old(old, proof, now);
+    }
+    insert_projection_on(db, proof, content, policy).await
+}
+
+/// Prepare or atomically replace an expired, unconsumed `current_memories` projection.
+pub async fn prepare_current_memories_on<C: ConnectionTrait>(
+    db: &C,
+    proof: &ReadProjectionProof,
+    content: &str,
+    policy: &AgentDataPolicy,
+    now: u64,
+) -> Result<StoredProjection, AgentStoreError> {
+    if proof.kind != ReadProjectionKind::CurrentMemories {
+        return Err(AgentStoreError::Invalid(
+            "expected current_memories read projection",
+        ));
+    }
+    validate_prepare_inputs(proof, content, policy, now)?;
+    if let Some(old) = find_logical_projection_on(db, proof).await? {
+        let now_i64 = signed(now)?;
+        let stored = decode_row(old)?;
+        if stored.row.first_consumed_at_ms.is_none()
+            && stored.row.revoked_at_ms.is_none()
+            && stored.row.unused_until_ms <= now_i64
+        {
+            let current_memories_kind =
+                desk_diagnose_core::model_message_labels::sources::CURRENT_MEMORIES;
+            let deleted = projection::Entity::delete_many()
+                .filter(projection::Column::Id.eq(stored.row.id))
+                .filter(projection::Column::ActorId.eq(&proof.actor_id))
+                .filter(projection::Column::Kind.eq(current_memories_kind))
+                .filter(projection::Column::FirstConsumedAtMs.is_null())
+                .filter(projection::Column::UnusedUntilMs.lte(now_i64))
+                .exec(db)
+                .await?;
+            if deleted.rows_affected == 1 {
+                let refund = metadata_bytes(&stored.row)?;
+                refund_existing_metadata_on(db, &stored.row.actor_id, refund).await?;
+            } else {
+                let Some(reloaded) =
+                    load_on(db, &proof.actor_id, &stored.row.projection_id).await?
+                else {
+                    return Err(AgentStoreError::Invalid(
+                        "original agent read is no longer replayable",
+                    ));
+                };
+                return check_replayable(&reloaded, proof, now).map(|()| reloaded);
+            }
+        } else {
+            return check_replayable(&stored, proof, now).map(|()| stored);
+        }
+    }
+    insert_projection_on(db, proof, content, policy).await
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct ReclaimedUnusedProjections {
+    pub reclaimed: u64,
+    pub refunded_bytes: i64,
+    pub has_more: bool,
+}
+
+/// Delete expired, unconsumed `current_memories` projections for an actor and refund metadata quota.
+pub async fn reclaim_expired_unused_on<C: ConnectionTrait>(
+    db: &C,
+    actor: &str,
+    now: u64,
+    limit: u64,
+) -> Result<ReclaimedUnusedProjections, AgentStoreError> {
+    if limit == 0 {
+        return Ok(ReclaimedUnusedProjections::default());
+    }
+    let now_i64 = signed(now)?;
+    let current_memories_kind = desk_diagnose_core::model_message_labels::sources::CURRENT_MEMORIES;
+    let mut rows = projection::Entity::find()
+        .filter(projection::Column::ActorId.eq(actor))
+        .filter(projection::Column::Kind.eq(current_memories_kind))
+        .filter(projection::Column::FirstConsumedAtMs.is_null())
+        .filter(projection::Column::UnusedUntilMs.lte(now_i64))
+        .order_by_asc(projection::Column::UnusedUntilMs)
+        .order_by_asc(projection::Column::Id)
+        .limit(limit.saturating_add(1))
+        .all(db)
+        .await?;
+    let has_more = rows.len() as u64 > limit;
+    rows.truncate(limit as usize);
+
+    let mut summary = ReclaimedUnusedProjections {
+        reclaimed: 0,
+        refunded_bytes: 0,
+        has_more,
+    };
+    for row in rows {
+        let bytes = metadata_bytes(&row)?;
+        let deleted = projection::Entity::delete_many()
+            .filter(projection::Column::Id.eq(row.id))
+            .filter(projection::Column::ActorId.eq(actor))
+            .filter(projection::Column::Kind.eq(current_memories_kind))
+            .filter(projection::Column::FirstConsumedAtMs.is_null())
+            .filter(projection::Column::UnusedUntilMs.lte(now_i64))
+            .exec(db)
+            .await?;
+        if deleted.rows_affected == 1 {
+            summary.reclaimed += 1;
+            summary.refunded_bytes = summary
+                .refunded_bytes
+                .checked_add(bytes)
+                .ok_or(AgentStoreError::Invalid("metadata refund overflow"))?;
+        }
+    }
+    if summary.refunded_bytes > 0 {
+        refund_existing_metadata_on(db, actor, summary.refunded_bytes).await?;
+    }
+    Ok(summary)
+}
+
+fn validate_prepare_inputs(
+    proof: &ReadProjectionProof,
+    content: &str,
+    policy: &AgentDataPolicy,
+    now: u64,
+) -> Result<(), AgentStoreError> {
     proof
         .validate_cached_result(content)
         .map_err(AgentStoreError::Invalid)?;
@@ -35,32 +160,61 @@ pub async fn prepare_on<C: ConnectionTrait>(
             "agent read preparation policy or time changed",
         ));
     }
-    let old = projection::Entity::find()
+    Ok(())
+}
+
+async fn find_logical_projection_on<C: ConnectionTrait>(
+    db: &C,
+    proof: &ReadProjectionProof,
+) -> Result<Option<projection::Model>, AgentStoreError> {
+    Ok(projection::Entity::find()
         .filter(projection::Column::ActorId.eq(&proof.actor_id))
         .filter(projection::Column::RootConversationId.eq(&proof.root_conversation_id))
         .filter(projection::Column::RetrievalEpisodeId.eq(&proof.usage.retrieval_episode_id))
         .filter(projection::Column::LogicalCallId.eq(&proof.logical_call_id))
         .one(db)
-        .await?;
-    if let Some(old) = old {
-        let stored = decode_row(old)?;
-        if !stored.proof.same_logical_input(proof)
-            || stored.proof.usage.policy_revision != proof.usage.policy_revision
-            || stored.proof.usage.control_generation != proof.usage.control_generation
-            || stored.proof.usage.memory_state_generation != proof.usage.memory_state_generation
-            || stored.row.revoked_at_ms.is_some()
-            || stored.row.result_json.is_none()
-            || !stored.proof.preparation_available(
-                now,
-                stored.row.first_consumed_at_ms.map(unsigned).transpose()?,
-            )
-        {
-            return Err(AgentStoreError::Invalid(
-                "original agent read is no longer replayable",
-            ));
-        }
-        return Ok(stored);
+        .await?)
+}
+
+fn check_replayable(
+    stored: &StoredProjection,
+    proof: &ReadProjectionProof,
+    now: u64,
+) -> Result<(), AgentStoreError> {
+    if !stored.proof.same_logical_input(proof)
+        || stored.proof.usage.policy_revision != proof.usage.policy_revision
+        || stored.proof.usage.control_generation != proof.usage.control_generation
+        || stored.proof.usage.memory_state_generation != proof.usage.memory_state_generation
+        || stored.row.revoked_at_ms.is_some()
+        || stored.row.result_json.is_none()
+        || !stored.proof.preparation_available(
+            now,
+            stored.row.first_consumed_at_ms.map(unsigned).transpose()?,
+        )
+    {
+        return Err(AgentStoreError::Invalid(
+            "original agent read is no longer replayable",
+        ));
     }
+    Ok(())
+}
+
+fn validate_replayable_old(
+    old: projection::Model,
+    proof: &ReadProjectionProof,
+    now: u64,
+) -> Result<StoredProjection, AgentStoreError> {
+    let stored = decode_row(old)?;
+    check_replayable(&stored, proof, now)?;
+    Ok(stored)
+}
+
+async fn insert_projection_on<C: ConnectionTrait>(
+    db: &C,
+    proof: &ReadProjectionProof,
+    content: &str,
+    policy: &AgentDataPolicy,
+) -> Result<StoredProjection, AgentStoreError> {
     let proof_json = serde_json::to_string(proof)
         .map_err(|_| AgentStoreError::Invalid("invalid agent read proof"))?;
     let row = projection::Model {

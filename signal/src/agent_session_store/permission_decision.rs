@@ -452,21 +452,25 @@ impl SignalAgentSessionStore {
                 );
             }
 
+            let projection = super::AgentSessionProjection::from_session(&session);
             let old_version = row.version;
             let new_version = old_version + 1;
             session.version = new_version;
             let state_json = session
                 .encode_json_for_storage()
                 .map_err(|error| internal(format!("encode permission decision run: {error}")))?;
-            let result = agent_session::Entity::update_many()
-                .col_expr(agent_session::Column::StateJson, Expr::value(state_json))
-                .col_expr(agent_session::Column::Version, Expr::value(new_version))
-                .col_expr(agent_session::Column::UpdatedAt, Expr::value(now_from(now)))
-                .filter(agent_session::Column::Id.eq(row.id))
-                .filter(agent_session::Column::Version.eq(old_version))
-                .exec(&txn)
-                .await
-                .map_err(|error| internal(format!("save permission decision: {error}")))?;
+            let result = super::apply_projection_to_update(
+                agent_session::Entity::update_many()
+                    .col_expr(agent_session::Column::StateJson, Expr::value(state_json))
+                    .col_expr(agent_session::Column::Version, Expr::value(new_version))
+                    .col_expr(agent_session::Column::UpdatedAt, Expr::value(now_from(now)))
+                    .filter(agent_session::Column::Id.eq(row.id))
+                    .filter(agent_session::Column::Version.eq(old_version)),
+                &projection,
+            )
+            .exec(&txn)
+            .await
+            .map_err(|error| internal(format!("save permission decision: {error}")))?;
             if result.rows_affected != 1 {
                 txn.rollback().await.ok();
                 continue;

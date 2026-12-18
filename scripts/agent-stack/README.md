@@ -112,7 +112,7 @@ Rust 1.100.0 使用 LLVM 的 `prolog-epilog` 报告。单帧大小按完整函�
 
 `stack-budget` 是开发检查特性，启用后在类型擦除前断言阶段原始 future 不超过 16 KiB。类型布局、future 状态、单帧和完整组合是四项不同指标。跨线程后台工作继续使用保持 `Send` 的阶段，不以局部执行 future 破坏现有 `tokio::spawn` 契约。取消/drop 必须仍释放原 guard、租约和转发器。
 
-完整会话 decode 保持事务内的完整验证。同事务复用证明只省 serde：scope、根行和 budget 仍强制 SELECT，核对原主体、version/lease、行身份与原始 JSON。PostgreSQL READ COMMITTED 下连续查询可能读取不同已提交版本；不能把同一事务等同于同一快照。证明仅持有实际事务引用，不跨会话写入、事务或请求缓存。
+完整会话 decode 保持事务内的完整验证。同事务复用证明只省 serde：scope、根行和 budget 仍强制 SELECT，核对原主体、version/lease、行身份与原始 JSON。PostgreSQL READ COMMITTED 下连续查询可能读取不同已提交版本；不能把同一事务等同于同一快照。证明仅持有实际事务引用，不跨会话写入、事务或请求缓存。若事务已持有 `agent_session` 排他锁、已在同事务 `SELECT` 中核对原始 `state_json` 且每次修改 JSON 严格递增 `version`，其 SQL `UPDATE` 的 `WHERE` 条件允许使用短字段 CAS（`id`、`actor_id`、`device_id`、`version`、`lease_token`），不再在 SQL `UPDATE` 中重复比对整列 `state_json`。
 
 Signal 原始回执收尾还须包含原生会话完整读取、原命令核验、原能力动作核验、命令来源和电脑结果恢复的实际 poll。各阶段沿用调用方的原事务，保留全部查询与原始身份验证；读取仍逐次完整解码，失败时不把部分恢复的 after-image 覆盖原会话。
 

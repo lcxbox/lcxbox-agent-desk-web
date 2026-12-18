@@ -63,7 +63,8 @@ pub async fn get_turn_usage(
     // Clamp the requested range to the configured TURN retention window, and resolve
     // the effective granularity (wide ranges force `day`).
     let now = desk_agent_data_store::datetime::utc_now();
-    let retention = crate::usage_retention::load(db).await?;
+    let read_db = db.read();
+    let retention = crate::usage_retention::load(&read_db).await?;
     let range = usage_query::resolve_effective_range(
         query.from.as_deref(),
         query.to.as_deref(),
@@ -78,7 +79,7 @@ pub async fn get_turn_usage(
     let items = if range.is_empty {
         Vec::new()
     } else {
-        query_turn_usage(db, range.from, range.to, range.granularity)
+        query_turn_usage(&read_db, range.from, range.to, range.granularity)
             .await?
             .into_iter()
             .map(|row| TurnUsageItem {

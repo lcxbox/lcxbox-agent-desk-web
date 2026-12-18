@@ -70,19 +70,23 @@ pub(super) async fn stop_subagent_on(
         wait_ends = pre_stop_wait.retain_closed(&closed_awaiting);
         crate::decision_resume::withdraw_on(txn, &child, &stopped).await?;
         stopped.version = stored.version.checked_add(1).ok_or_else(invalid)?;
-        let changed = session_row::Entity::update_many()
-            .set(session_row::ActiveModel {
-                state_json: Set(stopped.encode_json_for_storage().map_err(|_| invalid())?),
-                version: Set(stopped.version),
-                lease_token: Set(i64::try_from(stopped.lease_token).map_err(|_| invalid())?),
-                lease_deadline: Set(None),
-                updated_at: Set(now),
-                ..Default::default()
-            })
-            .filter(session_row::Column::Id.eq(stored.id))
-            .filter(session_row::Column::Version.eq(stored.version))
-            .exec(txn)
-            .await?;
+        let projection = crate::agent_session_store::AgentSessionProjection::from_session(&stopped);
+        let changed = crate::agent_session_store::apply_projection_to_update(
+            session_row::Entity::update_many()
+                .set(session_row::ActiveModel {
+                    state_json: Set(stopped.encode_json_for_storage().map_err(|_| invalid())?),
+                    version: Set(stopped.version),
+                    lease_token: Set(i64::try_from(stopped.lease_token).map_err(|_| invalid())?),
+                    lease_deadline: Set(None),
+                    updated_at: Set(now),
+                    ..Default::default()
+                })
+                .filter(session_row::Column::Id.eq(stored.id))
+                .filter(session_row::Column::Version.eq(stored.version)),
+            &projection,
+        )
+        .exec(txn)
+        .await?;
         if changed.rows_affected != 1 {
             return Err(invalid());
         }

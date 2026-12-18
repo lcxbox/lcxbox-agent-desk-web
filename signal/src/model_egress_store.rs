@@ -303,20 +303,6 @@ impl SignalModelEgressStore {
         })
         .await
         .map_err(model_gate::admission_error)?;
-        // Acquire SQLite's writer slot before reading the validation snapshot.
-        // A deferred read followed by UPDATE can fail immediately with BUSY_SNAPSHOT
-        // despite busy_timeout when another connection commits in between.
-        if self.db.get_database_backend() == sea_orm::DbBackend::Sqlite {
-            model_egress_receipt::Entity::update_many()
-                .col_expr(
-                    model_egress_receipt::Column::ReceiptId,
-                    Expr::col(model_egress_receipt::Column::ReceiptId),
-                )
-                .filter(model_egress_receipt::Column::ReceiptId.eq(receipt_id))
-                .exec(&txn)
-                .await?;
-        }
-
         txn.mark_phase("source_fence");
         let row = model_egress_receipt::Entity::find_by_id(receipt_id)
             .one(&txn)
@@ -422,10 +408,6 @@ impl SignalModelEgressStore {
             .filter(model_egress_receipt::Column::ModelOutputEnvelopeId.is_null())
             .filter(model_egress_receipt::Column::ModelOutputDigestSha256.is_null())
             .filter(model_egress_receipt::Column::ModelOutputLabelSha256.is_null())
-            .filter(model_egress_receipt::Column::InputSnapshotJson.eq(row.input_snapshot_json))
-            .filter(model_egress_receipt::Column::InputLineageJson.eq(row.input_lineage_json))
-            .filter(model_egress_receipt::Column::DestinationJson.eq(row.destination_json))
-            .filter(model_egress_receipt::Column::EnvelopeIdsJson.eq(row.envelope_ids_json))
             .filter(
                 model_egress_receipt::Column::ExportAuthorizationId.eq(row.export_authorization_id),
             )

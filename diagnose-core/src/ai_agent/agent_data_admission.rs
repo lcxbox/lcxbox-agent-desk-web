@@ -227,6 +227,11 @@ fn original_retrieval(
     now: u64,
 ) -> Result<OriginalRetrievalCall, &'static str> {
     let (kind, purpose, maximum) = match context.arguments {
+        ParsedDataCall::ReadMemories(_) => (
+            RetrievalCallKind::Read,
+            SourceReadPurpose::ModelMemory,
+            context.maximum_response_bytes,
+        ),
         ParsedDataCall::SearchMemories(_) => (
             RetrievalCallKind::Relevance,
             SourceReadPurpose::ModelMemory,

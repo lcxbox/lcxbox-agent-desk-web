@@ -12,7 +12,8 @@ use desk_diagnose_core::{
     session::PersistedAgentSession,
 };
 use sea_orm::{
-    ColumnTrait, EntityTrait, QueryFilter, Set, TransactionTrait, sea_query::OnConflict,
+    ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter, Set, TransactionTrait,
+    sea_query::OnConflict,
 };
 
 pub(crate) async fn write(
@@ -32,6 +33,14 @@ pub(crate) async fn write(
         }
         Err(error) => {
             txn.rollback().await?;
+            if let AgentStoreError::Backend(ref db_err) = error
+                && shared::is_duplicate_summary_db_error(db.get_database_backend(), db_err)
+            {
+                return Ok(AgentDataRead {
+                    result: shared::result(MemoryWriteOutcome::Conflict, "duplicate_summary", None),
+                    projection: None,
+                });
+            }
             Err(error)
         }
     }
@@ -118,12 +127,11 @@ async fn write_on(
             super::native_export::load_call_set_with_projections_on(db, &archive.proof.source_set)
                 .await?
         {
-            observed |= read
-                .proof
-                .usage
-                .memories
-                .iter()
-                .any(|m| m.memory_id == *memory_id && m.revision == *expected_revision);
+            observed |= read.proof.usage.memories.iter().any(|m| {
+                m.memory_id == *memory_id
+                    && m.revision == *expected_revision
+                    && m.purpose == MemoryUsePurpose::BodyRead
+            });
         }
         for label in &labels {
             if label.provenance.source_provider_id == "agent-conversation-snapshot" {
@@ -135,12 +143,11 @@ async fn write_on(
                     label,
                 )
                 .await?;
-                observed |= read
-                    .proof
-                    .usage
-                    .memories
-                    .iter()
-                    .any(|m| m.memory_id == *memory_id && m.revision == *expected_revision);
+                observed |= read.proof.usage.memories.iter().any(|m| {
+                    m.memory_id == *memory_id
+                        && m.revision == *expected_revision
+                        && m.purpose == MemoryUsePurpose::BodyRead
+                });
             }
         }
         if !observed {

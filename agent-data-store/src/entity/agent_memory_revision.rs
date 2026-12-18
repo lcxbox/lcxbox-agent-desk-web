@@ -20,6 +20,8 @@ pub struct Model {
     pub logical_mutation_id: String,
     pub write_outcome: String,
     #[sea_orm(column_type = "Text")]
+    pub summary: String,
+    #[sea_orm(column_type = "Text")]
     pub body: String,
     #[sea_orm(column_type = "Text")]
     pub context: Option<String>,

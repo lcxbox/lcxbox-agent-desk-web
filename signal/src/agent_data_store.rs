@@ -31,7 +31,9 @@ mod history_view;
 mod keyword_search;
 mod memory_history;
 mod memory_keyword;
+mod memory_read;
 mod memory_write;
+pub(crate) use memory_read::read as read_memories;
 pub(crate) use memory_write::write as write_memory;
 mod memory_search;
 mod memory_source;
@@ -314,7 +316,6 @@ pub(crate) async fn accept_input_on<C: ConnectionTrait + ConfigConnection>(
     if let Some(data) = &mut session.agent_data {
         data.current_memories.clear();
         data.read_uses.clear();
-        data.history_dependencies.clear();
         data.memory_state_generation = u64::try_from(row.memory_state_generation)
             .map_err(|_| invalid("invalid memory state generation"))?;
         data.control_generation = u64::try_from(row.control_generation)
@@ -352,7 +353,6 @@ pub(crate) async fn accept_input_on<C: ConnectionTrait + ConfigConnection>(
             retrieval_task_id: None,
             history_access_scope,
             memory_access_scope,
-            history_dependencies: Vec::new(),
             read_uses: Vec::new(),
         }));
     }
