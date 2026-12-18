@@ -58,7 +58,9 @@ fn store_failure(error: crate::agent_data_store::AgentStoreError) -> HttpRespons
         AgentStoreError::Inaccessible | AgentStoreError::SourceUnavailable => {
             (DeskErrorCode::PERMISSION_ERROR, None)
         }
-        AgentStoreError::Capacity => (DeskErrorCode::PRECONDITION_FAILED, None),
+        AgentStoreError::UnobservedMemoryTarget
+        | AgentStoreError::Capacity
+        | AgentStoreError::ReplyBudget(_) => (DeskErrorCode::PRECONDITION_FAILED, None),
         AgentStoreError::Invalid(_) => (DeskErrorCode::INVALID_PARAMS, None),
         AgentStoreError::Stale { current_revision } => {
             (DeskErrorCode::REVISION_CONFLICT, Some(current_revision))

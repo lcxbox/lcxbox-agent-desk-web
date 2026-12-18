@@ -23,7 +23,7 @@ pub struct SessionRow<R> {
     pub lease_deadline_ms: Option<i64>,
     /// Manager `org_id IS NULL`; always true on OSS.
     pub personal: bool,
-    /// Manager `turn_state`; `None` on OSS.
+    /// Both hosts store `turn_state`.
     pub turn_state: Option<String>,
 }
 
@@ -73,6 +73,8 @@ pub struct SessionPatch<'a> {
     pub updated_at_ms: Option<i64>,
     /// Written by Manager only, and only when set.
     pub turn_state: Option<&'a str>,
+    /// Projected `PersistedAgentSession` summary/filter columns.
+    pub projection: Option<&'a crate::session_projection::AgentSessionProjection>,
 }
 
 /// Row conditions of a CAS or touch lock. Unset fields add no condition.

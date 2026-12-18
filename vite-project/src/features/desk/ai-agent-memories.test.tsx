@@ -12,9 +12,9 @@ const memoryId = 'mem_AAECAwQFBgcICQoLDA0ODw';
 const sourceId = 'src_h42i';
 const otherId = 'mem_AAAAAAAAAAAAAAAAAAAAAA';
 const memory = { memory_id: memoryId, revision: 7, scope: 'personal', source_device: null,
-    content: 'Prefer Chinese',
+    summary: 'Language: Chinese', content: 'Prefer Chinese',
     context: 'For technical discussions', status: 'active', source_ids: [sourceId],
-    observed_at_unix_ms: 100, updated_at_unix_ms: 200, valid_from_unix_ms: 100, valid_until_unix_ms: null };
+    observed_at_unix_ms: 100, updated_at_unix_ms: 200, last_accessed_at_unix_ms: 250, valid_from_unix_ms: 100, valid_until_unix_ms: null };
 const page = (memories = [memory], next: string | null = null) => ({ memories, next_cursor: next,
     memory_state_generation: 17, control_generation: 8 });
 const response = (data: unknown) => ({ ok: true, json: async () => ({ success: true, code: 0, data }) });
@@ -28,6 +28,7 @@ it('lists saved facts and sources without requiring automatic memory to be enabl
     vi.stubGlobal('fetch', fetchMock);
     renderPage();
     await screen.findByText('Prefer Chinese');
+    expect(screen.getByText('Language: Chinese')).toBeVisible();
     expect(screen.getByText('For technical discussions')).toBeVisible();
     expect(screen.getByRole('button', { name: 'View source 1' })).toBeEnabled();
     expect(screen.getByRole('button', { name: 'Delete memory' })).toBeEnabled();
@@ -107,7 +108,7 @@ it('requires an explicit clear confirmation and sends the collection generation 
 it('does not claim a stale control succeeded and refreshes the changed memory', async () => {
     let posts = 0;
     const fetchMock = vi.fn(async (_url: string, options: RequestInit) => {
-        if (options.method !== 'POST') return response(page(posts ? [{ ...memory, revision: 8, content: 'Prefer English' }] : [memory]));
+        if (options.method !== 'POST') return response(page(posts ? [{ ...memory, revision: 8, summary: 'Language: English', content: 'Prefer English' }] : [memory]));
         posts += 1;
         return receipt(JSON.parse(options.body as string).operation_id, 'stale_target');
     });
@@ -201,7 +202,7 @@ it('renders memory quota card with active, pending cleanup, disabled idle TTL, a
         active_records: 10,
         pending_cleanup_records: 2,
         max_revisions_per_fact: 10,
-        current_facts_limit: 8,
+        current_summaries_limit: 48,
         old_revision_days: 30,
         idle_ttl_days: 180,
     };
@@ -220,7 +221,7 @@ it('renders memory quota card with active, pending cleanup, disabled idle TTL, a
         }
         pageCalls += 1;
         if (pageCalls === 1) return response({ ...page([memory]), next_cursor: otherId, quota });
-        if (pageCalls === 2) return response({ ...page([{ ...memory, memory_id: otherId, content: 'Page two memory' }]), quota: null });
+        if (pageCalls === 2) return response({ ...page([{ ...memory, memory_id: otherId, summary: 'Second page', content: 'Page two memory' }]), quota: null });
         return response({ ...page([memory]), quota: nextQuota });
     });
     vi.stubGlobal('fetch', fetchMock);
@@ -231,6 +232,7 @@ it('renders memory quota card with active, pending cleanup, disabled idle TTL, a
     expect(within(quotaCard).getByText('2 KB / 2 MB')).toBeVisible();
     expect(within(quotaCard).getByText('Active: 10')).toBeVisible();
     expect(within(quotaCard).getByText('Pending cleanup: 2')).toBeVisible();
+    expect(within(quotaCard).getByText('Summary index cap: 48')).toBeVisible();
     expect(within(quotaCard).getByText('Inactive eviction: 180 days')).toBeVisible();
 
     fireEvent.click(screen.getByRole('button', { name: 'Load more' }));

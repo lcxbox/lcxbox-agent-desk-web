@@ -145,10 +145,7 @@ async fn actual_accepted_producer_reads_model_memory_and_replays_the_identical_r
     let proof = first.projection.as_ref().unwrap();
     assert_eq!(proof.usage.purpose, SourceReadPurpose::ModelMemory);
     assert_eq!(proof.usage.memories.len(), 1);
-    assert_eq!(
-        proof.usage.memories[0].purpose,
-        MemoryUsePurpose::HistoricalReference
-    );
+    assert_eq!(proof.usage.memories[0].purpose, MemoryUsePurpose::BodyRead);
     assert_eq!(
         proof
             .usage
@@ -721,7 +718,7 @@ async fn storage_views_apply_original_device_consent_and_keep_pending_facts_out_
             &store.db,
             &authority,
             &account_version,
-            MemoryUsePurpose::CurrentFact
+            MemoryUsePurpose::SummaryIndex
         )
         .await
         .is_err()
@@ -853,7 +850,7 @@ async fn one_thousand_independent_facts_keep_sparse_retrieval_bounded_and_readab
         &store.db,
         &authority,
         &result.versions[0],
-        MemoryUsePurpose::CurrentFact,
+        MemoryUsePurpose::SummaryIndex,
     )
     .await
     .unwrap();
@@ -889,7 +886,7 @@ async fn one_thousand_independent_facts_keep_sparse_retrieval_bounded_and_readab
             &store.db,
             &authority,
             &result.versions[rank],
-            MemoryUsePurpose::CurrentFact,
+            MemoryUsePurpose::SummaryIndex,
         )
         .await
         .unwrap();

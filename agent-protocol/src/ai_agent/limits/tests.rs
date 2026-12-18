@@ -7,8 +7,15 @@ fn defaults_preserve_content_and_work_counts_and_use_three_second_searches() {
     limits.validate().unwrap();
     let memory = &limits.memory;
     assert_eq!(
-        (memory.draft_bytes, memory.source_refs, memory.current_facts),
-        (2048, 8, 8)
+        (
+            memory.draft_bytes,
+            memory.summary_bytes,
+            memory.source_refs,
+            memory.current_summaries,
+            memory.current_summary_bytes,
+            memory.read_batch,
+        ),
+        (2048, 160, 8, 48, 12 * 1024, 8)
     );
     assert_eq!(memory.user_instructions_bytes, 8192);
     let search = &limits.retrieval;
@@ -91,6 +98,7 @@ fn query_limits_count_unicode_scalars_and_custom_counts_and_windows_apply() {
 fn configurable_content_limits_apply_to_new_writes_without_hiding_stored_content() {
     let mut limits = AgentMemoryLimits::default();
     let draft: MemoryDraft = serde_json::from_value(serde_json::json!({
+        "summary": "偏好简短测试摘要",
         "content": "中".repeat(1000), "context": null,
         "source_refs": (0..9).map(|i| serde_json::json!({"kind":"input","id":format!("source-{i}"),"revision":1,"role":"evidence"})).collect::<Vec<_>>()
     })).unwrap();
@@ -128,7 +136,7 @@ fn policy_round_trips_all_limits_and_rejects_invalid_configuration_at_its_bounda
         wincode::deserialize::<AgentDataPolicy>(&encoded).unwrap(),
         policy
     );
-    for invalid in 0..7 {
+    for invalid in 0..10 {
         let mut bad = policy.clone();
         match invalid {
             0 => bad.limits.retrieval.owner_scan_ms = 0,
@@ -137,10 +145,15 @@ fn policy_round_trips_all_limits_and_rejects_invalid_configuration_at_its_bounda
             3 => bad.limits.retrieval.episode.query_ttl_ms = 0,
             4 => bad.limits.retrieval.episode.unused_projection_ttl_ms = 0,
             5 => bad.limits.retrieval.episode.query_ttl_ms = u64::MAX,
+            6 => bad.limits.memory.summary_bytes = 0,
+            7 => bad.limits.memory.summary_bytes = MAX_MEMORY_SUMMARY_BYTES + 1,
+            8 => bad.limits.memory.current_summaries = 0,
             _ => bad.limits.retrieval.episode.unused_projection_ttl_ms = u64::MAX,
         }
         assert!(bad.validate().is_err());
     }
+    policy.limits.memory.summary_bytes = MAX_MEMORY_SUMMARY_BYTES;
+    policy.validate().unwrap();
 }
 
 #[test]
@@ -364,7 +377,7 @@ fn memory_list_result_defaults_optional_quota_and_round_trips_quota_usage() {
             active_records: 3,
             pending_cleanup_records: 1,
             max_revisions_per_fact: 10,
-            current_facts_limit: 12,
+            current_summaries_limit: 48,
             old_revision_days: 30,
             idle_ttl_days: 180,
         }),

@@ -216,18 +216,22 @@ impl SignalAgentSessionStore {
             }
             let new_version = row.version + 1;
             session.version = new_version;
+            let projection = super::AgentSessionProjection::from_session(&session);
             let state_json = session
                 .encode_json_for_storage()
                 .map_err(|e| internal(format!("encode completion session: {e}")))?;
-            let result = agent_session::Entity::update_many()
-                .col_expr(agent_session::Column::StateJson, Expr::value(state_json))
-                .col_expr(agent_session::Column::Version, Expr::value(new_version))
-                .col_expr(agent_session::Column::UpdatedAt, Expr::value(now_dt))
-                .filter(agent_session::Column::Id.eq(row.id))
-                .filter(agent_session::Column::Version.eq(row.version))
-                .exec(&self.db)
-                .await
-                .map_err(|e| internal(format!("save completion session: {e}")))?;
+            let result = super::apply_projection_to_update(
+                agent_session::Entity::update_many()
+                    .col_expr(agent_session::Column::StateJson, Expr::value(state_json))
+                    .col_expr(agent_session::Column::Version, Expr::value(new_version))
+                    .col_expr(agent_session::Column::UpdatedAt, Expr::value(now_dt))
+                    .filter(agent_session::Column::Id.eq(row.id))
+                    .filter(agent_session::Column::Version.eq(row.version)),
+                &projection,
+            )
+            .exec(&self.db)
+            .await
+            .map_err(|e| internal(format!("save completion session: {e}")))?;
             if result.rows_affected == 1 {
                 return Ok(EventAppend::Appended);
             }
@@ -313,18 +317,22 @@ impl SignalAgentSessionStore {
             }
             let new_version = row.version + 1;
             session.version = new_version;
+            let projection = super::AgentSessionProjection::from_session(&session);
             let state_json = session
                 .encode_json_for_storage()
                 .map_err(|e| internal(format!("encode auto-follow-up prune: {e}")))?;
-            let result = agent_session::Entity::update_many()
-                .col_expr(agent_session::Column::StateJson, Expr::value(state_json))
-                .col_expr(agent_session::Column::Version, Expr::value(new_version))
-                .col_expr(agent_session::Column::UpdatedAt, Expr::value(now_dt))
-                .filter(agent_session::Column::Id.eq(row.id))
-                .filter(agent_session::Column::Version.eq(row.version))
-                .exec(&self.db)
-                .await
-                .map_err(|e| internal(format!("save auto-follow-up prune: {e}")))?;
+            let result = super::apply_projection_to_update(
+                agent_session::Entity::update_many()
+                    .col_expr(agent_session::Column::StateJson, Expr::value(state_json))
+                    .col_expr(agent_session::Column::Version, Expr::value(new_version))
+                    .col_expr(agent_session::Column::UpdatedAt, Expr::value(now_dt))
+                    .filter(agent_session::Column::Id.eq(row.id))
+                    .filter(agent_session::Column::Version.eq(row.version)),
+                &projection,
+            )
+            .exec(&self.db)
+            .await
+            .map_err(|e| internal(format!("save auto-follow-up prune: {e}")))?;
             if result.rows_affected == 1 {
                 if notified {
                     log::info!(
@@ -376,18 +384,22 @@ impl SignalAgentSessionStore {
             }
             let new_version = row.version + 1;
             session.version = new_version;
+            let projection = super::AgentSessionProjection::from_session(&session);
             let state_json = session
                 .encode_json_for_storage()
                 .map_err(|e| internal(format!("encode unknown execution session: {e}")))?;
-            let result = agent_session::Entity::update_many()
-                .col_expr(agent_session::Column::StateJson, Expr::value(state_json))
-                .col_expr(agent_session::Column::Version, Expr::value(new_version))
-                .col_expr(agent_session::Column::UpdatedAt, Expr::value(now_dt))
-                .filter(agent_session::Column::Id.eq(row.id))
-                .filter(agent_session::Column::Version.eq(row.version))
-                .exec(&self.db)
-                .await
-                .map_err(|e| internal(format!("save unknown execution session: {e}")))?;
+            let result = super::apply_projection_to_update(
+                agent_session::Entity::update_many()
+                    .col_expr(agent_session::Column::StateJson, Expr::value(state_json))
+                    .col_expr(agent_session::Column::Version, Expr::value(new_version))
+                    .col_expr(agent_session::Column::UpdatedAt, Expr::value(now_dt))
+                    .filter(agent_session::Column::Id.eq(row.id))
+                    .filter(agent_session::Column::Version.eq(row.version)),
+                &projection,
+            )
+            .exec(&self.db)
+            .await
+            .map_err(|e| internal(format!("save unknown execution session: {e}")))?;
             if result.rows_affected == 1 {
                 return Ok(EventAppend::Appended);
             }

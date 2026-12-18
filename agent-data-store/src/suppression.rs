@@ -108,9 +108,9 @@ pub async fn suppress_on<C: ConnectionTrait>(
                 .add(source_use::Column::SourceRevision.eq(signed(source.revision)?)),
         );
     }
-    let uses = source_use::Entity::find()
+    let projections = source_use::Entity::find()
         .select_only()
-        .column(source_use::Column::AuthorizationId)
+        .column(source_use::Column::ProjectionId)
         .filter(source_use::Column::ActorId.eq(actor))
         .filter(used_sources)
         .into_query();
@@ -118,7 +118,7 @@ pub async fn suppress_on<C: ConnectionTrait>(
         .col_expr(authorization::Column::RevokedAtMs, Expr::value(Some(now)))
         .filter(authorization::Column::ActorId.eq(actor))
         .filter(authorization::Column::RevokedAtMs.is_null())
-        .filter(authorization::Column::AuthorizationId.in_subquery(uses))
+        .filter(authorization::Column::ProjectionId.in_subquery(projections))
         .exec(db)
         .await?;
     Ok(delta)
@@ -174,9 +174,9 @@ pub async fn revoke_memory_uses_on<C: ConnectionTrait>(
     through: i64,
     now: i64,
 ) -> Result<(), AgentStoreError> {
-    let uses = memory_use::Entity::find()
+    let projections = memory_use::Entity::find()
         .select_only()
-        .column(memory_use::Column::AuthorizationId)
+        .column(memory_use::Column::ProjectionId)
         .filter(memory_use::Column::ActorId.eq(actor))
         .filter(memory_use::Column::MemoryId.eq(memory))
         .filter(memory_use::Column::MemoryRevision.lte(through))
@@ -185,7 +185,7 @@ pub async fn revoke_memory_uses_on<C: ConnectionTrait>(
         .col_expr(authorization::Column::RevokedAtMs, Expr::value(Some(now)))
         .filter(authorization::Column::ActorId.eq(actor))
         .filter(authorization::Column::RevokedAtMs.is_null())
-        .filter(authorization::Column::AuthorizationId.in_subquery(uses))
+        .filter(authorization::Column::ProjectionId.in_subquery(projections))
         .exec(db)
         .await?;
     Ok(())

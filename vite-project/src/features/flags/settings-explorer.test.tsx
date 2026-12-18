@@ -164,14 +164,14 @@ it('repairs damaged settings and rejects empty, out-of-range and unsafe integer 
 
 it('finds localized names and deferred overrides without fetching the unrelated value', async () => {
     const group: Entry = {
-        key: 'agent_data_policy.limits.memory.current_facts', group: 'agent-data',
+        key: 'agent_data_policy.limits.memory.current_summaries', group: 'agent-data',
         access: 'editable', origin: 'required', scope: 'signal', applicable_roles: ['default'],
     };
     const model: Entry = { ...group, key: 'request_options.enable_thinking', group: 'models', origin: 'deferred' };
     const load = vi.fn(async (): Promise<Fields> => ({ [model.key]: { kind: 'select', value: true } }));
     mount([group, model], entry => ({ id: entry.key, load, manual: true }));
     await screen.findByText(model.key);
-    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'facts injected' } });
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'summaries injected' } });
     expect(screen.getByText(group.key)).toBeVisible();
     expect(screen.queryByText(model.key)).toBeNull();
     fireEvent.change(screen.getByRole('searchbox'), { target: { value: '' } });

@@ -50,7 +50,7 @@ function MemoryQuotaCard({ quota }: { quota: MemoryQuotaUsage }) {
                         {t('pages.aiAgent.memory.quota.maxRevisionsPerFact', { count: quota.max_revisions_per_fact })}
                     </Badge>
                     <Badge variant="outline">
-                        {t('pages.aiAgent.memory.quota.currentFactsLimit', { count: quota.current_facts_limit })}
+                        {t('pages.aiAgent.memory.quota.currentSummariesLimit', { count: quota.current_summaries_limit })}
                     </Badge>
                 </div>
             </CardHeader>
@@ -194,7 +194,8 @@ export default function AiAgentMemories() {
             {page?.memories.map(memory => <Card key={`${memory.memory_id}:${memory.revision}`}>
                 <CardHeader className="flex-row flex-wrap items-start justify-between gap-3 space-y-0 pb-3">
                     <div className="min-w-0 flex-1 space-y-2">
-                        <CardTitle className="whitespace-pre-wrap break-words text-base font-medium"><SecretText text={memory.content} /></CardTitle>
+                        <CardTitle className="whitespace-pre-wrap break-words text-base font-medium"><SecretText text={memory.summary} /></CardTitle>
+                        <p className="whitespace-pre-wrap break-words text-sm"><SecretText text={memory.content} /></p>
                         {memory.context && <p className="whitespace-pre-wrap break-words text-sm text-muted-foreground"><SecretText text={memory.context} /></p>}
                     </div>
                     <Button variant="ghost" size="sm" disabled={loading || saving}
@@ -209,6 +210,7 @@ export default function AiAgentMemories() {
                                 ?? memory.source_device?.recorded_name ?? t('pages.aiAgent.memory.scopeDevice')}</dd></div>
                         <div><dt className="inline">{t('pages.aiAgent.memory.version')}{': '}</dt><dd className="inline">{memory.revision}</dd></div>
                         <div><dt className="inline">{t('pages.aiAgent.memory.updated')}{': '}</dt><dd className="inline">{date(memory.updated_at_unix_ms, i18n.language)}</dd></div>
+                        <div><dt className="inline">{t('pages.aiAgent.memory.lastAccessed')}{': '}</dt><dd className="inline">{date(memory.last_accessed_at_unix_ms, i18n.language)}</dd></div>
                         <div><dt className="inline">{t('pages.aiAgent.memory.observed')}{': '}</dt><dd className="inline">{date(memory.observed_at_unix_ms, i18n.language)}</dd></div>
                     </dl>
                     {memory.status !== 'active' && <p className="text-sm text-muted-foreground">{t(`pages.aiAgent.memory.status.${memory.status}`)}</p>}

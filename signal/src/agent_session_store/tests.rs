@@ -3134,3 +3134,233 @@ async fn concurrent_tasks_survive_persistence_and_next_user_turn() {
     assert!(restored.execution_state.contains(&a));
     assert!(!restored.execution_state.contains(&b));
 }
+
+#[tokio::test]
+async fn list_ai_agent_sessions_refills_corrupted_rows_excludes_workbenches_and_respects_dynamic_title_limit()
+ {
+    let store = store().await;
+    let now = desk_agent_data_store::datetime::utc_now();
+    let long_question = "word ".repeat(60);
+
+    for (index, (id, role, question)) in [
+        (
+            "valid-older",
+            desk_diagnose_core::subagent::AgentRole::Main,
+            long_question.as_str(),
+        ),
+        (
+            "valid-newer",
+            desk_diagnose_core::subagent::AgentRole::Main,
+            "Short recent question",
+        ),
+        (
+            "workbench-main",
+            desk_diagnose_core::subagent::AgentRole::Coordinator {
+                workbench_id: "wb-1".into(),
+                request_id: Some("req-1".into()),
+                issue_source: None,
+            },
+            "Workbench coordinator prompt",
+        ),
+        (
+            "corrupted-newest",
+            desk_diagnose_core::subagent::AgentRole::Main,
+            "Will be corrupted",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut params = claim(&format!("turn-{id}"));
+        params.conversation_id = id.into();
+        let mut session = store.claim_turn(params).await.unwrap();
+        session.surface = AgentSessionSurface::AiAgent;
+        session.agent_role = role;
+        session
+            .conversation
+            .push(desk_diagnose_core::chat::ChatMessage::text(
+                format!("msg-{id}"),
+                desk_diagnose_core::chat::ChatRole::User,
+                question,
+            ));
+        session.finish_turn(
+            TurnState::Idle,
+            desk_utils::datetime::rfc3339(jiff::Timestamp::now()),
+        );
+        let txn = store.db.begin().await.unwrap();
+        session.version = crate::agent_subagent_store::write_child_session_on(
+            &txn,
+            &session,
+            desk_agent_data_store::datetime::utc_now(),
+        )
+        .await
+        .unwrap();
+        txn.commit().await.unwrap();
+        let age_secs = (4 - index as i64) * 60;
+        let ts = now
+            - desk_agent_data_store::datetime::database_interval(jiff::SignedDuration::from_secs(
+                age_secs,
+            ));
+        agent_session::Entity::update_many()
+            .col_expr(agent_session::Column::UpdatedAt, Expr::value(ts))
+            .filter(agent_session::Column::ConversationId.eq(id))
+            .exec(&store.db)
+            .await
+            .unwrap();
+    }
+
+    agent_session::Entity::update_many()
+        .col_expr(agent_session::Column::StateJson, Expr::value("{"))
+        .filter(agent_session::Column::ConversationId.eq("corrupted-newest"))
+        .exec(&store.db)
+        .await
+        .unwrap();
+
+    let listed = store
+        .list_ai_agent_sessions("1", "device-1", 2)
+        .await
+        .unwrap();
+    assert_eq!(
+        listed
+            .iter()
+            .map(|row| row.session_id.as_str())
+            .collect::<Vec<_>>(),
+        ["valid-newer", "valid-older"]
+    );
+    let initial_len = listed[1].title.as_deref().unwrap().chars().count();
+    assert!(
+        initial_len <= 100,
+        "unexpected initial limit: {initial_len}"
+    );
+
+    let mut policy = crate::agent_data_config::policy(&store.db).await;
+    let expected_rev = policy.revision;
+    policy.conversation_title_max_chars = 160;
+    crate::agent_data_config::update_policy(
+        &store.db,
+        &desk_agent_protocol::ai_agent::user_instructions::AgentDataPolicyUpdate {
+            expected_revision: expected_rev,
+            policy,
+        },
+    )
+    .await
+    .unwrap();
+
+    let listed_expanded = store
+        .list_ai_agent_sessions("1", "device-1", 2)
+        .await
+        .unwrap();
+    let expanded_len = listed_expanded[1].title.as_deref().unwrap().chars().count();
+    assert!(expanded_len > initial_len && expanded_len <= 163);
+}
+
+#[tokio::test]
+async fn retire_unsupported_rejects_renewed_lease_deadline_and_rotated_token() {
+    let store = store().await;
+    let now = desk_agent_data_store::datetime::utc_now();
+    let old_ts = now
+        - desk_agent_data_store::datetime::database_interval(jiff::SignedDuration::from_hours(48));
+    let expired_ts = now
+        - desk_agent_data_store::datetime::database_interval(jiff::SignedDuration::from_mins(5));
+    let active_ts = now
+        + desk_agent_data_store::datetime::database_interval(jiff::SignedDuration::from_mins(10));
+    let cutoff = now
+        - desk_agent_data_store::datetime::database_interval(jiff::SignedDuration::from_hours(24));
+
+    let mut legacy = serde_json::to_value(PersistedAgentSession::new(
+        "legacy-b08",
+        "1",
+        "device-1",
+        1,
+        desk_agent_protocol::AgentScope {
+            granted: vec![],
+            expires_at: None,
+            policy_name: None,
+        },
+        "2026-01-01T00:00:00Z",
+    ))
+    .unwrap();
+    legacy["surface"] = serde_json::json!("ai_agent");
+    legacy["conversation_schema_version"] =
+        serde_json::json!(desk_diagnose_core::session::CONVERSATION_SCHEMA_VERSION - 1);
+    legacy["agent_data"] = serde_json::json!({"model_history_exclusions": []});
+    let raw = legacy.to_string();
+
+    let candidate = agent_session::ActiveModel {
+        conversation_id: Set("legacy-b08".into()),
+        actor_id: Set("1".into()),
+        device_id: Set("device-1".into()),
+        turn_state: Set("running".into()),
+        conversation_schema_version: Set(Some(
+            i32::from(desk_diagnose_core::session::CONVERSATION_SCHEMA_VERSION) - 1,
+        )),
+        state_json: Set(raw),
+        version: Set(3),
+        lease_token: Set(9),
+        lease_deadline: Set(Some(expired_ts)),
+        created_at: Set(old_ts),
+        updated_at: Set(old_ts),
+        ..Default::default()
+    }
+    .insert(&store.db)
+    .await
+    .unwrap();
+
+    agent_session::Entity::update_many()
+        .col_expr(
+            agent_session::Column::LeaseDeadline,
+            Expr::value(Some(active_ts)),
+        )
+        .filter(agent_session::Column::Id.eq(candidate.id))
+        .exec(&store.db)
+        .await
+        .unwrap();
+    let refreshed = agent_session::Entity::find_by_id(candidate.id)
+        .one(&store.db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        !super::management::retire_unsupported_for_expiry(&store.db, &refreshed, cutoff)
+            .await
+            .unwrap()
+    );
+
+    agent_session::Entity::update_many()
+        .col_expr(
+            agent_session::Column::LeaseDeadline,
+            Expr::value(Some(expired_ts)),
+        )
+        .col_expr(agent_session::Column::LeaseToken, Expr::value(10))
+        .filter(agent_session::Column::Id.eq(candidate.id))
+        .exec(&store.db)
+        .await
+        .unwrap();
+    assert!(
+        !super::management::retire_unsupported_for_expiry(&store.db, &candidate, cutoff)
+            .await
+            .unwrap()
+    );
+    let still_running = agent_session::Entity::find_by_id(candidate.id)
+        .one(&store.db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(still_running.turn_state, "running");
+    assert_eq!(still_running.lease_token, 10);
+
+    assert!(
+        super::management::retire_unsupported_for_expiry(&store.db, &still_running, cutoff)
+            .await
+            .unwrap()
+    );
+    let retired = agent_session::Entity::find_by_id(candidate.id)
+        .one(&store.db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(retired.turn_state, "cancelled");
+    assert_eq!(retired.version, 4);
+    assert_eq!(retired.lease_token, 11);
+    assert!(retired.lease_deadline.is_none());
+}

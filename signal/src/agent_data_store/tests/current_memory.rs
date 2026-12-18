@@ -77,10 +77,14 @@ async fn ready_request_for(
         .unwrap();
     let usage = block.uses[0].clone();
     let envelope = block.source_envelopes[0].clone();
-    let content = CurrentMemoryPayload::new(block.memory_state_generation, block.records)
-        .encode(8192, jiff::Timestamp::now().as_millisecond() as u64)
-        .unwrap()
-        .unwrap();
+    let content = CurrentMemoryPayload::new(
+        block.memory_state_generation,
+        block.has_more,
+        block.summaries,
+    )
+    .encode(8192, jiff::Timestamp::now().as_millisecond() as u64)
+    .unwrap()
+    .unwrap();
     let mut message = desk_diagnose_core::chat::ChatMessage::text(
         "actual-current-memory",
         desk_diagnose_core::chat::ChatRole::User,
@@ -89,16 +93,8 @@ async fn ready_request_for(
     message.data_envelope = Some(envelope.clone());
     let data = fixture.session.agent_data.as_mut().unwrap();
     data.current_memories = usage.memories.clone();
-    data.read_uses.push(usage.reference());
-    for source in &usage.history_dependencies {
-        if let Some(old) = data.history_dependencies.iter().find(|old| {
-            old.source_id == source.source_id && old.source_revision == source.source_revision
-        }) {
-            assert_eq!(old, source);
-        } else {
-            data.history_dependencies.push(source.clone());
-        }
-    }
+    data.read_uses
+        .push(usage.reference(ReadProjectionKind::CurrentMemories));
     let previous = fixture.session.version;
     fixture.session.version += 1;
     let changed = agent_session::Entity::update_many()
@@ -232,14 +228,18 @@ async fn real_running_session_prepares_exact_current_facts_without_creating_or_c
         )
         .await
         .unwrap();
-    assert_eq!(first.records.len(), 1);
+    assert_eq!(first.summaries.len(), 1);
     assert_eq!(first.source_envelopes.len(), 1);
     assert_eq!(first.uses.len(), 1);
     let now = jiff::Timestamp::now().as_millisecond() as u64;
-    let content = CurrentMemoryPayload::new(first.memory_state_generation, first.records.clone())
-        .encode(8192, now)
-        .unwrap()
-        .unwrap();
+    let content = CurrentMemoryPayload::new(
+        first.memory_state_generation,
+        first.has_more,
+        first.summaries.clone(),
+    )
+    .encode(8192, now)
+    .unwrap()
+    .unwrap();
     let row = projection_row::Entity::find()
         .filter(projection_row::Column::ProjectionId.eq(&first.uses[0].projection_id))
         .one(&fixture.store.db)
@@ -264,7 +264,7 @@ async fn real_running_session_prepares_exact_current_facts_without_creating_or_c
             .as_ref()
             .unwrap()
             .read_uses
-            .contains(&first.uses[0].reference())
+            .contains(&first.uses[0].reference(ReadProjectionKind::CurrentMemories))
     );
     let charged = quota::Entity::find()
         .one(&fixture.store.db)
@@ -282,7 +282,8 @@ async fn real_running_session_prepares_exact_current_facts_without_creating_or_c
         )
         .await
         .unwrap();
-    assert_eq!(replay.records, first.records);
+    assert_eq!(replay.summaries, first.summaries);
+    assert_eq!(replay.has_more, first.has_more);
     assert_eq!(replay.source_envelopes, first.source_envelopes);
     assert_eq!(replay.uses, first.uses);
     assert_eq!(
@@ -363,7 +364,9 @@ async fn current_fact_selection_omits_conflicted_expired_and_unfittable_facts_wi
         .await
         .unwrap();
         assert!(
-            block.records.is_empty() && block.source_envelopes.is_empty() && block.uses.is_empty()
+            block.summaries.is_empty()
+                && block.source_envelopes.is_empty()
+                && block.uses.is_empty()
         );
         assert_eq!(
             projection_row::Entity::find()
@@ -399,7 +402,7 @@ async fn a_source_policy_change_blocks_current_cache_replay_and_does_not_create_
     let source = evidence::Entity::find()
         .filter(
             evidence::Column::Id.eq(desk_agent_data_store::source_rows::memory(
-                &block.records[0].source_ids[0],
+                &block.uses[0].roots[0].source_id,
             )),
         )
         .one(&fixture.store.db)
@@ -432,16 +435,43 @@ async fn a_source_policy_change_blocks_current_cache_replay_and_does_not_create_
         .count(&fixture.store.db)
         .await
         .unwrap();
+    let empty = current::prepare(
+        &fixture.store.db,
+        &fixture.session,
+        &fixture.destination,
+        "policy-preparation",
+        8192,
+    )
+    .await
+    .unwrap();
     assert!(
-        current::prepare(
+        empty.summaries.is_empty() && empty.uses.is_empty() && empty.source_envelopes.is_empty(),
+        "unexportable memory must be skipped without creating a new projection"
+    );
+    let access = super::model_sources::access(&fixture.store).await;
+    let devices = fixture
+        .session
+        .agent_data
+        .as_ref()
+        .unwrap()
+        .request_memory_devices()
+        .iter()
+        .cloned()
+        .collect();
+    assert!(
+        super::super::model_sources::validate_memory_devices_on(
             &fixture.store.db,
-            &fixture.session,
+            &fixture.session.actor_id,
+            &devices,
+            &block.uses[0],
+            &access,
             &fixture.destination,
-            "policy-preparation",
-            8192
+            &AgentDataPolicy::default(),
+            jiff::Timestamp::now().as_millisecond() as u64,
         )
         .await
-        .is_err()
+        .is_err(),
+        "earlier cached projection must still fail live re-validation after no_export change"
     );
     assert_eq!(
         quota::Entity::find()
@@ -471,7 +501,6 @@ async fn original_missing_consent_and_temporary_conversations_never_load_account
         data.temporary = temporary;
         if temporary {
             data.history_access_scope = None;
-            data.history_dependencies.clear();
         }
         agent_session::Entity::update_many()
             .col_expr(
@@ -497,7 +526,9 @@ async fn original_missing_consent_and_temporary_conversations_never_load_account
         .await
         .unwrap();
         assert!(
-            block.records.is_empty() && block.source_envelopes.is_empty() && block.uses.is_empty()
+            block.summaries.is_empty()
+                && block.source_envelopes.is_empty()
+                && block.uses.is_empty()
         );
         assert_eq!(
             quota::Entity::find()
@@ -730,11 +761,15 @@ async fn current_memory_preparation_accepts_platform_capacity_above_the_old_fixe
     )
     .await
     .unwrap();
-    assert!(!block.records.is_empty());
-    let content = CurrentMemoryPayload::new(block.memory_state_generation, block.records)
-        .encode(64 * 1024, jiff::Timestamp::now().as_millisecond() as u64)
-        .unwrap()
-        .unwrap();
+    assert!(!block.summaries.is_empty());
+    let content = CurrentMemoryPayload::new(
+        block.memory_state_generation,
+        block.has_more,
+        block.summaries,
+    )
+    .encode(64 * 1024, jiff::Timestamp::now().as_millisecond() as u64)
+    .unwrap()
+    .unwrap();
     let proof = projection::load_on(
         &fixture.store.db,
         &fixture.session.actor_id,
@@ -744,4 +779,319 @@ async fn current_memory_preparation_accepts_platform_capacity_above_the_old_fixe
     .unwrap()
     .unwrap();
     proof.proof.validate_cached_result(&content).unwrap();
+}
+
+#[tokio::test]
+async fn current_memories_order_by_last_accessed_desc_without_advancing_last_accessed_itself() {
+    let fixture = Fixture::new("current-last-accessed-order").await;
+    let m1 = fixture
+        .session
+        .agent_data
+        .as_ref()
+        .unwrap()
+        .current_memories[0]
+        .memory_id
+        .clone();
+    let (m2, _, _) = super::memory_read::seed_at_generation(
+        &fixture.store,
+        1,
+        "accessed-m2",
+        "Prefer Chinese for accessed-m2",
+    )
+    .await;
+    let (m3, _, _) = super::memory_read::seed_at_generation(
+        &fixture.store,
+        1,
+        "accessed-m3",
+        "Prefer Chinese for accessed-m3",
+    )
+    .await;
+    for (id, accessed) in [(&m1, 100_i64), (&m2, 500_i64), (&m3, 300_i64)] {
+        fact::Entity::update_many()
+            .col_expr(fact::Column::LastAccessedAtMs, Expr::value(accessed))
+            .filter(fact::Column::MemoryId.eq(id))
+            .exec(&fixture.store.db)
+            .await
+            .unwrap();
+    }
+
+    let first = current::prepare(
+        &fixture.store.db,
+        &fixture.session,
+        &fixture.destination,
+        "accessed-order-1",
+        12 * 1024,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        first
+            .summaries
+            .iter()
+            .map(|item| item.memory_id.as_str())
+            .collect::<Vec<_>>(),
+        vec![m2.as_str(), m3.as_str(), m1.as_str()]
+    );
+    // Preparing CurrentMemories must not modify last_accessed_at_ms.
+    for (id, expected) in [(&m1, 100_i64), (&m2, 500_i64), (&m3, 300_i64)] {
+        let row = fact::Entity::find()
+            .filter(fact::Column::MemoryId.eq(id))
+            .one(&fixture.store.db)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.last_accessed_at_ms, expected);
+    }
+
+    // Promoting m1 (now higher than 500) puts m1 first on the next current::prepare.
+    fact::Entity::update_many()
+        .col_expr(fact::Column::LastAccessedAtMs, Expr::value(900_i64))
+        .filter(fact::Column::MemoryId.eq(&m1))
+        .exec(&fixture.store.db)
+        .await
+        .unwrap();
+    let second = current::prepare(
+        &fixture.store.db,
+        &fixture.session,
+        &fixture.destination,
+        "accessed-order-2",
+        12 * 1024,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        second
+            .summaries
+            .iter()
+            .map(|item| item.memory_id.as_str())
+            .collect::<Vec<_>>(),
+        vec![m1.as_str(), m2.as_str(), m3.as_str()]
+    );
+}
+
+#[tokio::test]
+async fn expired_unused_current_memories_gc_preserves_unconsumed_tool_projections() {
+    let fixture = Fixture::new("current-unused-gc").await;
+    let m1 = fixture
+        .session
+        .agent_data
+        .as_ref()
+        .unwrap()
+        .current_memories[0]
+        .memory_id
+        .clone();
+    fact::Entity::update_many()
+        .col_expr(
+            fact::Column::LastAccessedAtMs,
+            Expr::value(jiff::Timestamp::now().as_millisecond()),
+        )
+        .filter(fact::Column::MemoryId.eq(&m1))
+        .exec(&fixture.store.db)
+        .await
+        .unwrap();
+    let block = current::prepare(
+        &fixture.store.db,
+        &fixture.session,
+        &fixture.destination,
+        "unused-current-gc",
+        8192,
+    )
+    .await
+    .unwrap();
+    let current_id = block.uses[0].projection_id.clone();
+    let mut tool_proof = super::projection::proof("{}", "unused-tool-gc");
+    tool_proof.kind = ReadProjectionKind::Tool;
+    tool_proof.tool_name = "read_memories".into();
+    tool_proof.producer_message_id = Some("tool-producer".into());
+    tool_proof.producer_output_envelope_id = Some(tool_proof.source_envelope.envelope_id.clone());
+    tool_proof.tool_call_id = Some("tool-call-1".into());
+    tool_proof.actor_id = fixture.session.actor_id.clone();
+    tool_proof.root_conversation_id = fixture.session.conversation_id.clone();
+    tool_proof.source_device_ref = fixture
+        .session
+        .agent_data
+        .as_ref()
+        .unwrap()
+        .source_device_ref
+        .clone();
+    let tool_id = tool_proof.usage.projection_id.clone();
+    projection::prepare_on(
+        &fixture.store.db,
+        &tool_proof,
+        "{}",
+        &AgentDataPolicy::default(),
+        tool_proof.created_at_unix_ms + 1,
+    )
+    .await
+    .unwrap();
+    let current_row = projection::load_on(&fixture.store.db, "1", &current_id)
+        .await
+        .unwrap()
+        .unwrap()
+        .row;
+    let tool_row = projection::load_on(&fixture.store.db, "1", &tool_id)
+        .await
+        .unwrap()
+        .unwrap()
+        .row;
+    let future_now = (current_row.unused_until_ms.max(tool_row.unused_until_ms) + 1) as u64;
+    let before = quota::Entity::find()
+        .one(&fixture.store.db)
+        .await
+        .unwrap()
+        .unwrap();
+    let outcome =
+        super::super::output_archive::gc::collect_actor(&fixture.store.db, future_now, 64)
+            .await
+            .unwrap();
+    assert!(outcome.removed >= 1);
+    assert!(
+        projection::load_on(&fixture.store.db, "1", &current_id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        projection::load_on(&fixture.store.db, "1", &tool_id)
+            .await
+            .unwrap()
+            .is_some(),
+        "unconsumed kind='tool' projections must stay preserved for frozen replay"
+    );
+    let after = quota::Entity::find()
+        .one(&fixture.store.db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        before.metadata_bytes - after.metadata_bytes,
+        outcome.refunded_metadata_bytes
+    );
+}
+
+#[tokio::test]
+async fn snapshot_policy_pushing_proof_over_64kib_drops_trailing_summaries_and_sets_has_more() {
+    use crate::entity::agent_memory_revision as fact_revision;
+    use desk_agent_protocol::ai_agent::source::HistoryDependency;
+    use sea_orm::ActiveModelTrait;
+
+    let fixture = Fixture::new("current-proof-m9-drop").await;
+    let m1 = fixture
+        .session
+        .agent_data
+        .as_ref()
+        .unwrap()
+        .current_memories[0]
+        .memory_id
+        .clone();
+    let (m2, m2_source_id, _) = super::memory_read::seed_at_generation(
+        &fixture.store,
+        1,
+        "m9-second",
+        "Prefer Chinese for m9-second",
+    )
+    .await;
+    fact::Entity::update_many()
+        .col_expr(fact::Column::LastAccessedAtMs, Expr::value(500_i64))
+        .filter(fact::Column::MemoryId.eq(&m1))
+        .exec(&fixture.store.db)
+        .await
+        .unwrap();
+    fact::Entity::update_many()
+        .col_expr(fact::Column::LastAccessedAtMs, Expr::value(100_i64))
+        .col_expr(fact::Column::AcceptedInputSeq, Expr::value(1_i64))
+        .filter(fact::Column::MemoryId.eq(&m2))
+        .exec(&fixture.store.db)
+        .await
+        .unwrap();
+    let ev = evidence::Entity::find()
+        .filter(evidence::Column::MemoryId.eq(&m2))
+        .one(&fixture.store.db)
+        .await
+        .unwrap()
+        .unwrap();
+    let orig = origin::Entity::find()
+        .filter(origin::Column::Id.eq(ev.origin_id))
+        .one(&fixture.store.db)
+        .await
+        .unwrap()
+        .unwrap();
+    origin::Entity::update_many()
+        .col_expr(origin::Column::AcceptedInputSeq, Expr::value(1_i64))
+        .filter(origin::Column::Id.eq(orig.id))
+        .exec(&fixture.store.db)
+        .await
+        .unwrap();
+    fact_revision::Entity::update_many()
+        .col_expr(fact_revision::Column::AcceptedInputSeq, Expr::value(1_i64))
+        .filter(fact_revision::Column::MemoryId.eq(&m2))
+        .exec(&fixture.store.db)
+        .await
+        .unwrap();
+    super::owner_memory::rebuild_evidence_proof(&fixture.store, &m2_source_id).await;
+
+    let mut policy: SourceUsePolicy = serde_json::from_str(&orig.policy_json).unwrap();
+    policy.fixed_destinations = std::iter::once(fixture.destination.clone())
+        .chain((0..650).map(|idx| DestinationIdentity::Model {
+            connection_id: format!("conn-b-{idx}"),
+            connection_revision: 1,
+            model_id: format!("model-b-{idx}"),
+            profile_revision: 1,
+        }))
+        .collect();
+    let large_origin = origin::ActiveModel {
+        actor_id: sea_orm::ActiveValue::Set(orig.actor_id.clone()),
+        device_ref: sea_orm::ActiveValue::Set(orig.device_ref.clone()),
+        conversation_id: sea_orm::ActiveValue::Set(orig.conversation_id.clone()),
+        root_conversation_id: sea_orm::ActiveValue::Set(orig.root_conversation_id.clone()),
+        native_id: sea_orm::ActiveValue::Set("m9-large-policy-origin".into()),
+        accepted_input_seq: sea_orm::ActiveValue::Set(1),
+        kind: sea_orm::ActiveValue::Set(orig.kind.clone()),
+        original_sha256: sea_orm::ActiveValue::Set(orig.original_sha256.clone()),
+        history_admitted: sea_orm::ActiveValue::Set(orig.history_admitted),
+        deletion_generation: sea_orm::ActiveValue::Set(1),
+        deleted_at_ms: sea_orm::ActiveValue::Set(None),
+        policy_json: sea_orm::ActiveValue::Set(serde_json::to_string(&policy).unwrap()),
+        created_at_ms: sea_orm::ActiveValue::Set(orig.created_at_ms),
+        statement_timezone: sea_orm::ActiveValue::Set(orig.statement_timezone.clone()),
+        ..Default::default()
+    }
+    .insert(&fixture.store.db)
+    .await
+    .unwrap();
+    let deps = vec![HistoryDependency {
+        source_id: desk_diagnose_core::native_ids::fixture_source_id(&"m9-large-policy"),
+        source_revision: 1,
+        origin_id: large_origin.id,
+        origin_deletion_generation: 1,
+        policy_revision: policy.policy_revision,
+        expires_at_unix_ms: None,
+    }];
+    fact_revision::Entity::update_many()
+        .col_expr(
+            fact_revision::Column::DependenciesJson,
+            Expr::value(serde_json::to_string(&deps).unwrap()),
+        )
+        .filter(fact_revision::Column::MemoryId.eq(&m2))
+        .exec(&fixture.store.db)
+        .await
+        .unwrap();
+
+    let prepared = current::prepare(
+        &fixture.store.db,
+        &fixture.session,
+        &fixture.destination,
+        "m9-proof-drop",
+        12 * 1024,
+    )
+    .await
+    .unwrap();
+    assert!(prepared.has_more);
+    assert_eq!(prepared.summaries.len(), 1);
+    assert_eq!(prepared.summaries[0].memory_id, m1);
+    let stored = projection::load_on(&fixture.store.db, "1", &prepared.uses[0].projection_id)
+        .await
+        .unwrap()
+        .unwrap();
+    stored.proof.validate_current_proof_budget().unwrap();
 }

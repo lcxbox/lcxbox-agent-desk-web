@@ -28,6 +28,21 @@ pub fn validate(text: &str) -> Result<(), &'static str> {
     Ok(())
 }
 
+/// Validates a required single-line memory summary: rejects newlines, carriage returns,
+/// and other control characters before trimming, checks non-empty UTF-8 byte budget,
+/// and applies the same credential filters as retained memory bodies.
+pub fn validate_summary(text: &str, max_bytes: usize) -> Result<String, &'static str> {
+    if text.chars().any(char::is_control) {
+        return Err("unsupported memory summary");
+    }
+    let trimmed = text.trim();
+    if trimmed.is_empty() || trimmed.len() > max_bytes {
+        return Err("unsupported memory summary");
+    }
+    validate(trimmed)?;
+    Ok(trimmed.to_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -68,5 +83,28 @@ mod tests {
             assert_eq!(validate(value).unwrap_err(), "unsupported memory content");
         }
         validate("项目背景\n\t工作目录 /Projects/Repo\r\n默认中文").unwrap();
+    }
+
+    #[test]
+    fn summary_validation_rejects_newlines_and_control_bytes_before_trim_and_checks_credentials() {
+        for bad in [
+            "",
+            "   ",
+            "line1\n",
+            "\rline1",
+            "line1\nline2",
+            "summary\twith\ttab",
+            "summary\0hidden",
+            "password=synthetic-test-value",
+            "验证码是 123456",
+        ] {
+            assert!(validate_summary(bad, 160).is_err(), "{bad:?}");
+        }
+        assert_eq!(
+            validate_summary("  默认中文输出  ", 160).unwrap(),
+            "默认中文输出"
+        );
+        assert!(validate_summary("  默认中文  ", 12).is_ok());
+        assert!(validate_summary("  默认中文  ", 11).is_err());
     }
 }

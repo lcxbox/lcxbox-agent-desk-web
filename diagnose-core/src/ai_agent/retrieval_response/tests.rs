@@ -247,6 +247,7 @@ fn memories(count: usize) -> desk_agent_protocol::ai_agent::memory::MemorySearch
                 scope: MemoryScope::Personal,
                 source_device: None,
 
+                summary: format!("记忆摘要 {index}"),
                 content: "汉\n\"C:\\目录\"".repeat(35),
                 context: Some("来自本人明确陈述".repeat(20)),
                 status: if index == 0 {
@@ -257,6 +258,7 @@ fn memories(count: usize) -> desk_agent_protocol::ai_agent::memory::MemorySearch
                 source_ids: vec![format!("evidence-{index}"), format!("background-{index}")],
                 observed_at_unix_ms: 10,
                 updated_at_unix_ms: 20,
+                last_accessed_at_unix_ms: 20,
                 valid_from_unix_ms: 20,
                 valid_until_unix_ms: (index == 0).then_some(20),
             })
@@ -477,6 +479,7 @@ fn history_reply_keeps_large_whole_versions_and_rejects_nonadvancing_empty_pages
             .into_iter()
             .map(|revision| MemoryHistoryEntry {
                 revision,
+                summary: format!("历史摘要 {revision}"),
                 content: "x".repeat(40 * 1024),
                 context: Some("original context".into()),
                 status: if revision == 2 {
@@ -516,5 +519,69 @@ fn history_reply_keeps_large_whole_versions_and_rejects_nonadvancing_empty_pages
             &token("history")
         )
         .is_err()
+    );
+}
+
+#[test]
+fn memory_read_packs_budgeted_prefix_moves_overflow_to_omitted_ids_and_distinguishes_single_vs_multi_failure()
+ {
+    let batch = memories(4);
+    let full = fit_memory_reads(
+        batch.memories.clone(),
+        vec!["missing-1".into()],
+        3,
+        5,
+        &ToolReplyBudget::new("call", 32 * 1024).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(full.selected_count, 4);
+    assert!(full.result.omitted_ids.is_empty());
+    assert_eq!(full.result.missing_ids, vec!["missing-1"]);
+
+    let smaller_budget = full.framed.serialized_bytes - 10;
+    let partial = fit_memory_reads(
+        batch.memories.clone(),
+        vec!["missing-1".into()],
+        3,
+        5,
+        &ToolReplyBudget::new("call", smaller_budget).unwrap(),
+    )
+    .unwrap();
+    assert!(partial.selected_count > 0 && partial.selected_count < 4);
+    assert_eq!(partial.result.memories.len(), partial.selected_count);
+    assert!(!partial.result.omitted_ids.is_empty());
+    assert_eq!(
+        partial.result.memories.len() + partial.result.omitted_ids.len(),
+        4
+    );
+    assert_eq!(
+        partial.framed.serialized_bytes,
+        measured("call", &partial.framed.content)
+    );
+    assert!(partial.framed.serialized_bytes <= smaller_budget);
+
+    let multi_err = fit_memory_reads(
+        batch.memories.clone(),
+        Vec::new(),
+        3,
+        4,
+        &ToolReplyBudget::new("call", 200).unwrap(),
+    )
+    .err()
+    .unwrap();
+    assert!(multi_err.contains("fewer memory_ids"), "{multi_err}");
+
+    let single_err = fit_memory_reads(
+        vec![batch.memories[0].clone()],
+        Vec::new(),
+        3,
+        1,
+        &ToolReplyBudget::new("call", 200).unwrap(),
+    )
+    .err()
+    .unwrap();
+    assert!(
+        single_err.contains("do not repeat the same request"),
+        "{single_err}"
     );
 }

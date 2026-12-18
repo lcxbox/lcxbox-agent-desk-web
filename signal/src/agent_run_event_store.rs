@@ -1045,34 +1045,38 @@ async fn persist_input_on(
     followup: &UserFollowupEvent,
     now: sea_orm::prelude::DateTimeUtc,
 ) -> Result<bool, AgentError> {
+    let projection = crate::agent_session_store::AgentSessionProjection::from_session(session);
     let state_json = session
         .encode_json_for_storage()
         .map_err(|error| internal(format!("encode user follow-up run: {error}")))?;
     if let Some(row_id) = row_id {
         let new_version = session.version;
-        let result = agent_session::Entity::update_many()
-            .col_expr(
-                agent_session::Column::StateJson,
-                sea_orm::sea_query::Expr::value(state_json),
-            )
-            .col_expr(
-                agent_session::Column::Version,
-                sea_orm::sea_query::Expr::value(new_version),
-            )
-            .col_expr(
-                agent_session::Column::UpdatedAt,
-                sea_orm::sea_query::Expr::value(now),
-            )
-            .filter(agent_session::Column::Id.eq(row_id))
-            .filter(agent_session::Column::Version.eq(old_version))
-            .exec(txn)
-            .await
-            .map_err(|error| internal(format!("save user follow-up run: {error}")))?;
+        let result = crate::agent_session_store::apply_projection_to_update(
+            agent_session::Entity::update_many()
+                .col_expr(
+                    agent_session::Column::StateJson,
+                    sea_orm::sea_query::Expr::value(state_json),
+                )
+                .col_expr(
+                    agent_session::Column::Version,
+                    sea_orm::sea_query::Expr::value(new_version),
+                )
+                .col_expr(
+                    agent_session::Column::UpdatedAt,
+                    sea_orm::sea_query::Expr::value(now),
+                )
+                .filter(agent_session::Column::Id.eq(row_id))
+                .filter(agent_session::Column::Version.eq(old_version)),
+            &projection,
+        )
+        .exec(txn)
+        .await
+        .map_err(|error| internal(format!("save user follow-up run: {error}")))?;
         if result.rows_affected != 1 {
             return Ok(false);
         }
     } else {
-        let inserted = agent_session::ActiveModel {
+        let mut active = agent_session::ActiveModel {
             conversation_id: Set(params.run_id.clone()),
             actor_id: Set(params.actor_id.clone()),
             device_id: Set(params.device_id.clone()),
@@ -1086,9 +1090,9 @@ async fn persist_input_on(
             created_at: Set(now),
             updated_at: Set(now),
             ..Default::default()
-        }
-        .insert(txn)
-        .await;
+        };
+        crate::agent_session_store::apply_projection_to_active(&mut active, &projection);
+        let inserted = active.insert(txn).await;
         if inserted.is_err() {
             return Ok(false);
         }

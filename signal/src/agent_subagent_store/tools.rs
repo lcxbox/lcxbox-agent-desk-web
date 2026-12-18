@@ -678,7 +678,8 @@ async fn insert_child_session_on(
     if let Some(skills) = skills {
         child.skills = skills;
     }
-    session_row::ActiveModel {
+    let projection = crate::agent_session_store::AgentSessionProjection::from_session(&child);
+    let mut active = session_row::ActiveModel {
         conversation_id: Set(row.child_conversation_id.clone()),
         actor_id: Set(root.actor_id.clone()),
         device_id: Set(root.device_id.clone()),
@@ -692,9 +693,9 @@ async fn insert_child_session_on(
         created_at: Set(now),
         updated_at: Set(now),
         ..Default::default()
-    }
-    .insert(txn)
-    .await?;
+    };
+    crate::agent_session_store::apply_projection_to_active(&mut active, &projection);
+    active.insert(txn).await?;
     Ok(())
 }
 

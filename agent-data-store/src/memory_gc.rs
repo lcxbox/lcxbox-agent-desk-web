@@ -6,8 +6,9 @@ use std::future::Future;
 use std::pin::Pin;
 
 use crate::entity::{
-    agent_citation as citation, agent_control_receipt as control_receipt, agent_history as history,
-    agent_memory as memory, agent_memory_revision as revision, agent_memory_source as source,
+    agent_citation as citation, agent_control_receipt as control_receipt,
+    agent_data_authorization as authorization, agent_history as history, agent_memory as memory,
+    agent_memory_revision as revision, agent_memory_source as source,
     agent_memory_tombstone as tombstone, agent_memory_use as memory_use,
     agent_model_output as model_output, agent_read_projection as read_projection,
     agent_runtime as runtime, agent_source_use as source_use,
@@ -22,9 +23,8 @@ use desk_agent_protocol::ai_agent::{
 };
 use desk_diagnose_core::ai_agent::memory_control::KnownMemorySource;
 use sea_orm::{
-    ColumnTrait, ConnectionTrait, EntityTrait, ExprTrait, Order, QueryFilter, QueryOrder,
-    QuerySelect,
-    sea_query::{Condition, Expr, IntoCondition, Query, SimpleExpr},
+    ColumnTrait, ConnectionTrait, EntityTrait, ExprTrait, QueryFilter, QueryOrder, QuerySelect,
+    sea_query::{Condition, Expr, IntoCondition, Query},
 };
 
 const MAX_WRITE_LRU_EVICTIONS: usize = 64;
@@ -75,6 +75,34 @@ struct SourceRefOwner {
     corrupted: bool,
 }
 
+#[derive(Default)]
+struct LazyExternalRefs {
+    loaded: Option<ExternalReferenceIndex>,
+}
+
+impl LazyExternalRefs {
+    fn new() -> Self {
+        Self { loaded: None }
+    }
+
+    async fn get<C: ConnectionTrait>(
+        &mut self,
+        db: &C,
+        actor: &str,
+    ) -> Result<&ExternalReferenceIndex, AgentStoreError> {
+        if self.loaded.is_none() {
+            self.loaded = Some(ExternalReferenceIndex::load(db, actor).await?);
+        }
+        Ok(self.loaded.as_ref().expect("loaded above"))
+    }
+
+    fn clear_owner(&mut self, memory_id: &str, only_revision: Option<i64>) {
+        if let Some(loaded) = self.loaded.as_mut() {
+            loaded.clear_owner(memory_id, only_revision);
+        }
+    }
+}
+
 impl ExternalReferenceIndex {
     async fn load<C: ConnectionTrait>(db: &C, actor: &str) -> Result<Self, AgentStoreError> {
         let rev_rows = revision::Entity::find()
@@ -85,6 +113,7 @@ impl ExternalReferenceIndex {
             .filter(revision::Column::ActorId.eq(actor))
             .filter(revision::Column::Status.ne("forgotten"))
             .filter(revision::Column::Body.ne(""))
+            .filter(revision::Column::DependenciesJson.ne("[]"))
             .into_tuple::<(String, i64, String)>()
             .all(db)
             .await?;
@@ -118,6 +147,11 @@ impl ExternalReferenceIndex {
             .filter(source::Column::ActorId.eq(actor))
             .filter(source::Column::BodyClearedAtMs.is_null())
             .filter(source::Column::RevokedAtMs.is_null())
+            .filter(
+                Condition::any()
+                    .add(source::Column::DependenciesJson.ne("[]"))
+                    .add(source::Column::KnownSourcesJson.ne("[]")),
+            )
             .into_tuple::<(String, i64, String, String)>()
             .all(db)
             .await?;
@@ -220,7 +254,7 @@ pub fn reclaim_expired_revisions_for_fact_on<'a, C: ConnectionTrait + 'a>(
                 return Ok(FactQuotaDelta::default());
             }
             let has_projection = has_active_projection_on(db, actor, now_i64).await?;
-            let mut ext_refs = ExternalReferenceIndex::load(db, actor).await?;
+            let mut ext_refs = LazyExternalRefs::new();
             let mut refunded = FactQuotaDelta::default();
             for rev in expired {
                 let delta = reclaim_revision_on(
@@ -262,7 +296,7 @@ pub fn reclaim_for_write_on<'a, C: ConnectionTrait + 'a>(
             let now_i64 = signed(now)?;
             let batch = MAX_WRITE_LRU_EVICTIONS as u64;
             let has_projection = has_active_projection_on(db, actor, now_i64).await?;
-            let mut ext_refs = ExternalReferenceIndex::load(db, actor).await?;
+            let mut ext_refs = LazyExternalRefs::new();
             let mut total = FactQuotaDelta::default();
 
             // 1. Clean already-forgotten memories (`body != ''`).
@@ -389,8 +423,8 @@ pub fn reclaim_for_write_on<'a, C: ConnectionTrait + 'a>(
                 query = query.filter(memory::Column::MemoryId.ne(target_id));
             }
             let lru = query
-                .order_by(last_activity_order_expr(), Order::Asc)
-                .order_by_asc(memory::Column::Id)
+                .order_by_asc(memory::Column::LastAccessedAtMs)
+                .order_by_asc(memory::Column::MemoryId)
                 .limit(scan_limit)
                 .all(db)
                 .await?;
@@ -440,7 +474,7 @@ pub fn collect_scheduled_on<'a, C: ConnectionTrait + 'a>(
             }
             let now_i64 = signed(now)?;
             let has_projection = has_active_projection_on(db, actor, now_i64).await?;
-            let mut ext_refs = ExternalReferenceIndex::load(db, actor).await?;
+            let mut ext_refs = LazyExternalRefs::new();
             let mut outcome = MemoryGcOutcome::default();
 
             // 1. Forgotten memories (`body != ''`).
@@ -590,18 +624,15 @@ async fn has_live_consumer_on<C: ConnectionTrait>(
     calls: Vec<String>,
     session_liveness: &dyn MemorySessionLiveness<C>,
 ) -> Result<bool, AgentStoreError> {
-    if conversations.is_empty() && calls.is_empty() {
-        return Ok(false);
-    }
-    if !conversations.is_empty()
-        && (session_liveness
-            .any_live_session_on(db, actor, &conversations)
+    for chunk in conversations.chunks(256) {
+        if session_liveness
+            .any_live_session_on(db, actor, chunk)
             .await?
             || history::Entity::find()
                 .select_only()
                 .column(history::Column::Id)
                 .filter(history::Column::ActorId.eq(actor))
-                .filter(history::Column::ConversationId.is_in(conversations.clone()))
+                .filter(history::Column::ConversationId.is_in(chunk.iter().cloned()))
                 .filter(history::Column::DeletedAtMs.is_null())
                 .filter(history::Column::ExpiresAtMs.gt(now))
                 .limit(1)
@@ -613,46 +644,56 @@ async fn has_live_consumer_on<C: ConnectionTrait>(
                 .select_only()
                 .column(citation::Column::Id)
                 .filter(citation::Column::ActorId.eq(actor))
-                .filter(citation::Column::AnswerConversationId.is_in(conversations.clone()))
+                .filter(citation::Column::AnswerConversationId.is_in(chunk.iter().cloned()))
                 .filter(citation::Column::ExpiresAtMs.gt(now))
                 .limit(1)
                 .into_tuple::<i64>()
                 .one(db)
                 .await?
-                .is_some())
-    {
-        return Ok(true);
+                .is_some()
+            || model_output::Entity::find()
+                .select_only()
+                .column(model_output::Column::Id)
+                .filter(model_output::Column::ActorId.eq(actor))
+                .filter(model_output::Column::ConversationId.is_in(chunk.iter().cloned()))
+                .limit(1)
+                .into_tuple::<i64>()
+                .one(db)
+                .await?
+                .is_some()
+        {
+            return Ok(true);
+        }
     }
-    let mut output_cond = Condition::any();
-    if !conversations.is_empty() {
-        output_cond = output_cond.add(model_output::Column::ConversationId.is_in(conversations));
+    for chunk in calls.chunks(256) {
+        if model_output::Entity::find()
+            .select_only()
+            .column(model_output::Column::Id)
+            .filter(model_output::Column::ActorId.eq(actor))
+            .filter(model_output::Column::PhysicalCallId.is_in(chunk.iter().cloned()))
+            .limit(1)
+            .into_tuple::<i64>()
+            .one(db)
+            .await?
+            .is_some()
+        {
+            return Ok(true);
+        }
     }
-    if !calls.is_empty() {
-        output_cond = output_cond.add(model_output::Column::PhysicalCallId.is_in(calls));
-    }
-    Ok(model_output::Entity::find()
-        .select_only()
-        .column(model_output::Column::Id)
-        .filter(model_output::Column::ActorId.eq(actor))
-        .filter(output_cond)
-        .limit(1)
-        .into_tuple::<i64>()
-        .one(db)
-        .await?
-        .is_some())
+    Ok(false)
 }
 
 struct PinEnv<'a, C: ConnectionTrait> {
     actor: &'a str,
     now: i64,
     has_projection: bool,
-    ext_refs: &'a ExternalReferenceIndex,
     session_liveness: &'a dyn MemorySessionLiveness<C>,
 }
 
 async fn is_pinned_on<C: ConnectionTrait>(
     db: &C,
     env: &PinEnv<'_, C>,
+    ext_refs: &mut LazyExternalRefs,
     memory_id: &str,
     only_revision: Option<i64>,
     sources: &[source::Model],
@@ -661,39 +702,52 @@ async fn is_pinned_on<C: ConnectionTrait>(
         return Ok(true);
     }
     let source_ids: BTreeSet<String> = sources.iter().map(source::Model::source_id).collect();
-    if env
-        .ext_refs
+    if ext_refs
+        .get(db, env.actor)
+        .await?
         .references_any(memory_id, only_revision, &source_ids)
     {
         return Ok(true);
     }
     let mut use_query = memory_use::Entity::find()
         .select_only()
-        .column(memory_use::Column::ConsumerConversationId)
-        .column(memory_use::Column::PhysicalCallId)
+        .column(memory_use::Column::ProjectionId)
         .filter(memory_use::Column::ActorId.eq(env.actor))
         .filter(memory_use::Column::MemoryId.eq(memory_id));
     if let Some(rev) = only_revision {
         use_query = use_query.filter(memory_use::Column::MemoryRevision.eq(rev));
     }
-    let mem_uses = use_query.into_tuple::<(String, String)>().all(db).await?;
-    let mut conversations = BTreeSet::new();
-    let mut calls = BTreeSet::new();
-    for (conv, call) in mem_uses {
-        conversations.insert(conv);
-        calls.insert(call);
-    }
+    let mut projection_ids: BTreeSet<String> = use_query
+        .into_tuple::<String>()
+        .all(db)
+        .await?
+        .into_iter()
+        .collect();
     if !source_ids.is_empty() {
-        let src_uses = source_use::Entity::find()
+        let src_projections = source_use::Entity::find()
             .select_only()
-            .column(source_use::Column::ConsumerConversationId)
-            .column(source_use::Column::PhysicalCallId)
+            .column(source_use::Column::ProjectionId)
             .filter(source_use::Column::ActorId.eq(env.actor))
             .filter(source_use::Column::SourceId.is_in(source_ids.iter().cloned()))
+            .into_tuple::<String>()
+            .all(db)
+            .await?;
+        projection_ids.extend(src_projections);
+    }
+    let mut conversations = BTreeSet::new();
+    let mut calls = BTreeSet::new();
+    let projection_list: Vec<String> = projection_ids.into_iter().collect();
+    for chunk in projection_list.chunks(256) {
+        let auth_rows = authorization::Entity::find()
+            .select_only()
+            .column(authorization::Column::ConsumerConversationId)
+            .column(authorization::Column::PhysicalCallId)
+            .filter(authorization::Column::ActorId.eq(env.actor))
+            .filter(authorization::Column::ProjectionId.is_in(chunk.iter().cloned()))
             .into_tuple::<(String, String)>()
             .all(db)
             .await?;
-        for (conv, call) in src_uses {
+        for (conv, call) in auth_rows {
             conversations.insert(conv);
             calls.insert(call);
         }
@@ -715,7 +769,7 @@ fn evict_active_memory_on<'a, C: ConnectionTrait + 'a>(
     row: memory::Model,
     now: i64,
     has_projection: bool,
-    ext_refs: &'a mut ExternalReferenceIndex,
+    ext_refs: &'a mut LazyExternalRefs,
     session_liveness: &'a dyn MemorySessionLiveness<C>,
 ) -> Pin<Box<dyn Future<Output = Result<FactQuotaDelta, AgentStoreError>> + Send + 'a>> {
     desk_diagnose_core::future::send_phase(|| async move {
@@ -747,7 +801,7 @@ fn reclaim_memory_on<'a, C: ConnectionTrait + 'a>(
     mode: EvictMode,
     now: i64,
     has_projection: bool,
-    ext_refs: &'a mut ExternalReferenceIndex,
+    ext_refs: &'a mut LazyExternalRefs,
     session_liveness: &'a dyn MemorySessionLiveness<C>,
 ) -> Pin<Box<dyn Future<Output = Result<FactQuotaDelta, AgentStoreError>> + Send + 'a>> {
     desk_diagnose_core::future::send_phase(|| {
@@ -768,12 +822,11 @@ fn reclaim_memory_on<'a, C: ConnectionTrait + 'a>(
                 actor,
                 now,
                 has_projection,
-                ext_refs,
                 session_liveness,
             };
-            let pinned = is_pinned_on(db, &env, &row.memory_id, None, &sources).await?;
+            let pinned = is_pinned_on(db, &env, ext_refs, &row.memory_id, None, &sources).await?;
 
-            if pinned && row.body.is_empty() {
+            if pinned && row.body.is_empty() && row.summary.is_empty() {
                 return Ok(FactQuotaDelta::default());
             }
             if pinned && !mode.is_forgotten() && revisions.iter().any(|r| now <= r.created_at_ms) {
@@ -781,7 +834,7 @@ fn reclaim_memory_on<'a, C: ConnectionTrait + 'a>(
             }
 
             let mut refund = FactQuotaDelta::default();
-            if !row.body.is_empty() {
+            if !row.body.is_empty() || !row.summary.is_empty() {
                 refund.memory_records -= 1;
                 refund.memory_body_bytes -= quota::memory_body(&row)?;
             }
@@ -794,7 +847,7 @@ fn reclaim_memory_on<'a, C: ConnectionTrait + 'a>(
 
             if !pinned {
                 for rev in &revisions {
-                    if !rev.body.is_empty() || rev.context.is_some() {
+                    if !rev.body.is_empty() || !rev.summary.is_empty() || rev.context.is_some() {
                         refund.memory_body_bytes -= quota::version_body(rev)?;
                     }
                     refund.metadata_bytes -= quota::version_metadata(rev)?;
@@ -825,12 +878,13 @@ fn reclaim_memory_on<'a, C: ConnectionTrait + 'a>(
                     .await?;
             } else {
                 for rev in &revisions {
-                    if !rev.body.is_empty() || rev.context.is_some() {
+                    if !rev.body.is_empty() || !rev.summary.is_empty() || rev.context.is_some() {
                         refund.memory_body_bytes -= quota::version_body(rev)?;
                     }
                     if mode.is_forgotten() {
                         // Preserve `expires_at_ms` untouched for forgotten memories (`evidence.rs` / `retained.rs`).
                         revision::Entity::update_many()
+                            .col_expr(revision::Column::Summary, Expr::value(""))
                             .col_expr(revision::Column::Body, Expr::value(""))
                             .col_expr(
                                 revision::Column::Context,
@@ -851,6 +905,7 @@ fn reclaim_memory_on<'a, C: ConnectionTrait + 'a>(
                             "superseded"
                         };
                         revision::Entity::update_many()
+                            .col_expr(revision::Column::Summary, Expr::value(""))
                             .col_expr(revision::Column::Body, Expr::value(""))
                             .col_expr(
                                 revision::Column::Context,
@@ -881,6 +936,7 @@ fn reclaim_memory_on<'a, C: ConnectionTrait + 'a>(
                     }
                 }
                 let mut head_update = memory::Entity::update_many()
+                    .col_expr(memory::Column::Summary, Expr::value(""))
                     .col_expr(memory::Column::Body, Expr::value(""))
                     .col_expr(memory::Column::Context, Expr::value(Option::<String>::None))
                     .filter(memory::Column::Id.eq(row.id))
@@ -907,7 +963,7 @@ fn reclaim_revision_on<'a, C: ConnectionTrait + 'a>(
     rev: revision::Model,
     now: i64,
     has_projection: bool,
-    ext_refs: &'a mut ExternalReferenceIndex,
+    ext_refs: &'a mut LazyExternalRefs,
     session_liveness: &'a dyn MemorySessionLiveness<C>,
 ) -> Pin<Box<dyn Future<Output = Result<FactQuotaDelta, AgentStoreError>> + Send + 'a>> {
     desk_diagnose_core::future::send_phase(|| {
@@ -923,20 +979,26 @@ fn reclaim_revision_on<'a, C: ConnectionTrait + 'a>(
                 actor,
                 now,
                 has_projection,
-                ext_refs,
                 session_liveness,
             };
-            let pinned =
-                is_pinned_on(db, &env, &rev.memory_id, Some(rev.revision), &sources).await?;
+            let pinned = is_pinned_on(
+                db,
+                &env,
+                ext_refs,
+                &rev.memory_id,
+                Some(rev.revision),
+                &sources,
+            )
+            .await?;
             let rev_forgotten = rev.status == "forgotten";
-            if pinned && rev.body.is_empty() && rev.context.is_none() {
+            if pinned && rev.body.is_empty() && rev.summary.is_empty() && rev.context.is_none() {
                 return Ok(FactQuotaDelta::default());
             }
             if pinned && !rev_forgotten && now <= rev.created_at_ms {
                 return Ok(FactQuotaDelta::default());
             }
             let mut refund = FactQuotaDelta::default();
-            if !rev.body.is_empty() || rev.context.is_some() {
+            if !rev.body.is_empty() || !rev.summary.is_empty() || rev.context.is_some() {
                 refund.memory_body_bytes -= quota::version_body(&rev)?;
             }
             if !pinned {
@@ -974,6 +1036,7 @@ fn reclaim_revision_on<'a, C: ConnectionTrait + 'a>(
                 }
                 if rev_forgotten {
                     revision::Entity::update_many()
+                        .col_expr(revision::Column::Summary, Expr::value(""))
                         .col_expr(revision::Column::Body, Expr::value(""))
                         .col_expr(
                             revision::Column::Context,
@@ -989,6 +1052,7 @@ fn reclaim_revision_on<'a, C: ConnectionTrait + 'a>(
                         _ => now,
                     };
                     revision::Entity::update_many()
+                        .col_expr(revision::Column::Summary, Expr::value(""))
                         .col_expr(revision::Column::Body, Expr::value(""))
                         .col_expr(
                             revision::Column::Context,
@@ -1023,7 +1087,7 @@ async fn reclaim_unpinned_stubs_pass_on<C: ConnectionTrait>(
     now: i64,
     maximum: u64,
     has_projection: bool,
-    ext_refs: &mut ExternalReferenceIndex,
+    ext_refs: &mut LazyExternalRefs,
     session_liveness: &dyn MemorySessionLiveness<C>,
     mut overflow: Option<&mut FactQuotaOverflow>,
 ) -> Result<(FactQuotaDelta, u64, bool), AgentStoreError> {
@@ -1052,10 +1116,9 @@ async fn reclaim_unpinned_stubs_pass_on<C: ConnectionTrait>(
             actor,
             now,
             has_projection,
-            ext_refs,
             session_liveness,
         };
-        let pinned = is_pinned_on(db, &env, &row.memory_id, None, &sources).await?;
+        let pinned = is_pinned_on(db, &env, ext_refs, &row.memory_id, None, &sources).await?;
         if pinned {
             continue;
         }
@@ -1101,10 +1164,17 @@ async fn reclaim_unpinned_stubs_pass_on<C: ConnectionTrait>(
             actor,
             now,
             has_projection,
-            ext_refs,
             session_liveness,
         };
-        let pinned = is_pinned_on(db, &env, &rev.memory_id, Some(rev.revision), &sources).await?;
+        let pinned = is_pinned_on(
+            db,
+            &env,
+            ext_refs,
+            &rev.memory_id,
+            Some(rev.revision),
+            &sources,
+        )
+        .await?;
         if pinned {
             continue;
         }
@@ -1212,40 +1282,20 @@ async fn find_idle_active_memories_on<C: ConnectionTrait>(
         .checked_mul(86_400_000)
         .ok_or(AgentStoreError::Capacity)?;
     let cutoff = now.saturating_sub(ttl_ms);
-    let recent_use = Query::select()
-        .expr(Expr::value(1))
-        .from(memory_use::Entity)
-        .and_where(
-            Expr::col((memory_use::Entity, memory_use::Column::ActorId))
-                .equals((memory::Entity, memory::Column::ActorId)),
-        )
-        .and_where(
-            Expr::col((memory_use::Entity, memory_use::Column::MemoryId))
-                .equals((memory::Entity, memory::Column::MemoryId)),
-        )
-        .and_where(Expr::col((memory_use::Entity, memory_use::Column::CreatedAtMs)).gt(cutoff))
-        .take();
     let mut query = memory::Entity::find()
         .filter(memory::Column::ActorId.eq(actor))
         .filter(memory::Column::Status.eq("active"))
         .filter(memory::Column::Body.ne(""))
-        .filter(memory::Column::UpdatedAtMs.lte(cutoff))
-        .filter(Expr::exists(recent_use).not());
+        .filter(memory::Column::LastAccessedAtMs.lte(cutoff));
     if let Some(exclude_id) = exclude_memory_id {
         query = query.filter(memory::Column::MemoryId.ne(exclude_id));
     }
     Ok(query
-        .order_by(last_activity_order_expr(), Order::Asc)
-        .order_by_asc(memory::Column::Id)
+        .order_by_asc(memory::Column::LastAccessedAtMs)
+        .order_by_asc(memory::Column::MemoryId)
         .limit(limit)
         .all(db)
         .await?)
-}
-
-fn last_activity_order_expr() -> SimpleExpr {
-    Expr::cust(
-        "CASE WHEN agent_memory.updated_at_ms >= COALESCE((SELECT u.created_at_ms FROM agent_memory_use u WHERE u.actor_id = agent_memory.actor_id AND u.memory_id = agent_memory.memory_id ORDER BY u.created_at_ms DESC LIMIT 1), 0) THEN agent_memory.updated_at_ms ELSE COALESCE((SELECT u.created_at_ms FROM agent_memory_use u WHERE u.actor_id = agent_memory.actor_id AND u.memory_id = agent_memory.memory_id ORDER BY u.created_at_ms DESC LIMIT 1), 0) END",
-    )
 }
 
 async fn update_cleared_receipts_on<C: ConnectionTrait>(

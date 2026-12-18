@@ -17,6 +17,8 @@ pub struct Model {
     pub device_ref: String,
 
     #[sea_orm(column_type = "Text")]
+    pub summary: String,
+    #[sea_orm(column_type = "Text")]
     pub body: String,
     #[sea_orm(column_type = "Text")]
     pub context: Option<String>,
@@ -28,6 +30,7 @@ pub struct Model {
     pub accepted_input_seq: i64,
     pub observed_at_ms: i64,
     pub updated_at_ms: i64,
+    pub last_accessed_at_ms: i64,
     pub valid_from_ms: i64,
     pub valid_until_ms: Option<i64>,
 }

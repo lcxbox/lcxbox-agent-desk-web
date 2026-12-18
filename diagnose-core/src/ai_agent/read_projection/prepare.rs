@@ -126,20 +126,7 @@ impl ReadProjectionProof {
                 source_provider_id: "agent-data-source".into(),
                 source_tool_name: context.tool_call.name.clone(),
                 source_object_id: Some(projection_id),
-                source_envelope_ids: usage
-                    .history_dependencies
-                    .iter()
-                    .map(|dependency| {
-                        native_ids::stable(
-                            Kind::Lineage,
-                            &(
-                                "retained-source-version-v1",
-                                &context.session.actor_id,
-                                dependency,
-                            ),
-                        )
-                    })
-                    .collect(),
+                source_envelope_ids: Vec::new(),
             },
             sensitivity: Sensitivity::Sensitive,
             allowed_destinations: vec![context.destination.clone()],

@@ -247,6 +247,18 @@ pub async fn run(collector: Arc<Collector>, receiver: Receiver, backend: Arc<dyn
     }
 }
 
+const HEALTH_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(30);
+
+fn health_matches_ignoring_timestamp(a: &WriterHealth, b: &WriterHealth) -> bool {
+    a.state == b.state
+        && a.last_persisted_ms == b.last_persisted_ms
+        && a.last_aggregated_ms == b.last_aggregated_ms
+        && a.dropped == b.dropped
+        && a.discarded == b.discarded
+        && a.settings_revision == b.settings_revision
+        && a.reason == b.reason
+}
+
 async fn run_inner(
     collector: Arc<Collector>,
     mut receiver: Receiver,
@@ -267,6 +279,7 @@ async fn run_inner(
     let mut failed = false;
     let mut retry_due: Option<Instant> = None;
     let mut draining: Option<Instant> = None;
+    let mut last_reported: Option<(WriterHealth, Instant)> = None;
     loop {
         if collector.stopping.load(Ordering::Relaxed) && draining.is_none() {
             receiver.critical.close();
@@ -340,7 +353,24 @@ async fn run_inner(
                 let health = WriterHealth { state, last_persisted_ms: last_persisted, last_aggregated_ms: last_aggregated,
                     dropped: collector.dropped(), discarded, settings_revision: collector.revision(), reported_at_ms: now,
                     reason: failed.then_some("storage_unavailable") };
-                let _ = tokio::time::timeout(draining.map_or(Duration::from_secs(2), |deadline| deadline.saturating_duration_since(Instant::now()).min(Duration::from_secs(2))), backend.report(&health)).await;
+                let should_report = last_reported.as_ref().is_none_or(|(prev, sent_at)| {
+                    !health_matches_ignoring_timestamp(prev, &health)
+                        || sent_at.elapsed() >= HEALTH_HEARTBEAT_INTERVAL
+                });
+                if should_report
+                    && tokio::time::timeout(
+                        draining.map_or(Duration::from_secs(2), |deadline| {
+                            deadline
+                                .saturating_duration_since(Instant::now())
+                                .min(Duration::from_secs(2))
+                        }),
+                        backend.report(&health),
+                    )
+                    .await
+                    .is_ok_and(|res| res.is_ok())
+                {
+                    last_reported = Some((health, Instant::now()));
+                }
                 // A Notify permit coalesces submissions. Keep draining existing
                 // backlog in bounded batches without needing another producer.
                 // A failed batch retains its timed backoff instead of spinning.

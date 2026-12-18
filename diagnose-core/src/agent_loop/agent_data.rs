@@ -32,11 +32,10 @@ pub(super) async fn prepare_request(
         .session_seam
         .agent_data_request_manifest(session, request, current_unix_ms(deps.clock)?)
         .await?;
-    let data_in_use = session.agent_data.as_ref().is_some_and(|data| {
-        !data.read_uses.is_empty()
-            || !data.current_memories.is_empty()
-            || !data.history_dependencies.is_empty()
-    });
+    let data_in_use = session
+        .agent_data
+        .as_ref()
+        .is_some_and(|data| !data.read_uses.is_empty() || !data.current_memories.is_empty());
     if manifest.is_none()
         && (data_in_use
             || (crate::ai_agent::data_access::eligible_origin(session)
@@ -163,7 +162,32 @@ pub(super) async fn dispatch_forget(
     }
     .await;
     let receipt = match invoke {
-        Ok(receipt) => receipt,
+        Ok(crate::ai_agent::seam::MemoryForgetOutcome::Committed(receipt)) => receipt,
+        Ok(crate::ai_agent::seam::MemoryForgetOutcome::UnobservedTarget { message }) => {
+            for call in calls {
+                let mut msg = ChatMessage::tool_result_from(
+                    crate::native_ids::stable(
+                        crate::native_ids::Kind::Message,
+                        &(&operation_id, &call.id, "control-unobserved"),
+                    ),
+                    &call.id,
+                    &crate::model_content::ModelContent::server_text(&message),
+                    parent.as_ref(),
+                    ServerResultSource::MemoryControlRejected,
+                )?;
+                if let Some(turn_id) = session.current_turn_id.as_ref() {
+                    msg = msg.with_turn_id(turn_id);
+                }
+                session.conversation.push(msg);
+                record_tool_completion(session, &call.id, false);
+            }
+            session.advance_steering_phase();
+            deps.session_seam.save(session).await?;
+            for call in calls {
+                notify_tool_completion(session, &call.id, false, sink);
+            }
+            return Ok(None);
+        }
         Err(error) => {
             for (index, call) in calls.iter().enumerate() {
                 let reason = if repeat_exceeded {
@@ -415,14 +439,10 @@ pub(super) async fn fresh_access(
         .ok_or_else(|| invalid("missing agent data state"))?;
     if data.control_generation != access.control_generation
         || data.memory_state_generation != access.memory_state_generation
-        || (!can_read
-            && (!data.read_uses.is_empty()
-                || !data.current_memories.is_empty()
-                || !data.history_dependencies.is_empty()))
+        || (!can_read && (!data.read_uses.is_empty() || !data.current_memories.is_empty()))
     {
         data.read_uses.clear();
         data.current_memories.clear();
-        data.history_dependencies.clear();
         data.control_generation = access.control_generation;
         data.memory_state_generation = access.memory_state_generation;
         deps.session_seam.save(session).await?;
@@ -484,6 +504,13 @@ async fn invoke(
         now_unix_ms: now,
     };
     match &arguments {
+        ParsedDataCall::ReadMemories(request) => project(
+            deps.session_seam
+                .memory()
+                .ok_or_else(|| invalid("memory storage is unavailable"))?
+                .read_memories(context, request)
+                .await?,
+        ),
         ParsedDataCall::SearchMemories(request) => {
             // A frozen narrower scope is an answerable limit, not a turn failure.
             if request.scope == AgentDeviceScope::AllMyDevices

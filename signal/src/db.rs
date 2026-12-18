@@ -190,6 +190,25 @@ fn sqlite_connection_options(url: String) -> ConnectOptions {
     options
 }
 
+pub(crate) fn sqlite_read_connection_options(url: &str) -> ConnectOptions {
+    let read_url = url
+        .replace("?mode=rwc", "?mode=ro")
+        .replace("&mode=rwc", "&mode=ro");
+    let mut options = ConnectOptions::new(read_url);
+    options
+        .max_connections(4)
+        .min_connections(1)
+        .connect_timeout(Duration::from_secs(8))
+        .sqlx_logging(false);
+    options.map_sqlx_sqlite_opts(|options| {
+        options
+            .read_only(true)
+            .foreign_keys(true)
+            .busy_timeout(Duration::from_secs(5))
+    });
+    options
+}
+
 /// Initialize database connection and return it.
 pub async fn init_db(
     config_dir: &str,
@@ -203,10 +222,12 @@ pub async fn init_db(
             let db_url = path_to_sqlite_url(&db_path);
             log::info!("Connecting to SQLite database at {}", db_url);
 
-            let opt = sqlite_connection_options(db_url);
-
-            let db = DatabaseConnection::new(Database::connect(opt).await?, configuration);
-            verify_sqlite_durability(&db).await?;
+            let opt = sqlite_connection_options(db_url.clone());
+            let writer = Database::connect(opt).await?;
+            let verify_conn = DatabaseConnection::new(writer.clone(), configuration.clone());
+            verify_sqlite_durability(&verify_conn).await?;
+            let reader = Database::connect(sqlite_read_connection_options(&db_url)).await?;
+            let db = DatabaseConnection::with_read_pool(writer, Some(reader), configuration);
 
             initialize_schema(&db).await?;
             let recovery_now = u64::try_from(jiff::Timestamp::now().as_millisecond())
@@ -237,7 +258,7 @@ pub async fn init_db(
         .await
 }
 
-const SIGNAL_SCHEMA_VERSION: i32 = 74;
+const SIGNAL_SCHEMA_VERSION: i32 = 75;
 const SCHEMA_LOCK_TABLE: &str = "signal_schema_init_lock";
 const LEGACY_SCHEMA_LOCK_TABLE: &str = "signal_schema_migration_lock";
 
@@ -939,8 +960,34 @@ mod tests {
             "idx_task_budget_schedule_day",
             "agent_task_budget_reservation",
             "idx_agent_memory_actor_status_updated",
-            "idx_agent_memory_use_activity",
+            "idx_agent_memory_actor_status_accessed",
+            "uq_agent_memory_active_summary",
             "idx_agent_memory_revision_expiry",
+            "idx_agent_session_listing",
+            "idx_agent_session_attention",
+            "idx_agent_session_lease_deadline",
+            "idx_agent_session_updated_id",
+            "idx_agent_approval_trace_root",
+            "idx_agent_main_request_steering_head",
+            "idx_agent_decision_resume_state_updated",
+            "idx_agent_action_item_delivery",
+            "idx_agent_action_item_cancel",
+            "idx_agent_action_item_conversation",
+            "idx_agent_action_item_updated",
+            "idx_agent_permission_resume_state_id",
+            "idx_agent_permission_resume_run",
+            "idx_agent_capability_dispatch_outbox_state",
+            "idx_agent_exec_task_conversation",
+            "idx_agent_exec_task_updated",
+            "idx_agent_capability_grant_run",
+            "idx_agent_grant_reservation_run",
+            "idx_model_egress_receipt_state_authorized",
+            "idx_model_egress_receipt_state_completed",
+            "idx_agent_schedule_source_conversation",
+            "idx_agent_schedule_active_run",
+            "idx_agent_schedule_run_conversation",
+            "idx_agent_schedule_run_owner",
+            "idx_agent_schedule_run_cancel_pending",
         ] {
             assert!(
                 objects.contains(required),
@@ -980,6 +1027,106 @@ mod tests {
             query_user_version(&db).await.unwrap(),
             SIGNAL_SCHEMA_VERSION
         );
+    }
+
+    #[tokio::test]
+    async fn wal_read_pool_allows_concurrent_reads_during_write_rollback_and_close() {
+        use sea_orm::{ActiveModelTrait, ColumnTrait, QueryFilter};
+
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("wal_split.db");
+        let db_url = path_to_sqlite_url(&db_path);
+
+        let db = crate::config::test_support::Database::connect(&db_url)
+            .await
+            .unwrap();
+        assert!(db.has_dedicated_read_pool());
+        verify_sqlite_durability(&db).await.unwrap();
+        initialize_schema(&db).await.unwrap();
+
+        let now = desk_agent_data_store::datetime::utc_now();
+        agent_run_event::ActiveModel {
+            event_id: sea_orm::Set("evt-committed".into()),
+            run_id: sea_orm::Set("run-wal".into()),
+            event_seq: sea_orm::Set(1),
+            input_revision: sea_orm::Set(1),
+            kind: sea_orm::Set("user_message".into()),
+            source_envelope_ids_json: sea_orm::Set("[]".into()),
+            result_envelope_ids_json: sea_orm::Set("[]".into()),
+            payload_json: sea_orm::Set("{}".into()),
+            payload_schema_version: sea_orm::Set(1),
+            created_at: sea_orm::Set(now),
+            ..Default::default()
+        }
+        .insert(&db)
+        .await
+        .unwrap();
+
+        // Hold the single WAL writer lock open with an active write transaction.
+        let write_txn = begin_write(&db, agent_run_event::Entity).await.unwrap();
+        agent_run_event::ActiveModel {
+            event_id: sea_orm::Set("evt-uncommitted".into()),
+            run_id: sea_orm::Set("run-wal".into()),
+            event_seq: sea_orm::Set(2),
+            input_revision: sea_orm::Set(1),
+            kind: sea_orm::Set("user_message".into()),
+            source_envelope_ids_json: sea_orm::Set("[]".into()),
+            result_envelope_ids_json: sea_orm::Set("[]".into()),
+            payload_json: sea_orm::Set("{}".into()),
+            payload_schema_version: sea_orm::Set(1),
+            created_at: sea_orm::Set(now),
+            ..Default::default()
+        }
+        .insert(&write_txn)
+        .await
+        .unwrap();
+
+        // Concurrent read pool succeeds without blocking on the active writer and
+        // preserves snapshot isolation (does not observe uncommitted row).
+        let read_rows = tokio::time::timeout(
+            Duration::from_secs(2),
+            agent_run_event::Entity::find()
+                .filter(agent_run_event::Column::RunId.eq("run-wal"))
+                .all(&db.read()),
+        )
+        .await
+        .expect("read pool must not block behind active write txn")
+        .unwrap();
+        assert_eq!(read_rows.len(), 1);
+        assert_eq!(read_rows[0].event_id, "evt-committed");
+
+        // Writing through `.read()` must fail cleanly (read-only pool).
+        let write_err = db
+            .read()
+            .execute_unprepared("DELETE FROM agent_run_event")
+            .await
+            .unwrap_err();
+        assert!(
+            write_err.to_string().to_lowercase().contains("readonly"),
+            "unexpected error on read-only pool write: {write_err}"
+        );
+
+        write_txn.rollback().await.unwrap();
+
+        let after_rollback = agent_run_event::Entity::find()
+            .filter(agent_run_event::Column::RunId.eq("run-wal"))
+            .all(&db.read())
+            .await
+            .unwrap();
+        assert_eq!(after_rollback.len(), 1);
+
+        db.close().await.unwrap();
+
+        let reopened = crate::config::test_support::Database::connect(&db_url)
+            .await
+            .unwrap();
+        let persisted = agent_run_event::Entity::find()
+            .filter(agent_run_event::Column::RunId.eq("run-wal"))
+            .all(&reopened.read())
+            .await
+            .unwrap();
+        assert_eq!(persisted.len(), 1);
+        reopened.close().await.unwrap();
     }
 
     #[tokio::test]
@@ -1057,6 +1204,21 @@ mod tests {
                 .await
                 .unwrap();
             initialize_schema(&db).await.unwrap();
+            let indexes = db
+                .query_all_raw(Statement::from_string(
+                    db.get_database_backend(),
+                    format!(
+                        "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = '{table}' AND sql IS NOT NULL AND sql LIKE '%{column}%'"
+                    ),
+                ))
+                .await
+                .unwrap();
+            for index_row in indexes {
+                let index_name: String = index_row.try_get("", "name").unwrap();
+                db.execute_unprepared(&format!("DROP INDEX IF EXISTS \"{index_name}\""))
+                    .await
+                    .unwrap();
+            }
             db.execute_unprepared(&format!("ALTER TABLE {table} DROP COLUMN {column}"))
                 .await
                 .unwrap();
@@ -1075,15 +1237,15 @@ mod tests {
             .await
             .unwrap();
         initialize_schema(&db).await.unwrap();
-        db.execute_unprepared("PRAGMA user_version = 73")
+        db.execute_unprepared("PRAGMA user_version = 74")
             .await
             .unwrap();
         let error = initialize_schema(&db).await.unwrap_err().to_string();
         assert!(
-            error.contains("unsupported signal database schema version 73"),
+            error.contains("unsupported signal database schema version 74"),
             "{error}"
         );
-        assert_eq!(query_user_version(&db).await.unwrap(), 73);
+        assert_eq!(query_user_version(&db).await.unwrap(), 74);
     }
 
     #[tokio::test]
@@ -1228,13 +1390,13 @@ async fn create_agent_data_indexes<C: ConnectionTrait>(db: &C) -> Result<(), DbE
         "CREATE UNIQUE INDEX IF NOT EXISTS uq_agent_memory_revision ON agent_memory_revision (memory_id, revision)",
         "CREATE UNIQUE INDEX IF NOT EXISTS uq_agent_memory_write ON agent_memory_revision (actor_id, producer_call_id, tool_call_id)",
         "CREATE INDEX IF NOT EXISTS idx_agent_memory_sources ON agent_memory_source (actor_id, memory_id, memory_revision, id)",
-        "CREATE UNIQUE INDEX IF NOT EXISTS uq_agent_memory_use ON agent_memory_use (actor_id, authorization_id, memory_id, memory_revision, purpose)",
+        "CREATE UNIQUE INDEX IF NOT EXISTS uq_agent_memory_use ON agent_memory_use (actor_id, projection_id, memory_id, memory_revision, purpose)",
         "CREATE INDEX IF NOT EXISTS idx_agent_memory_commit_gc ON agent_memory_commit (actor_id, expires_at_ms, id)",
         "CREATE UNIQUE INDEX IF NOT EXISTS uq_agent_memory_forget ON agent_memory_tombstone (actor_id, operation_id, memory_id)",
         "CREATE UNIQUE INDEX IF NOT EXISTS uq_agent_search_source ON agent_search_document (source_kind, source_id, source_revision, fragment_index)",
         "CREATE UNIQUE INDEX IF NOT EXISTS uq_agent_term_document ON agent_search_term (document_id, term)",
         "CREATE INDEX IF NOT EXISTS idx_agent_term_lookup ON agent_search_term (actor_id, term, document_id)",
-        "CREATE UNIQUE INDEX IF NOT EXISTS uq_agent_source_use ON agent_source_use (actor_id, authorization_id, source_id, source_revision, purpose)",
+        "CREATE UNIQUE INDEX IF NOT EXISTS uq_agent_source_use ON agent_source_use (actor_id, projection_id, source_id, source_revision, purpose)",
         "CREATE UNIQUE INDEX IF NOT EXISTS uq_agent_citation ON agent_citation (actor_id, answer_message_id, answer_revision)",
         "CREATE UNIQUE INDEX IF NOT EXISTS uq_agent_control_operation ON agent_control_receipt (actor_id, operation_id)",
         "CREATE INDEX IF NOT EXISTS idx_agent_retrieval_expiry ON agent_retrieval_query (actor_id, expires_at_ms, id)",
@@ -1256,13 +1418,32 @@ async fn create_agent_data_indexes<C: ConnectionTrait>(db: &C) -> Result<(), DbE
         "CREATE INDEX IF NOT EXISTS idx_agent_output_gc_due ON agent_quota (output_gc_next_scan_at_ms, id)",
         "CREATE INDEX IF NOT EXISTS idx_agent_memory_producer_pin ON agent_memory_revision (actor_id, producer_call_id, status)",
         "CREATE INDEX IF NOT EXISTS idx_agent_source_use_source ON agent_source_use (actor_id, source_id, source_revision, id)",
-        "CREATE INDEX IF NOT EXISTS idx_agent_source_use_call ON agent_source_use (actor_id, physical_call_id, id)",
         "CREATE INDEX IF NOT EXISTS idx_agent_memory_use_memory ON agent_memory_use (actor_id, memory_id, memory_revision, id)",
-        "CREATE INDEX IF NOT EXISTS idx_agent_memory_use_call ON agent_memory_use (actor_id, physical_call_id, id)",
         "CREATE INDEX IF NOT EXISTS idx_agent_memory_actor_status_updated ON agent_memory (actor_id, status, updated_at_ms, id)",
-        "CREATE INDEX IF NOT EXISTS idx_agent_memory_use_activity ON agent_memory_use (actor_id, memory_id, created_at_ms DESC)",
+        "CREATE INDEX IF NOT EXISTS idx_agent_memory_actor_status_accessed ON agent_memory (actor_id, status, last_accessed_at_ms, memory_id)",
+        "CREATE UNIQUE INDEX IF NOT EXISTS uq_agent_memory_active_summary ON agent_memory (actor_id, scope_key, summary) WHERE status = 'active' AND body != ''",
         "CREATE INDEX IF NOT EXISTS idx_agent_memory_revision_expiry ON agent_memory_revision (actor_id, expires_at_ms, id) WHERE expires_at_ms IS NOT NULL",
         "CREATE UNIQUE INDEX IF NOT EXISTS uq_agent_source_audience ON agent_device_binding (instance_id, audience)",
+        "CREATE INDEX IF NOT EXISTS idx_agent_session_listing ON agent_session (actor_id, device_id, surface, is_main, is_workbench, updated_at)",
+        "CREATE INDEX IF NOT EXISTS idx_agent_session_attention ON agent_session (actor_id) WHERE has_decision_pause = true OR pending_approval_count > 0",
+        "CREATE INDEX IF NOT EXISTS idx_agent_session_lease_deadline ON agent_session (lease_deadline) WHERE lease_deadline IS NOT NULL",
+        "CREATE INDEX IF NOT EXISTS idx_agent_session_updated_id ON agent_session (updated_at, id)",
+        "CREATE INDEX IF NOT EXISTS idx_agent_approval_trace_root ON agent_approval_trace (root_conversation_id)",
+        "CREATE INDEX IF NOT EXISTS idx_agent_main_request_steering_head ON agent_main_request (steering_head_id)",
+        "CREATE INDEX IF NOT EXISTS idx_agent_decision_resume_state_updated ON agent_decision_resume (state, updated_at_ms)",
+        "CREATE INDEX IF NOT EXISTS idx_agent_action_item_delivery ON agent_action_item (kind, completion_delivery_state, id)",
+        "CREATE INDEX IF NOT EXISTS idx_agent_action_item_cancel ON agent_action_item (status, cancel_requested_at, id)",
+        "CREATE INDEX IF NOT EXISTS idx_agent_action_item_conversation ON agent_action_item (conversation_id)",
+        "CREATE INDEX IF NOT EXISTS idx_agent_action_item_updated ON agent_action_item (updated_at)",
+        "CREATE INDEX IF NOT EXISTS idx_agent_permission_resume_state_id ON agent_permission_resume (state, id)",
+        "CREATE INDEX IF NOT EXISTS idx_agent_permission_resume_run ON agent_permission_resume (run_id)",
+        "CREATE INDEX IF NOT EXISTS idx_agent_capability_dispatch_outbox_state ON agent_capability_dispatch_outbox (state)",
+        "CREATE INDEX IF NOT EXISTS idx_agent_exec_task_conversation ON agent_exec_task (conversation_id)",
+        "CREATE INDEX IF NOT EXISTS idx_agent_exec_task_updated ON agent_exec_task (updated_at)",
+        "CREATE INDEX IF NOT EXISTS idx_agent_capability_grant_run ON agent_capability_grant (run_id)",
+        "CREATE INDEX IF NOT EXISTS idx_agent_grant_reservation_run ON agent_grant_reservation (run_id)",
+        "CREATE INDEX IF NOT EXISTS idx_model_egress_receipt_state_authorized ON model_egress_receipt (state, authorized_at)",
+        "CREATE INDEX IF NOT EXISTS idx_model_egress_receipt_state_completed ON model_egress_receipt (state, completed_at)",
     ] {
         db.execute_unprepared(ddl).await?;
     }

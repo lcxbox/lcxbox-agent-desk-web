@@ -217,7 +217,6 @@ async fn exercise_retrieval_claim(
     );
     assert_eq!(data.instructions, prior_data.instructions);
     assert_eq!(data.read_uses, prior_data.read_uses);
-    assert_eq!(data.history_dependencies, prior_data.history_dependencies);
     assert_eq!(
         data.current_actor_input_seq,
         prior_data.current_actor_input_seq

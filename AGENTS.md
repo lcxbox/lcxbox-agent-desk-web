@@ -14,7 +14,7 @@
 
 现行限制：单帧硬上限 128 KiB，阶段原始 future 上限 16 KiB，默认线程栈维持 2 MiB，显式 1 MiB/2 MiB 小栈组合回归必须通过。不要求新代码的栈用量低于旧代码，不再执行单函数、调用族、历史基线或 HEAD 的相对预算比较；历史测量仅供分析。
 
-修改 AI 编排、工具、审批、预算或会话 decode 时，必须运行适用的单帧门禁与小栈组合回归，参见 `scripts/agent-stack/README.md`。不得靠扩大线程栈、删减会话内容或业务校验、改变优化等级或新增生产任务边界通过。准备、模型、工具和收尾使用有明确所有权的阶段；原始 future、编译单帧和组合峰值分别检查。事务内解码复用必须保留每次原 SELECT、主体/version/lease 围栏和原始 JSON 比较，不能将同一事务当成同一快照，也不能改变既有 `Send`、取消或锁顺序契约。
+修改 AI 编排、工具、审批、预算或会话 decode 时，必须运行适用的单帧门禁与小栈组合回归，参见 `scripts/agent-stack/README.md`。不得靠扩大线程栈、删减会话内容或业务校验、改变优化等级或新增生产任务边界通过。准备、模型、工具和收尾使用有明确所有权的阶段；原始 future、编译单帧和组合峰值分别检查。事务内解码复用必须保留每次原 SELECT、主体/version/lease 围栏和原始 JSON 比较，不能将同一事务当成同一快照，也不能改变既有 `Send`、取消或锁顺序契约；对于已持有 `agent_session` 排他锁、已在同事务 `SELECT` 中核对原始 `state_json` 且每次修改 JSON 严格递增 `version` 的写入路径，其 SQL `UPDATE` 的 `WHERE` 条件允许改用短字段 CAS（`id`、`actor_id`、`device_id`、`version`、`lease_token`），而不重复整列比对 `state_json`。
 
 ## 构建与运行
 

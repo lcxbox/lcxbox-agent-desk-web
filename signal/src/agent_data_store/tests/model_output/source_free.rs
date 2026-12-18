@@ -55,10 +55,15 @@ async fn capture_plain_input(store: &TestStore, session: &PersistedAgentSession)
 
 async fn prepare_plain(label: &str, needs_export: bool) -> PlainAdmission {
     let (store, _, unused, _) = super::super::model_gate::fixture_with_model(label, None).await;
+    let now = jiff::Timestamp::now().as_millisecond();
     crate::entity::agent_memory::Entity::update_many()
         .col_expr(
             crate::entity::agent_memory::Column::UpdatedAtMs,
-            sea_orm::sea_query::Expr::value(jiff::Timestamp::now().as_millisecond()),
+            sea_orm::sea_query::Expr::value(now),
+        )
+        .col_expr(
+            crate::entity::agent_memory::Column::LastAccessedAtMs,
+            sea_orm::sea_query::Expr::value(now),
         )
         .exec(&store.db)
         .await

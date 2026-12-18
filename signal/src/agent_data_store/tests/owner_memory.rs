@@ -86,7 +86,7 @@ pub(super) async fn seed_with_body(
         actor_id: Set(actor.clone()),
         scope_key: Set("personal".into()),
         device_ref: Set(String::new()),
-
+        summary: Set(format!("Summary: {label}")),
         body: Set(body.clone()),
         context: Set(Some("Owner preference".into())),
         revision: Set(1),
@@ -95,6 +95,7 @@ pub(super) async fn seed_with_body(
         accepted_input_seq: Set(accepted_seq),
         observed_at_ms: Set(1),
         updated_at_ms: Set(1),
+        last_accessed_at_ms: Set(1),
         valid_from_ms: Set(1),
         valid_until_ms: Set(None),
         ..Default::default()
@@ -135,6 +136,7 @@ pub(super) async fn seed_with_body(
         tool_call_id: Set(format!("tool-{label}")),
         logical_mutation_id: Set(format!("fixture-{label}")),
         write_outcome: Set("applied".into()),
+        summary: Set(format!("Summary: {label}")),
         body: Set(body.clone()),
         context: Set(Some("Owner preference".into())),
         status: Set("active".into()),
@@ -1121,7 +1123,7 @@ async fn retained_memory_with_more_than_eight_sources_remains_readable_and_forge
     let reference = CurrentMemoryUse {
         memory_id: memory_id.clone(),
         revision: 1,
-        purpose: MemoryUsePurpose::CurrentFact,
+        purpose: MemoryUsePurpose::SummaryIndex,
     };
     let sources =
         super::super::model_sources::memory_sources_on(&store.db, "1", "", &reference, 1000)
@@ -1298,12 +1300,12 @@ async fn forgetting_one_memory_keeps_sibling_memories_from_same_turn_readable() 
     let ref_a = CurrentMemoryUse {
         memory_id: mem_a,
         revision: 1,
-        purpose: MemoryUsePurpose::CurrentFact,
+        purpose: MemoryUsePurpose::SummaryIndex,
     };
     let ref_b = CurrentMemoryUse {
         memory_id: mem_b,
         revision: 1,
-        purpose: MemoryUsePurpose::CurrentFact,
+        purpose: MemoryUsePurpose::SummaryIndex,
     };
     assert!(
         super::super::model_sources::memory_sources_on(&store.db, "1", "", &ref_a, 1001)
@@ -1396,6 +1398,7 @@ async fn memory_list_reports_quota_for_fresh_actors_skips_body_cleared_stubs_and
         actor_id: Set("1".into()),
         scope_key: Set("personal".into()),
         device_ref: Set(String::new()),
+        summary: Set(String::new()),
         body: Set(String::new()),
         context: Set(None),
         revision: Set(1),
@@ -1404,6 +1407,7 @@ async fn memory_list_reports_quota_for_fresh_actors_skips_body_cleared_stubs_and
         accepted_input_seq: Set(2),
         observed_at_ms: Set(1),
         updated_at_ms: Set(1),
+        last_accessed_at_ms: Set(1),
         valid_from_ms: Set(1),
         valid_until_ms: Set(Some(1_500)),
         ..Default::default()

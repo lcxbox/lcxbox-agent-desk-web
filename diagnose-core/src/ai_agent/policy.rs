@@ -99,11 +99,11 @@ pub fn warnings(policy: &AgentDataPolicy) -> Vec<PolicyIssue> {
         (
             PolicyIssueCode::CurrentMemoriesLimited,
             &[
-                "limits.memory.current_facts",
+                "limits.memory.current_summaries",
                 "max_memory_records",
                 "max_retrieval_document_visits",
             ][..],
-            u64::from(policy.limits.memory.current_facts),
+            u64::from(policy.limits.memory.current_summaries),
             policy
                 .max_memory_records
                 .min(u64::from(policy.max_retrieval_document_visits)),

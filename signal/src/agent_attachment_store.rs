@@ -554,115 +554,290 @@ pub async fn unavailable_attachment_ids(
 
 pub async fn cleanup(db: &DatabaseConnection) -> Result<(), DbErr> {
     let root = content_root(db).await?;
-    let txn = crate::db::begin_write(db, attachment::Entity).await?;
-    let orphan = Expr::col(attachment::Column::ConversationId).not_in_subquery(
-        sea_orm::sea_query::Query::select()
+    cleanup_db_driven_phase(db, &root).await?;
+    cleanup_disk_orphan_phase(db, &root).await?;
+    Ok(())
+}
+
+async fn cleanup_db_driven_phase(
+    db: &DatabaseConnection,
+    root: &std::path::Path,
+) -> Result<(), DbErr> {
+    // Phase 1: Under a short write txn, mark orphan rows unavailable and gather
+    // keys + empty-key orphan rows to delete without performing disk I/O inside SQLite locks.
+    let (unlink_targets, delete_empty_ids) = {
+        let txn = crate::db::begin_write(db, attachment::Entity).await?;
+        let orphan = Expr::col(attachment::Column::ConversationId).not_in_subquery(
+            sea_orm::sea_query::Query::select()
+                .column(agent_session::Column::ConversationId)
+                .from(agent_session::Entity)
+                .to_owned(),
+        );
+        let rows = attachment::Entity::find()
+            .filter(
+                sea_orm::Condition::any().add(orphan).add(
+                    sea_orm::Condition::all()
+                        .add(attachment::Column::Available.eq(false))
+                        .add(attachment::Column::ContentKey.is_not_null()),
+                ),
+            )
+            .order_by_asc(attachment::Column::CreatedAtUnixMs)
+            .limit(128)
+            .all(&txn)
+            .await?;
+        if rows.is_empty() {
+            txn.commit().await?;
+            return Ok(());
+        }
+        let conv_ids: Vec<String> = rows
+            .iter()
+            .map(|r| r.conversation_id.clone())
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let live_sessions: std::collections::HashSet<String> = agent_session::Entity::find()
+            .select_only()
             .column(agent_session::Column::ConversationId)
-            .from(agent_session::Entity)
-            .to_owned(),
-    );
-    let rows = attachment::Entity::find()
-        .filter(
-            sea_orm::Condition::any().add(orphan).add(
-                sea_orm::Condition::all()
-                    .add(attachment::Column::Available.eq(false))
-                    .add(attachment::Column::ContentKey.is_not_null()),
-            ),
-        )
-        .order_by_asc(attachment::Column::CreatedAtUnixMs)
-        .limit(128)
-        .all(&txn)
-        .await?;
-    for row in rows {
-        if let Some(key) = row.content_key {
-            let path = content_path(&root, &key)?;
-            match tokio::fs::remove_file(path).await {
-                Ok(()) => {}
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => return Err(DbErr::Custom(error.to_string())),
+            .filter(agent_session::Column::ConversationId.is_in(conv_ids))
+            .into_tuple::<String>()
+            .all(&txn)
+            .await?
+            .into_iter()
+            .collect();
+
+        let mut unlink_targets = Vec::new();
+        let mut mark_unavailable_ids = Vec::new();
+        let mut delete_empty_ids = Vec::new();
+        for row in rows {
+            if let Some(key) = row.content_key {
+                if row.available {
+                    mark_unavailable_ids.push(row.id.clone());
+                }
+                unlink_targets.push((row.id, row.conversation_id, key));
+            } else if !live_sessions.contains(&row.conversation_id) {
+                delete_empty_ids.push(row.id);
             }
+        }
+        if !mark_unavailable_ids.is_empty() {
             attachment::Entity::update_many()
-                .col_expr(
-                    attachment::Column::ContentKey,
-                    Expr::value(Option::<String>::None),
-                )
-                .filter(attachment::Column::Id.eq(&row.id))
+                .col_expr(attachment::Column::Available, Expr::value(false))
+                .filter(attachment::Column::Id.is_in(mark_unavailable_ids))
+                .filter(attachment::Column::Available.eq(true))
                 .exec(&txn)
                 .await?;
         }
-        if agent_session::Entity::find()
-            .filter(agent_session::Column::ConversationId.eq(&row.conversation_id))
-            .one(&txn)
-            .await?
-            .is_none()
-        {
-            attachment::Entity::delete_by_id(row.id).exec(&txn).await?;
+        if !delete_empty_ids.is_empty() {
+            attachment::Entity::delete_many()
+                .filter(attachment::Column::Id.is_in(delete_empty_ids.clone()))
+                .filter(attachment::Column::Available.eq(false))
+                .filter(attachment::Column::ContentKey.is_null())
+                .exec(&txn)
+                .await?;
         }
+        txn.commit().await?;
+        (unlink_targets, delete_empty_ids)
+    };
+    let _ = delete_empty_ids;
+
+    if unlink_targets.is_empty() {
+        return Ok(());
     }
-    // Keep enumeration progress between bounded sweeps, otherwise a directory
-    // containing 1024 live files can starve orphan files forever. This cursor is
-    // only cleanup scheduling; all deletion decisions still query the database.
-    static SCAN: tokio::sync::Mutex<Option<(std::path::PathBuf, tokio::fs::ReadDir)>> =
-        tokio::sync::Mutex::const_new(None);
-    let mut scan = SCAN.lock().await;
-    if scan.as_ref().is_none_or(|(path, _)| path != &root) {
-        *scan = None;
-        match tokio::fs::read_dir(&root).await {
-            Ok(files) => *scan = Some((root.clone(), files)),
+
+    // Phase 2: Unlink content files outside any DB transaction.
+    let mut unlinked = Vec::with_capacity(unlink_targets.len());
+    for (id, conversation_id, key) in unlink_targets {
+        let path = content_path(root, &key)?;
+        match tokio::fs::remove_file(path).await {
+            Ok(()) => unlinked.push((id, conversation_id, key)),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                txn.commit().await?;
-                return Ok(());
+                unlinked.push((id, conversation_id, key));
             }
             Err(error) => return Err(DbErr::Custom(error.to_string())),
         }
     }
-    for _ in 0..1024 {
-        let Some(file) = scan
-            .as_mut()
-            .ok_or_else(invalid)?
-            .1
+
+    // Phase 3: Conditionally clear content_key and delete rows whose session is absent.
+    let txn = crate::db::begin_write(db, attachment::Entity).await?;
+    let conv_ids: Vec<String> = unlinked
+        .iter()
+        .map(|(_, conv, _)| conv.clone())
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let live_sessions: std::collections::HashSet<String> = agent_session::Entity::find()
+        .select_only()
+        .column(agent_session::Column::ConversationId)
+        .filter(agent_session::Column::ConversationId.is_in(conv_ids))
+        .into_tuple::<String>()
+        .all(&txn)
+        .await?
+        .into_iter()
+        .collect();
+    let mut delete_ids = Vec::new();
+    for (id, conversation_id, key) in unlinked {
+        let cleared = attachment::Entity::update_many()
+            .col_expr(
+                attachment::Column::ContentKey,
+                Expr::value(Option::<String>::None),
+            )
+            .filter(attachment::Column::Id.eq(&id))
+            .filter(attachment::Column::Available.eq(false))
+            .filter(attachment::Column::ContentKey.eq(&key))
+            .exec(&txn)
+            .await?;
+        if cleared.rows_affected == 1 && !live_sessions.contains(&conversation_id) {
+            delete_ids.push(id);
+        }
+    }
+    if !delete_ids.is_empty() {
+        attachment::Entity::delete_many()
+            .filter(attachment::Column::Id.is_in(delete_ids))
+            .filter(attachment::Column::ContentKey.is_null())
+            .exec(&txn)
+            .await?;
+    }
+    txn.commit().await?;
+    Ok(())
+}
+
+async fn cleanup_disk_orphan_phase(
+    db: &DatabaseConnection,
+    root: &std::path::Path,
+) -> Result<(), DbErr> {
+    const PENDING_DELETE_DIR: &str = ".pending-delete";
+    let pending_dir = root.join(PENDING_DELETE_DIR);
+
+    // Finish any staged `.pending-delete` unlinks left by an earlier crash, outside DB locks.
+    if let Ok(mut pending_entries) = tokio::fs::read_dir(&pending_dir).await {
+        while let Some(entry) = pending_entries
             .next_entry()
             .await
             .map_err(|error| DbErr::Custom(error.to_string()))?
-        else {
-            *scan = None;
-            break;
-        };
-        let key = file.file_name().to_string_lossy().into_owned();
-        let temporary = key
-            .strip_prefix('.')
-            .and_then(|value| value.strip_suffix(".tmp"))
-            .and_then(|value| value.split_once('.'))
-            .is_some_and(|(id, nonce)| {
-                content_path(&root, id).is_ok() && nonce.parse::<u128>().is_ok()
-            });
-        if !temporary && content_path(&root, &key).is_err() {
-            continue;
-        }
-        if !file
-            .file_type()
-            .await
-            .map_err(|error| DbErr::Custom(error.to_string()))?
-            .is_file()
         {
-            continue;
-        }
-        let referenced = !temporary
-            && attachment::Entity::find()
-                .select_only()
-                .column(attachment::Column::Id)
-                .filter(attachment::Column::ContentKey.eq(&key))
-                .into_tuple::<String>()
-                .one(&txn)
-                .await?
-                .is_some();
-        if !referenced {
-            tokio::fs::remove_file(file.path())
+            if entry
+                .file_type()
                 .await
-                .map_err(|error| DbErr::Custom(error.to_string()))?;
+                .map_err(|error| DbErr::Custom(error.to_string()))?
+                .is_file()
+            {
+                match tokio::fs::remove_file(entry.path()).await {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(DbErr::Custom(error.to_string())),
+                }
+            }
         }
     }
-    txn.commit().await?;
+
+    // Keep enumeration progress between bounded sweeps outside any write transaction.
+    static SCAN: tokio::sync::Mutex<Option<(std::path::PathBuf, tokio::fs::ReadDir)>> =
+        tokio::sync::Mutex::const_new(None);
+    let candidates = {
+        let mut scan = SCAN.lock().await;
+        if scan.as_ref().is_none_or(|(path, _)| path != root) {
+            *scan = None;
+            match tokio::fs::read_dir(root).await {
+                Ok(files) => *scan = Some((root.to_path_buf(), files)),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+                Err(error) => return Err(DbErr::Custom(error.to_string())),
+            }
+        }
+        let mut found = Vec::new();
+        for _ in 0..1024 {
+            let Some(file) = scan
+                .as_mut()
+                .ok_or_else(invalid)?
+                .1
+                .next_entry()
+                .await
+                .map_err(|error| DbErr::Custom(error.to_string()))?
+            else {
+                *scan = None;
+                break;
+            };
+            let key = file.file_name().to_string_lossy().into_owned();
+            if key == PENDING_DELETE_DIR {
+                continue;
+            }
+            let temporary = key
+                .strip_prefix('.')
+                .and_then(|value| value.strip_suffix(".tmp"))
+                .and_then(|value| value.split_once('.'))
+                .is_some_and(|(id, nonce)| {
+                    content_path(root, id).is_ok() && nonce.parse::<u128>().is_ok()
+                });
+            if !temporary && content_path(root, &key).is_err() {
+                continue;
+            }
+            if !file
+                .file_type()
+                .await
+                .map_err(|error| DbErr::Custom(error.to_string()))?
+                .is_file()
+            {
+                continue;
+            }
+            found.push((key, file.path(), temporary));
+        }
+        found
+    };
+
+    if candidates.is_empty() {
+        return Ok(());
+    }
+
+    // Hold the SQLite writer reservation to exclude concurrent `insert_in` staging
+    // while checking live DB references and moving orphans into `.pending-delete/`.
+    let moved_paths = {
+        let txn = crate::db::begin_write(db, attachment::Entity).await?;
+        let non_temp_keys: Vec<String> = candidates
+            .iter()
+            .filter_map(|(key, _, temp)| (!temp).then_some(key.clone()))
+            .collect();
+        let referenced: std::collections::HashSet<String> = if non_temp_keys.is_empty() {
+            std::collections::HashSet::new()
+        } else {
+            attachment::Entity::find()
+                .select_only()
+                .column(attachment::Column::ContentKey)
+                .filter(attachment::Column::ContentKey.is_in(non_temp_keys))
+                .into_tuple::<Option<String>>()
+                .all(&txn)
+                .await?
+                .into_iter()
+                .flatten()
+                .collect()
+        };
+
+        let mut moved = Vec::new();
+        for (key, path, temporary) in candidates {
+            if !temporary && referenced.contains(&key) {
+                continue;
+            }
+            if moved.is_empty() {
+                tokio::fs::create_dir_all(&pending_dir)
+                    .await
+                    .map_err(|error| DbErr::Custom(error.to_string()))?;
+            }
+            let dest = pending_dir.join(format!("{}.{}", key, uuid::Uuid::new_v4().simple()));
+            match tokio::fs::rename(&path, &dest).await {
+                Ok(()) => moved.push(dest),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(DbErr::Custom(error.to_string())),
+            }
+        }
+        txn.commit().await?;
+        moved
+    };
+
+    // Unlink moved files completely outside the write transaction.
+    for path in moved_paths {
+        match tokio::fs::remove_file(path).await {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(DbErr::Custom(error.to_string())),
+        }
+    }
     Ok(())
 }
 

@@ -13,7 +13,7 @@ use super::{
 use crate::config::connection::{DatabaseConnection, DatabaseTransaction};
 use desk_agent_protocol::ai_agent::{
     history::{AgentDeviceScope, AgentHistoryCoverage},
-    memory::{MemorySearchRequest, MemorySearchResult, MemoryUsePurpose},
+    memory::{MemorySearchRequest, MemorySearchResult},
     source::SourceReadPurpose,
 };
 use desk_diagnose_core::ai_agent::{
@@ -206,6 +206,19 @@ async fn search_on(
         retrieval_result::store_on(pending, &fence.policy, stored_at)
     })
     .await?;
+    let returned_ids: Vec<String> = result
+        .result
+        .memories
+        .iter()
+        .map(|memory| memory.memory_id.clone())
+        .collect();
+    desk_agent_data_store::memory_write::touch_last_accessed_on(
+        db,
+        &fence.context.session.actor_id,
+        &returned_ids,
+        stored_at,
+    )
+    .await?;
     if !query
         .mark_delivered(context.logical_call_id)
         .map_err(AgentStoreError::Invalid)?
@@ -397,7 +410,7 @@ async fn scan_on(
     let mut reasons = query.reasons.clone();
     for (version, frontier) in candidates {
         match desk_diagnose_core::future::boxed(|| {
-            memory_view::read_on(db, context, &version, MemoryUsePurpose::HistoricalReference)
+            memory_view::read_for_search_on(db, context, &version)
         })
         .await
         {

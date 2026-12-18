@@ -167,10 +167,11 @@ pub(super) async fn admitted_with_owner_input(
             )
             .await
             .unwrap();
-            assert!(!block.records.is_empty());
+            assert!(!block.summaries.is_empty());
             let content = desk_diagnose_core::ai_agent::current_memory::CurrentMemoryPayload::new(
                 block.memory_state_generation,
-                block.records,
+                block.has_more,
+                block.summaries,
             )
             .encode(8192, jiff::Timestamp::now().as_millisecond() as u64)
             .unwrap()
@@ -181,11 +182,14 @@ pub(super) async fn admitted_with_owner_input(
                 .iter()
                 .flat_map(|usage| usage.memories.clone())
                 .collect();
-            data.read_uses = block.uses.iter().map(|usage| usage.reference()).collect();
-            data.history_dependencies = block
+            data.read_uses = block
                 .uses
                 .iter()
-                .flat_map(|usage| usage.history_dependencies.clone())
+                .map(|usage| {
+                    usage.reference(
+                        desk_diagnose_core::ai_agent::read_projection::ReadProjectionKind::CurrentMemories,
+                    )
+                })
                 .collect();
             data.memory_state_generation = block.memory_state_generation;
             session.version += 1;

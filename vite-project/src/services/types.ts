@@ -284,10 +284,16 @@ export type AgentDataControlReceipt = {
 export type AgentMemoryLimits = {
     /**
      * @minLength 0
-     * @default 8
+     * @default 48
      * @type integer | undefined, int32
     */
-    current_facts?: number;
+    current_summaries?: number;
+    /**
+     * @minLength 0
+     * @default 12288
+     * @type integer | undefined, int32
+    */
+    current_summary_bytes?: number;
     /**
      * @minLength 0
      * @default 2048
@@ -299,7 +305,19 @@ export type AgentMemoryLimits = {
      * @default 8
      * @type integer | undefined, int32
     */
+    read_batch?: number;
+    /**
+     * @minLength 0
+     * @default 8
+     * @type integer | undefined, int32
+    */
     source_refs?: number;
+    /**
+     * @minLength 0
+     * @default 160
+     * @type integer | undefined, int32
+    */
+    summary_bytes?: number;
     /**
      * @minLength 0
      * @default 8192
@@ -11428,6 +11446,11 @@ export type MemoryRecord = {
     */
     context?: string | null;
     /**
+     * @minLength 0
+     * @type integer, int64
+    */
+    last_accessed_at_unix_ms: number;
+    /**
      * @type string
     */
     memory_id: string;
@@ -11455,6 +11478,10 @@ export type MemoryRecord = {
     */
     status: MemoryStatus;
     /**
+     * @type string
+    */
+    summary: string;
+    /**
      * @minLength 0
      * @type integer, int64
     */
@@ -11481,7 +11508,7 @@ export type MemoryQuotaUsage = {
      * @minLength 0
      * @type integer, int32
     */
-    current_facts_limit: number;
+    current_summaries_limit: number;
     /**
      * @minLength 0
      * @type integer, int32

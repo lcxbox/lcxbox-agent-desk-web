@@ -18,7 +18,16 @@ use std::{
 #[derive(Clone, Debug)]
 pub struct DatabaseConnection {
     inner: sea_orm::DatabaseConnection,
+    read_inner: Option<sea_orm::DatabaseConnection>,
     configuration: Arc<ConfigContext>,
+}
+
+/// Read-only view backed by the dedicated SQLite WAL reader pool when present,
+/// preserving `ConfigConnection` semantics and preventing accidental writes.
+#[derive(Clone, Copy, Debug)]
+pub struct ReadConnection<'a> {
+    inner: &'a sea_orm::DatabaseConnection,
+    configuration: &'a Arc<ConfigContext>,
 }
 
 #[derive(Debug)]
@@ -126,12 +135,46 @@ impl DatabaseConnection {
     pub fn new(inner: sea_orm::DatabaseConnection, configuration: Arc<ConfigContext>) -> Self {
         Self {
             inner,
+            read_inner: None,
             configuration,
         }
     }
 
+    pub fn with_read_pool(
+        inner: sea_orm::DatabaseConnection,
+        read_inner: Option<sea_orm::DatabaseConnection>,
+        configuration: Arc<ConfigContext>,
+    ) -> Self {
+        Self {
+            inner,
+            read_inner,
+            configuration,
+        }
+    }
+
+    /// Returns the concurrent read-only pool when backed by an on-disk WAL
+    /// database, or falls back to the primary pool for in-memory connections.
+    /// Deliberately absent on `DatabaseTransaction` so callers cannot bypass a
+    /// live write snapshot with a cross-pool read.
+    pub fn read(&self) -> ReadConnection<'_> {
+        ReadConnection {
+            inner: self.read_inner.as_ref().unwrap_or(&self.inner),
+            configuration: &self.configuration,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_dedicated_read_pool(&self) -> bool {
+        self.read_inner.is_some()
+    }
+
     pub async fn close(self) -> Result<(), DbErr> {
-        self.inner.close().await
+        let write_result = self.inner.close().await;
+        let read_result = match self.read_inner {
+            Some(read) => read.close().await,
+            None => Ok(()),
+        };
+        write_result.and(read_result)
     }
 
     #[track_caller]
@@ -158,6 +201,15 @@ impl std::ops::Deref for DatabaseConnection {
 impl ConfigConnection for DatabaseConnection {
     fn config_context(&self) -> &Arc<ConfigContext> {
         &self.configuration
+    }
+    async fn config_read(&self) -> ConfigRead {
+        self.configuration.read().await
+    }
+}
+#[async_trait]
+impl ConfigConnection for ReadConnection<'_> {
+    fn config_context(&self) -> &Arc<ConfigContext> {
+        self.configuration
     }
     async fn config_read(&self) -> ConfigRead {
         self.configuration.read().await
@@ -202,6 +254,7 @@ macro_rules! connection {
     };
 }
 connection!(DatabaseConnection);
+connection!(ReadConnection<'_>);
 
 #[async_trait]
 impl ConnectionTrait for DatabaseTransaction {
@@ -310,6 +363,7 @@ macro_rules! transactions {
     };
 }
 transactions!(DatabaseConnection, ConfigConnection::config_read);
+transactions!(ReadConnection<'_>, ConfigConnection::config_read);
 transactions!(DatabaseTransaction, ConfigConnection::config_read);
 
 #[async_trait]

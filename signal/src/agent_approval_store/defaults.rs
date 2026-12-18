@@ -10,7 +10,8 @@ pub(crate) async fn discover_default_review_roots(
     limit: u64,
     now: u64,
 ) -> Result<(Vec<PendingPermissionReview>, Option<i64>), DbErr> {
-    let reviewer_available = default_reviewer_available(db).await?;
+    let read_db = db.read();
+    let reviewer_available = default_reviewer_available(&read_db).await?;
     let mut unattended = Vec::new();
     let actor = crate::control_authorizer::SINGLE_ACCOUNT_USER_ID.to_string();
     let page = limit.clamp(1, 64);
@@ -33,8 +34,11 @@ pub(crate) async fn discover_default_review_roots(
         .order_by_asc(agent_run_event::Column::Id)
         .limit(page)
         .into_tuple::<(i64, String, Option<String>, String)>()
-        .all(db)
+        .all(&read_db)
         .await?;
+    if hints.is_empty() {
+        return Ok((unattended, None));
+    }
     for (_, run, request, payload) in &hints {
         let Some(request) = request else { continue };
         let mode_revision = serde_json::from_str::<
@@ -74,6 +78,70 @@ async fn ensure_root(
     reviewer_available: bool,
     mode_revision: Option<u64>,
 ) -> Result<Option<PendingPermissionReview>, DbErr> {
+    let read_db = db.read();
+    let Some(precheck_row) = agent_session::Entity::find()
+        .filter(agent_session::Column::ConversationId.eq(run))
+        .filter(agent_session::Column::ActorId.eq(actor))
+        .one(&read_db)
+        .await?
+    else {
+        return Ok(None);
+    };
+    if precheck_row.pending_approval_count <= 0 {
+        return Ok(None);
+    }
+    let Ok(precheck_session) = PersistedAgentSession::decode_boxed_json(&precheck_row.state_json)
+    else {
+        return Ok(None);
+    };
+    let Some(precheck_request) = pending_default_device_review(&precheck_session, request, now)
+    else {
+        return Ok(None);
+    };
+    if precheck_session.conversation_id != run
+        || precheck_session
+            .check_subject(actor, &precheck_row.device_id)
+            .is_err()
+        || check_permission_target_on(&read_db, &precheck_session, precheck_request)
+            .await
+            .is_err()
+    {
+        return Ok(None);
+    }
+    let precheck_root = precheck_session.approval_delegation_conversation_id();
+    if let Some(revision) = mode_revision
+        && preference_for_session_on(&read_db, &precheck_session)
+            .await?
+            .and_then(|preference| {
+                preference.unattended_proposal_revision(&precheck_session, precheck_request)
+            })
+            == Some(revision)
+    {
+        return Ok(Some(PendingPermissionReview {
+            conversation_id: run.into(),
+            owner_id: actor.into(),
+            device_id: precheck_row.device_id,
+            target_device_id: desk_diagnose_core::permission_grant::permission_device_id(
+                &precheck_session,
+                precheck_request,
+            )
+            .into(),
+            request_id: precheck_request.request_id.clone(),
+            kind: desk_diagnose_core::approval_review::PendingRequestKind::Permission,
+        }));
+    }
+    if !reviewer_available
+        || has_active_delegation(&read_db, precheck_root, actor).await?
+        || !crate::agent_subagent_store::shared_approval_current_on(
+            &read_db,
+            &precheck_session,
+            as_i64(now)?,
+        )
+        .await?
+    {
+        return Ok(None);
+    }
+
     let txn = crate::db::begin_write(db, agent_session::Entity).await?;
     let Some(row) = agent_session::Entity::find()
         .filter(agent_session::Column::ConversationId.eq(run))

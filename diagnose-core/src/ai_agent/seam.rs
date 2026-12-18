@@ -9,8 +9,9 @@ use desk_agent_protocol::{
             ConversationSearchResult,
         },
         memory::{
-            AgentDataControlReceipt, MemoryHistoryRequest, MemoryHistoryResult, MemoryRecord,
-            MemorySearchRequest, MemorySearchResult, MemoryWriteRequest, MemoryWriteResult,
+            AgentDataControlReceipt, MemoryHistoryRequest, MemoryHistoryResult, MemoryReadRequest,
+            MemoryReadResult, MemorySearchRequest, MemorySearchResult, MemoryWriteRequest,
+            MemoryWriteResult,
         },
         source::{AgentSourceResolution, HistoryDependency, SourceReadPurpose},
     },
@@ -93,7 +94,8 @@ pub struct AgentDataReadUse {
 impl AgentDataReadUse {
     pub fn validate(&self) -> Result<(), &'static str> {
         use crate::native_ids::{self, Kind};
-        self.reference().validate()?;
+        self.reference(super::read_projection::ReadProjectionKind::Tool)
+            .validate()?;
         if self.decision_roots.len() > 1
             || (!self.decision_roots.is_empty() && self.purpose != SourceReadPurpose::ModelHistory)
         {
@@ -155,13 +157,16 @@ impl AgentDataReadUse {
         Ok(())
     }
 
-    pub fn reference(&self) -> AgentDataProjectionRef {
+    pub fn reference(
+        &self,
+        kind: super::read_projection::ReadProjectionKind,
+    ) -> AgentDataProjectionRef {
         AgentDataProjectionRef {
+            kind,
             projection_id: self.projection_id.clone(),
             source_envelope_id: self.source_envelope_id.clone(),
             purpose: self.purpose,
             retrieval_episode_id: self.retrieval_episode_id.clone(),
-            scope: self.scope.clone(),
             policy_revision: self.policy_revision,
             control_generation: self.control_generation,
             memory_state_generation: self.memory_state_generation,
@@ -174,11 +179,11 @@ impl AgentDataReadUse {
 /// observations are loaded from the native projection store, never from this cache.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct AgentDataProjectionRef {
+    pub kind: super::read_projection::ReadProjectionKind,
     pub projection_id: String,
     pub source_envelope_id: String,
     pub purpose: SourceReadPurpose,
     pub retrieval_episode_id: String,
-    pub scope: Box<super::data_access::AgentDataScope>,
     pub policy_revision: u64,
     pub control_generation: u64,
     pub memory_state_generation: u64,
@@ -207,9 +212,17 @@ impl AgentDataProjectionRef {
 
 pub struct CurrentMemoryBlock {
     pub memory_state_generation: u64,
-    pub records: Vec<MemoryRecord>,
+    pub has_more: bool,
+    pub summaries: Vec<super::current_memory::CurrentMemorySummary>,
     pub source_envelopes: Vec<DataEnvelope>,
     pub uses: Vec<AgentDataReadUse>,
+}
+
+/// Host outcome of an atomic memory-forget batch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MemoryForgetOutcome {
+    Committed(AgentDataControlReceipt),
+    UnobservedTarget { message: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -435,6 +448,11 @@ pub trait MemorySeam {
         maximum_bytes: usize,
         now_unix_ms: u64,
     ) -> Result<CurrentMemoryBlock, AgentError>;
+    async fn read_memories(
+        &self,
+        context: AgentDataCall<'_>,
+        request: &MemoryReadRequest,
+    ) -> Result<AgentDataRead<MemoryReadResult>, AgentError>;
     async fn search_memories(
         &self,
         context: AgentDataCall<'_>,
@@ -466,7 +484,7 @@ pub trait MemoryMutationSeam {
         &self,
         session: &mut PersistedAgentSession,
         call: &MemoryForgetCall<'_>,
-    ) -> Result<AgentDataControlReceipt, AgentError>;
+    ) -> Result<MemoryForgetOutcome, AgentError>;
 }
 
 #[async_trait(?Send)]

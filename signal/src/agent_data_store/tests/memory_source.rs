@@ -39,6 +39,47 @@ async fn frame(label: &str, accepted: bool, maximum: u32, unknown: bool) -> Fram
     .await
 }
 
+async fn frame_after_body_read(label: &str, maximum: u32) -> Frame {
+    let frame = Frame::with_prepared_calls(label, true, None, async |_, session| {
+        let memory_id = session.agent_data.as_ref().unwrap().current_memories[0]
+            .memory_id
+            .clone();
+        vec![ToolCall {
+            id: "memory-read-for-source".into(),
+            name: data_tools::READ_MEMORIES.into(),
+            arguments_json: serde_json::json!({ "memory_ids": [memory_id] }).to_string(),
+        }]
+    })
+    .await;
+    let data_tools::ParsedDataCall::ReadMemories(read_request) =
+        data_tools::parse(frame.context().tool_call).unwrap()
+    else {
+        unreachable!()
+    };
+    let read = super::super::memory_read::read(&frame.store.db, frame.context(), &read_request)
+        .await
+        .unwrap();
+    let memory = &frame.session.agent_data.as_ref().unwrap().current_memories[0].memory_id;
+    let source = evidence::Entity::find()
+        .filter(evidence::Column::MemoryId.eq(memory))
+        .one(&frame.store.db)
+        .await
+        .unwrap()
+        .unwrap();
+    let source_id = source.source_id();
+    frame
+        .after_search(read, None, move |_, _| {
+            vec![ToolCall {
+                id: "memory-source-call".into(),
+                name: data_tools::READ_MEMORY_SOURCE.into(),
+                arguments_json: serde_json::to_string(
+                    &serde_json::json!({ "source_id": source_id, "max_bytes": maximum }),
+                )
+                .unwrap(),
+            }]
+        })
+        .await
+}
 fn args(frame: &Frame) -> (String, usize) {
     match data_tools::parse(frame.context().tool_call).unwrap() {
         data_tools::ParsedDataCall::ReadMemorySource {
@@ -86,7 +127,7 @@ async fn an_unavailable_evidence_handle_returns_a_model_safe_tool_error() {
 #[tokio::test]
 async fn an_actual_native_producer_can_expand_its_exact_retained_evidence_handle_without_returning_the_whole_fact()
  {
-    let frame = frame("memory-source-valid", true, 32768, false).await;
+    let frame = frame_after_body_read("memory-source-valid", 32768).await;
     let (source_id, maximum) = args(&frame);
     let host = crate::agent_session_store::SignalAgentSessionStore::new(frame.store.db.clone())
         .with_client_metadata(
@@ -211,7 +252,7 @@ async fn unaccepted_producers_unknown_handles_and_too_small_framed_budgets_creat
 #[tokio::test]
 async fn forgetting_the_fact_prevents_cached_evidence_reads_without_deleting_the_original_owner_chat()
  {
-    let frame = frame("memory-source-forgotten", true, 32768, false).await;
+    let frame = frame_after_body_read("memory-source-forgotten", 32768).await;
     let (source_id, _) = args(&frame);
     read::read(&frame.store.db, frame.context(), &source_id)
         .await
@@ -262,7 +303,7 @@ async fn forgetting_the_fact_prevents_cached_evidence_reads_without_deleting_the
 
 #[tokio::test]
 async fn final_source_projection_failure_rolls_back_the_cached_body_and_metadata_charge() {
-    let frame = frame("memory-source-rollback", true, 32768, false).await;
+    let frame = frame_after_body_read("memory-source-rollback", 32768).await;
     let (source_id, _) = args(&frame);
     let before = quota::Entity::find()
         .one(&frame.store.db)
@@ -291,6 +332,40 @@ async fn final_source_projection_failure_rolls_back_the_cached_body_and_metadata
             .one(&frame.store.db)
             .await
             .unwrap()
+            .unwrap(),
+        before
+    );
+}
+
+#[tokio::test]
+async fn summary_index_alone_does_not_observe_evidence_sources_for_read_memory_source() {
+    let frame = frame("memory-source-summary-only", true, 32768, false).await;
+    let (source_id, _) = args(&frame);
+    let host = crate::agent_session_store::SignalAgentSessionStore::new(frame.store.db.clone())
+        .with_client_metadata(
+            None,
+            desk_diagnose_core::session::AgentSessionSurface::AiAgent,
+        );
+    let port = desk_diagnose_core::seam::SessionSeam::memory(&host).unwrap();
+    let before = projection_row::Entity::find()
+        .count(&frame.store.db)
+        .await
+        .unwrap();
+    let error = port
+        .read_memory_source(frame.context(), &source_id)
+        .await
+        .err()
+        .expect("SummaryIndex alone must not expose evidence source");
+    assert!(error.safe_for_model);
+    assert_eq!(
+        error.kind,
+        desk_agent_protocol::AgentErrorKind::InvalidInput
+    );
+    assert!(error.message.contains("read_conversation"));
+    assert_eq!(
+        projection_row::Entity::find()
+            .count(&frame.store.db)
+            .await
             .unwrap(),
         before
     );

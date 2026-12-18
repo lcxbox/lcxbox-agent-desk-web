@@ -66,6 +66,31 @@ fn unavailable_sources_are_tool_errors_but_authorization_and_storage_failures_ar
         source.kind,
         desk_agent_protocol::AgentErrorKind::InvalidInput
     );
+    assert!(
+        source
+            .message
+            .contains("from read_memories, search_memories")
+    );
+
+    let unobserved = AgentStoreError::UnobservedMemoryTarget.into_agent_error();
+    assert!(unobserved.safe_for_model);
+    assert_eq!(
+        unobserved.kind,
+        desk_agent_protocol::AgentErrorKind::InvalidInput
+    );
+    assert_eq!(
+        unobserved.message,
+        "Cannot update or forget a memory before reading its current content in this conversation. Call read_memories or search_memories first, then retry."
+    );
+
+    let budget = AgentStoreError::ReplyBudget("custom reply budget error").into_agent_error();
+    assert!(budget.safe_for_model);
+    assert_eq!(
+        budget.kind,
+        desk_agent_protocol::AgentErrorKind::InvalidInput
+    );
+    assert_eq!(budget.message, "custom reply budget error");
+
     for error in [
         AgentStoreError::Inaccessible,
         AgentStoreError::Invalid("native gate rejected"),
@@ -84,6 +109,12 @@ async fn setup() -> TestStore {
         db.get_database_backend(),
     )))
     .sync(&db)
+    .await
+    .unwrap();
+    db.execute_unprepared(
+        "CREATE UNIQUE INDEX IF NOT EXISTS uq_agent_memory_active_summary \
+         ON agent_memory (actor_id, scope_key, summary) WHERE status = 'active' AND body != ''",
+    )
     .await
     .unwrap();
     TestStore { db }

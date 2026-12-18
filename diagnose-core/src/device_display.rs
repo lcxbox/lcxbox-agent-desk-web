@@ -688,8 +688,8 @@ mod tests {
                 "notice": crate::ai_agent::current_memory::CURRENT_MEMORY_NOTICE,
                 "memory_state_generation": 1,
                 "memories": [
-                    {"memory_id": "mem-1", "source_device": {"device_ref": oss_binding, "current_name": "Alpha"}},
-                    {"memory_id": "mem-2", "source_device": {"device_ref": "foreign-uuid", "current_name": "Other"}}
+                    {"memory_id": "mem-1", "device": oss_binding, "summary": "Alpha summary"},
+                    {"memory_id": "mem-2", "device": "foreign-uuid", "summary": "Other summary"}
                 ]
             })
             .to_string(),
@@ -702,19 +702,9 @@ mod tests {
         ));
         refs.project_current_memories(&mut current);
         let projected: Value = serde_json::from_str(&current.text).unwrap();
-        assert_eq!(
-            projected["memories"][0]["source_device"]["device_ref"],
-            "dev1"
-        );
-        assert!(
-            projected["memories"][1]["source_device"]
-                .get("device_ref")
-                .is_none()
-        );
-        assert_eq!(
-            projected["memories"][1]["source_device"]["current_name"],
-            "Other"
-        );
+        assert_eq!(projected["memories"][0]["device"], "dev1");
+        assert!(projected["memories"][1].get("device").is_none());
+        assert_eq!(projected["memories"][1]["summary"], "Other summary");
 
         // search_memories tool result projection
         let mut search = ChatMessage::tool_result(

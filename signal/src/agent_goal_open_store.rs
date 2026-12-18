@@ -150,19 +150,23 @@ pub async fn save_model_request(
         .checked_add(1)
         .ok_or_else(|| failed("goal conversation version exhausted"))?;
     stored.updated_at = event.event.created_at.clone();
+    let projection = crate::agent_session_store::AgentSessionProjection::from_session(&stored);
     let state_json = stored
         .encode_json_for_storage()
         .map_err(|_| failed("invalid goal conversation state"))?;
-    let changed = agent_session::Entity::update_many()
-        .col_expr(agent_session::Column::StateJson, Expr::value(state_json))
-        .col_expr(agent_session::Column::Version, Expr::value(stored.version))
-        .col_expr(agent_session::Column::UpdatedAt, Expr::value(now))
-        .filter(agent_session::Column::Id.eq(row.id))
-        .filter(agent_session::Column::Version.eq(row.version))
-        .filter(agent_session::Column::LeaseToken.eq(row.lease_token))
-        .exec(&txn)
-        .await
-        .map_err(|_| failed("goal opening storage is unavailable"))?;
+    let changed = crate::agent_session_store::apply_projection_to_update(
+        agent_session::Entity::update_many()
+            .col_expr(agent_session::Column::StateJson, Expr::value(state_json))
+            .col_expr(agent_session::Column::Version, Expr::value(stored.version))
+            .col_expr(agent_session::Column::UpdatedAt, Expr::value(now))
+            .filter(agent_session::Column::Id.eq(row.id))
+            .filter(agent_session::Column::Version.eq(row.version))
+            .filter(agent_session::Column::LeaseToken.eq(row.lease_token)),
+        &projection,
+    )
+    .exec(&txn)
+    .await
+    .map_err(|_| failed("goal opening storage is unavailable"))?;
     if changed.rows_affected != 1 {
         return Err(failed(
             "goal conversation changed before proposal was saved",
@@ -569,20 +573,24 @@ pub(crate) async fn decide_on(
     } else {
         None
     };
+    let projection = crate::agent_session_store::AgentSessionProjection::from_session(&session);
     session.version = session_row.version.checked_add(1).ok_or_else(invalid)?;
     session.updated_at = now.to_rfc3339();
-    let changed = agent_session::Entity::update_many()
-        .col_expr(
-            agent_session::Column::StateJson,
-            Expr::value(session.encode_json_for_storage().map_err(|_| invalid())?),
-        )
-        .col_expr(agent_session::Column::Version, Expr::value(session.version))
-        .col_expr(agent_session::Column::UpdatedAt, Expr::value(now))
-        .filter(agent_session::Column::Id.eq(session_row.id))
-        .filter(agent_session::Column::Version.eq(session_row.version))
-        .filter(agent_session::Column::LeaseToken.eq(session_row.lease_token))
-        .exec(txn)
-        .await?;
+    let changed = crate::agent_session_store::apply_projection_to_update(
+        agent_session::Entity::update_many()
+            .col_expr(
+                agent_session::Column::StateJson,
+                Expr::value(session.encode_json_for_storage().map_err(|_| invalid())?),
+            )
+            .col_expr(agent_session::Column::Version, Expr::value(session.version))
+            .col_expr(agent_session::Column::UpdatedAt, Expr::value(now))
+            .filter(agent_session::Column::Id.eq(session_row.id))
+            .filter(agent_session::Column::Version.eq(session_row.version))
+            .filter(agent_session::Column::LeaseToken.eq(session_row.lease_token)),
+        &projection,
+    )
+    .exec(txn)
+    .await?;
     if changed.rows_affected != 1 || !replace_pending_on(txn, &request).await? {
         return Err(invalid());
     }

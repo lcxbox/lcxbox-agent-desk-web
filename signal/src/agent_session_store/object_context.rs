@@ -300,23 +300,27 @@ impl SignalAgentSessionStore {
                 changed,
             };
             receipt.event.validate().map_err(|_| error())?;
+            let projection = super::AgentSessionProjection::from_session(&session);
             let state = session.encode_json_for_storage().map_err(|_| error())?;
             if let Some(row) = row {
-                let result = agent_session::Entity::update_many()
-                    .col_expr(agent_session::Column::StateJson, Expr::value(state))
-                    .col_expr(agent_session::Column::Version, Expr::value(session.version))
-                    .col_expr(agent_session::Column::UpdatedAt, Expr::value(updated_at))
-                    .filter(agent_session::Column::Id.eq(row.id))
-                    .filter(agent_session::Column::Version.eq(row.version))
-                    .exec(&txn)
-                    .await
-                    .map_err(storage_error)?;
+                let result = super::apply_projection_to_update(
+                    agent_session::Entity::update_many()
+                        .col_expr(agent_session::Column::StateJson, Expr::value(state))
+                        .col_expr(agent_session::Column::Version, Expr::value(session.version))
+                        .col_expr(agent_session::Column::UpdatedAt, Expr::value(updated_at))
+                        .filter(agent_session::Column::Id.eq(row.id))
+                        .filter(agent_session::Column::Version.eq(row.version)),
+                    &projection,
+                )
+                .exec(&txn)
+                .await
+                .map_err(storage_error)?;
                 if result.rows_affected != 1 {
                     txn.rollback().await.map_err(storage_error)?;
                     continue;
                 }
             } else {
-                let inserted = agent_session::ActiveModel {
+                let mut active = agent_session::ActiveModel {
                     conversation_id: Set(params.run_id.clone()),
                     actor_id: Set(params.actor_id.clone()),
                     device_id: Set(params.session_device_id().into()),
@@ -330,9 +334,9 @@ impl SignalAgentSessionStore {
                     created_at: Set(time),
                     updated_at: Set(updated_at),
                     ..Default::default()
-                }
-                .insert(&txn)
-                .await;
+                };
+                super::apply_projection_to_active(&mut active, &projection);
+                let inserted = active.insert(&txn).await;
                 if inserted.is_err() {
                     txn.rollback().await.map_err(storage_error)?;
                     continue;

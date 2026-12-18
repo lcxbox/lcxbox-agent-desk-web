@@ -1,9 +1,11 @@
-//! Pure current-fact preparation. Native owner/session/task/source gates remain
+//! Pure current-memory summary preparation. Native owner/session/task/source gates remain
 //! mandatory at storage and at every actual physical model send.
 
 use super::{ReadProjectionKind, ReadProjectionProof, request_sha256};
 use crate::ai_agent::{
-    current_memory::CurrentMemoryPayload,
+    current_memory::{
+        CurrentMemoryPayload, MAX_CURRENT_MEMORY_PROOF_BYTES, MAX_CURRENT_MEMORY_PROOF_DEPENDENCIES,
+    },
     data_access::{AgentDataToolAccess, agent_scope, eligible_origin},
     memory_access::usable_memory_scope,
     seam::AgentDataReadUse,
@@ -23,7 +25,7 @@ use desk_agent_protocol::{
     },
 };
 use sha2::{Digest, Sha256};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Host-created context for one read preparation, never a physical send grant.
 #[derive(Clone, Copy)]
@@ -82,6 +84,7 @@ impl ReadProjectionProof {
         {
             return Err("invalid current-memory preparation context");
         }
+        validate_source_id(preparation_id)?;
         access.validate()?;
         let data = session
             .agent_data
@@ -101,27 +104,15 @@ impl ReadProjectionProof {
         if payload.memory_state_generation != access.memory_state_generation
             || payload.memories.iter().any(|memory| {
                 memory
-                    .source_device
+                    .device
                     .as_ref()
-                    .is_some_and(|device| !scope.current_device_refs().contains(&device.device_ref))
+                    .is_some_and(|device| !scope.current_device_refs().contains(device))
             })
         {
             return Err("current-memory payload generation or current device changed");
         }
-        let logical_id = Self::current_logical_id(session, preparation_id)?;
-        let arguments =
-            serde_json::to_string(&("current-memory-request-v1", preparation_id, maximum_bytes))
-                .map_err(|_| "invalid current-memory request")?;
-        let request_hash = request_sha256(
-            crate::model_message_labels::sources::CURRENT_MEMORIES,
-            &arguments,
-        )?;
-        let projection_id = native_ids::stable(
-            Kind::AgentReadProjection,
-            &("current-memory-read-v1", &logical_id, &request_hash),
-        );
         let mut usage = AgentDataReadUse {
-            projection_id: projection_id.clone(),
+            projection_id: native_ids::stable(Kind::AgentReadProjection, &"pending-current-id"),
             source_envelope_id: "pending-current-memory-label".into(),
             purpose: SourceReadPurpose::ModelMemory,
             retrieval_episode_id: data.retrieval_budget.episode_id.clone(),
@@ -140,33 +131,71 @@ impl ReadProjectionProof {
             || usage
                 .memories
                 .iter()
-                .any(|memory| memory.purpose != MemoryUsePurpose::CurrentFact)
+                .any(|memory| memory.purpose != MemoryUsePurpose::SummaryIndex)
         {
             return Err("current-memory payload contains historical or decision-only sources");
         }
-        let expected = payload
+        if usage.history_dependencies.len() > MAX_CURRENT_MEMORY_PROOF_DEPENDENCIES {
+            return Err("current-memory proof dependency count exceeds budget");
+        }
+        let mut rev_by_id = BTreeMap::new();
+        for memory in &usage.memories {
+            if rev_by_id
+                .insert(memory.memory_id.as_str(), memory.revision)
+                .is_some()
+            {
+                return Err("duplicate memory in current-memory usage");
+            }
+        }
+        let payload_ids = payload
             .memories
             .iter()
-            .map(|memory| (memory.memory_id.as_str(), memory.revision))
+            .map(|memory| memory.memory_id.as_str())
             .collect::<BTreeSet<_>>();
-        let actual = usage
-            .memories
-            .iter()
-            .map(|memory| (memory.memory_id.as_str(), memory.revision))
-            .collect::<BTreeSet<_>>();
-        let roots = usage
-            .roots
-            .iter()
-            .map(|source| source.source_id.as_str())
-            .collect::<BTreeSet<_>>();
-        let returned = payload
-            .memories
-            .iter()
-            .flat_map(|memory| memory.source_ids.iter().map(String::as_str))
-            .collect::<BTreeSet<_>>();
-        if expected != actual || roots != returned {
+        let usage_ids = rev_by_id.keys().copied().collect::<BTreeSet<_>>();
+        if payload_ids != usage_ids || (!payload.memories.is_empty() && usage.roots.is_empty()) {
             return Err("current-memory payload does not match its complete actual source set");
         }
+        let catalog_key = payload
+            .memories
+            .iter()
+            .map(|memory| {
+                (
+                    memory.memory_id.as_str(),
+                    rev_by_id[memory.memory_id.as_str()],
+                    memory.device.as_deref(),
+                    memory.summary.as_str(),
+                )
+            })
+            .collect::<Vec<_>>();
+        let derived_preparation_id = native_ids::stable(
+            Kind::AgentReadProjection,
+            &(
+                "current-memory-catalog-v1",
+                preparation_id,
+                maximum_bytes as u64,
+                payload.has_more,
+                &catalog_key,
+                &usage.history_dependencies,
+            ),
+        );
+        let logical_id = Self::current_logical_id(session, &derived_preparation_id)?;
+        let arguments = serde_json::to_string(&(
+            "current-memory-request-v2",
+            preparation_id,
+            &derived_preparation_id,
+            maximum_bytes,
+        ))
+        .map_err(|_| "invalid current-memory request")?;
+        let request_hash = request_sha256(
+            crate::model_message_labels::sources::CURRENT_MEMORIES,
+            &arguments,
+        )?;
+        let projection_id = native_ids::stable(
+            Kind::AgentReadProjection,
+            &("current-memory-read-v1", &logical_id, &request_hash),
+        );
+        usage.projection_id = projection_id.clone();
         let digest = format!("{:x}", Sha256::digest(content.as_bytes()));
         let envelope_id = native_ids::stable(
             Kind::Lineage,
@@ -186,16 +215,7 @@ impl ReadProjectionProof {
                 source_provider_id: "agent-data-source".into(),
                 source_tool_name: crate::model_message_labels::sources::CURRENT_MEMORIES.into(),
                 source_object_id: Some(projection_id),
-                source_envelope_ids: usage
-                    .history_dependencies
-                    .iter()
-                    .map(|dependency| {
-                        native_ids::stable(
-                            Kind::Lineage,
-                            &("retained-source-version-v1", &session.actor_id, dependency),
-                        )
-                    })
-                    .collect(),
+                source_envelope_ids: Vec::new(),
             },
             sensitivity: Sensitivity::Sensitive,
             allowed_destinations: vec![destination.clone()],
@@ -237,6 +257,11 @@ impl ReadProjectionProof {
             created_at_unix_ms: now,
             unused_until_unix_ms: unused_until,
         };
+        let encoded =
+            serde_json::to_vec(&proof).map_err(|_| "invalid current-memory proof encoding")?;
+        if encoded.len() > MAX_CURRENT_MEMORY_PROOF_BYTES {
+            return Err("current-memory proof size exceeds budget");
+        }
         Ok(proof)
     }
 

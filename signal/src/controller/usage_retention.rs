@@ -17,7 +17,7 @@ pub const TAG: &str = "UsageRetention";
 #[get("/usage-retention")]
 pub async fn get_usage_retention() -> Result<HttpResponse, DeskSignalError> {
     let db = crate::db::get_db();
-    let config = usage_retention::load(db).await?;
+    let config = usage_retention::load(&db.read()).await?;
     Ok(HttpResponse::Ok().json(RestResponse::succeed_with_data(config)))
 }
 

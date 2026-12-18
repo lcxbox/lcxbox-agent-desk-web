@@ -3,7 +3,7 @@ use super::{
     ScheduleStoreError,
     authority::{authority_now, lock_run_authority},
     continuation_subject,
-    session::{OrgMode, SessionGuard, SessionKey, SessionPatch, SessionRows, TouchColumn},
+    session::{OrgMode, SessionGuard, SessionKey, SessionPatch, SessionRows},
 };
 use crate::entity::{agent_schedule as entity, agent_schedule_run as run};
 use desk_agent_protocol::schedule::SchedulePauseReason;
@@ -11,7 +11,9 @@ use desk_diagnose_core::{
     schedule::lifecycle::FailureState,
     session::{AgentSessionSurface, PersistedAgentSession, TriggerOrigin},
 };
-use sea_orm::{ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter, Set, sea_query::Expr};
+use sea_orm::{
+    ColumnTrait, ConnectionTrait, DatabaseBackend, EntityTrait, QueryFilter, QuerySelect, Set,
+};
 
 /// Server-held identity returned by the atomic continuation claim.
 pub struct ContinuationLease<'a> {
@@ -101,23 +103,17 @@ pub async fn renew_paired_lease_on<C: ConnectionTrait, H: SessionRows<C>>(
     else {
         return Ok(false);
     };
+    let is_postgres = txn.get_database_backend() == DatabaseBackend::Postgres;
     // Same task -> session -> occurrence order as claim and dispatch.
-    let locked = entity::Entity::update_many()
-        .col_expr(
-            entity::Column::Revision,
-            Expr::col(entity::Column::Revision),
-        )
+    let mut task_query = entity::Entity::find()
         .filter(entity::Column::Id.eq(task.id))
-        .filter(entity::Column::OwnerUserId.eq(lease.owner))
-        .exec(txn)
-        .await?;
-    if locked.rows_affected != 1 {
-        return Ok(false);
+        .filter(entity::Column::OwnerUserId.eq(lease.owner));
+    if is_postgres {
+        task_query = task_query.lock_exclusive();
     }
-    let task = entity::Entity::find_by_id(task.id)
-        .one(txn)
-        .await?
-        .ok_or(ScheduleStoreError::NotFound)?;
+    let Some(task) = task_query.one(txn).await? else {
+        return Ok(false);
+    };
     let failure: FailureState =
         serde_json::from_str(&task.failure_state_json).map_err(|_| ScheduleStoreError::Invalid)?;
     if !matches!(task.status.as_str(), "active" | "triggered" | "paused")
@@ -158,36 +154,12 @@ pub async fn renew_paired_lease_on<C: ConnectionTrait, H: SessionRows<C>>(
                 device: Some(&subject),
             },
             OrgMode::PersonalOnly,
-            false,
+            is_postgres,
         )
         .await?
     else {
         return Ok(false);
     };
-    let locked = host
-        .touch_session(
-            txn,
-            TouchColumn::LeaseToken,
-            SessionGuard {
-                id: Some(row.id),
-                conversation: Some(&work.conversation_id),
-                actor: Some(&actor),
-                device: Some(&subject),
-                version: None,
-                lease_token: Some(lease.session_token as i64),
-                state_json: None,
-                lease_deadline_null: false,
-                org: OrgMode::PersonalOnly,
-            },
-        )
-        .await?;
-    if locked != 1 {
-        return Ok(false);
-    }
-    let row = host
-        .find_session(txn, SessionKey::Id(row.id), OrgMode::Any, false)
-        .await?
-        .ok_or(ScheduleStoreError::NotFound)?;
     let session = PersistedAgentSession::decode_json(&row.state_json)
         .map_err(|_| ScheduleStoreError::Invalid)?;
     if row.lease_token != lease.session_token as i64
@@ -210,26 +182,19 @@ pub async fn renew_paired_lease_on<C: ConnectionTrait, H: SessionRows<C>>(
     {
         return Ok(false);
     }
-    let locked = run::Entity::update_many()
-        .set(run::ActiveModel {
-            lease_epoch: Set(work.lease_epoch),
-            ..Default::default()
-        })
+    let mut run_query = run::Entity::find()
         .filter(run::Column::Id.eq(work.id))
         .filter(run::Column::Status.eq("running"))
         .filter(run::Column::LeaseOwner.eq(lease.node_id))
         .filter(run::Column::LeaseEpoch.eq(lease.run_epoch))
         .filter(run::Column::CancelRequestedAt.is_null())
-        .filter(run::Column::FailureAccounted.eq(false))
-        .exec(txn)
-        .await?;
-    if locked.rows_affected != 1 {
-        return Ok(false);
+        .filter(run::Column::FailureAccounted.eq(false));
+    if is_postgres {
+        run_query = run_query.lock_exclusive();
     }
-    let work = run::Entity::find_by_id(work.id)
-        .one(txn)
-        .await?
-        .ok_or(ScheduleStoreError::NotFound)?;
+    let Some(work) = run_query.one(txn).await? else {
+        return Ok(false);
+    };
     let now = authority_now(txn).await?;
     let Some(session_deadline) = row.lease_deadline_ms else {
         return Ok(false);

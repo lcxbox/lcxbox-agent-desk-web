@@ -107,23 +107,49 @@ pub async fn encode_on<C: ConnectionTrait>(
             continue;
         };
         let entries = list.as_array().ok_or(INVALID)?;
-        let mut known: BTreeMap<String, i64> = item::Entity::find()
-            .select_only()
-            .column(item::Column::ItemSha256)
-            .column(item::Column::Ordinal)
-            .filter(item::Column::ActorId.eq(actor))
-            .filter(item::Column::ConversationId.eq(conversation))
-            .filter(item::Column::Kind.eq(kind))
-            .into_tuple::<(String, i64)>()
-            .all(db)
-            .await?
-            .into_iter()
-            .collect();
-        let mut next = known.values().max().copied().unwrap_or(0);
-        let mut ordinals = Vec::with_capacity(entries.len());
+        if entries.is_empty() {
+            *list = serde_json::json!([]);
+            continue;
+        }
+        let mut prepared = Vec::with_capacity(entries.len());
+        let mut unique_shas = std::collections::BTreeSet::new();
         for entry in entries {
             let item_json = serde_json::to_string(entry).map_err(|_| INVALID)?;
             let item_sha256 = format!("{:x}", Sha256::digest(item_json.as_bytes()));
+            unique_shas.insert(item_sha256.clone());
+            prepared.push((item_json, item_sha256));
+        }
+        let max_ordinal: Option<i64> = item::Entity::find()
+            .select_only()
+            .expr(item::Column::Ordinal.max())
+            .filter(item::Column::ActorId.eq(actor))
+            .filter(item::Column::ConversationId.eq(conversation))
+            .filter(item::Column::Kind.eq(kind))
+            .into_tuple::<Option<i64>>()
+            .one(db)
+            .await?
+            .flatten();
+        let mut next = max_ordinal.unwrap_or(0);
+        let mut known: BTreeMap<String, i64> = BTreeMap::new();
+        let sha_vec: Vec<String> = unique_shas.into_iter().collect();
+        for chunk in sha_vec.chunks(128) {
+            for (sha, ordinal) in item::Entity::find()
+                .select_only()
+                .column(item::Column::ItemSha256)
+                .column(item::Column::Ordinal)
+                .filter(item::Column::ActorId.eq(actor))
+                .filter(item::Column::ConversationId.eq(conversation))
+                .filter(item::Column::Kind.eq(kind))
+                .filter(item::Column::ItemSha256.is_in(chunk.to_vec()))
+                .into_tuple::<(String, i64)>()
+                .all(db)
+                .await?
+            {
+                known.insert(sha, ordinal);
+            }
+        }
+        let mut ordinals = Vec::with_capacity(prepared.len());
+        for (item_json, item_sha256) in prepared {
             let ordinal = match known.get(&item_sha256) {
                 Some(ordinal) => *ordinal,
                 None => {
@@ -156,8 +182,12 @@ pub async fn insert_items_on<C: ConnectionTrait>(
     db: &C,
     rows: Vec<item::Model>,
 ) -> Result<(), AgentStoreError> {
-    for row in rows {
-        item::Entity::insert(item::ActiveModel {
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let models: Vec<item::ActiveModel> = rows
+        .into_iter()
+        .map(|row| item::ActiveModel {
             actor_id: Set(row.actor_id),
             conversation_id: Set(row.conversation_id),
             kind: Set(row.kind),
@@ -166,8 +196,11 @@ pub async fn insert_items_on<C: ConnectionTrait>(
             item_json: Set(row.item_json),
             ..Default::default()
         })
-        .exec_without_returning(db)
-        .await?;
+        .collect();
+    for chunk in models.chunks(100) {
+        item::Entity::insert_many(chunk.to_vec())
+            .exec_without_returning(db)
+            .await?;
     }
     Ok(())
 }
@@ -224,16 +257,26 @@ pub async fn collect_items_on<C: ConnectionTrait>(
     actor: &str,
     conversation: &str,
 ) -> Result<i64, AgentStoreError> {
-    let rows = item::Entity::find()
+    let expr = match db.get_database_backend() {
+        sea_orm::DatabaseBackend::Postgres => sea_orm::sea_query::Expr::cust(
+            "CAST(COALESCE(SUM(16 + octet_length(actor_id) + octet_length(conversation_id) + octet_length(item_sha256) + octet_length(item_json)), 0) AS BIGINT)",
+        ),
+        _ => sea_orm::sea_query::Expr::cust(
+            "COALESCE(SUM(16 + LENGTH(CAST(actor_id AS BLOB)) + LENGTH(CAST(conversation_id AS BLOB)) + LENGTH(CAST(item_sha256 AS BLOB)) + LENGTH(CAST(item_json AS BLOB))), 0)",
+        ),
+    };
+    let refund = item::Entity::find()
+        .select_only()
+        .expr(expr)
         .filter(item::Column::ActorId.eq(actor))
         .filter(item::Column::ConversationId.eq(conversation))
-        .all(db)
-        .await?;
-    let refund = rows.iter().try_fold(0_i64, |total, row| {
-        total
-            .checked_add(item_metadata_bytes(row)?)
-            .ok_or(AgentStoreError::Capacity)
-    })?;
+        .into_tuple::<i64>()
+        .one(db)
+        .await?
+        .unwrap_or(0);
+    if refund < 0 {
+        return Err(AgentStoreError::Capacity);
+    }
     item::Entity::delete_many()
         .filter(item::Column::ActorId.eq(actor))
         .filter(item::Column::ConversationId.eq(conversation))
@@ -375,4 +418,54 @@ pub async fn find_head_by_call_on<C: ConnectionTrait>(
         .into_model::<ArchiveHead>()
         .one(db)
         .await?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::entity_table::EntityTableExt;
+    use sea_orm::{Database, Schema, TransactionTrait};
+
+    #[tokio::test]
+    async fn collect_items_matches_utf8_bytes_zero_rows_and_rollback() {
+        let db = Database::connect("sqlite::memory:").await.unwrap();
+        let schema = Schema::new(db.get_database_backend());
+        db.execute(&schema.entity_table(item::Entity))
+            .await
+            .unwrap();
+
+        assert_eq!(collect_items_on(&db, "a1", "c1").await.unwrap(), 0);
+
+        let rows = vec![
+            item::Model {
+                id: 0,
+                actor_id: "a1".into(),
+                conversation_id: "c1".into(),
+                kind: 1,
+                ordinal: 1,
+                item_sha256: "sha-1".into(),
+                item_json: r#"{"text":"你好世界🚀"}"#.into(),
+            },
+            item::Model {
+                id: 0,
+                actor_id: "a1".into(),
+                conversation_id: "c1".into(),
+                kind: 1,
+                ordinal: 2,
+                item_sha256: "sha-2".into(),
+                item_json: r#"{"text":"ascii"}"#.into(),
+            },
+        ];
+        let expected: i64 = rows.iter().map(|r| item_metadata_bytes(r).unwrap()).sum();
+
+        let txn = db.begin().await.unwrap();
+        insert_items_on(&txn, rows.clone()).await.unwrap();
+        txn.rollback().await.unwrap();
+        assert_eq!(collect_items_on(&db, "a1", "c1").await.unwrap(), 0);
+
+        insert_items_on(&db, rows).await.unwrap();
+        let collected = collect_items_on(&db, "a1", "c1").await.unwrap();
+        assert_eq!(collected, expected);
+        assert_eq!(collect_items_on(&db, "a1", "c1").await.unwrap(), 0);
+    }
 }

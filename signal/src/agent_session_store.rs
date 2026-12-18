@@ -205,6 +205,68 @@ mod listing;
 mod permission_decision;
 mod snapshot;
 
+pub(crate) use desk_agent_data_store::session_projection::AgentSessionProjection;
+
+pub(crate) fn apply_projection_to_update(
+    update: sea_orm::UpdateMany<agent_session::Entity>,
+    proj: &AgentSessionProjection,
+) -> sea_orm::UpdateMany<agent_session::Entity> {
+    update
+        .col_expr(
+            agent_session::Column::FirstQuestion,
+            Expr::value(proj.first_question.clone()),
+        )
+        .col_expr(
+            agent_session::Column::ClientConversationId,
+            Expr::value(proj.client_conversation_id.clone()),
+        )
+        .col_expr(
+            agent_session::Column::Surface,
+            Expr::value(proj.surface.clone()),
+        )
+        .col_expr(agent_session::Column::IsMain, Expr::value(proj.is_main))
+        .col_expr(
+            agent_session::Column::IsWorkbench,
+            Expr::value(proj.is_workbench),
+        )
+        .col_expr(
+            agent_session::Column::TurnState,
+            Expr::value(proj.turn_state.clone()),
+        )
+        .col_expr(
+            agent_session::Column::HasDecisionPause,
+            Expr::value(proj.has_decision_pause),
+        )
+        .col_expr(
+            agent_session::Column::PendingApprovalCount,
+            Expr::value(proj.pending_approval_count),
+        )
+        .col_expr(
+            agent_session::Column::InputRevision,
+            Expr::value(proj.input_revision),
+        )
+        .col_expr(
+            agent_session::Column::MessageCount,
+            Expr::value(proj.message_count),
+        )
+}
+
+pub(crate) fn apply_projection_to_active(
+    active: &mut agent_session::ActiveModel,
+    proj: &AgentSessionProjection,
+) {
+    active.first_question = Set(proj.first_question.clone());
+    active.client_conversation_id = Set(proj.client_conversation_id.clone());
+    active.surface = Set(proj.surface.clone());
+    active.is_main = Set(proj.is_main);
+    active.is_workbench = Set(proj.is_workbench);
+    active.turn_state = Set(proj.turn_state.clone());
+    active.has_decision_pause = Set(proj.has_decision_pause);
+    active.pending_approval_count = Set(proj.pending_approval_count);
+    active.input_revision = Set(proj.input_revision);
+    active.message_count = Set(proj.message_count);
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EventAppend {
     Appended,
@@ -695,20 +757,24 @@ impl SignalAgentSessionStore {
                 jiff::SignedDuration::from_secs(LEASE_TTL_SECS),
             ),
         );
-        let result = agent_session::Entity::update_many()
-            .col_expr(agent_session::Column::StateJson, Expr::value(state_json))
-            .col_expr(agent_session::Column::Version, Expr::value(new_version))
-            .col_expr(
-                agent_session::Column::LeaseDeadline,
-                Expr::value(lease_deadline),
-            )
-            .col_expr(agent_session::Column::UpdatedAt, Expr::value(now))
-            .filter(agent_session::Column::ConversationId.eq(&session.conversation_id))
-            .filter(agent_session::Column::Version.eq(old_version))
-            .filter(agent_session::Column::LeaseToken.eq(session.lease_token as i64))
-            .exec(&txn)
-            .await
-            .map_err(|error| internal(format!("save permission session: {error}")))?;
+        let projection = AgentSessionProjection::from_session(&stored);
+        let result = apply_projection_to_update(
+            agent_session::Entity::update_many()
+                .col_expr(agent_session::Column::StateJson, Expr::value(state_json))
+                .col_expr(agent_session::Column::Version, Expr::value(new_version))
+                .col_expr(
+                    agent_session::Column::LeaseDeadline,
+                    Expr::value(lease_deadline),
+                )
+                .col_expr(agent_session::Column::UpdatedAt, Expr::value(now))
+                .filter(agent_session::Column::ConversationId.eq(&session.conversation_id))
+                .filter(agent_session::Column::Version.eq(old_version))
+                .filter(agent_session::Column::LeaseToken.eq(session.lease_token as i64)),
+            &projection,
+        )
+        .exec(&txn)
+        .await
+        .map_err(|error| internal(format!("save permission session: {error}")))?;
         if result.rows_affected != 1 {
             txn.rollback().await.ok();
             return Err(internal("agent session lease or version was lost"));
@@ -1493,20 +1559,24 @@ impl SessionSeam for SignalAgentSessionStore {
                 jiff::SignedDuration::from_secs(LEASE_TTL_SECS),
             ),
         );
-        let result = agent_session::Entity::update_many()
-            .col_expr(agent_session::Column::StateJson, Expr::value(state_json))
-            .col_expr(agent_session::Column::Version, Expr::value(new_version))
-            .col_expr(
-                agent_session::Column::LeaseDeadline,
-                Expr::value(lease_deadline),
-            )
-            .col_expr(agent_session::Column::UpdatedAt, Expr::value(now))
-            .filter(agent_session::Column::ConversationId.eq(&session.conversation_id))
-            .filter(agent_session::Column::Version.eq(old_version))
-            .filter(agent_session::Column::LeaseToken.eq(session.lease_token as i64))
-            .exec(&txn)
-            .await
-            .map_err(|error| internal(format!("save task-status session: {error}")))?;
+        let projection = AgentSessionProjection::from_session(&stored);
+        let result = apply_projection_to_update(
+            agent_session::Entity::update_many()
+                .col_expr(agent_session::Column::StateJson, Expr::value(state_json))
+                .col_expr(agent_session::Column::Version, Expr::value(new_version))
+                .col_expr(
+                    agent_session::Column::LeaseDeadline,
+                    Expr::value(lease_deadline),
+                )
+                .col_expr(agent_session::Column::UpdatedAt, Expr::value(now))
+                .filter(agent_session::Column::ConversationId.eq(&session.conversation_id))
+                .filter(agent_session::Column::Version.eq(old_version))
+                .filter(agent_session::Column::LeaseToken.eq(session.lease_token as i64)),
+            &projection,
+        )
+        .exec(&txn)
+        .await
+        .map_err(|error| internal(format!("save task-status session: {error}")))?;
         if result.rows_affected != 1 {
             txn.rollback().await.ok();
             return Err(internal("agent session lease or version was lost"));
@@ -1821,20 +1891,24 @@ impl SessionSeam for SignalAgentSessionStore {
             let state_json = stored
                 .encode_json_for_storage()
                 .map_err(|error| internal(format!("encode superseded session: {error}")))?;
-            let result = agent_session::Entity::update_many()
-                .col_expr(agent_session::Column::StateJson, Expr::value(state_json))
-                .col_expr(agent_session::Column::Version, Expr::value(new_version))
-                .col_expr(
-                    agent_session::Column::LeaseDeadline,
-                    Expr::value(None::<sea_orm::prelude::DateTimeUtc>),
-                )
-                .col_expr(agent_session::Column::UpdatedAt, Expr::value(now_from(now)))
-                .filter(agent_session::Column::Id.eq(row.id))
-                .filter(agent_session::Column::Version.eq(old_version))
-                .filter(agent_session::Column::LeaseToken.eq(stale_session.lease_token as i64))
-                .exec(&txn)
-                .await
-                .map_err(|error| internal(format!("save superseded session: {error}")))?;
+            let projection = AgentSessionProjection::from_session(&stored);
+            let result = apply_projection_to_update(
+                agent_session::Entity::update_many()
+                    .col_expr(agent_session::Column::StateJson, Expr::value(state_json))
+                    .col_expr(agent_session::Column::Version, Expr::value(new_version))
+                    .col_expr(
+                        agent_session::Column::LeaseDeadline,
+                        Expr::value(None::<sea_orm::prelude::DateTimeUtc>),
+                    )
+                    .col_expr(agent_session::Column::UpdatedAt, Expr::value(now_from(now)))
+                    .filter(agent_session::Column::Id.eq(row.id))
+                    .filter(agent_session::Column::Version.eq(old_version))
+                    .filter(agent_session::Column::LeaseToken.eq(stale_session.lease_token as i64)),
+                &projection,
+            )
+            .exec(&txn)
+            .await
+            .map_err(|error| internal(format!("save superseded session: {error}")))?;
             if result.rows_affected != 1 {
                 txn.rollback().await.ok();
                 continue;

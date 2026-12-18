@@ -1,6 +1,6 @@
 use super::*;
 use desk_diagnose_core::proposal_review::DecisionPause;
-use sea_orm::{Database, DatabaseConnection, Schema};
+use sea_orm::{ActiveModelTrait, Database, DatabaseConnection, Schema};
 
 async fn db() -> DatabaseConnection {
     let db = Database::connect("sqlite::memory:").await.unwrap();
@@ -86,4 +86,50 @@ async fn withdrawing_supersedes_unclaimed_resumes_and_frees_the_proposal() {
     running.turn_state = desk_diagnose_core::session::TurnState::Running;
     assert!(!paused_on(&running, DecisionKind::Skill, "p1"));
     assert!(!paused_on(&session, DecisionKind::Skill, "p2"));
+}
+
+#[tokio::test]
+async fn purge_terminal_before_on_batches_done_and_superseded_only() {
+    let db = db().await;
+    let rows = [
+        ("r-done-old-1", DONE, 100_i64),
+        ("r-done-old-2", DONE, 150),
+        ("r-sup-old-3", SUPERSEDED, 180),
+        ("r-pending-old", PENDING, 120),
+        ("r-started-old", STARTED, 130),
+        ("r-done-fresh", DONE, 200),
+    ];
+    for (req_id, state, updated_at) in rows {
+        resume::ActiveModel {
+            kind: Set("skill".into()),
+            request_id: Set(req_id.into()),
+            conversation_id: Set("chat".into()),
+            actor_id: Set("1".into()),
+            device_id: Set("dev".into()),
+            input_revision: Set(1),
+            state: Set(state.into()),
+            created_at_ms: Set(50),
+            updated_at_ms: Set(updated_at),
+            ..Default::default()
+        }
+        .insert(&db)
+        .await
+        .unwrap();
+    }
+
+    let deleted = purge_terminal_before_on(&db, 200, 2, 10).await.unwrap();
+    assert_eq!(deleted, 3);
+
+    let remaining: Vec<String> = resume::Entity::find()
+        .order_by_asc(resume::Column::RequestId)
+        .all(&db)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|row| row.request_id)
+        .collect();
+    assert_eq!(
+        remaining,
+        vec!["r-done-fresh", "r-pending-old", "r-started-old"]
+    );
 }

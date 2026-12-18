@@ -466,9 +466,8 @@ impl SignalMainRequestExecutor {
                 agent_run_event_store::main_requests::active_work_on(&self.db, &session).await?
             {
                 if active.lease_deadline.is_none_or(|deadline| deadline < now) {
-                    SignalAgentSessionStore::new(self.db.clone())
-                        .settle_lapsed_session(&active, now)
-                        .await?;
+                    let store = SignalAgentSessionStore::new(self.db.clone());
+                    phase(|| store.settle_lapsed_session(&active, now)).await?;
                 }
                 return Ok(None);
             }
@@ -511,9 +510,8 @@ impl SignalMainRequestExecutor {
                 .lease_deadline
                 .is_none_or(|deadline| deadline < now)
             {
-                SignalAgentSessionStore::new(self.db.clone())
-                    .settle_lapsed_session(&snapshot, now)
-                    .await?;
+                let store = SignalAgentSessionStore::new(self.db.clone());
+                phase(|| store.settle_lapsed_session(&snapshot, now)).await?;
             }
             return Ok(None);
         }

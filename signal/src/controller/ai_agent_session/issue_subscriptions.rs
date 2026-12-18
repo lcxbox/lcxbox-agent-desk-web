@@ -299,6 +299,9 @@ fn error_response(error: AgentStoreError) -> Result<HttpResponse, DeskSignalErro
             DeskErrorCode::INVALID_PARAMS,
             "Subscription settings exceed the supported size.",
         ),
+        AgentStoreError::UnobservedMemoryTarget | AgentStoreError::ReplyBudget(_) => {
+            return Ok(not_accessible());
+        }
         AgentStoreError::Inaccessible => return Ok(not_accessible()),
     };
     Ok(HttpResponse::Ok()

@@ -154,7 +154,7 @@ pub(crate) fn project_message(
             }
         }
         "read_memory_source" => source(&mut value, references),
-        "search_memories" => {
+        "read_memories" | "search_memories" => {
             remove(&mut value, &["memory_state_generation"]);
             if let Some(memories) = value.get_mut("memories").and_then(Value::as_array_mut) {
                 for item in memories {

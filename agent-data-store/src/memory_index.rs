@@ -6,7 +6,8 @@ use desk_diagnose_core::ai_agent::retrieval::index_source;
 use desk_diagnose_core::native_ids::{self, Kind};
 use quota::FactQuotaDelta;
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter, QuerySelect,
+    ActiveModelTrait, ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter, QueryOrder,
+    QuerySelect,
 };
 use std::collections::BTreeSet;
 
@@ -217,24 +218,45 @@ async fn prepare_removed_on<C: ConnectionTrait>(
     actor: &str,
     removed: BTreeSet<String>,
 ) -> Result<PreparedIndex, AgentStoreError> {
-    let old_documents = if removed.is_empty() {
-        Vec::new()
-    } else {
-        document::Entity::find()
-            .filter(document::Column::ActorId.eq(actor))
-            .filter(document::Column::SourceKind.eq("memory"))
-            .filter(document::Column::SourceId.is_in(removed.iter().cloned()))
-            .all(db)
-            .await?
-    };
+    let removed_ids: Vec<String> = removed.iter().cloned().collect();
+    let mut old_documents = Vec::new();
+    for chunk in removed_ids.chunks(256) {
+        old_documents.extend(
+            document::Entity::find()
+                .filter(document::Column::ActorId.eq(actor))
+                .filter(document::Column::SourceKind.eq("memory"))
+                .filter(document::Column::SourceId.is_in(chunk.iter().cloned()))
+                .all(db)
+                .await?,
+        );
+    }
     let mut delta = FactQuotaDelta::default();
     let mut old_terms = Vec::new();
-    for doc in &old_documents {
-        let rows = term::Entity::find()
+    let doc_ids: Vec<String> = old_documents
+        .iter()
+        .map(|d| d.document_id.clone())
+        .collect();
+    let mut terms_by_doc: std::collections::BTreeMap<String, Vec<term::Model>> =
+        std::collections::BTreeMap::new();
+    for chunk in doc_ids.chunks(128) {
+        if chunk.is_empty() {
+            continue;
+        }
+        for row in term::Entity::find()
             .filter(term::Column::ActorId.eq(actor))
-            .filter(term::Column::DocumentId.eq(&doc.document_id))
+            .filter(term::Column::DocumentId.is_in(chunk.iter().cloned()))
+            .order_by_asc(term::Column::Id)
             .all(db)
-            .await?;
+            .await?
+        {
+            terms_by_doc
+                .entry(row.document_id.clone())
+                .or_default()
+                .push(row);
+        }
+    }
+    for doc in &old_documents {
+        let rows = terms_by_doc.remove(&doc.document_id).unwrap_or_default();
         delta.metadata_bytes = delta
             .metadata_bytes
             .checked_sub(quota::document_metadata(doc)?)
@@ -268,8 +290,45 @@ pub async fn validate_original_on<C: ConnectionTrait>(
     db: &C,
     prepared: &PreparedIndex,
 ) -> Result<(), AgentStoreError> {
+    if prepared.old_documents.is_empty() {
+        return Ok(());
+    }
+    let actor = &prepared.old_documents[0].actor_id;
+    let doc_ids: Vec<i64> = prepared.old_documents.iter().map(|d| d.id).collect();
+    let mut current_docs: std::collections::BTreeMap<i64, document::Model> =
+        std::collections::BTreeMap::new();
+    for chunk in doc_ids.chunks(128) {
+        for doc in document::Entity::find()
+            .filter(document::Column::Id.is_in(chunk.iter().copied()))
+            .all(db)
+            .await?
+        {
+            current_docs.insert(doc.id, doc);
+        }
+    }
+    let doc_str_ids: Vec<String> = prepared
+        .old_documents
+        .iter()
+        .map(|d| d.document_id.clone())
+        .collect();
+    let mut current_terms: std::collections::BTreeMap<String, Vec<term::Model>> =
+        std::collections::BTreeMap::new();
+    for chunk in doc_str_ids.chunks(128) {
+        for row in term::Entity::find()
+            .filter(term::Column::ActorId.eq(actor))
+            .filter(term::Column::DocumentId.is_in(chunk.iter().cloned()))
+            .order_by_asc(term::Column::Id)
+            .all(db)
+            .await?
+        {
+            current_terms
+                .entry(row.document_id.clone())
+                .or_default()
+                .push(row);
+        }
+    }
     for row in &prepared.old_documents {
-        if document::Entity::find_by_id(row.id).one(db).await?.as_ref() != Some(row) {
+        if current_docs.get(&row.id) != Some(row) {
             return Err(AgentStoreError::Inaccessible);
         }
         let mut expected = prepared
@@ -277,12 +336,7 @@ pub async fn validate_original_on<C: ConnectionTrait>(
             .iter()
             .filter(|term| term.document_id == row.document_id)
             .collect::<Vec<_>>();
-        let mut current = term::Entity::find()
-            .filter(term::Column::ActorId.eq(&row.actor_id))
-            .filter(term::Column::DocumentId.eq(&row.document_id))
-            .limit(expected.len() as u64 + 1)
-            .all(db)
-            .await?;
+        let mut current = current_terms.remove(&row.document_id).unwrap_or_default();
         current.sort_by_key(|term| term.id);
         expected.sort_by_key(|term| term.id);
         if current.len() != expected.len()
@@ -302,57 +356,91 @@ pub async fn apply_on<C: ConnectionTrait>(
     prepared: PreparedIndex,
 ) -> Result<IndexPostImage, AgentStoreError> {
     let mut removed_images = Vec::with_capacity(prepared.old_documents.len());
-    // Re-read each complete original document/term set before refunding it.
-    // This catches added or changed terms without one SQL round trip per token.
-    for row in prepared.old_documents {
-        let current = document::Entity::find_by_id(row.id)
-            .one(db)
-            .await?
-            .ok_or(AgentStoreError::Inaccessible)?;
-        if current != row {
-            return Err(AgentStoreError::Inaccessible);
+    // Re-read each complete original document/term set in batch before refunding it.
+    // This catches added or changed terms without one SQL round trip per document.
+    if !prepared.old_documents.is_empty() {
+        let actor = &prepared.old_documents[0].actor_id;
+        let doc_row_ids: Vec<i64> = prepared.old_documents.iter().map(|d| d.id).collect();
+        let mut current_docs: std::collections::BTreeMap<i64, document::Model> =
+            std::collections::BTreeMap::new();
+        for chunk in doc_row_ids.chunks(128) {
+            for doc in document::Entity::find()
+                .filter(document::Column::Id.is_in(chunk.iter().copied()))
+                .all(db)
+                .await?
+            {
+                current_docs.insert(doc.id, doc);
+            }
         }
-        let mut expected = prepared
-            .old_terms
+        let doc_str_ids: Vec<String> = prepared
+            .old_documents
             .iter()
-            .filter(|term| term.document_id == row.document_id)
-            .collect::<Vec<_>>();
-        let mut terms = term::Entity::find()
-            .filter(term::Column::ActorId.eq(&row.actor_id))
-            .filter(term::Column::DocumentId.eq(&row.document_id))
-            .limit(expected.len() as u64 + 1)
-            .all(db)
-            .await?;
-        terms.sort_by_key(|term| term.id);
-        expected.sort_by_key(|term| term.id);
-        if terms.len() != expected.len()
-            || terms
+            .map(|d| d.document_id.clone())
+            .collect();
+        let mut current_terms: std::collections::BTreeMap<String, Vec<term::Model>> =
+            std::collections::BTreeMap::new();
+        for chunk in doc_str_ids.chunks(128) {
+            for term in term::Entity::find()
+                .filter(term::Column::ActorId.eq(actor))
+                .filter(term::Column::DocumentId.is_in(chunk.iter().cloned()))
+                .order_by_asc(term::Column::Id)
+                .all(db)
+                .await?
+            {
+                current_terms
+                    .entry(term.document_id.clone())
+                    .or_default()
+                    .push(term);
+            }
+        }
+        for row in &prepared.old_documents {
+            if current_docs.get(&row.id) != Some(row) {
+                return Err(AgentStoreError::Inaccessible);
+            }
+            let mut expected = prepared
+                .old_terms
                 .iter()
-                .zip(expected)
-                .any(|(current, original)| current != original)
-        {
-            return Err(AgentStoreError::Inaccessible);
+                .filter(|term| term.document_id == row.document_id)
+                .collect::<Vec<_>>();
+            let mut terms = current_terms.remove(&row.document_id).unwrap_or_default();
+            terms.sort_by_key(|term| term.id);
+            expected.sort_by_key(|term| term.id);
+            if terms.len() != expected.len()
+                || terms
+                    .iter()
+                    .zip(expected)
+                    .any(|(current, original)| current != original)
+            {
+                return Err(AgentStoreError::Inaccessible);
+            }
         }
-        let removed = term::Entity::delete_many()
-            .filter(term::Column::ActorId.eq(&row.actor_id))
-            .filter(term::Column::DocumentId.eq(&row.document_id))
-            .exec(db)
-            .await?;
-        if removed.rows_affected != terms.len() as u64 {
-            return Err(AgentStoreError::Inaccessible);
+        for chunk in doc_str_ids.chunks(128) {
+            let expected_count = prepared
+                .old_terms
+                .iter()
+                .filter(|term| chunk.iter().any(|id| id == &term.document_id))
+                .count() as u64;
+            let removed = term::Entity::delete_many()
+                .filter(term::Column::ActorId.eq(actor))
+                .filter(term::Column::DocumentId.is_in(chunk.iter().cloned()))
+                .exec(db)
+                .await?;
+            if removed.rows_affected != expected_count {
+                return Err(AgentStoreError::Inaccessible);
+            }
         }
-        let current = document::Entity::find_by_id(row.id)
-            .one(db)
-            .await?
-            .ok_or(AgentStoreError::Inaccessible)?;
-        if current != row {
-            return Err(AgentStoreError::Inaccessible);
+        for chunk in doc_row_ids.chunks(128) {
+            let removed = document::Entity::delete_many()
+                .filter(document::Column::Id.is_in(chunk.iter().copied()))
+                .exec(db)
+                .await?;
+            if removed.rows_affected != chunk.len() as u64 {
+                return Err(AgentStoreError::Inaccessible);
+            }
         }
-        let changed = document::Entity::delete_by_id(row.id).exec(db).await?;
-        if changed.rows_affected != 1 {
-            return Err(AgentStoreError::Inaccessible);
+        for row in prepared.old_documents {
+            removed_images.push((row.actor_id, row.document_id));
         }
-        removed_images.push((row.actor_id, row.document_id));
     }
     let mut documents = Vec::with_capacity(prepared.documents.len());
     for mut expected in prepared.documents {

@@ -283,12 +283,16 @@ async fn mailbox_pages_only_executable_children_before_decoding() {
         )
         .await
         .unwrap();
-        if name == "current" {
-            execute(&db, &mut root, "assign", core_tools::ASSIGN,
-                serde_json::json!({"subagent_id":created["subagent_id"],"title":"Disk usage",
-                    "details":"Check the free space","acceptance_criteria":["Report the free space"]}))
-                .await.unwrap();
-        }
+        execute(
+            &db,
+            &mut root,
+            &format!("assign-{name}"),
+            core_tools::ASSIGN,
+            serde_json::json!({"subagent_id":created["subagent_id"],"title":"Disk usage",
+                "details":"Check the free space","acceptance_criteria":["Report the free space"]}),
+        )
+        .await
+        .unwrap();
     }
     let rows = subagent_row::Entity::find()
         .order_by_asc(subagent_row::Column::Id)
@@ -1723,6 +1727,51 @@ async fn main_input_session() -> (
     let (db, root) = input_fixture().await;
     let store = crate::agent_session_store::SignalAgentSessionStore::new(db.clone());
     (db, root, store)
+}
+
+#[tokio::test]
+async fn idle_children_are_filtered_in_sql_and_waiting_device_is_discovered() {
+    let (db, _, _, mut root) = desk_diagnose_core::future::boxed(scheduled_root).await;
+    let created = execute(
+        &db,
+        &mut root,
+        "device-wait",
+        core_tools::CREATE,
+        serde_json::json!({"name": "device-wait", "instructions": "Wait for device"}),
+    )
+    .await
+    .unwrap();
+    let child_row = subagent_row::Entity::find()
+        .filter(subagent_row::Column::SubagentId.eq(created["subagent_id"].as_str().unwrap()))
+        .one(&db)
+        .await
+        .unwrap()
+        .unwrap();
+    let store = SubAgentStore::new(db.clone());
+    assert!(store.mailbox_candidates(0, 8).await.unwrap().0.is_empty());
+
+    let mut child_session = tools::child_session_on(&db, &child_row).await.unwrap();
+    child_session.subagent_wait = Some(desk_diagnose_core::subagent::wait::SubAgentWait {
+        wait_id: "wait-dev-1".into(),
+        tool_call_id: "call-dev-1".into(),
+        result_message_id: "msg-dev-1".into(),
+        target: desk_diagnose_core::subagent::wait::WaitTarget::Device {
+            target_ref: "main".into(),
+        },
+    });
+    session_row::Entity::update_many()
+        .col_expr(
+            session_row::Column::StateJson,
+            sea_orm::sea_query::Expr::value(child_session.encode_json_for_storage().unwrap()),
+        )
+        .filter(session_row::Column::ConversationId.eq(&child_row.child_conversation_id))
+        .exec(&db)
+        .await
+        .unwrap();
+    let (candidates, _) = store.mailbox_candidates(0, 8).await.unwrap();
+    assert_eq!(candidates.len(), 1);
+    assert!(!candidates[0].has_input);
+    assert!(candidates[0].waiting_device.is_some());
 }
 
 include!(concat!(

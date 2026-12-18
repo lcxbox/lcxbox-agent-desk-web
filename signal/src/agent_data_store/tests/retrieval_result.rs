@@ -45,7 +45,9 @@ struct Frame {
 }
 impl Frame {
     async fn new(label: &str) -> Self {
-        let (store, _, old, _) = super::model_gate::fixture(label).await;
+        let (store, _, mut old, _) = super::model_gate::fixture(label).await;
+        old.usage.memories[0].purpose =
+            desk_agent_protocol::ai_agent::memory::MemoryUsePurpose::BodyRead;
         let row = agent_session::Entity::find()
             .filter(agent_session::Column::ConversationId.eq("root"))
             .one(&store.db)

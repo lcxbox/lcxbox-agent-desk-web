@@ -296,9 +296,12 @@ fn prepared_reads_bind_exact_returned_roots_complete_shared_dependencies_and_the
         std::slice::from_ref(&fixture.destination)
     );
     assert!(!proof.source_envelope.retention.delete_with_run);
-    assert_eq!(
-        proof.source_envelope.provenance.source_envelope_ids.len(),
-        3
+    assert!(
+        proof
+            .source_envelope
+            .provenance
+            .source_envelope_ids
+            .is_empty()
     );
     proof.validate_cached_result(&content).unwrap();
     proof
@@ -937,4 +940,108 @@ fn configured_unused_lifetime_is_frozen_and_consumption_retains_original_source_
         assert!(decoded.preparation_available(1000 + ttl, Some(1100)));
         assert!(make(1000 + ttl).is_err());
     }
+}
+
+#[test]
+fn read_memories_claims_enforce_disjoint_union_and_body_read_purpose() {
+    use desk_agent_protocol::ai_agent::memory::{
+        MemoryReadResult, MemoryRecord, MemoryScope, MemoryStatus, MemoryUsePurpose,
+    };
+    let m1 = native_ids::stable(Kind::Memory, &"rm-1");
+    let m2 = native_ids::stable(Kind::Memory, &"rm-2");
+    let m3 = native_ids::stable(Kind::Memory, &"rm-3");
+    let fixture = Fixture::new(
+        data_tools::READ_MEMORIES,
+        &serde_json::json!({ "memory_ids": [m1, m2, m3] }).to_string(),
+        RetrievalCallKind::Read,
+    );
+    let src_id = native_ids::fixture_source_id(&"rm-src-1");
+    let mut usage = fixture.usage("rm-src-1");
+    usage.purpose = SourceReadPurpose::ModelMemory;
+    usage.roots = vec![AgentReadRoot {
+        source_id: src_id.clone(),
+        source_revision: 1,
+    }];
+    usage.history_dependencies = vec![HistoryDependency {
+        source_id: src_id.clone(),
+        source_revision: 1,
+        origin_id: native_ids::fixture_origin_id(&"rm-origin-1"),
+        origin_deletion_generation: 1,
+        policy_revision: 1,
+        expires_at_unix_ms: Some(10_000),
+    }];
+    usage.memories = vec![crate::ai_agent::data_control::CurrentMemoryUse {
+        memory_id: m1.clone(),
+        revision: 1,
+        purpose: MemoryUsePurpose::BodyRead,
+    }];
+
+    let valid = MemoryReadResult {
+        memories: vec![MemoryRecord {
+            memory_id: m1.clone(),
+            revision: 1,
+            scope: MemoryScope::Personal,
+            source_device: None,
+            summary: "Prefers Chinese".into(),
+            content: "User prefers Chinese responses.".into(),
+            context: None,
+            status: MemoryStatus::Active,
+            source_ids: vec![src_id],
+            observed_at_unix_ms: 900,
+            updated_at_unix_ms: 900,
+            last_accessed_at_unix_ms: 1100,
+            valid_from_unix_ms: 900,
+            valid_until_unix_ms: None,
+        }],
+        missing_ids: vec![m2.clone()],
+        omitted_ids: vec![m3.clone()],
+        memory_state_generation: 1,
+    };
+    let content = serde_json::to_string(&valid).unwrap();
+    let proof = persisted_read(
+        &fixture.context(),
+        &fixture.access,
+        &content,
+        SourceReadPurpose::ModelMemory,
+        std::slice::from_ref(&usage),
+        1100,
+    )
+    .unwrap();
+    assert!(
+        proof
+            .source_envelope
+            .provenance
+            .source_envelope_ids
+            .is_empty()
+    );
+
+    // Overlap between missing_ids and omitted_ids must fail claim check.
+    let mut dup = valid.clone();
+    dup.omitted_ids = vec![m2.clone()];
+    assert!(
+        persisted_read(
+            &fixture.context(),
+            &fixture.access,
+            &serde_json::to_string(&dup).unwrap(),
+            SourceReadPurpose::ModelMemory,
+            std::slice::from_ref(&usage),
+            1100,
+        )
+        .is_err()
+    );
+
+    // SummaryIndex purpose cannot masquerade as a ReadMemories BodyRead proof.
+    let mut wrong_purpose = usage.clone();
+    wrong_purpose.memories[0].purpose = MemoryUsePurpose::SummaryIndex;
+    assert!(
+        persisted_read(
+            &fixture.context(),
+            &fixture.access,
+            &content,
+            SourceReadPurpose::ModelMemory,
+            &[wrong_purpose],
+            1100,
+        )
+        .is_err()
+    );
 }

@@ -27,8 +27,8 @@ fn review_source_kind(kind: DecisionKind) -> &'static str {
 }
 
 /// Whether the owner must decide this pending request of `session` now.
-pub async fn awaiting_owner_on(
-    db: &DatabaseConnection,
+pub async fn awaiting_owner_on<C: sea_orm::ConnectionTrait + crate::config::ConfigConnection>(
+    db: &C,
     session: &PersistedAgentSession,
     kind: DecisionKind,
     request_id: &str,

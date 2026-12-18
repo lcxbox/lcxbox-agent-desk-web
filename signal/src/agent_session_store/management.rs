@@ -124,7 +124,7 @@ pub(crate) fn retire_unsupported_for_expiry<'a>(
             ]))
             .exec(&txn)
             .await?;
-        let changed = agent_session::Entity::update_many()
+        let mut update = agent_session::Entity::update_many()
             .set(agent_session::ActiveModel {
                 version: Set(row
                     .version
@@ -135,15 +135,19 @@ pub(crate) fn retire_unsupported_for_expiry<'a>(
                     .checked_add(1)
                     .ok_or_else(|| DbErr::Custom("lease overflow".into()))?),
                 lease_deadline: Set(None),
-
+                turn_state: Set("cancelled".into()),
                 ..Default::default()
             })
             .filter(agent_session::Column::Id.eq(row.id))
+            .filter(agent_session::Column::ActorId.eq(&row.actor_id))
+            .filter(agent_session::Column::DeviceId.eq(&row.device_id))
             .filter(agent_session::Column::Version.eq(row.version))
-            .filter(agent_session::Column::LeaseToken.eq(row.lease_token))
-            .filter(agent_session::Column::StateJson.eq(&row.state_json))
-            .exec(&txn)
-            .await?;
+            .filter(agent_session::Column::LeaseToken.eq(row.lease_token));
+        update = match row.lease_deadline {
+            Some(deadline) => update.filter(agent_session::Column::LeaseDeadline.eq(deadline)),
+            None => update.filter(agent_session::Column::LeaseDeadline.is_null()),
+        };
+        let changed = update.exec(&txn).await?;
         if changed.rows_affected != 1 {
             return Err(DbErr::Custom("expired conversation changed".into()));
         }

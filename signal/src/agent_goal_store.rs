@@ -386,18 +386,22 @@ pub async fn apply_owner_action(
         now.to_rfc3339(),
     )
     .map_err(|_| invalid())?;
-    let changed = agent_session::Entity::update_many()
-        .set(agent_session::ActiveModel {
-            state_json: Set(session.encode_json_for_storage().map_err(|_| invalid())?),
-            version: Set(session.version),
-            updated_at: Set(now),
-            ..Default::default()
-        })
-        .filter(agent_session::Column::Id.eq(session_row.id))
-        .filter(agent_session::Column::Version.eq(session_row.version))
-        .filter(agent_session::Column::LeaseToken.eq(session_row.lease_token))
-        .exec(&txn)
-        .await?;
+    let projection = crate::agent_session_store::AgentSessionProjection::from_session(&session);
+    let changed = crate::agent_session_store::apply_projection_to_update(
+        agent_session::Entity::update_many()
+            .set(agent_session::ActiveModel {
+                state_json: Set(session.encode_json_for_storage().map_err(|_| invalid())?),
+                version: Set(session.version),
+                updated_at: Set(now),
+                ..Default::default()
+            })
+            .filter(agent_session::Column::Id.eq(session_row.id))
+            .filter(agent_session::Column::Version.eq(session_row.version))
+            .filter(agent_session::Column::LeaseToken.eq(session_row.lease_token)),
+        &projection,
+    )
+    .exec(&txn)
+    .await?;
     if changed.rows_affected != 1
         || !replace_on(
             &txn,
@@ -589,18 +593,22 @@ pub async fn wake_for_permission_decision(
             now.to_rfc3339(),
         )
         .map_err(|_| invalid())?;
-        let changed = agent_session::Entity::update_many()
-            .set(agent_session::ActiveModel {
-                state_json: Set(session.encode_json_for_storage().map_err(|_| invalid())?),
-                version: Set(session.version),
-                updated_at: Set(now),
-                ..Default::default()
-            })
-            .filter(agent_session::Column::Id.eq(session_row.id))
-            .filter(agent_session::Column::Version.eq(session_row.version))
-            .filter(agent_session::Column::LeaseToken.eq(session_row.lease_token))
-            .exec(&txn)
-            .await?;
+        let projection = crate::agent_session_store::AgentSessionProjection::from_session(&session);
+        let changed = crate::agent_session_store::apply_projection_to_update(
+            agent_session::Entity::update_many()
+                .set(agent_session::ActiveModel {
+                    state_json: Set(session.encode_json_for_storage().map_err(|_| invalid())?),
+                    version: Set(session.version),
+                    updated_at: Set(now),
+                    ..Default::default()
+                })
+                .filter(agent_session::Column::Id.eq(session_row.id))
+                .filter(agent_session::Column::Version.eq(session_row.version))
+                .filter(agent_session::Column::LeaseToken.eq(session_row.lease_token)),
+            &projection,
+        )
+        .exec(&txn)
+        .await?;
         if changed.rows_affected != 1
             || !replace_on(
                 &txn,
@@ -859,18 +867,22 @@ pub async fn wake_for_decision(
         now.to_rfc3339(),
     )
     .map_err(|_| invalid())?;
-    let changed = agent_session::Entity::update_many()
-        .set(agent_session::ActiveModel {
-            state_json: Set(session.encode_json_for_storage().map_err(|_| invalid())?),
-            version: Set(session.version),
-            updated_at: Set(now),
-            ..Default::default()
-        })
-        .filter(agent_session::Column::Id.eq(session_row.id))
-        .filter(agent_session::Column::Version.eq(session_row.version))
-        .filter(agent_session::Column::LeaseToken.eq(session_row.lease_token))
-        .exec(&txn)
-        .await?;
+    let projection = crate::agent_session_store::AgentSessionProjection::from_session(&session);
+    let changed = crate::agent_session_store::apply_projection_to_update(
+        agent_session::Entity::update_many()
+            .set(agent_session::ActiveModel {
+                state_json: Set(session.encode_json_for_storage().map_err(|_| invalid())?),
+                version: Set(session.version),
+                updated_at: Set(now),
+                ..Default::default()
+            })
+            .filter(agent_session::Column::Id.eq(session_row.id))
+            .filter(agent_session::Column::Version.eq(session_row.version))
+            .filter(agent_session::Column::LeaseToken.eq(session_row.lease_token)),
+        &projection,
+    )
+    .exec(&txn)
+    .await?;
     if changed.rows_affected != 1
         || !replace_on(
             &txn,
@@ -1162,18 +1174,22 @@ async fn expire_settled(
         now.to_rfc3339(),
     )
     .map_err(|_| invalid())?;
-    let changed = agent_session::Entity::update_many()
-        .col_expr(
-            agent_session::Column::StateJson,
-            Expr::value(session.encode_json_for_storage().map_err(|_| invalid())?),
-        )
-        .col_expr(agent_session::Column::Version, Expr::value(session.version))
-        .col_expr(agent_session::Column::UpdatedAt, Expr::value(now))
-        .filter(agent_session::Column::Id.eq(session_row.id))
-        .filter(agent_session::Column::Version.eq(session_row.version))
-        .filter(agent_session::Column::LeaseToken.eq(session_row.lease_token))
-        .exec(&txn)
-        .await?;
+    let projection = crate::agent_session_store::AgentSessionProjection::from_session(&session);
+    let changed = crate::agent_session_store::apply_projection_to_update(
+        agent_session::Entity::update_many()
+            .col_expr(
+                agent_session::Column::StateJson,
+                Expr::value(session.encode_json_for_storage().map_err(|_| invalid())?),
+            )
+            .col_expr(agent_session::Column::Version, Expr::value(session.version))
+            .col_expr(agent_session::Column::UpdatedAt, Expr::value(now))
+            .filter(agent_session::Column::Id.eq(session_row.id))
+            .filter(agent_session::Column::Version.eq(session_row.version))
+            .filter(agent_session::Column::LeaseToken.eq(session_row.lease_token)),
+        &projection,
+    )
+    .exec(&txn)
+    .await?;
     if changed.rows_affected != 1
         || !replace_on(&txn, &goal, previous_version, previous_epoch, None, None).await?
     {
@@ -1572,20 +1588,25 @@ async fn scheduler_transition(
         now.to_rfc3339(),
     )
     .map_err(|_| invalid())?;
+    let projection = crate::agent_session_store::AgentSessionProjection::from_session(&session);
     desk_diagnose_core::future::send_phase(|| async {
-        let changed = agent_session::Entity::update_many()
-            .set(agent_session::ActiveModel {
-                state_json: Set(session.encode_json_for_storage().map_err(|_| invalid())?),
-                version: Set(session.version),
-                updated_at: Set(now),
-                ..Default::default()
-            })
-            .filter(agent_session::Column::Id.eq(session_row.id))
-            .filter(agent_session::Column::Version.eq(session_row.version))
-            .filter(agent_session::Column::StateJson.eq(&session_row.state_json))
-            .filter(agent_session::Column::LeaseToken.eq(session_row.lease_token))
-            .exec(&txn)
-            .await?;
+        let changed = crate::agent_session_store::apply_projection_to_update(
+            agent_session::Entity::update_many()
+                .set(agent_session::ActiveModel {
+                    state_json: Set(session.encode_json_for_storage().map_err(|_| invalid())?),
+                    version: Set(session.version),
+                    updated_at: Set(now),
+                    ..Default::default()
+                })
+                .filter(agent_session::Column::Id.eq(session_row.id))
+                .filter(agent_session::Column::ActorId.eq(&session_row.actor_id))
+                .filter(agent_session::Column::DeviceId.eq(&session_row.device_id))
+                .filter(agent_session::Column::Version.eq(session_row.version))
+                .filter(agent_session::Column::LeaseToken.eq(session_row.lease_token)),
+            &projection,
+        )
+        .exec(&txn)
+        .await?;
         if changed.rows_affected != 1
             || !replace_on(
                 &txn,
@@ -1953,27 +1974,32 @@ pub fn claim_slice<'a>(
         .map_err(|_| invalid())?;
         ledger.bind_claim(&goal, &session).map_err(|_| invalid())?;
         session.version = session_row.version.checked_add(1).ok_or_else(invalid)?;
+        let projection = crate::agent_session_store::AgentSessionProjection::from_session(&session);
         let session_state = session.encode_json_for_storage().map_err(|_| invalid())?;
         let deadline = now
             + desk_agent_data_store::datetime::database_interval(jiff::SignedDuration::from_secs(
                 90,
             ));
         desk_diagnose_core::future::send_phase(|| async {
-            let changed = agent_session::Entity::update_many()
-                .set(agent_session::ActiveModel {
-                    state_json: Set(session_state),
-                    version: Set(session.version),
-                    lease_token: Set(as_i64(session.lease_token)?),
-                    lease_deadline: Set(Some(deadline)),
-                    updated_at: Set(now),
-                    ..Default::default()
-                })
-                .filter(agent_session::Column::Id.eq(session_row.id))
-                .filter(agent_session::Column::Version.eq(session_row.version))
-                .filter(agent_session::Column::StateJson.eq(&session_row.state_json))
-                .filter(agent_session::Column::LeaseToken.eq(session_row.lease_token))
-                .exec(&txn)
-                .await?;
+            let changed = crate::agent_session_store::apply_projection_to_update(
+                agent_session::Entity::update_many()
+                    .set(agent_session::ActiveModel {
+                        state_json: Set(session_state),
+                        version: Set(session.version),
+                        lease_token: Set(as_i64(session.lease_token)?),
+                        lease_deadline: Set(Some(deadline)),
+                        updated_at: Set(now),
+                        ..Default::default()
+                    })
+                    .filter(agent_session::Column::Id.eq(session_row.id))
+                    .filter(agent_session::Column::ActorId.eq(&session_row.actor_id))
+                    .filter(agent_session::Column::DeviceId.eq(&session_row.device_id))
+                    .filter(agent_session::Column::Version.eq(session_row.version))
+                    .filter(agent_session::Column::LeaseToken.eq(session_row.lease_token)),
+                &projection,
+            )
+            .exec(&txn)
+            .await?;
             if changed.rows_affected != 1
                 || !replace_on(
                     &txn,
@@ -2549,20 +2575,25 @@ async fn persist_slice_on(
     )
     .map_err(|_| invalid())?;
     session.version = session_row.version.checked_add(1).ok_or_else(invalid)?;
-    let changed = agent_session::Entity::update_many()
-        .set(agent_session::ActiveModel {
-            state_json: Set(session.encode_json_for_storage().map_err(|_| invalid())?),
-            version: Set(session.version),
-            lease_deadline: Set(None),
-            updated_at: Set(now),
-            ..Default::default()
-        })
-        .filter(agent_session::Column::Id.eq(session_row.id))
-        .filter(agent_session::Column::Version.eq(session_row.version))
-        .filter(agent_session::Column::StateJson.eq(&session_row.state_json))
-        .filter(agent_session::Column::LeaseToken.eq(as_i64(session.lease_token)?))
-        .exec(txn)
-        .await?;
+    let projection = crate::agent_session_store::AgentSessionProjection::from_session(session);
+    let changed = crate::agent_session_store::apply_projection_to_update(
+        agent_session::Entity::update_many()
+            .set(agent_session::ActiveModel {
+                state_json: Set(session.encode_json_for_storage().map_err(|_| invalid())?),
+                version: Set(session.version),
+                lease_deadline: Set(None),
+                updated_at: Set(now),
+                ..Default::default()
+            })
+            .filter(agent_session::Column::Id.eq(session_row.id))
+            .filter(agent_session::Column::ActorId.eq(&session_row.actor_id))
+            .filter(agent_session::Column::DeviceId.eq(&session_row.device_id))
+            .filter(agent_session::Column::Version.eq(session_row.version))
+            .filter(agent_session::Column::LeaseToken.eq(as_i64(session.lease_token)?)),
+        &projection,
+    )
+    .exec(txn)
+    .await?;
     if changed.rows_affected != 1
         || !replace_on(
             txn,
@@ -2661,7 +2692,8 @@ mod lifecycle_tests {
         session
             .bind_agent_request_targets(vec![session.device_id.clone()])
             .unwrap();
-        agent_session::ActiveModel {
+        let projection = crate::agent_session_store::AgentSessionProjection::from_session(&session);
+        let mut active = agent_session::ActiveModel {
             conversation_id: Set(conversation_id.into()),
             actor_id: Set("1".into()),
             device_id: Set("device-1".into()),
@@ -2671,10 +2703,9 @@ mod lifecycle_tests {
             created_at: Set(desk_agent_data_store::datetime::utc_now()),
             updated_at: Set(desk_agent_data_store::datetime::utc_now()),
             ..Default::default()
-        }
-        .insert(db)
-        .await
-        .unwrap();
+        };
+        crate::agent_session_store::apply_projection_to_active(&mut active, &projection);
+        active.insert(db).await.unwrap();
     }
 
     #[tokio::test]
@@ -2733,16 +2764,21 @@ mod lifecycle_tests {
                 )
                 .unwrap();
             }
-            agent_session::Entity::update_many()
-                .col_expr(
-                    agent_session::Column::StateJson,
-                    Expr::value(session.encode_json_for_storage().unwrap()),
-                )
-                .filter(agent_session::Column::Id.eq(original.id))
-                .filter(agent_session::Column::Version.eq(original.version))
-                .exec(&txn)
-                .await
-                .unwrap();
+            let projection =
+                crate::agent_session_store::AgentSessionProjection::from_session(&session);
+            crate::agent_session_store::apply_projection_to_update(
+                agent_session::Entity::update_many()
+                    .col_expr(
+                        agent_session::Column::StateJson,
+                        Expr::value(session.encode_json_for_storage().unwrap()),
+                    )
+                    .filter(agent_session::Column::Id.eq(original.id))
+                    .filter(agent_session::Column::Version.eq(original.version)),
+                &projection,
+            )
+            .exec(&txn)
+            .await
+            .unwrap();
             data::history::capture_user_input_on(
                 &txn,
                 &session,

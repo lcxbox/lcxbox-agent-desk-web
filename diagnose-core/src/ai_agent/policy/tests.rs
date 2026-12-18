@@ -13,7 +13,7 @@ fn warnings_are_conditional_ordered_and_clear_after_correction() {
     policy.limits.retrieval.query_candidates = 80;
     policy.limits.processing.native_status_model_items = 25;
     policy.limits.retrieval.owner_scan_documents = 10_001;
-    policy.limits.memory.current_facts = 1001;
+    policy.limits.memory.current_summaries = 1001;
     let result = assess(&policy);
     assert!(!result.has_errors());
     assert_eq!(
@@ -41,7 +41,7 @@ fn equal_caps_are_not_warned_and_diversity_products_do_not_overflow() {
     policy.limits.retrieval.relevance_hits = 60;
     policy.limits.processing.native_status_model_items = 24;
     policy.limits.retrieval.owner_scan_documents = 10_000;
-    policy.limits.memory.current_facts = 1000;
+    policy.limits.memory.current_summaries = 1000;
     assert!(assess(&policy).issues.is_empty());
     policy.limits.retrieval.relevance_roots = u32::MAX;
     policy.limits.retrieval.fragments_per_root = u32::MAX;

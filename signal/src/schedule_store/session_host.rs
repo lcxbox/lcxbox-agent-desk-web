@@ -32,7 +32,7 @@ fn row(model: agent_session::Model) -> SessionRow<agent_session::Model> {
         lease_token: model.lease_token,
         lease_deadline_ms: model.lease_deadline.map(|at| at.timestamp_millis()),
         personal: true,
-        turn_state: None,
+        turn_state: Some(model.turn_state.clone()),
         raw: model,
     }
 }
@@ -156,6 +156,11 @@ impl<C: ConnectionTrait> SessionRows<C> for SignalScheduleHost {
             let at = sea_orm::prelude::DateTimeUtc::from_timestamp_millis(at)
                 .ok_or_else(|| DbErr::Custom("invalid update time".into()))?;
             update = update.col_expr(agent_session::Column::UpdatedAt, Expr::value(at));
+        }
+        if let Some(proj) = patch.projection {
+            update = crate::agent_session_store::apply_projection_to_update(update, proj);
+        } else if let Some(state) = patch.turn_state {
+            update = update.col_expr(agent_session::Column::TurnState, Expr::value(state));
         }
         Ok(guarded(update, &guard).exec(txn).await?.rows_affected)
     }

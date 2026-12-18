@@ -111,7 +111,6 @@ impl DelegatedAgentSeed {
             retrieval_task_id: None,
             history_access_scope: history,
             memory_access_scope: memory,
-            history_dependencies: Vec::new(),
             read_uses: Vec::new(),
         };
         data.validate()?;

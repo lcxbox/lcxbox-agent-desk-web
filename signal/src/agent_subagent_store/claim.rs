@@ -76,10 +76,35 @@ impl SubAgentStore {
         after_id: i64,
         limit: u64,
     ) -> Result<(Vec<MailboxCandidate>, Option<i64>), DbErr> {
-        use desk_agent_data_store::entity::agent_subagent as subagent;
-        use sea_orm::{ExprTrait, QuerySelect, QueryTrait, sea_query::Expr};
+        use desk_agent_data_store::entity::{
+            agent_subagent as subagent, agent_subagent_mailbox as mailbox,
+        };
+        use sea_orm::{
+            Condition, ConnectionTrait, ExprTrait, QuerySelect, QueryTrait, sea_query::Expr,
+        };
 
-        // Exclude unexecutable sessions before paging so they cannot stall the cursor.
+        let read_db = self.db.read();
+        let pending_mailbox = mailbox::Entity::find()
+            .select_only()
+            .column(mailbox::Column::Id)
+            .filter(
+                Expr::col((mailbox::Entity, mailbox::Column::SubagentId))
+                    .equals((subagent::Entity, subagent::Column::SubagentId)),
+            )
+            .filter(mailbox::Column::Direction.eq(MailboxDirection::ToSubAgent.as_str()))
+            .filter(mailbox::Column::ConsumedAtMs.is_null())
+            .filter(mailbox::Column::VoidedAtMs.is_null())
+            .into_query();
+        let has_wait = match read_db.get_database_backend() {
+            sea_orm::DatabaseBackend::Postgres => Expr::cust(
+                "CASE WHEN strpos(agent_session.state_json, '\"subagent_wait\"') > 0 THEN (agent_session.state_json::jsonb ? 'subagent_wait' AND jsonb_typeof(agent_session.state_json::jsonb -> 'subagent_wait') = 'object') ELSE FALSE END",
+            ),
+            _ => Expr::cust(
+                "CASE WHEN json_valid(agent_session.state_json) THEN json_type(agent_session.state_json, '$.subagent_wait') = 'object' ELSE 0 END",
+            ),
+        };
+        // Exclude unexecutable or idle sessions in SQL before paging so they
+        // cannot stall the cursor or trigger per-row reads on idle ticks.
         let executable = session_row::Entity::find()
             .select_only()
             .column(session_row::Column::Id)
@@ -90,6 +115,11 @@ impl SubAgentStore {
             .filter(session_row::Column::ConversationSchemaVersion.eq(i32::from(
                 desk_diagnose_core::session::CONVERSATION_SCHEMA_VERSION,
             )))
+            .filter(
+                Condition::any()
+                    .add(Expr::exists(pending_mailbox))
+                    .add(has_wait),
+            )
             .into_query();
         let rows = subagent::Entity::find()
             .filter(subagent::Column::Id.gt(after_id))
@@ -97,14 +127,14 @@ impl SubAgentStore {
             .filter(subagent::Column::DeletedAtMs.is_null())
             .order_by_asc(subagent::Column::Id)
             .limit(limit)
-            .all(&self.db)
+            .all(&read_db)
             .await?;
         let next = (rows.len() as u64 == limit).then(|| rows.last().map_or(0, |row| row.id));
         let mut candidates = Vec::new();
         for row in rows {
-            let session = tools::child_session_on(&self.db, &row).await?;
+            let session = tools::child_session_on(&read_db, &row).await?;
             let has_input = !subagent_store::pending_on(
-                &self.db,
+                &read_db,
                 MailboxDirection::ToSubAgent,
                 &row.subagent_id,
                 1,
@@ -128,7 +158,7 @@ impl SubAgentStore {
                 continue;
             }
             let read_context =
-                subagent_store::latest_read_context_on(&self.db, &row.subagent_id, true)
+                subagent_store::latest_read_context_on(&read_db, &row.subagent_id, true)
                     .await
                     .map_err(store_error)?
                     .map(|(selection, _)| Box::new(selection));
@@ -317,26 +347,30 @@ impl SubAgentStore {
                 .await
                 .map_err(store_error)?;
         }
+        let projection = crate::agent_session_store::AgentSessionProjection::from_session(&session);
         let version = row.version.checked_add(1).ok_or_else(invalid)?;
         session.version = version;
-        let changed = session_row::Entity::update_many()
-            .set(session_row::ActiveModel {
-                state_json: Set(session.encode_json_for_storage().map_err(|_| invalid())?),
-                version: Set(version),
-                lease_token: Set(i64::try_from(session.lease_token).map_err(|_| invalid())?),
-                lease_deadline: Set(Some(
-                    now + desk_agent_data_store::datetime::database_interval(
-                        jiff::SignedDuration::from_secs(90),
-                    ),
-                )),
-                updated_at: Set(now),
-                ..Default::default()
-            })
-            .filter(session_row::Column::Id.eq(row.id))
-            .filter(session_row::Column::Version.eq(row.version))
-            .filter(session_row::Column::LeaseToken.eq(row.lease_token))
-            .exec(&txn)
-            .await?;
+        let changed = crate::agent_session_store::apply_projection_to_update(
+            session_row::Entity::update_many()
+                .set(session_row::ActiveModel {
+                    state_json: Set(session.encode_json_for_storage().map_err(|_| invalid())?),
+                    version: Set(version),
+                    lease_token: Set(i64::try_from(session.lease_token).map_err(|_| invalid())?),
+                    lease_deadline: Set(Some(
+                        now + desk_agent_data_store::datetime::database_interval(
+                            jiff::SignedDuration::from_secs(90),
+                        ),
+                    )),
+                    updated_at: Set(now),
+                    ..Default::default()
+                })
+                .filter(session_row::Column::Id.eq(row.id))
+                .filter(session_row::Column::Version.eq(row.version))
+                .filter(session_row::Column::LeaseToken.eq(row.lease_token)),
+            &projection,
+        )
+        .exec(&txn)
+        .await?;
         if changed.rows_affected != 1 {
             return Err(invalid());
         }

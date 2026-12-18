@@ -23,7 +23,7 @@ async fn configured_policy_is_shared_cas_protected_and_applies_to_new_personaliz
     policy.limits.retrieval.episode.response_bytes = 128 * 1024;
     policy.limits.retrieval.episode.unused_projection_ttl_ms = 3_600_000;
     policy.limits.memory.user_instructions_bytes = 16384;
-    policy.limits.memory.current_facts = 12;
+    policy.limits.memory.current_summaries = 12;
     policy.limits.retrieval.query_groups = 6;
     policy.limits.retrieval.history_keyword_scan_ms = 7000;
     policy.limits.retrieval.owner_scan_documents = 256;

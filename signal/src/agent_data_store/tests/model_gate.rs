@@ -102,21 +102,14 @@ pub(super) async fn fixture_with_model(
     let access = super::model_sources::access(&store).await;
     let payload = desk_diagnose_core::ai_agent::current_memory::CurrentMemoryPayload::new(
         access.memory_state_generation,
-        vec![desk_agent_protocol::ai_agent::memory::MemoryRecord {
-            memory_id: memory.clone(),
-            revision: 1,
-            scope: desk_agent_protocol::ai_agent::memory::MemoryScope::Personal,
-            source_device: None,
-
-            content: format!("Prefer Chinese for {label}"),
-            context: Some("Owner preference".into()),
-            status: desk_agent_protocol::ai_agent::memory::MemoryStatus::Active,
-            source_ids: vec![source],
-            observed_at_unix_ms: 1,
-            updated_at_unix_ms: 1,
-            valid_from_unix_ms: 1,
-            valid_until_unix_ms: None,
-        }],
+        false,
+        vec![
+            desk_diagnose_core::ai_agent::current_memory::CurrentMemorySummary {
+                memory_id: memory.clone(),
+                device: None,
+                summary: format!("Prefer Chinese for {label}"),
+            },
+        ],
     );
     let content = payload
         .encode(8192, now.timestamp_millis() as u64)
@@ -148,8 +141,9 @@ pub(super) async fn fixture_with_model(
     message.data_envelope = Some(proof.source_envelope.clone());
     let data = session.agent_data.as_mut().unwrap();
     data.current_memories = proof.usage.memories.clone();
-    data.read_uses.push(proof.usage.reference());
-    data.history_dependencies = proof.usage.history_dependencies.clone();
+    data.read_uses.push(proof.usage.reference(
+        desk_diagnose_core::ai_agent::read_projection::ReadProjectionKind::CurrentMemories,
+    ));
     let txn = store.db.begin().await.unwrap();
     projection::prepare_on(&txn, &proof, &content, &policy, proof.created_at_unix_ms)
         .await

@@ -13,7 +13,9 @@ use desk_agent_data_store::{
 use desk_agent_protocol::ai_agent::memory::DataControlOutcome;
 use desk_diagnose_core::{
     ai_agent::{
-        agent_data_admission::OriginalAgentDataCall, data_control, data_tools, seam::AgentDataCall,
+        agent_data_admission::OriginalAgentDataCall,
+        data_control, data_tools,
+        seam::{AgentDataCall, MemoryForgetOutcome},
     },
     chat::ToolCall,
     session::PersistedAgentSession,
@@ -26,7 +28,7 @@ pub(crate) async fn forget(
     db: &DatabaseConnection,
     session: &PersistedAgentSession,
     call: &desk_diagnose_core::ai_agent::seam::MemoryForgetCall<'_>,
-) -> Result<(AgentDataControlReceipt, Option<Box<PersistedAgentSession>>), AgentStoreError> {
+) -> Result<(MemoryForgetOutcome, Option<Box<PersistedAgentSession>>), AgentStoreError> {
     let txn = crate::db::begin_write(db, agent_session::Entity).await?;
     let result = desk_diagnose_core::future::boxed(|| forget_on(&txn, session, call)).await;
     match result {
@@ -45,7 +47,7 @@ async fn forget_on(
     db: &DatabaseTransaction,
     session: &PersistedAgentSession,
     call: &desk_diagnose_core::ai_agent::seam::MemoryForgetCall<'_>,
-) -> Result<(AgentDataControlReceipt, Option<Box<PersistedAgentSession>>), AgentStoreError> {
+) -> Result<(MemoryForgetOutcome, Option<Box<PersistedAgentSession>>), AgentStoreError> {
     let now = super::super::conversation_search::now_ms()?;
     if now < call.now_unix_ms {
         return Err(AgentStoreError::Inaccessible);
@@ -94,7 +96,10 @@ async fn forget_on(
             && stored.control_revision == session.control_revision
             && stored.lease_token == session.lease_token
             && stored.turn_state == desk_diagnose_core::session::TurnState::Running;
-        return Ok((receipt, same_claim.then(|| Box::new(stored))));
+        return Ok((
+            MemoryForgetOutcome::Committed(receipt),
+            same_claim.then(|| Box::new(stored)),
+        ));
     }
     let first = producer
         .tool_calls
@@ -135,10 +140,24 @@ async fn forget_on(
         destination: call.destination,
         now_unix_ms: now,
     };
-    let fence = desk_diagnose_core::future::boxed(|| {
+    let fence = match desk_diagnose_core::future::boxed(|| {
         super::super::retrieval_native::prepare_memory_control_on(db, context, call)
     })
-    .await?;
+    .await
+    {
+        Ok(fence) => fence,
+        Err(AgentStoreError::UnobservedMemoryTarget) => {
+            return Ok((
+                MemoryForgetOutcome::UnobservedTarget {
+                    message: AgentStoreError::UnobservedMemoryTarget
+                        .into_agent_error()
+                        .message,
+                },
+                None,
+            ));
+        }
+        Err(error) => return Err(error),
+    };
     if let Some(receipt) = fence
         .stale_control_receipt_on(
             call.operation_id,
@@ -146,7 +165,7 @@ async fn forget_on(
         )
         .await?
     {
-        return Ok((receipt, None));
+        return Ok((MemoryForgetOutcome::Committed(receipt), None));
     }
     #[cfg(test)]
     eprintln!("memory forget: original native admitted");
@@ -164,7 +183,7 @@ async fn forget_on(
         ControlPreparation::Unchanged(receipt)
             if receipt.outcome == DataControlOutcome::StaleTarget =>
         {
-            Ok((receipt, None))
+            Ok((MemoryForgetOutcome::Committed(receipt), None))
         }
         ControlPreparation::Unchanged(_) => Err(AgentStoreError::Inaccessible),
         ControlPreparation::Prepared(pending) => {
@@ -177,7 +196,7 @@ async fn commit_on(
     fence: &super::super::retrieval_native::NativeAgentDataFence<'_>,
     mut pending: Box<PendingControl>,
     not_before: u64,
-) -> Result<(AgentDataControlReceipt, Option<Box<PersistedAgentSession>>), AgentStoreError> {
+) -> Result<(MemoryForgetOutcome, Option<Box<PersistedAgentSession>>), AgentStoreError> {
     let db = fence.db;
     let receipt = pending.receipt()?;
     let now = super::super::conversation_search::now_ms()?;
@@ -211,31 +230,44 @@ async fn commit_on(
     {
         return Err(AgentStoreError::Inaccessible);
     }
+    let projection = crate::agent_session_store::AgentSessionProjection::from_session(&committed);
     let mut expected = before.clone();
+    expected.first_question = projection.first_question.clone();
+    expected.client_conversation_id = projection.client_conversation_id.clone();
+    expected.surface = projection.surface.clone();
+    expected.is_main = projection.is_main;
+    expected.is_workbench = projection.is_workbench;
+    expected.turn_state = projection.turn_state.clone();
+    expected.has_decision_pause = projection.has_decision_pause;
+    expected.pending_approval_count = projection.pending_approval_count;
+    expected.input_revision = projection.input_revision;
+    expected.message_count = projection.message_count;
     expected.version = committed.version;
     expected.state_json = committed
         .encode_json_for_storage()
         .map_err(|_| AgentStoreError::Inaccessible)?;
     expected.updated_at = at;
-    let changed = agent_session::Entity::update_many()
-        .col_expr(
-            agent_session::Column::StateJson,
-            Expr::value(expected.state_json.clone()),
-        )
-        .col_expr(
-            agent_session::Column::Version,
-            Expr::value(expected.version),
-        )
-        .col_expr(agent_session::Column::UpdatedAt, Expr::value(at))
-        .filter(agent_session::Column::Id.eq(before.id))
-        .filter(agent_session::Column::ActorId.eq(&before.actor_id))
-        .filter(agent_session::Column::DeviceId.eq(&before.device_id))
-        .filter(agent_session::Column::ConversationId.eq(&before.conversation_id))
-        .filter(agent_session::Column::Version.eq(before.version))
-        .filter(agent_session::Column::LeaseToken.eq(before.lease_token))
-        .filter(agent_session::Column::StateJson.eq(&before.state_json))
-        .exec(db)
-        .await?;
+    let changed = crate::agent_session_store::apply_projection_to_update(
+        agent_session::Entity::update_many()
+            .col_expr(
+                agent_session::Column::StateJson,
+                Expr::value(expected.state_json.clone()),
+            )
+            .col_expr(
+                agent_session::Column::Version,
+                Expr::value(expected.version),
+            )
+            .col_expr(agent_session::Column::UpdatedAt, Expr::value(at))
+            .filter(agent_session::Column::Id.eq(before.id))
+            .filter(agent_session::Column::ActorId.eq(&before.actor_id))
+            .filter(agent_session::Column::DeviceId.eq(&before.device_id))
+            .filter(agent_session::Column::ConversationId.eq(&before.conversation_id))
+            .filter(agent_session::Column::Version.eq(before.version))
+            .filter(agent_session::Column::LeaseToken.eq(before.lease_token)),
+        &projection,
+    )
+    .exec(db)
+    .await?;
     if changed.rows_affected != 1 || root_on(db, &committed).await? != expected {
         return Err(AgentStoreError::Inaccessible);
     }
@@ -246,7 +278,7 @@ async fn commit_on(
     if completed < now.max(not_before) || completed >= deadline {
         return Err(AgentStoreError::Inaccessible);
     }
-    Ok((receipt, Some(committed)))
+    Ok((MemoryForgetOutcome::Committed(receipt), Some(committed)))
 }
 
 async fn root_on(

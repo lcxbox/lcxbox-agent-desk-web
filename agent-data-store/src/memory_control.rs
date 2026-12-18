@@ -139,9 +139,48 @@ async fn prepare_apply_on<C: ConnectionTrait>(
     let memory_generation = increment(state.memory_state_generation)?;
     let control_generation = increment(state.control_generation)?;
     let now = signed(now)?;
+    let mem_ids: Vec<String> = rows.iter().map(|r| r.memory_id.clone()).collect();
+    let mut all_sources_by_mem: std::collections::BTreeMap<String, Vec<source::Model>> =
+        std::collections::BTreeMap::new();
+    let mut all_revisions_by_mem: std::collections::BTreeMap<String, Vec<revision::Model>> =
+        std::collections::BTreeMap::new();
+    for chunk in mem_ids.chunks(128) {
+        if chunk.is_empty() {
+            continue;
+        }
+        for s in source::Entity::find()
+            .filter(source::Column::ActorId.eq(actor))
+            .filter(source::Column::MemoryId.is_in(chunk.iter().cloned()))
+            .order_by_asc(source::Column::Id)
+            .all(db)
+            .await?
+        {
+            all_sources_by_mem
+                .entry(s.memory_id.clone())
+                .or_default()
+                .push(s);
+        }
+        for r in revision::Entity::find()
+            .filter(revision::Column::ActorId.eq(actor))
+            .filter(revision::Column::MemoryId.is_in(chunk.iter().cloned()))
+            .order_by_asc(revision::Column::Id)
+            .all(db)
+            .await?
+        {
+            all_revisions_by_mem
+                .entry(r.memory_id.clone())
+                .or_default()
+                .push(r);
+        }
+    }
     let mut targets = Vec::with_capacity(rows.len());
     for row in &rows {
-        targets.push(target_on(db, actor, row).await?);
+        let evidence = all_sources_by_mem
+            .get(&row.memory_id)
+            .into_iter()
+            .flatten()
+            .filter(|s| s.memory_revision <= row.revision);
+        targets.push(target_from_sources(row, evidence)?);
     }
     validate_targets(actor, unsigned(cutoff)?, &targets).map_err(AgentStoreError::Invalid)?;
     let original_runtime = state.clone();
@@ -158,15 +197,24 @@ async fn prepare_apply_on<C: ConnectionTrait>(
     for (row, target) in rows.into_iter().zip(&targets) {
         let original_revision = row.revision;
         originals.push((row.memory_id.clone(), original_revision));
-        let mut sources = pending::sources_on(db, actor, &row.memory_id, original_revision).await?;
+        let mut sources: Vec<source::Model> = all_sources_by_mem
+            .remove(&row.memory_id)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|s| s.memory_revision <= original_revision)
+            .collect();
         before_sources.push(sources.clone());
         for source in &mut sources {
             if source.revoked_at_ms.is_none() {
                 source.revoked_at_ms = Some(now);
             }
         }
-        let mut revisions =
-            pending::revisions_on(db, actor, &row.memory_id, original_revision).await?;
+        let mut revisions: Vec<revision::Model> = all_revisions_by_mem
+            .remove(&row.memory_id)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|r| r.revision <= original_revision)
+            .collect();
         before_revisions.push(revisions.clone());
         for revision in &mut revisions {
             revision.status = "forgotten".into();
@@ -326,18 +374,10 @@ async fn prepare_apply_on<C: ConnectionTrait>(
     })
 }
 
-async fn target_on<C: ConnectionTrait>(
-    db: &C,
-    actor: &str,
+fn target_from_sources<'a>(
     row: &memory::Model,
+    evidence: impl Iterator<Item = &'a source::Model>,
 ) -> Result<MemoryControlTarget, AgentStoreError> {
-    let evidence = source::Entity::find()
-        .filter(source::Column::ActorId.eq(actor))
-        .filter(source::Column::MemoryId.eq(&row.memory_id))
-        .filter(source::Column::MemoryRevision.lte(row.revision))
-        .order_by_asc(source::Column::Id)
-        .all(db)
-        .await?;
     let mut known = Vec::new();
     for source in evidence {
         // Forgetting a memory suppresses only its own independent evidence

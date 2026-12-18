@@ -1,7 +1,9 @@
 //! Shared scalar invariants used by both strict validation and diagnostics.
 use super::{PolicyIssue, range};
 use crate::ai_agent::{
-    limits::{AgentDataLimits, AgentProcessingLimits, RetrievalEpisodeLimits},
+    limits::{
+        AgentDataLimits, AgentProcessingLimits, MAX_MEMORY_SUMMARY_BYTES, RetrievalEpisodeLimits,
+    },
     user_instructions::{AgentDataPolicy, MAX_RETRIEVAL_DOCUMENT_VISITS},
 };
 
@@ -164,9 +166,14 @@ pub(crate) fn limits_errors(p: &AgentDataLimits) -> Vec<PolicyIssue> {
         ("limits.memory.draft_bytes", u64::from(p.memory.draft_bytes)),
         ("limits.memory.source_refs", u64::from(p.memory.source_refs)),
         (
-            "limits.memory.current_facts",
-            u64::from(p.memory.current_facts),
+            "limits.memory.current_summaries",
+            u64::from(p.memory.current_summaries),
         ),
+        (
+            "limits.memory.current_summary_bytes",
+            u64::from(p.memory.current_summary_bytes),
+        ),
+        ("limits.memory.read_batch", u64::from(p.memory.read_batch)),
         (
             "limits.memory.user_instructions_bytes",
             u64::from(p.memory.user_instructions_bytes),
@@ -218,6 +225,13 @@ pub(crate) fn limits_errors(p: &AgentDataLimits) -> Vec<PolicyIssue> {
     ] {
         range(&mut issues, field, value, 1, u32::MAX as u64);
     }
+    range(
+        &mut issues,
+        "limits.memory.summary_bytes",
+        u64::from(p.memory.summary_bytes),
+        1,
+        u64::from(MAX_MEMORY_SUMMARY_BYTES),
+    );
     for (field, value) in [
         (
             "limits.retrieval.history_keyword_scan_ms",

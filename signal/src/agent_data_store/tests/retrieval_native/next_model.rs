@@ -235,7 +235,10 @@ impl Frame {
                 parsed,
                 desk_diagnose_core::ai_agent::data_tools::ParsedDataCall::ManageMemory(_)
             ) {
-                logical.push(id);
+                logical.push(native_ids::stable(
+                    Kind::AgentReadAuthorization,
+                    &(&self.session.conversation_id, &self.producer_id, &call.id),
+                ));
                 continue;
             }
             let kind = match parsed {
@@ -243,6 +246,7 @@ impl Frame {
                     search_call_kind(&request)
                 }
                 data_tools::ParsedDataCall::ReadConversation(_)
+                | data_tools::ParsedDataCall::ReadMemories(_)
                 | data_tools::ParsedDataCall::ReadMemoryHistory(_)
                 | data_tools::ParsedDataCall::ReadMemorySource { .. } => RetrievalCallKind::Read,
                 data_tools::ParsedDataCall::SearchMemories(_) => RetrievalCallKind::Relevance,

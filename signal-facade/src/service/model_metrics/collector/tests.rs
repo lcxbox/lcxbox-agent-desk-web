@@ -52,6 +52,7 @@ fn event(index: usize, runtime: bool) -> ObservationEvent {
 struct Backend {
     persist_mode: AtomicU64,
     settings_failed: AtomicBool,
+    idle_aggregate: AtomicBool,
     persist_calls: AtomicU64,
     batches: Mutex<Vec<Vec<ObservationEvent>>>,
     health: Mutex<Vec<WriterHealth>>,
@@ -79,6 +80,9 @@ impl MetricsBackend for Backend {
         }
     }
     async fn aggregate(&self, now: i64) -> Result<AggregateProgress, ()> {
+        if self.idle_aggregate.load(Ordering::Relaxed) {
+            return Ok(AggregateProgress::default());
+        }
         Ok(AggregateProgress {
             last_received_ms: Some(now),
             ..Default::default()
@@ -275,6 +279,28 @@ async fn a_failed_configuration_read_does_not_reenable_an_expired_cache() {
     yield_worker().await;
     assert_eq!(collector.state(), ComponentState::CacheExpired);
     assert!(!collector.enabled());
+    collector.shutdown().await;
+    worker.await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn idle_health_heartbeats_are_throttled_over_65_seconds() {
+    let (collector, receiver) = Collector::channel();
+    let backend = Arc::new(Backend::default());
+    backend.idle_aggregate.store(true, Ordering::Relaxed);
+    let worker = tokio::spawn(run(collector.clone(), receiver, backend.clone()));
+    yield_worker().await;
+    let baseline = backend.health.lock().unwrap().len();
+    for _ in 0..65 {
+        tokio::time::advance(Duration::from_secs(1)).await;
+        yield_worker().await;
+    }
+    let reports = backend.health.lock().unwrap().len() - baseline;
+    // Initial report + 30s heartbeat intervals over 65s must stay <= 4 reports (vs ~65 without throttle).
+    assert!(
+        reports <= 4,
+        "expected <= 4 idle health reports, got {reports}"
+    );
     collector.shutdown().await;
     worker.await.unwrap();
 }

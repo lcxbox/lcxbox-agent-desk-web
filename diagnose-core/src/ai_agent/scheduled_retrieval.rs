@@ -652,7 +652,6 @@ impl TaskRetrievalConsent {
             retrieval_task_id: snapshot.task_id,
             history_access_scope: snapshot.scope,
             memory_access_scope: snapshot.memory_scope,
-            history_dependencies: Vec::new(),
             read_uses: Vec::new(),
         });
         data.validate()?;

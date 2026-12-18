@@ -12,7 +12,10 @@ impl desk_agent_data_store::schedule::ScheduleScanOps for ScheduleStore {
         &self.db
     }
 
-    async fn propagate_task_cancellation(&self, run_id: &str) -> Result<usize, ScheduleStoreError> {
+    async fn propagate_task_cancellation(
+        &self,
+        run_id: &str,
+    ) -> Result<desk_agent_data_store::schedule::CancelPropagationOutcome, ScheduleStoreError> {
         ScheduleStore::propagate_task_cancellation(self, run_id).await
     }
 

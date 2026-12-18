@@ -196,7 +196,6 @@ pub fn commit_memory_forget_group(
     // Current recall is prepared again; accepted conversation snapshots remain.
     data.current_memories.clear();
     data.read_uses.clear();
-    data.history_dependencies.clear();
     session.conversation.extend(results);
     session.advance_steering_phase();
     session.version = version;

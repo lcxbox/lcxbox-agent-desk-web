@@ -52,7 +52,7 @@ async fn retention_scenario() {
             let mut args = if step == 0 {
                 json!({"operation":"forget","memory_id":"missing-required-revision"})
             } else {
-                json!({"operation":"remember","content":"Use concise Chinese replies"})
+                json!({"operation":"remember","summary":"Chinese reply preference","content":"Use concise Chinese replies"})
             };
             if step == 2 {
                 args["operation"] = json!("update");
@@ -60,6 +60,7 @@ async fn retention_scenario() {
                 assert!(memory_id.is_some());
                 args["memory_id"] = json!("mem1");
                 args["expected_revision"] = json!(1);
+                args["summary"] = json!("Detailed Chinese reply preference");
                 args["content"] = json!("Use detailed Chinese replies");
             }
             let running_db = db.clone();
@@ -84,6 +85,36 @@ async fn retention_scenario() {
                 )
                 .await;
             });
+            if step == 2 {
+                tokio::time::timeout(
+                    MODEL_IO_TIMEOUT,
+                    super::capture_request_with_tool_or_describe(
+                        &listener,
+                        "read_memories",
+                        |_| {
+                            memory_sse(
+                                json!({"tool_calls":[{
+                                    "index":0,
+                                    "id":"retention-read-2",
+                                    "type":"function",
+                                    "function":{
+                                        "name":"read_memories",
+                                        "arguments":json!({"memory_ids":["mem1"]}).to_string()
+                                    }
+                                }]}),
+                                "tool_calls",
+                            )
+                        },
+                    ),
+                )
+                .await
+                .unwrap_or_else(|error| {
+                    panic!(
+                        "read_memories request step {step}: {error}; task finished={}",
+                        running.is_finished()
+                    )
+                });
+            }
             tokio::time::timeout(MODEL_IO_TIMEOUT, super::capture_request_with_tool_or_describe(&listener, "manage_memories", |_| memory_sse(json!({"tool_calls":[{
                 "index":0,"id":call_id,"type":"function","function":{"name":"manage_memories","arguments":args.to_string()}
             }]}), "tool_calls"))).await.unwrap_or_else(|error| panic!("tool request step {step}: {error}; task finished={}", running.is_finished()));

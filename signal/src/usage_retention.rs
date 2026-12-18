@@ -235,6 +235,13 @@ pub(crate) async fn cleanup_agent_sessions(
     crate::agent_subagent_store::purge_groups(db, cutoff.timestamp_millis()).await?;
     crate::agent_subagent_store::purge_authority(db, cutoff.timestamp_millis()).await?;
     purge_sessionless_records(db, cutoff).await?;
+    desk_agent_data_store::decision_resume::purge_terminal_before_on(
+        db,
+        cutoff.timestamp_millis(),
+        500,
+        CLEANUP_MAX_BATCHES_PER_TICK,
+    )
+    .await?;
     // A scan position cannot grant deletion; every row is rechecked in the write transaction.
     let mut delete_after = 0;
     let mut deleted = 0;
@@ -933,6 +940,7 @@ mod tests {
             schema.entity_table(agent_grant_reservation::Entity),
             schema.entity_table(agent_run_event::Entity),
             schema.entity_table(crate::entity::agent_permission_resume::Entity),
+            schema.entity_table(desk_agent_data_store::entity::agent_decision_resume::Entity),
         ] {
             db.execute(&stmt).await.unwrap();
         }

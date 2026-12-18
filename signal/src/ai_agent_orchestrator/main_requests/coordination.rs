@@ -365,25 +365,30 @@ async fn store_session(
     session: &mut PersistedAgentSession,
 ) -> Result<(), AgentError> {
     use agent_session::Column;
+    let projection = crate::agent_session_store::AgentSessionProjection::from_session(session);
     session.version = row.version.checked_add(1).ok_or_else(unavailable)?;
-    let changed = agent_session::Entity::update_many()
-        .col_expr(Column::Version, Expr::value(session.version))
-        .col_expr(Column::LeaseToken, Expr::value(session.lease_token as i64))
-        .col_expr(
-            Column::StateJson,
-            Expr::value(
-                session
-                    .encode_json_for_storage()
-                    .map_err(|_| unavailable())?,
-            ),
-        )
-        .filter(Column::Id.eq(row.id))
-        .filter(Column::Version.eq(row.version))
-        .filter(Column::LeaseToken.eq(row.lease_token))
-        .filter(Column::StateJson.eq(&row.state_json))
-        .exec(txn)
-        .await
-        .map_err(storage)?;
+    let changed = crate::agent_session_store::apply_projection_to_update(
+        agent_session::Entity::update_many()
+            .col_expr(Column::Version, Expr::value(session.version))
+            .col_expr(Column::LeaseToken, Expr::value(session.lease_token as i64))
+            .col_expr(
+                Column::StateJson,
+                Expr::value(
+                    session
+                        .encode_json_for_storage()
+                        .map_err(|_| unavailable())?,
+                ),
+            )
+            .filter(Column::Id.eq(row.id))
+            .filter(Column::ActorId.eq(&row.actor_id))
+            .filter(Column::DeviceId.eq(&row.device_id))
+            .filter(Column::Version.eq(row.version))
+            .filter(Column::LeaseToken.eq(row.lease_token)),
+        &projection,
+    )
+    .exec(txn)
+    .await
+    .map_err(storage)?;
     if changed.rows_affected != 1 {
         return Err(unavailable());
     }

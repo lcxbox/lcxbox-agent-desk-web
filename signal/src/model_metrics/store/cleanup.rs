@@ -48,7 +48,178 @@ async fn pressure(
 }
 
 impl Store {
+    async fn has_cleanup_work(&self, now: i64) -> Result<bool, DbErr> {
+        use crate::config::ConfigConnection;
+        use sea_orm::QuerySelect;
+
+        let read_db = self.db.read();
+        let Some(row) = settings::Entity::find_by_id(1).one(&read_db).await? else {
+            return Ok(true);
+        };
+        if row.schema_version != EVENT_SCHEMA_VERSION as i32 || !resources::valid(&row) {
+            return Ok(true);
+        }
+        let config = read_db.config_read().await.model_metrics.clone();
+        if config.validate().is_err() {
+            return Ok(true);
+        }
+        let Some(budget) = data_budget(&config.storage_budget_bytes) else {
+            return Ok(true);
+        };
+        if cleanup_active(
+            row.event_cleanup_active,
+            row.event_rows,
+            i64::from(config.event_row_budget),
+        ) || cleanup_active(
+            row.compact_cleanup_active,
+            row.compact_rows,
+            i64::from(config.compact_row_budget),
+        ) || cleanup_active(
+            row.detail_cleanup_active,
+            row.detail_rows,
+            i64::from(config.detail_row_budget),
+        ) || cleanup_active(
+            row.rollup_cleanup_active,
+            row.rollup_rows,
+            i64::from(config.rollup_row_budget),
+        ) || cleanup_active(row.storage_cleanup_active, row.storage_used_bytes, budget)
+        {
+            return Ok(true);
+        }
+        if row.event_cleanup_active
+            || row.compact_cleanup_active
+            || row.detail_cleanup_active
+            || row.rollup_cleanup_active
+            || row.storage_cleanup_active
+        {
+            return Ok(true);
+        }
+        let detail_cutoff = now.saturating_sub(i64::from(config.detail_days) * DAY);
+        let expired_detail = detail::Entity::find()
+            .select_only()
+            .column(detail::Column::ObjectId)
+            .filter(
+                Condition::any()
+                    .add(detail::Column::StartedAtMs.lt(detail_cutoff))
+                    .add(
+                        Condition::all()
+                            .add(detail::Column::Kind.eq("unassociated"))
+                            .add(detail::Column::ReceivedAtMs.lt(detail_cutoff)),
+                    ),
+            )
+            .limit(1)
+            .into_tuple::<String>()
+            .one(&read_db)
+            .await?
+            .is_some();
+        if expired_detail {
+            return Ok(true);
+        }
+        let mutable_cutoff = now.saturating_sub(i64::from(config.mutable_days) * DAY);
+        let day_cutoff = now.saturating_sub(DAY);
+        let expired_event = event::Entity::find()
+            .select_only()
+            .column(event::Column::Id)
+            .filter(
+                Condition::any()
+                    .add(
+                        Condition::all()
+                            .add(event::Column::Applied.eq(true))
+                            .add(event::Column::AssociationPending.eq(false))
+                            .add(event::Column::ReceivedAtMs.lt(day_cutoff)),
+                    )
+                    .add(
+                        Condition::all()
+                            .add(event::Column::Applied.eq(false))
+                            .add(event::Column::ReceivedAtMs.lt(day_cutoff)),
+                    )
+                    .add(
+                        Condition::all()
+                            .add(event::Column::AssociationPending.eq(true))
+                            .add(event::Column::ReceivedAtMs.lt(mutable_cutoff)),
+                    ),
+            )
+            .limit(1)
+            .into_tuple::<i64>()
+            .one(&read_db)
+            .await?
+            .is_some();
+        if expired_event {
+            return Ok(true);
+        }
+        let freeze = row
+            .frozen_before_ms
+            .max(mutable_cutoff.div_euclid(HOUR) * HOUR);
+        if freeze != row.frozen_before_ms {
+            return Ok(true);
+        }
+        let unfrozen_rollup = rollup::Entity::find()
+            .select_only()
+            .column(rollup::Column::Id)
+            .filter(rollup::Column::BucketMs.lt(freeze))
+            .filter(rollup::Column::Frozen.eq(false))
+            .limit(1)
+            .into_tuple::<i64>()
+            .one(&read_db)
+            .await?
+            .is_some();
+        if unfrozen_rollup {
+            return Ok(true);
+        }
+        let expired_compact = compact::Entity::find()
+            .select_only()
+            .column(compact::Column::ObjectId)
+            .filter(compact::Column::StartedAtMs.lt(freeze))
+            .limit(1)
+            .into_tuple::<String>()
+            .one(&read_db)
+            .await?
+            .is_some();
+        if expired_compact {
+            return Ok(true);
+        }
+        let five_min_cutoff = now.saturating_sub(i64::from(config.five_minute_days) * DAY);
+        let hourly_cutoff = now.saturating_sub(i64::from(config.hourly_days) * DAY);
+        let expired_rollup = rollup::Entity::find()
+            .select_only()
+            .column(rollup::Column::Id)
+            .filter(
+                Condition::any()
+                    .add(
+                        Condition::all()
+                            .add(rollup::Column::GranularityMs.eq(300_000))
+                            .add(rollup::Column::BucketMs.lt(five_min_cutoff)),
+                    )
+                    .add(
+                        Condition::all()
+                            .add(rollup::Column::GranularityMs.eq(HOUR))
+                            .add(rollup::Column::BucketMs.lt(hourly_cutoff)),
+                    ),
+            )
+            .limit(1)
+            .into_tuple::<i64>()
+            .one(&read_db)
+            .await?
+            .is_some();
+        if expired_rollup {
+            return Ok(true);
+        }
+        let expired_health = health::Entity::find()
+            .select_only()
+            .column(health::Column::NodeId)
+            .filter(health::Column::ReportedAtMs.lt(now.saturating_sub(7 * DAY)))
+            .limit(1)
+            .into_tuple::<String>()
+            .one(&read_db)
+            .await?
+            .is_some();
+        Ok(expired_health)
+    }
+
     pub async fn cleanup(&self, now: i64) -> Result<(), DbErr> {
+        if !self.has_cleanup_work(now).await? {
+            return Ok(());
+        }
         let txn = self.db.begin().await?;
         if !self.claim(&txn, now).await? {
             txn.rollback().await?;

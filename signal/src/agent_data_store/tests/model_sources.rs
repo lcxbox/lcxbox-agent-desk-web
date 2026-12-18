@@ -73,7 +73,7 @@ pub(super) async fn memory_usage(
         memories: vec![CurrentMemoryUse {
             memory_id: memory.into(),
             revision: 1,
-            purpose: MemoryUsePurpose::CurrentFact,
+            purpose: MemoryUsePurpose::SummaryIndex,
         }],
         roots: vec![AgentReadRoot {
             source_id: source.into(),

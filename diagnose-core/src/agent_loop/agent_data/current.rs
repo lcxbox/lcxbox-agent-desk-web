@@ -67,7 +67,12 @@ pub(in crate::agent_loop) async fn prepare(
     let available = baseline
         .maximum_context_bytes
         .saturating_sub(baseline.context_bytes);
-    let mut maximum = available.min(baseline.maximum_context_bytes / 2);
+    let summary_cap = session.agent_data.as_ref().map_or(usize::MAX, |data| {
+        data.limits.memory.current_summary_bytes as usize
+    });
+    let mut maximum = available
+        .min(baseline.maximum_context_bytes / 2)
+        .min(summary_cap);
     if maximum == 0 {
         omit(deps, session, request, base).await?;
         return Ok(0);
@@ -154,8 +159,8 @@ pub(in crate::agent_loop) async fn prepare(
                 "current memory was omitted from the actual model projection",
             ));
         }
-        let (references, dependencies) = prepare_uses(session, projected.uses)?;
-        // Current facts get record aliases in this save; request projection
+        let references = prepare_uses(session, projected.uses)?;
+        // Current summaries get record aliases in this save; request projection
         // only presents them and never allocates.
         let registered = session.ui_references.register_records(
             "memory_id",
@@ -170,12 +175,10 @@ pub(in crate::agent_loop) async fn prepare(
             .ok_or_else(|| changed("current memory lost its source session"))?;
         let dirty = registered
             || data.current_memories != projected.memories
-            || data.read_uses != references
-            || data.history_dependencies != dependencies;
+            || data.read_uses != references;
         if dirty {
             data.current_memories = projected.memories;
             data.read_uses = references;
-            data.history_dependencies = dependencies;
             // Candidate measurements are pure. Publish the body only after the
             // original source-reference CAS succeeds; no model call occurs here.
             deps.session_seam.save(session).await?;
@@ -201,9 +204,14 @@ async fn omit(
         .agent_data
         .as_mut()
         .ok_or_else(|| changed("optional current memory lost its source session"))?;
-    if !data.current_memories.is_empty() {
-        data.current_memories.clear();
-        // Existing historical/producer dependencies survive. Omission is not
+    let had_memories = !data.current_memories.is_empty();
+    let before_uses = data.read_uses.len();
+    data.current_memories.clear();
+    data.read_uses.retain(|old| {
+        old.kind != crate::ai_agent::read_projection::ReadProjectionKind::CurrentMemories
+    });
+    if had_memories || data.read_uses.len() != before_uses {
+        // Existing tool projections and producer dependencies survive. Omission is not
         // forgetting, source revocation or permission to relabel older output.
         deps.session_seam.save(session).await?;
     }
@@ -237,17 +245,21 @@ fn project(
             "current memory changed its original generation or consent",
         ));
     }
-    if block.records.is_empty() {
+    if block.summaries.is_empty() {
         return Ok(ProjectedCurrent {
             message: None,
             memories: Vec::new(),
             uses: Vec::new(),
         });
     }
-    let content = CurrentMemoryPayload::new(block.memory_state_generation, block.records.clone())
-        .encode(maximum, now)
-        .map_err(changed)?
-        .ok_or_else(|| changed("current memory exceeds its framed byte limit"))?;
+    let content = CurrentMemoryPayload::new(
+        block.memory_state_generation,
+        block.has_more,
+        block.summaries.clone(),
+    )
+    .encode(maximum, now)
+    .map_err(changed)?
+    .ok_or_else(|| changed("current memory exceeds its framed byte limit"))?;
     let usage = block
         .uses
         .into_iter()
@@ -258,15 +270,27 @@ fn project(
         .into_iter()
         .next()
         .ok_or_else(|| changed("current memory label is missing"))?;
-    let memories = block
-        .records
+    if usage
+        .memories
         .iter()
-        .map(|record| CurrentMemoryUse {
-            memory_id: record.memory_id.clone(),
-            revision: record.revision,
-            purpose: MemoryUsePurpose::CurrentFact,
-        })
-        .collect::<Vec<_>>();
+        .any(|memory| memory.purpose != MemoryUsePurpose::SummaryIndex)
+    {
+        return Err(changed("current memory source use has wrong purpose"));
+    }
+    let summary_ids = block
+        .summaries
+        .iter()
+        .map(|summary| summary.memory_id.as_str())
+        .collect::<std::collections::BTreeSet<_>>();
+    let usage_ids = usage
+        .memories
+        .iter()
+        .map(|memory| memory.memory_id.as_str())
+        .collect::<std::collections::BTreeSet<_>>();
+    if summary_ids != usage_ids || summary_ids.len() != block.summaries.len() {
+        return Err(changed("current memory summaries do not match source uses"));
+    }
+    let memories = usage.memories.clone();
     let mut message = ChatMessage::text(
         native_ids::stable(
             Kind::Message,
@@ -300,29 +324,22 @@ mod tests;
 fn prepare_uses(
     session: &PersistedAgentSession,
     uses: Vec<AgentDataReadUse>,
-) -> Result<
-    (
-        Vec<crate::ai_agent::seam::AgentDataProjectionRef>,
-        Vec<desk_agent_protocol::ai_agent::source::HistoryDependency>,
-    ),
-    AgentError,
-> {
+) -> Result<Vec<crate::ai_agent::seam::AgentDataProjectionRef>, AgentError> {
     let data = session
         .agent_data
         .as_ref()
         .ok_or_else(|| invalid("missing agent data state"))?;
-    let mut combined = data.read_uses.clone();
-    let mut dependencies = data.history_dependencies.clone();
+    let mut combined: Vec<_> = data
+        .read_uses
+        .iter()
+        .filter(|old| {
+            old.kind != crate::ai_agent::read_projection::ReadProjectionKind::CurrentMemories
+        })
+        .cloned()
+        .collect();
     for usage in uses {
-        for dependency in &usage.history_dependencies {
-            if !dependencies.iter().any(|old| {
-                old.source_id == dependency.source_id
-                    && old.source_revision == dependency.source_revision
-            }) {
-                dependencies.push(dependency.clone());
-            }
-        }
-        let reference = usage.reference();
+        let reference =
+            usage.reference(crate::ai_agent::read_projection::ReadProjectionKind::CurrentMemories);
         if !combined.iter().any(|old| {
             old.projection_id == usage.projection_id
                 && old.source_envelope_id == usage.source_envelope_id
@@ -330,5 +347,5 @@ fn prepare_uses(
             combined.push(reference);
         }
     }
-    Ok((combined, dependencies))
+    Ok(combined)
 }

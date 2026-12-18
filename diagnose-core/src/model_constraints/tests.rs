@@ -249,8 +249,9 @@ fn search_mode_limits_and_compound_metadata_use_the_configured_schema() {
     let call = crate::chat::ToolCall {
         id: "write".into(),
         name: data_tools::MANAGE_MEMORIES.into(),
-        arguments_json: json!({"operation":"remember","content":"abcde","context":"fghi"})
-            .to_string(),
+        arguments_json:
+            json!({"operation":"remember","summary":"ab","content":"abcde","context":"fghi"})
+                .to_string(),
     };
     assert!(data_tools::parse_with_limits(&call, &limits, &Default::default()).is_err());
 }
@@ -261,7 +262,11 @@ fn schema_errors_identify_the_field_and_expected_limits() {
     limits.retrieval.query_groups = 2;
     limits.retrieval.query_chars = 3;
     limits.retrieval.relevance_hits = 5;
-    let mut search = data_tools::memory_registry(&limits).remove(0).spec;
+    let mut search = data_tools::memory_registry(&limits)
+        .into_iter()
+        .find(|tool| tool.name() == data_tools::SEARCH_MEMORIES)
+        .unwrap()
+        .spec;
     crate::ui_model_ids::project_tool(&mut search);
     for (input, path, bound) in [
         (

@@ -166,7 +166,7 @@ async fn prepare_grant_on<C: ConnectionTrait>(
         {
             return Err(AgentStoreError::Inaccessible);
         }
-        verify_use_rows_on(db, grant, &source).await?;
+        verify_use_rows_on(db, &source).await?;
         return Ok(PreparedAuthorization::Existing(Box::new(old)));
     }
     let row = authorization::Model {
@@ -183,7 +183,33 @@ async fn prepare_grant_on<C: ConnectionTrait>(
         expires_at_ms: signed(grant.expires_at_unix_ms)?,
         revoked_at_ms: None,
     };
-    let (sources, memories) = use_rows(grant, &source)?;
+    let (expected_sources, expected_memories) = use_rows(&source)?;
+    let (actual_sources, actual_memories) = load_actual_use_rows_on(
+        db,
+        &grant.actor_id,
+        &grant.projection_id,
+        expected_sources.len(),
+        expected_memories.len(),
+    )
+    .await?;
+    let has_existing_auth = authorization::Entity::find()
+        .select_only()
+        .column(authorization::Column::Id)
+        .filter(authorization::Column::ActorId.eq(&grant.actor_id))
+        .filter(authorization::Column::ProjectionId.eq(&grant.projection_id))
+        .limit(1)
+        .into_tuple::<i64>()
+        .one(db)
+        .await?
+        .is_some();
+    let (sources, memories) =
+        if actual_sources == expected_sources && actual_memories == expected_memories {
+            (Vec::new(), Vec::new())
+        } else if !has_existing_auth && actual_sources.is_empty() && actual_memories.is_empty() {
+            (expected_sources, expected_memories)
+        } else {
+            return Err(AgentStoreError::Inaccessible);
+        };
     let mut charge = metadata_bytes(&row)?;
     for usage in &sources {
         charge = charge
@@ -440,7 +466,7 @@ async fn load_call_set_rows_on<C: ConnectionTrait>(
         {
             return Err(AgentStoreError::Inaccessible);
         }
-        verify_use_rows_on(db, &value.proof, &source).await?;
+        verify_use_rows_on(db, &source).await?;
         if let Some(revoked) = source.row.revoked_at_ms {
             unsigned(revoked)?;
         }
@@ -528,10 +554,9 @@ pub(crate) async fn consume_projection_on<C: ConnectionTrait>(
 }
 
 fn use_rows(
-    grant: &AgentDataExportAuthorization,
     source: &StoredProjection,
 ) -> Result<(Vec<source_use::Model>, Vec<memory_use::Model>), AgentStoreError> {
-    let created = signed(grant.authorized_at_unix_ms)?;
+    let created = source.row.created_at_ms;
     // A short physical-send deadline is not the lifetime of derived context.
     // These reverse references retain the original hard source deadline only.
     let expiry = source
@@ -540,7 +565,7 @@ fn use_rows(
         .expires_at_unix_ms
         .map(signed)
         .transpose()?;
-    let sources = source
+    let mut sources = source
         .proof
         .usage
         .history_dependencies
@@ -548,19 +573,17 @@ fn use_rows(
         .map(|dependency| {
             Ok(source_use::Model {
                 id: 0,
-                actor_id: grant.actor_id.clone(),
-                physical_call_id: grant.native_call.physical_call_id.clone(),
-                consumer_conversation_id: grant.consumer_conversation_id.clone(),
+                actor_id: source.row.actor_id.clone(),
+                projection_id: source.row.projection_id.clone(),
                 source_id: dependency.source_id.clone(),
                 source_revision: signed(dependency.source_revision)?,
-                purpose: purpose(grant.purpose).into(),
-                authorization_id: grant.authorization_id.clone(),
+                purpose: purpose(source.proof.usage.purpose).into(),
                 created_at_ms: created,
                 expires_at_ms: expiry,
             })
         })
         .collect::<Result<Vec<_>, AgentStoreError>>()?;
-    let memories = source
+    let mut memories = source
         .proof
         .usage
         .memories
@@ -568,37 +591,50 @@ fn use_rows(
         .map(|memory| {
             Ok(memory_use::Model {
                 id: 0,
-                actor_id: grant.actor_id.clone(),
-                physical_call_id: grant.native_call.physical_call_id.clone(),
-                consumer_conversation_id: grant.consumer_conversation_id.clone(),
+                actor_id: source.row.actor_id.clone(),
+                projection_id: source.row.projection_id.clone(),
                 memory_id: memory.memory_id.clone(),
                 memory_revision: signed(memory.revision)?,
                 purpose: memory_purpose(memory.purpose).into(),
-                authorization_id: grant.authorization_id.clone(),
                 created_at_ms: created,
                 expires_at_ms: expiry,
             })
         })
         .collect::<Result<Vec<_>, AgentStoreError>>()?;
+    sources.sort_by(|a, b| {
+        (&a.source_id, a.source_revision, &a.purpose).cmp(&(
+            &b.source_id,
+            b.source_revision,
+            &b.purpose,
+        ))
+    });
+    memories.sort_by(|a, b| {
+        (&a.memory_id, a.memory_revision, &a.purpose).cmp(&(
+            &b.memory_id,
+            b.memory_revision,
+            &b.purpose,
+        ))
+    });
     Ok((sources, memories))
 }
 
-async fn verify_use_rows_on<C: ConnectionTrait>(
+async fn load_actual_use_rows_on<C: ConnectionTrait>(
     db: &C,
-    grant: &AgentDataExportAuthorization,
-    source: &StoredProjection,
-) -> Result<(), AgentStoreError> {
-    let (mut expected_sources, mut expected_memories) = use_rows(grant, source)?;
+    actor_id: &str,
+    projection_id: &str,
+    expected_sources_len: usize,
+    expected_memories_len: usize,
+) -> Result<(Vec<source_use::Model>, Vec<memory_use::Model>), AgentStoreError> {
     let mut sources = source_use::Entity::find()
-        .filter(source_use::Column::ActorId.eq(&grant.actor_id))
-        .filter(source_use::Column::AuthorizationId.eq(&grant.authorization_id))
-        .limit(129)
+        .filter(source_use::Column::ActorId.eq(actor_id))
+        .filter(source_use::Column::ProjectionId.eq(projection_id))
+        .limit(expected_sources_len as u64 + 1)
         .all(db)
         .await?;
     let mut memories = memory_use::Entity::find()
-        .filter(memory_use::Column::ActorId.eq(&grant.actor_id))
-        .filter(memory_use::Column::AuthorizationId.eq(&grant.authorization_id))
-        .limit(49)
+        .filter(memory_use::Column::ActorId.eq(actor_id))
+        .filter(memory_use::Column::ProjectionId.eq(projection_id))
+        .limit(expected_memories_len as u64 + 1)
         .all(db)
         .await?;
     for row in &mut sources {
@@ -607,10 +643,13 @@ async fn verify_use_rows_on<C: ConnectionTrait>(
     for row in &mut memories {
         row.id = 0;
     }
-    sources
-        .sort_by(|a, b| (&a.source_id, a.source_revision).cmp(&(&b.source_id, b.source_revision)));
-    expected_sources
-        .sort_by(|a, b| (&a.source_id, a.source_revision).cmp(&(&b.source_id, b.source_revision)));
+    sources.sort_by(|a, b| {
+        (&a.source_id, a.source_revision, &a.purpose).cmp(&(
+            &b.source_id,
+            b.source_revision,
+            &b.purpose,
+        ))
+    });
     memories.sort_by(|a, b| {
         (&a.memory_id, a.memory_revision, &a.purpose).cmp(&(
             &b.memory_id,
@@ -618,13 +657,22 @@ async fn verify_use_rows_on<C: ConnectionTrait>(
             &b.purpose,
         ))
     });
-    expected_memories.sort_by(|a, b| {
-        (&a.memory_id, a.memory_revision, &a.purpose).cmp(&(
-            &b.memory_id,
-            b.memory_revision,
-            &b.purpose,
-        ))
-    });
+    Ok((sources, memories))
+}
+
+async fn verify_use_rows_on<C: ConnectionTrait>(
+    db: &C,
+    source: &StoredProjection,
+) -> Result<(), AgentStoreError> {
+    let (expected_sources, expected_memories) = use_rows(source)?;
+    let (sources, memories) = load_actual_use_rows_on(
+        db,
+        &source.row.actor_id,
+        &source.row.projection_id,
+        expected_sources.len(),
+        expected_memories.len(),
+    )
+    .await?;
     if sources != expected_sources || memories != expected_memories {
         return Err(AgentStoreError::Inaccessible);
     }
@@ -651,11 +699,9 @@ pub(crate) fn source_use_bytes(row: &source_use::Model) -> Result<i64, AgentStor
         4,
         &[
             &row.actor_id,
-            &row.physical_call_id,
-            &row.consumer_conversation_id,
+            &row.projection_id,
             &row.source_id,
             &row.purpose,
-            &row.authorization_id,
         ],
     )
 }
@@ -665,11 +711,9 @@ pub(crate) fn memory_use_bytes(row: &memory_use::Model) -> Result<i64, AgentStor
         4,
         &[
             &row.actor_id,
-            &row.physical_call_id,
-            &row.consumer_conversation_id,
+            &row.projection_id,
             &row.memory_id,
             &row.purpose,
-            &row.authorization_id,
         ],
     )
 }
@@ -695,7 +739,8 @@ fn purpose(value: SourceReadPurpose) -> &'static str {
 
 fn memory_purpose(value: MemoryUsePurpose) -> &'static str {
     match value {
-        MemoryUsePurpose::CurrentFact => "current_fact",
+        MemoryUsePurpose::SummaryIndex => "summary_index",
+        MemoryUsePurpose::BodyRead => "body_read",
         MemoryUsePurpose::HistoricalReference => "historical_reference",
     }
 }
