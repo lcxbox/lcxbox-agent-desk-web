@@ -40,6 +40,65 @@ pub enum CapabilityRiskTier {
     R3,
 }
 
+/// Underlying decider for a one-call scheduled-run exception approval.
+#[derive(
+    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum DecidedGrantIssuer {
+    UserDecision,
+    AiApproval(AiApprovalGrantProvenance),
+}
+
+impl DecidedGrantIssuer {
+    pub fn validate(&self) -> Result<(), CapabilityGrantError> {
+        match self {
+            Self::UserDecision => Ok(()),
+            Self::AiApproval(parent) => parent.validate(),
+        }
+    }
+}
+
+/// Immutable binding for a one-call scheduled-run exception approval grant.
+#[derive(
+    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
+)]
+#[serde(deny_unknown_fields)]
+pub struct ScheduledRunExceptionProvenance {
+    pub valid_until_unix_ms: u64,
+    pub decided_by: DecidedGrantIssuer,
+}
+
+impl ScheduledRunExceptionProvenance {
+    pub fn validate(&self) -> Result<(), CapabilityGrantError> {
+        if self.valid_until_unix_ms == 0 {
+            return Err(CapabilityGrantError::InvalidLimitOrRevision);
+        }
+        self.decided_by.validate()
+    }
+}
+
+/// Per-call exception binding attached to the outer `ScheduledRun` execution grant
+/// without altering `TaskGrantProvenance`'s five run-level identity fields.
+#[derive(
+    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
+)]
+#[serde(deny_unknown_fields)]
+pub struct ScheduledRunExceptionBinding {
+    pub exception_grant_id: String,
+    pub valid_until_unix_ms: u64,
+}
+
+impl ScheduledRunExceptionBinding {
+    pub fn validate(&self) -> Result<(), CapabilityGrantError> {
+        validate_id("exception_grant_id", &self.exception_grant_id)?;
+        if self.valid_until_unix_ms == 0 {
+            return Err(CapabilityGrantError::InvalidLimitOrRevision);
+        }
+        Ok(())
+    }
+}
+
 #[derive(
     Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
 )]
@@ -47,8 +106,16 @@ pub enum CapabilityRiskTier {
 pub enum CapabilityGrantIssuer {
     PolicyAuto,
     UserDecision,
-    /// A dispatch inside one scheduled run, linked to its per-call approval.
-    ScheduledRun(TaskGrantProvenance),
+    /// A dispatch inside one scheduled run, linked to its run identity and
+    /// optional per-call exception approval binding.
+    ScheduledRun {
+        task: TaskGrantProvenance,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        exception: Option<ScheduledRunExceptionBinding>,
+    },
+    /// A one-call scheduled-run exception approval grant preserving its
+    /// immutable deadline and underlying human/AI decider.
+    ScheduledRunException(ScheduledRunExceptionProvenance),
     AiApproval(AiApprovalGrantProvenance),
     OwnerNoReview(NoReviewGrantProvenance),
     /// Issued in the dispatch transaction for one exact command call that
@@ -58,6 +125,26 @@ pub enum CapabilityGrantIssuer {
     /// call (`inspect_files`, `search_text_files`, `read_text_file`) covered by
     /// an active approved conversation directory.
     DirectoryScope(DirectoryScopeGrantProvenance),
+}
+
+impl CapabilityGrantIssuer {
+    pub fn ai_approval(&self) -> Option<&AiApprovalGrantProvenance> {
+        match self {
+            Self::AiApproval(parent) => Some(parent),
+            Self::ScheduledRunException(exception) => match &exception.decided_by {
+                DecidedGrantIssuer::AiApproval(parent) => Some(parent),
+                DecidedGrantIssuer::UserDecision => None,
+            },
+            _ => None,
+        }
+    }
+
+    pub fn scheduled_task(&self) -> Option<&TaskGrantProvenance> {
+        match self {
+            Self::ScheduledRun { task, .. } => Some(task),
+            _ => None,
+        }
+    }
 }
 
 #[derive(
@@ -197,13 +284,13 @@ impl TaskGrantProvenance {
 pub enum CapabilityGrantUsePolicy {
     Reusable,
     OneShotExact,
-    /// Repeated public web reads within the original host and expiry.
-    UntilExpiry,
+    /// Repeated public web reads within the original host until revoked.
+    UntilRevoked,
 }
 
 impl CapabilityGrantUsePolicy {
     pub fn consumes_uses(self) -> bool {
-        self != Self::UntilExpiry
+        self != Self::UntilRevoked
     }
 }
 
@@ -244,7 +331,6 @@ pub struct CapabilityGrant {
     pub canonical_input_digest_sha256: Option<String>,
     pub issued_by: CapabilityGrantIssuer,
     pub issued_at_unix_ms: u64,
-    pub expires_at_unix_ms: u64,
     pub remaining_uses: u32,
     pub limits: CapabilityGrantLimits,
     pub policy_revision: i64,
@@ -261,7 +347,13 @@ impl CapabilityGrant {
             ));
         }
         match &self.issued_by {
-            CapabilityGrantIssuer::ScheduledRun(parent) => parent.validate()?,
+            CapabilityGrantIssuer::ScheduledRun { task, exception } => {
+                task.validate()?;
+                if let Some(binding) = exception {
+                    binding.validate()?;
+                }
+            }
+            CapabilityGrantIssuer::ScheduledRunException(exception) => exception.validate()?,
             CapabilityGrantIssuer::AiApproval(parent) => parent.validate()?,
             CapabilityGrantIssuer::OwnerNoReview(parent) => {
                 parent.validate()?;
@@ -367,7 +459,6 @@ impl CapabilityGrant {
         }
         if self.tool_schema_version == 0
             || self.issued_at_unix_ms == 0
-            || self.expires_at_unix_ms <= self.issued_at_unix_ms
             || self.input_revision == 0
             || self.policy_revision < 1
             || self.readiness_revision == 0
@@ -411,9 +502,9 @@ impl CapabilityGrant {
                         .ok_or(CapabilityGrantError::ExactGrantMissingDigest)?,
                 )?;
             }
-            CapabilityGrantUsePolicy::UntilExpiry => {
+            CapabilityGrantUsePolicy::UntilRevoked => {
                 // Counter fields retain one placeholder use. Authorizers must
-                // neither consume nor restore it for this expiry-only policy.
+                // neither consume nor restore it for this revocation-only policy.
                 if self.tool_name != "fetch_public_web_page"
                     || self.effect != CapabilityEffect::ReadExternal
                     || self.canonical_input_digest_sha256.is_some()
@@ -524,11 +615,11 @@ mod task_tests {
         for policy in [
             CapabilityGrantUsePolicy::Reusable,
             CapabilityGrantUsePolicy::OneShotExact,
-            CapabilityGrantUsePolicy::UntilExpiry,
+            CapabilityGrantUsePolicy::UntilRevoked,
         ] {
             assert_eq!(
                 policy.consumes_uses(),
-                policy != CapabilityGrantUsePolicy::UntilExpiry
+                policy != CapabilityGrantUsePolicy::UntilRevoked
             );
             let bytes = wincode::config::serialize(&policy, cfg).unwrap();
             assert_eq!(
@@ -603,7 +694,17 @@ mod task_tests {
         for issuer in [
             CapabilityGrantIssuer::PolicyAuto,
             CapabilityGrantIssuer::UserDecision,
-            CapabilityGrantIssuer::ScheduledRun(parent()),
+            CapabilityGrantIssuer::ScheduledRun {
+                task: parent(),
+                exception: Some(ScheduledRunExceptionBinding {
+                    exception_grant_id: "exc-1".into(),
+                    valid_until_unix_ms: 99_999,
+                }),
+            },
+            CapabilityGrantIssuer::ScheduledRunException(ScheduledRunExceptionProvenance {
+                valid_until_unix_ms: 99_999,
+                decided_by: DecidedGrantIssuer::AiApproval(ai_parent()),
+            }),
             CapabilityGrantIssuer::AiApproval(ai_parent()),
             CapabilityGrantIssuer::ApprovalExemption(
                 crate::exec::ApprovalExemption::CommandTemplate,
@@ -663,7 +764,6 @@ mod task_tests {
                 crate::exec::ApprovalExemption::CommandTemplate,
             ),
             issued_at_unix_ms: 1,
-            expires_at_unix_ms: 2,
             remaining_uses: 1,
             limits: CapabilityGrantLimits {
                 max_bytes_per_call: 1,
@@ -732,7 +832,6 @@ mod task_tests {
                 consent_source: DirectoryConsentAuthority::OwnerSelection,
             }),
             issued_at_unix_ms: 1,
-            expires_at_unix_ms: 2,
             remaining_uses: 1,
             limits: CapabilityGrantLimits {
                 max_bytes_per_call: 32 * 1024,

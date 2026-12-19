@@ -491,7 +491,7 @@ async fn frozen_comment_uses_native_queue_and_cannot_claim_as_owner() {
             arguments_json: serde_json::json!({"items":[{
                 "item_id":"web","provider_id":"web.research","tool_name":"fetch_public_web_page",
                 "expected_effect":"read_external","exact_input":{"url":"https://example.com/report"},
-                "suggested_ttl_seconds":60,"suggested_max_uses":1,"reason":"Read background material"
+                "suggested_max_uses":1,"reason":"Read background material"
             }]}).to_string(),
         },
         &registry,

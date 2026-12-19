@@ -126,10 +126,12 @@ fn listing_handles_survive_relisting_storage_and_child_approval() {
     crate::ui_model_ids::project_result_view(&mut first, Some(&s.ui_references), None);
     let shown: Value = serde_json::from_str(&first.text).unwrap();
     assert_eq!(shown["directory"], "d1");
-    assert_eq!(shown["entries"][0]["file"], "f1");
-    assert_eq!(shown["entries"][1]["directory"], "d2");
-    assert!(shown["entries"][2].get("directory").is_none());
-    assert!(shown["entries"][2]["notice"].is_string());
+    assert_eq!(shown["files"][0]["file"], "f1");
+    assert_eq!(shown["directories"][0]["directory"], "d2");
+    assert_eq!(shown["directories"][0]["name"], "child");
+    assert!(shown["directories"][0].get("is_directory").is_none());
+    assert!(shown["directories"][1].get("directory").is_none());
+    assert!(shown["directories"][1]["notice"].is_string());
     assert_eq!(shown["next_cursor"], "cur1");
     assert!(!first.text.contains("root-grant"));
     assert!(!first.text.contains("file-list1"));
@@ -549,7 +551,7 @@ fn read_text_file_prefers_newer_version_and_falls_back_when_listing_expired() {
 #[test]
 fn model_projections_omit_redundant_metadata_and_allow_256_entries() {
     use desk_agent_protocol::computer_use::{
-        FileContentReadOutput, FileContentSearchOutput, FileSearchMatch,
+        FileContentReadOutput, FileContentSearchOutput, FileSearchFileMatches, FileSearchHit,
     };
 
     assert_eq!(
@@ -622,12 +624,12 @@ fn model_projections_omit_redundant_metadata_and_allow_256_entries() {
     let browse_json: Value = serde_json::from_str(&browse.text).unwrap();
     assert!(browse_json.get("snapshot_id").is_none());
     assert!(browse_json.get("truncated").is_none());
-    assert_eq!(browse_json["entries"][0]["relative_path"], "src/lib.rs");
-    assert!(browse_json["entries"][0].get("name").is_none());
-    assert!(browse_json["entries"][0].get("is_directory").is_none());
-    assert!(browse_json["entries"][0].get("modified_at").is_none());
-    assert_eq!(browse_json["entries"][1]["is_directory"], true);
-    assert!(browse_json["entries"][1].get("modified_at").is_none());
+    assert_eq!(browse_json["files"][0]["relative_path"], "src/lib.rs");
+    assert!(browse_json["files"][0].get("name").is_none());
+    assert!(browse_json["files"][0].get("is_directory").is_none());
+    assert!(browse_json["files"][0].get("modified_at").is_none());
+    assert_eq!(browse_json["directories"][0], "src/nested");
+    assert!(browse_json.get("entries").is_none());
 
     let mut timed = make_inspect(
         &mut s,
@@ -637,7 +639,7 @@ fn model_projections_omit_redundant_metadata_and_allow_256_entries() {
     crate::ui_model_ids::project_result_view(&mut timed, Some(&s.ui_references), None);
     let timed_json: Value = serde_json::from_str(&timed.text).unwrap();
     assert_eq!(
-        timed_json["entries"][0]["modified_at"],
+        timed_json["files"][0]["modified_at"],
         "2026-12-06T08:15:23Z"
     );
 
@@ -680,11 +682,12 @@ fn model_projections_omit_redundant_metadata_and_allow_256_entries() {
 
     let search_out = FileContentSearchOutput {
         directory_snapshot_id: root.snapshot_id,
-        matches: vec![FileSearchMatch {
+        files: vec![FileSearchFileMatches {
             relative_path: "src/lib.rs".into(),
-            line: 1,
-            byte_offset: 7,
-            text: "pub fn ok() {}".into(),
+            matches: vec![FileSearchHit {
+                line: 1,
+                text: "pub fn ok() {}".into(),
+            }],
         }],
         files_scanned: 12,
         files_matched: 1,

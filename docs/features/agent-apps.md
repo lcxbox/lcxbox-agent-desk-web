@@ -30,7 +30,7 @@ Specify the display for a full-screen capture. To limit unrelated content, choos
 
 Desktop UI action permission batches include desktop session and UI reads on the current device by default, excluding screenshots, so the agent can check the result afterward. Included reads use the action request duration and allow up to 16 calls each. They are separately displayed and selected by default; the owner may shorten, narrow, or deny them. Existing narrower read requests are preserved.
 
-Native UI actions require an approved application scope and action set, bounded by expiry and remaining uses; exact target/action approval is no longer supported. Reads and actions can be revoked separately; every call still checks conversation authority, application ownership, and local capability.
+Native UI actions require an approved application scope and action set, bounded by remaining uses until revoked; exact target/action approval is no longer supported. Reads and actions can be revoked separately; every call still checks conversation authority, application ownership, and local capability.
 
 ## Conversation screenshots and context
 
@@ -64,7 +64,7 @@ The bounded store reclaims invalid UI mappings when needed and rejects new alloc
 
 ### Conversation grants and native value types
 
-Grants apply to the current conversation and approved scope. Ordinary follow-up messages such as “continue” do not themselves invalidate grants. New user input starts a new tool-detail focus; continuations within the same input retain the loaded set. Expiry, usage limits, revocation and exact action inputs still apply.
+Grants apply to the current conversation and approved scope. Ordinary follow-up messages such as “continue” do not themselves invalidate grants. New user input starts a new tool-detail focus; continuations within the same input retain the loaded set. Usage limits, revocation and exact action inputs still apply.
 
 When permission is missing, the agent calls the tool directly and waits for the approval card instead of asking for another confirmation in chat; calls of one step whose inputs are already known appear together as one approval group.
 
@@ -72,7 +72,7 @@ On macOS, `set_value` preserves the native value type: text uses strings, number
 
 ### Application-scoped permission and control search
 
-When the agent runs native UI actions, the approval card grants an application scope in the current conversation for the observed application and the kinds of action in that call. The card shows the application name obtained from device observations and the permitted click, select, focus, toggle or fill actions. Owners can narrow actions, duration and uses. Every operation still checks conversation authority, the control’s actual application and process identity.
+When the agent runs native UI actions, the approval card grants an application scope in the current conversation for the observed application and the kinds of action in that call. The card shows the application name obtained from device observations and the permitted click, select, focus, toggle or fill actions. Owners can narrow actions and uses. Every operation still checks conversation authority, the control’s actual application and process identity.
 
 Other applications, raw mouse/keyboard input and screenshots are outside this action permission; desktop reads appear as separate review items. Application restart requires fresh observation and approval; reference age does not shorten permission. Native UI actions exclusively use application-scoped approval.
 

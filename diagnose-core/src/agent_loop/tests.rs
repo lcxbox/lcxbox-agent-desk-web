@@ -3578,6 +3578,7 @@ type CompressionFormatIssues = Rc<
             crate::model_context::SummaryFormatIssue,
             usize,
             bool,
+            String,
         )>,
     >,
 >;
@@ -3616,6 +3617,7 @@ impl ModelSeam for CompressionRetryModel {
         issue: crate::model_context::SummaryFormatIssue,
         output_bytes: usize,
         had_code_fence: bool,
+        detail: &str,
     ) {
         self.format_issues.borrow_mut().push((
             generation,
@@ -3623,6 +3625,7 @@ impl ModelSeam for CompressionRetryModel {
             issue,
             output_bytes,
             had_code_fence,
+            detail.to_owned(),
         ));
     }
 
@@ -3775,6 +3778,7 @@ async fn context_compression_uses_json_object_and_retries_once_on_format_or_size
         assert_eq!(recorded_issues[0].0, 1);
         assert_eq!(recorded_issues[0].1, 0);
         assert_eq!(recorded_issues[0].2, expected_issue);
+        assert!(!recorded_issues[0].5.is_empty());
 
         let audits = audits.borrow();
         assert_eq!(audits.len(), 1);
@@ -3871,6 +3875,7 @@ async fn context_compression_stops_after_one_format_retry_and_retains_history() 
         recorded_issues[1].2,
         crate::model_context::SummaryFormatIssue::UnknownField
     );
+    assert_eq!(recorded_issues[1].5, "path=extra, reason=unknown_field");
     let stored = sess.inner.borrow();
     let stored = stored.as_ref().unwrap();
     assert_eq!(stored.turn_state, TurnState::Failed);
@@ -3887,6 +3892,196 @@ async fn context_compression_stops_after_one_format_retry_and_retains_history() 
             .iter()
             .any(|msg| msg.message_id == "old-a" && msg.text.len() == 2000)
     );
+}
+
+#[tokio::test]
+async fn context_compression_format_retry_preserves_focus_epoch_for_agent_data_preflight() {
+    struct FocusEpochCheckedSession {
+        inner: MemSession,
+        retry_preflight_seen: std::cell::Cell<bool>,
+    }
+
+    #[async_trait(?Send)]
+    impl SessionSeam for FocusEpochCheckedSession {
+        async fn claim_turn(
+            &self,
+            params: crate::seam::ClaimTurnParams,
+        ) -> Result<PersistedAgentSession, ClaimError> {
+            self.inner.claim_turn(params).await
+        }
+
+        async fn save(&self, session: &mut PersistedAgentSession) -> Result<(), AgentError> {
+            self.inner.save(session).await
+        }
+
+        async fn agent_data_access(
+            &self,
+            _session: &PersistedAgentSession,
+            _now_unix_ms: u64,
+        ) -> Result<Option<crate::ai_agent::data_access::AgentDataToolAccess>, AgentError> {
+            let stored = self.inner.inner.borrow();
+            let data = stored.as_ref().unwrap().agent_data.as_ref().unwrap();
+            Ok(Some(crate::ai_agent::data_access::AgentDataToolAccess {
+                settings: Default::default(),
+                policy_revision: 1,
+                memory_state_generation: data.memory_state_generation,
+                control_generation: data.control_generation,
+            }))
+        }
+
+        async fn agent_data_request_manifest(
+            &self,
+            session: &PersistedAgentSession,
+            request: &ModelRequest,
+            _now_unix_ms: u64,
+        ) -> Result<Option<crate::ai_agent::seam::AgentModelDataManifest>, AgentError> {
+            if request
+                .compression_identity
+                .as_deref()
+                .is_some_and(|id| id.ends_with(":format-retry-1"))
+            {
+                self.retry_preflight_seen.set(true);
+            }
+            let stored = self.inner.inner.borrow();
+            let persisted = stored.as_ref().expect("persisted session");
+            if persisted.focus_epoch != session.focus_epoch {
+                return Err(AgentError {
+                    kind: AgentErrorKind::Internal,
+                    message: "agent data is inaccessible".into(),
+                    retryable: false,
+                    safe_for_model: false,
+                    error_code: None,
+                });
+            }
+            let data = persisted.agent_data.as_ref().expect("agent data");
+            let access = crate::ai_agent::data_access::AgentDataToolAccess {
+                settings: Default::default(),
+                policy_revision: 1,
+                memory_state_generation: data.memory_state_generation,
+                control_generation: data.control_generation,
+            };
+            let manifest = crate::ai_agent::seam::AgentModelDataManifest::for_direct_request(
+                session,
+                request,
+                &access,
+                &[],
+            )
+            .map_err(|_| AgentError {
+                kind: AgentErrorKind::InvalidInput,
+                message: "invalid agent data manifest".into(),
+                retryable: false,
+                safe_for_model: false,
+                error_code: None,
+            })?;
+            Ok(Some(manifest))
+        }
+    }
+
+    let mut existing = crate::ai_agent::test_support::personal_session("actor", "conv", "device");
+    existing.input_revision = 1;
+    existing.latest_input_seq = 1;
+    existing.focus_epoch.input_revision = 1;
+    existing.conversation = vec![
+        ChatMessage::text("old-a", ChatRole::User, "a".repeat(2000)),
+        ChatMessage::text("old-b", ChatRole::User, "b".repeat(12000)),
+    ];
+    let inner = MemSession::default();
+    *inner.inner.borrow_mut() = Some(existing);
+    let sess = FocusEpochCheckedSession {
+        inner,
+        retry_preflight_seen: std::cell::Cell::new(false),
+    };
+
+    let bad_turn = ModelTurn {
+        text: serde_json::json!({
+            "completed_actions": [{"text": "Ran read", "state": "completed", "source_message_ids": ["m1"]}]
+        })
+        .to_string(),
+        stop_reason: StopReason::EndTurn,
+        usage: TokenUsage {
+            input_tokens: Some(11),
+            output_tokens: Some(7),
+            ..Default::default()
+        },
+        provider_meta: ProviderResponseMeta::without_reasoning(StopReason::EndTurn),
+        ..Default::default()
+    };
+    let good_turn = ModelTurn {
+        text: serde_json::json!({
+            "goals": [{"text": "Recovered summary fact", "source_message_ids": ["old-a"]}],
+            "historical_constraints": [], "reported_observations": [],
+            "completed_actions": [], "unresolved_questions": [], "next_steps": [],
+            "important_identifiers": [], "omitted_evidence": []
+        })
+        .to_string(),
+        stop_reason: StopReason::EndTurn,
+        usage: TokenUsage {
+            input_tokens: Some(12),
+            output_tokens: Some(6),
+            ..Default::default()
+        },
+        provider_meta: ProviderResponseMeta::without_reasoning(StopReason::EndTurn),
+        ..Default::default()
+    };
+    let requests = Rc::new(RefCell::new(Vec::new()));
+    let audits = Rc::new(RefCell::new(Vec::new()));
+    let issues = Rc::new(RefCell::new(Vec::new()));
+    let model = CompressionRetryModel {
+        inner: CompressionScriptModel {
+            turns: RefCell::new([Ok(bad_turn), Ok(good_turn), Ok(answer("done"))].into()),
+            requests: requests.clone(),
+            audits: audits.clone(),
+            source: SourceContextKey::derive(
+                WireProtocol::OpenAiChatCompletions,
+                "test",
+                "test",
+                "test",
+            ),
+            max_context_bytes: crate::MIN_MODEL_CONTEXT_BYTES * 6,
+        },
+        format_issues: issues.clone(),
+    };
+    let tools = RecordingTools {
+        calls: Rc::new(RefCell::new(vec![])),
+        reply: "unused".into(),
+    };
+    let registry = vec![read_tool("sysinfo", Capability::SystemInfo)];
+    let clock = || "2026-06-20T00:00:01Z".to_string();
+    let mut loop_deps = deps(&sess.inner, &model, &tools, &registry, &clock);
+    loop_deps.session_seam = &sess;
+    loop_deps.system_prompt = ChatMessage::public_system("sys", "s".repeat(10_000));
+    let mut sink = Collector(Rc::new(RefCell::new(String::new())));
+
+    let outcome = run_agent_turn(
+        &loop_deps,
+        claim(),
+        ChatMessage::text("current", ChatRole::User, "c".repeat(2000)),
+        &mut sink,
+    )
+    .await
+    .expect("format-retry-1 must pass agent_data focus_epoch check");
+    assert_eq!(outcome, LoopOutcome::Answered("done".into()));
+    assert!(
+        sess.retry_preflight_seen.get(),
+        "format-retry-1 must run agent_data_request_manifest preflight"
+    );
+    assert_eq!(requests.borrow().len(), 3);
+
+    let recorded_issues = issues.borrow();
+    assert_eq!(recorded_issues.len(), 1);
+    assert_eq!(
+        recorded_issues[0].2,
+        crate::model_context::SummaryFormatIssue::InvalidFieldSchema
+    );
+    assert_eq!(
+        recorded_issues[0].5,
+        "path=completed_actions[0].state, expected=requested|verified|failed, got=string(len=9)"
+    );
+
+    let stored = sess.inner.inner.borrow();
+    let stored = stored.as_ref().unwrap();
+    assert_eq!(stored.focus_epoch.tokens_used.input_tokens, Some(23));
+    assert_eq!(stored.focus_epoch.tokens_used.output_tokens, Some(13));
 }
 
 #[tokio::test]
@@ -5035,7 +5230,6 @@ async fn projection_metrics_preserve_history_and_keep_capability_catalog_bounded
                     export_destinations: Vec::new(),
                     canonical_input_json: None,
                     canonical_input_digest_sha256: None,
-                    suggested_ttl_seconds: 300,
                     suggested_max_uses: 1,
                     reason: "read selected file".into(),
                 }],
@@ -9008,7 +9202,6 @@ fn browser_permission_references_must_match_unexpired_verified_edge_evidence() {
             export_destinations: Vec::new(),
             canonical_input_digest_sha256: None,
             canonical_input_json: Some(canonical_input_json),
-            suggested_ttl_seconds: 300,
             suggested_max_uses: 1,
             reason: "Activate Compose".into(),
         }],
@@ -9442,7 +9635,6 @@ async fn exercise_scheduled_permission_pause() {
             selected_device_target: None,
             launch_confirmation: None,
             skill_materialize_confirmation: None,
-            suggested_ttl_seconds: 60,
             suggested_max_uses: 1,
             reason: "Approve this exact read".into(),
         }],
@@ -9912,6 +10104,9 @@ fn exercise_g1_compaction_and_recall_pipeline() {
             status: TaskStatus::InProgress,
             note: None,
             last_updated_step_id: "s2".into(),
+            item_id_source_message_id: None,
+            description_source_message_id: None,
+            note_source_message_id: None,
         }],
         updated_at: "2026-12-09T00:05:00Z".into(),
     });
@@ -11394,5 +11589,404 @@ async fn deferred_builtin_tools_enforce_eligibility_cross_phase_pruning_clock_an
         wb_reqs[0].messages[0]
             .text
             .contains(crate::subagent::tools::DELEGATION_TASK_GUIDANCE)
+    );
+}
+
+#[derive(Default)]
+struct TaskStatusRecordingSink {
+    answers: Vec<String>,
+    retracted_superseded: u32,
+}
+
+impl TurnSink for TaskStatusRecordingSink {
+    fn on_text_delta(&mut self, _delta: &str) {}
+    fn on_answer_committed(&mut self, text: &str) {
+        self.answers.push(text.to_owned());
+    }
+    fn on_turn_retracted(&mut self, reason: StreamRetractionReason, _error: Option<AgentError>) {
+        if reason == StreamRetractionReason::Superseded {
+            self.retracted_superseded += 1;
+        }
+    }
+}
+
+struct TaskStatusMem {
+    inner: MemSession,
+    saved_events: RefCell<Vec<crate::dynamic_run::TaskStatusUpdatedEvent>>,
+    fail_task_status_save: std::cell::Cell<bool>,
+    inject_n_plus_1_on_task_status_save: bool,
+    committed_settles: RefCell<u32>,
+}
+
+impl TaskStatusMem {
+    fn new(session: PersistedAgentSession) -> Self {
+        Self {
+            inner: MemSession {
+                inner: RefCell::new(Some(session)),
+                ..Default::default()
+            },
+            saved_events: RefCell::new(Vec::new()),
+            fail_task_status_save: std::cell::Cell::new(false),
+            inject_n_plus_1_on_task_status_save: false,
+            committed_settles: RefCell::new(0),
+        }
+    }
+}
+
+#[async_trait(?Send)]
+impl SessionSeam for TaskStatusMem {
+    async fn claim_turn(
+        &self,
+        params: ClaimTurnParams,
+    ) -> Result<PersistedAgentSession, ClaimError> {
+        self.inner.claim_turn(params).await
+    }
+    async fn save(&self, session: &mut PersistedAgentSession) -> Result<(), AgentError> {
+        self.inner.save(session).await
+    }
+    async fn save_response(
+        &self,
+        session: &mut PersistedAgentSession,
+        seen: &[crate::subagent::seen::SeenTask],
+    ) -> Result<(), AgentError> {
+        self.inner.save_response(session, seen).await
+    }
+    async fn save_task_status_update(
+        &self,
+        session: &mut PersistedAgentSession,
+        event: &crate::dynamic_run::TaskStatusUpdatedEvent,
+    ) -> Result<(), AgentError> {
+        if self.fail_task_status_save.get() {
+            return Err(AgentError {
+                kind: AgentErrorKind::Internal,
+                message: "synthetic task status save failure".into(),
+                retryable: false,
+                safe_for_model: false,
+                error_code: None,
+            });
+        }
+        self.saved_events.borrow_mut().push(event.clone());
+        self.inner.save(session).await?;
+        if self.inject_n_plus_1_on_task_status_save {
+            // Simulate concurrent follow-up N+1 landing right after commit.
+            *self.inner.latest_revision.borrow_mut() = Some(session.input_revision + 1);
+            if let Some(stored) = self.inner.inner.borrow_mut().as_mut() {
+                stored.latest_input_seq = session.latest_input_seq + 1;
+                stored.input_revision = session.input_revision + 1;
+                stored.version = session.version + 1;
+            }
+        }
+        Ok(())
+    }
+    async fn latest_input_revision(
+        &self,
+        conversation_id: &str,
+    ) -> Result<Option<u64>, AgentError> {
+        self.inner.latest_input_revision(conversation_id).await
+    }
+    async fn settle_superseded(
+        &self,
+        stale_session: &PersistedAgentSession,
+        now: &str,
+    ) -> Result<bool, AgentError> {
+        self.inner.settle_superseded(stale_session, now).await
+    }
+    async fn settle_committed_answer(
+        &self,
+        stale_session: &PersistedAgentSession,
+        _now: &str,
+    ) -> Result<bool, AgentError> {
+        *self.committed_settles.borrow_mut() += 1;
+        let mut slot = self.inner.inner.borrow_mut();
+        if let Some(stored) = slot.as_mut()
+            && stored.current_turn_id == stale_session.current_turn_id
+            && stored.has_explicit_final_answer_in_turn(
+                stale_session.current_turn_id.as_deref().unwrap_or(""),
+            )
+        {
+            stored.turn_state = TurnState::Idle;
+            stored.terminal_error = None;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+}
+
+fn task_status_turn(text: &str, finalize: bool, status: &str) -> ModelTurn {
+    ModelTurn {
+        text: text.to_owned(),
+        tool_calls: vec![ToolCall {
+            id: "tc-status-1".into(),
+            name: crate::task_status_tools::UPDATE_TASK_STATUS_TOOL_NAME.into(),
+            arguments_json: serde_json::json!({
+                "finalize": finalize,
+                "items": [{
+                    "item_id": "step-1",
+                    "description": "Inspect logs",
+                    "status": status,
+                    "note": "checked"
+                }]
+            })
+            .to_string(),
+        }],
+        stop_reason: StopReason::ToolUse,
+        usage: TokenUsage::default(),
+        provider_meta: tool_meta(),
+    }
+}
+
+#[tokio::test]
+async fn task_status_same_turn_finalize_commits_atomically_and_handles_concurrent_n_plus_1() {
+    let mut session = PersistedAgentSession::new(
+        "conv-ts",
+        "actor",
+        "device",
+        1,
+        scope(),
+        "2026-12-18T00:00:00Z",
+    );
+    session.surface = crate::session::AgentSessionSurface::AiAgent;
+    session.latest_input_seq = 1;
+    session.input_revision = 1;
+    let mem = TaskStatusMem::new(session);
+    let mut conc_mem = TaskStatusMem::new({
+        let mut s = PersistedAgentSession::new(
+            "conv-ts-conc",
+            "actor",
+            "device",
+            1,
+            scope(),
+            "2026-12-18T00:00:00Z",
+        );
+        s.surface = crate::session::AgentSessionSurface::AiAgent;
+        s.latest_input_seq = 1;
+        s.input_revision = 1;
+        s
+    });
+    conc_mem.inject_n_plus_1_on_task_status_save = true;
+    let clock = || "2026-12-18T00:00:01Z".to_string();
+    let tools = RecordingTools {
+        calls: Rc::new(RefCell::new(Vec::new())),
+        reply: "ok".into(),
+    };
+    let registry = crate::task_status_tools::task_status_tool_registry();
+
+    // 1. Positive same-turn finalize: exactly 1 business model call.
+    let requests = Rc::new(RefCell::new(Vec::new()));
+    let model = ScriptModel {
+        turns: RefCell::new([task_status_turn("All done!", true, "done")].into()),
+        requests: requests.clone(),
+    };
+    let deps_pos = deps(&mem.inner, &model, &tools, &registry, &clock);
+    let deps_pos = LoopDeps {
+        session_seam: &mem,
+        ..deps_pos
+    };
+    let mut sink = TaskStatusRecordingSink::default();
+    let outcome = run_agent_turn(
+        &deps_pos,
+        ClaimTurnParams {
+            conversation_id: "conv-ts".into(),
+            ..claim()
+        },
+        ChatMessage::text("u-ts-1", ChatRole::User, "Finish work"),
+        &mut sink,
+    )
+    .await
+    .unwrap();
+    assert_eq!(outcome, LoopOutcome::Answered("All done!".into()));
+    assert_eq!(requests.borrow().len(), 1);
+    assert_eq!(mem.saved_events.borrow().len(), 1);
+    let evt_json = serde_json::to_string(&mem.saved_events.borrow()[0]).unwrap();
+    assert!(!evt_json.contains("Inspect logs"));
+    assert!(!evt_json.contains("step-1"));
+    assert!(!evt_json.contains("checked"));
+    let stored = mem.inner.inner.borrow().clone().unwrap();
+    assert_eq!(stored.handled_input_seq, 1);
+    assert!(
+        stored
+            .conversation
+            .iter()
+            .any(|m| m.role == ChatRole::Assistant && m.final_answer)
+    );
+    assert!(stored.conversation.iter().any(|m| m.role == ChatRole::Tool
+        && m.tool_ok == Some(true)
+        && m.tool_status == Some(desk_agent_protocol::agent_event::ToolStatus::Completed)));
+
+    // 2. committed_input_outcome recovers answer even after a later turn is Running with cleared projection.
+    let mut later = stored.clone();
+    later.task_status_projection = None;
+    later.turn_state = TurnState::Running;
+    assert_eq!(
+        committed_input_outcome(&later, "u-ts-1"),
+        Some(LoopOutcome::Answered("All done!".into()))
+    );
+
+    // 3. Concurrent N+1 after explicit commit invokes settle_committed_answer without Superseded retraction.
+    let conc_requests = Rc::new(RefCell::new(Vec::new()));
+    let conc_model = ScriptModel {
+        turns: RefCell::new([task_status_turn("Committed!", true, "done")].into()),
+        requests: conc_requests,
+    };
+    let conc_deps = LoopDeps {
+        session_seam: &conc_mem,
+        ..deps(&conc_mem.inner, &conc_model, &tools, &registry, &clock)
+    };
+    let mut conc_sink = TaskStatusRecordingSink::default();
+    let conc_outcome = run_agent_turn(
+        &conc_deps,
+        ClaimTurnParams {
+            conversation_id: "conv-ts-conc".into(),
+            ..claim()
+        },
+        ChatMessage::text("u-conc-1", ChatRole::User, "Finish work"),
+        &mut conc_sink,
+    )
+    .await
+    .unwrap();
+    assert_eq!(conc_outcome, LoopOutcome::Answered("Committed!".into()));
+    assert_eq!(*conc_mem.committed_settles.borrow(), 1);
+    assert_eq!(*conc_mem.inner.superseded_settles.borrow(), 0);
+    assert_eq!(conc_sink.retracted_superseded, 0);
+    let conc_stored = conc_mem.inner.inner.borrow().clone().unwrap();
+    assert_eq!(conc_stored.handled_input_seq, 1);
+    assert_eq!(conc_stored.latest_input_seq, 2);
+}
+
+#[tokio::test]
+async fn task_status_finalize_skips_non_final_non_user_and_rolls_back_on_save_error() {
+    let clock = || "2026-12-18T00:00:01Z".to_string();
+    let tools = RecordingTools {
+        calls: Rc::new(RefCell::new(Vec::new())),
+        reply: "ok".into(),
+    };
+    let registry = crate::task_status_tools::task_status_tool_registry();
+
+    // 1. finalize: false does NOT short-circuit even with non-empty text and all terminal items.
+    let mut s_nonfinal = PersistedAgentSession::new(
+        "conv-nf",
+        "actor",
+        "device",
+        1,
+        scope(),
+        "2026-12-18T00:00:00Z",
+    );
+    s_nonfinal.surface = crate::session::AgentSessionSurface::AiAgent;
+    s_nonfinal.input_revision = 1;
+    let mem_nf = TaskStatusMem::new(s_nonfinal);
+    let req_nf = Rc::new(RefCell::new(Vec::new()));
+    let model_nf = ScriptModel {
+        turns: RefCell::new(
+            [
+                task_status_turn("Working on it", false, "done"),
+                answer("Final plain reply"),
+            ]
+            .into(),
+        ),
+        requests: req_nf.clone(),
+    };
+    let deps_nf = LoopDeps {
+        session_seam: &mem_nf,
+        ..deps(&mem_nf.inner, &model_nf, &tools, &registry, &clock)
+    };
+    let out = run_agent_turn(
+        &deps_nf,
+        ClaimTurnParams {
+            conversation_id: "conv-nf".into(),
+            ..claim()
+        },
+        ChatMessage::text("u-nf", ChatRole::User, "Go"),
+        &mut NullTurnSink,
+    )
+    .await
+    .unwrap();
+    assert_eq!(out, LoopOutcome::Answered("Final plain reply".into()));
+    assert_eq!(req_nf.borrow().len(), 2);
+
+    // 2. Non-User origin (SubAgentMailbox) does NOT short-circuit even with finalize: true.
+    let mut s_orig = PersistedAgentSession::new(
+        "conv-orig",
+        "actor",
+        "device",
+        1,
+        scope(),
+        "2026-12-18T00:00:00Z",
+    );
+    s_orig.surface = crate::session::AgentSessionSurface::AiAgent;
+    s_orig.input_revision = 1;
+    let mem_orig = TaskStatusMem::new(s_orig);
+    let req_orig = Rc::new(RefCell::new(Vec::new()));
+    let model_orig = ScriptModel {
+        turns: RefCell::new(
+            [
+                task_status_turn("Mail step", true, "done"),
+                answer("Follow-up after mail"),
+            ]
+            .into(),
+        ),
+        requests: req_orig.clone(),
+    };
+    let deps_orig = LoopDeps {
+        session_seam: &mem_orig,
+        ..deps(&mem_orig.inner, &model_orig, &tools, &registry, &clock)
+    };
+    let out_orig = run_agent_turn(
+        &deps_orig,
+        ClaimTurnParams {
+            conversation_id: "conv-orig".into(),
+            trigger_origin: TriggerOrigin::SubAgentMailbox,
+            ..claim()
+        },
+        ChatMessage::text("u-orig", ChatRole::User, "Mail"),
+        &mut NullTurnSink,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        out_orig,
+        LoopOutcome::Answered("Follow-up after mail".into())
+    );
+    assert_eq!(req_orig.borrow().len(), 2);
+
+    // 3. save_task_status_update failure emits no answer and does not commit final_answer.
+    let mut s_fail = PersistedAgentSession::new(
+        "conv-fail",
+        "actor",
+        "device",
+        1,
+        scope(),
+        "2026-12-18T00:00:00Z",
+    );
+    s_fail.surface = crate::session::AgentSessionSurface::AiAgent;
+    s_fail.input_revision = 1;
+    let mem_fail = TaskStatusMem::new(s_fail);
+    mem_fail.fail_task_status_save.set(true);
+    let model_fail = ScriptModel {
+        turns: RefCell::new([task_status_turn("Should not emit", true, "done")].into()),
+        requests: Rc::new(RefCell::new(Vec::new())),
+    };
+    let deps_fail = LoopDeps {
+        session_seam: &mem_fail,
+        ..deps(&mem_fail.inner, &model_fail, &tools, &registry, &clock)
+    };
+    let mut fail_sink = TaskStatusRecordingSink::default();
+    let res = run_agent_turn(
+        &deps_fail,
+        ClaimTurnParams {
+            conversation_id: "conv-fail".into(),
+            ..claim()
+        },
+        ChatMessage::text("u-fail", ChatRole::User, "Go"),
+        &mut fail_sink,
+    )
+    .await;
+    assert!(res.is_err());
+    assert!(fail_sink.answers.is_empty());
+    let stored_fail = mem_fail.inner.inner.borrow().clone().unwrap();
+    assert!(
+        !stored_fail
+            .conversation
+            .iter()
+            .any(|m| m.role == ChatRole::Assistant && m.final_answer)
     );
 }

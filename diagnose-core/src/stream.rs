@@ -271,17 +271,87 @@ impl<S: AgentFrameSink> TurnSink for StreamingTurnSink<S> {
         status: Option<desk_agent_protocol::agent_event::ToolStatus>,
         authorization: Option<desk_agent_protocol::agent_event::ToolAuthorization>,
     ) {
+        self.on_tool_outcome_for_message(
+            None,
+            call_id,
+            ok,
+            output,
+            background_task_id,
+            status,
+            authorization,
+        );
+    }
+    fn on_tool_outcome_for_message(
+        &mut self,
+        message_id: Option<&str>,
+        call_id: &str,
+        ok: bool,
+        output: &str,
+        background_task_id: Option<&str>,
+        status: Option<desk_agent_protocol::agent_event::ToolStatus>,
+        authorization: Option<desk_agent_protocol::agent_event::ToolAuthorization>,
+    ) {
         if self.terminated {
             return;
         }
         let seq = self.next_seq();
         let mut event = AgentEvent::tool_finished(&self.request_id, seq, call_id, ok, output);
+        if let Some(message_id) = message_id {
+            event = event.with_message_id(message_id);
+        }
         if let Some(background_task_id) = background_task_id {
             event = event.with_background_task_id(background_task_id);
         }
         event.tool_status = status;
         event.authorization = authorization;
         self.sink.emit(event);
+    }
+    fn on_tool_outcome_with_preview(
+        &mut self,
+        message_id: Option<&str>,
+        call_id: &str,
+        ok: bool,
+        output: &str,
+        model_output_preview: Option<Option<&str>>,
+        background_task_id: Option<&str>,
+        status: Option<desk_agent_protocol::agent_event::ToolStatus>,
+        authorization: Option<desk_agent_protocol::agent_event::ToolAuthorization>,
+    ) {
+        if self.terminated {
+            return;
+        }
+        let seq = self.next_seq();
+        let mut event = AgentEvent::tool_finished(&self.request_id, seq, call_id, ok, output);
+        if let Some(message_id) = message_id {
+            event = event.with_message_id(message_id);
+        }
+        if let Some(preview) = model_output_preview {
+            event = event.with_tool_model_output_preview(preview.map(str::to_owned));
+        }
+        if let Some(background_task_id) = background_task_id {
+            event = event.with_background_task_id(background_task_id);
+        }
+        event.tool_status = status;
+        event.authorization = authorization;
+        self.sink.emit(event);
+    }
+    fn on_tool_model_output(
+        &mut self,
+        message_id: &str,
+        call_id: &str,
+        model_output: Option<&str>,
+    ) {
+        if self.terminated {
+            return;
+        }
+        let seq = self.next_seq();
+        self.sink.emit(AgentEvent::tool_model_output_projected(
+            &self.request_id,
+            seq,
+            message_id,
+            call_id,
+            model_output.map(str::to_owned),
+        ));
     }
 
     fn on_visual_evidence(

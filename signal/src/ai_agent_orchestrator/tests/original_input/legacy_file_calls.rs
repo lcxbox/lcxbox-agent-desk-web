@@ -71,8 +71,7 @@ async fn legacy_file_calls_are_refused_before_approval_or_dispatch_on_signal() {
         };
         let args = if nested {
             json!({"items":[{"item_id":"read","provider_id":provider.wire.provider_id,"tool_name":"read_text_file",
-                "expected_effect":read.wire.effect,"exact_input":exact,"suggested_ttl_seconds":60,
-                "suggested_max_uses":1,"reason":"Read the requested file"}]})
+                "expected_effect":read.wire.effect,"exact_input":exact,"suggested_max_uses":1,"reason":"Read the requested file"}]})
         } else {
             exact
         };

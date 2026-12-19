@@ -165,9 +165,16 @@ pub(super) async fn issue_on(
         allowed_envelope_ids: call.envelope_ids.to_vec(),
         use_policy: CapabilityGrantUsePolicy::OneShotExact,
         canonical_input_digest_sha256: Some(call.canonical_input_digest_sha256.into()),
-        issued_by: CapabilityGrantIssuer::ScheduledRun(authority.provenance().clone()),
+        issued_by: CapabilityGrantIssuer::ScheduledRun {
+            task: authority.provenance().clone(),
+            exception: Some(
+                desk_agent_protocol::capability_grant::ScheduledRunExceptionBinding {
+                    exception_grant_id: exception_grant_id.0.clone(),
+                    valid_until_unix_ms: exception_grant_id.1,
+                },
+            ),
+        },
         issued_at_unix_ms: call.now_unix_ms,
-        expires_at_unix_ms: expiry,
         remaining_uses: 1,
         limits: CapabilityGrantLimits {
             max_calls: 1,

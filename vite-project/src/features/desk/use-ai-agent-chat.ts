@@ -94,7 +94,10 @@ export type AiAgentMessage = {
     toolCallId?: string;
     turnId?: string | null;
     text: string;
+    modelOutput?: string | null;
+    modelOutputStage?: 'preview' | 'final' | null;
     reasoning?: string | null;
+    finalAnswer?: boolean;
     uploads?: MessageUploadDto[];
 };
 
@@ -139,6 +142,8 @@ export type AiAgentToolActivity = {
     backgroundTaskId?: string | null;
     argumentsJson: string;
     output: string | null;
+    modelOutput?: string | null;
+    modelOutputStage?: 'preview' | 'final' | null;
 };
 
 export type AiAgentContextAttachment = {
@@ -255,7 +260,30 @@ function acceptsResult(existing: ToolOutcome, next: ToolOutcome) {
 function mergeTool(existing: AiAgentToolActivity, next: AiAgentToolActivity): AiAgentToolActivity {
     const result = acceptsResult(existing, next) ? next : existing;
     const call = next.name === 'unknown' ? existing : next;
+    const sameResult = Boolean(
+        result.resultMessageId
+        && existing.resultMessageId === result.resultMessageId
+        && result.output === existing.output,
+    );
+    const existingStage = existing.modelOutputStage ?? null;
+    const nextStage = result.modelOutputStage ?? null;
+    // Strict stage ordering: `final` always beats `preview` or absent, and late
+    // `preview` events/snapshots never overwrite an already-frozen `final` value.
+    let modelOutput: string | null;
+    let modelOutputStage: 'preview' | 'final' | null;
+    if (sameResult && existingStage === 'final' && nextStage !== 'final') {
+        modelOutput = existing.modelOutput ?? null;
+        modelOutputStage = 'final';
+    } else if (nextStage === 'final') {
+        modelOutput = result.modelOutput ?? null;
+        modelOutputStage = 'final';
+    } else {
+        modelOutput = result.modelOutput ?? (sameResult ? (existing.modelOutput ?? null) : null);
+        modelOutputStage = nextStage ?? (sameResult ? existingStage : null);
+    }
     return { ...result, name: call.name, argumentsJson: call.argumentsJson,
+        modelOutput,
+        modelOutputStage,
         authorization: result.authorization ?? existing.authorization,
         backgroundTaskId: result.backgroundTaskId ?? existing.backgroundTaskId };
 }
@@ -318,6 +346,9 @@ type PersistedSnapshotMessage = {
     turnId?: string | null;
     role: string;
     text: string;
+    modelOutput?: string | null;
+    modelOutputStage?: 'preview' | 'final' | null;
+    finalAnswer?: boolean;
     toolCallId?: string | null;
     toolOk?: boolean | null;
     toolStatus?: ToolStatus | null;
@@ -475,6 +506,7 @@ export function projectPersistedSnapshot(snapshot: Pick<PersistedSnapshot, 'mess
                 citations: message.citations,
                 citationsIncomplete: message.citationsIncomplete,
                 reasoning: message.role === 'assistant' ? message.reasoning : undefined,
+                ...(message.role === 'assistant' && message.finalAnswer ? { finalAnswer: true } : {}),
                 ...(message.role === 'user' && message.uploads?.length ? { uploads: message.uploads } : {}),
             });
         }
@@ -489,6 +521,7 @@ export function projectPersistedSnapshot(snapshot: Pick<PersistedSnapshot, 'mess
                 status: 'running',
                 argumentsJson: call.argumentsJson,
                 output: null,
+                modelOutput: null,
             });
             if (call.name === PREVIEW_TOOL) {
                 draft = parseDraft(call.argumentsJson) ?? draft;
@@ -526,9 +559,20 @@ export function projectPersistedSnapshot(snapshot: Pick<PersistedSnapshot, 'mess
                 backgroundTaskId: message.backgroundTaskId,
                 argumentsJson: existing?.argumentsJson ?? '{}',
                 output: message.text,
+                modelOutput: message.modelOutput ?? null,
+                modelOutputStage: message.modelOutputStage ?? null,
             });
             if (status !== 'running' && message.text && (existing?.name === 'exec_command' || nativeFileResult || message.backgroundTaskId || (status === 'failed' && permissionReason))) {
-                messages.push({ id: message.id, role: 'tool_result', toolCallId: message.toolCallId, turnId: message.turnId, text: message.text, permissionReason });
+                messages.push({
+                    id: message.id,
+                    role: 'tool_result',
+                    toolCallId: message.toolCallId,
+                    turnId: message.turnId,
+                    text: message.text,
+                    ...(message.modelOutput != null ? { modelOutput: message.modelOutput } : {}),
+                    ...(message.modelOutputStage != null ? { modelOutputStage: message.modelOutputStage } : {}),
+                    permissionReason,
+                });
             }
         }
     }
@@ -623,10 +667,27 @@ export function useAiAgentChat({
         deliveryRetryTimer.current = null;
     }, []);
     const deliveryFailure = useRef<string | null>(null);
+    const suppressedTerminalErrorRef = useRef<{
+        conversationId: string;
+        clientMessageId: string;
+        streamId: string | null;
+        baselineInputRevision: number;
+        baselineHandledInputSeq: number;
+        baselineSnapshotSeq: number;
+        baselineRequestId: string | null;
+    } | null>(null);
+    const deliveryStateRef = useRef<'sending' | 'unconfirmed' | null>(null);
     // A rejected approval stays visible while its card is still pending; a
     // snapshot refresh of that pending state must not hide why it failed.
     const decisionFailure = useRef<{ requestId: string; message: string } | null>(null);
-    const [deliveryState, setDeliveryState] = useState<'sending' | 'unconfirmed' | null>(null);
+    const [deliveryState, setDeliveryStateRaw] = useState<'sending' | 'unconfirmed' | null>(null);
+    const setDeliveryState = useCallback((value: 'sending' | 'unconfirmed' | null) => {
+        deliveryStateRef.current = value;
+        if (value === 'unconfirmed') {
+            suppressedTerminalErrorRef.current = null;
+        }
+        setDeliveryStateRaw(value);
+    }, []);
     const [acceptedInput, setAcceptedInput] = useState<{ id: string; question: string; draftGeneration?: object } | null>(null);
     const sentInputs = useRef<SentInput[]>([]);
     const [sentInputView, setSentInputView] = useState<SentInput[]>([]);
@@ -651,6 +712,9 @@ export function useAiAgentChat({
         clearDeliveryRetry();
         pendingDelivery.current = null;
         deliveryFailure.current = null;
+        // Keep `suppressedTerminalErrorRef` alive past delivery ack so the stale
+        // terminal error stays suppressed across queued -> activated awaiting claim;
+        // snapshot reconciliation clears it on claim, terminal receipt, or mismatch.
         setDeliveryState(null);
     }, [clearDeliveryRetry, conversationStorageScope, patchSentInput]);
     useEffect(() => {
@@ -764,6 +828,7 @@ export function useAiAgentChat({
     const [sessionTargetResolving, setSessionTargetResolving] = useState(false);
     const activeRequest = useRef<string | null>(null);
     const snapshotActiveRequest = useRef<string | null>(null);
+    const answeredTurnRef = useRef<{ requestId?: string | null; turnId?: string | null } | null>(null);
     const [stopping, setStopping] = useState(false);
     const [stopConfirmation, setStopConfirmation] = useState<{
         session: string; conversation: string; inputRevision: number; controlRevision: number;
@@ -779,6 +844,8 @@ export function useAiAgentChat({
     const contextRequest = useRef<string | null>(null);
     const contextTimer = useRef<number | null>(null);
     const conversationId = useRef<string | null>(null);
+    const conversationKeySeq = useRef(1);
+    const conversationKey = useRef('new:1');
     const snapshotEpoch = useRef(0);
     const snapshotRequestOrder = useRef(0);
     /**
@@ -838,6 +905,7 @@ export function useAiAgentChat({
                 activeRequest.current = null;
                 activeRequestAck.current = null;
                 snapshotActiveRequest.current = null;
+                answeredTurnRef.current = null;
                 clearPartial();
                 setSteerWaiting(true);
                 setRemoteActive(true);
@@ -1134,6 +1202,37 @@ export function useAiAgentChat({
             const waitingForClaim = !!head && !inputHandled && !snapshot.mainStopped && !snapshot.terminalError
                 && (!snapshot.active || (snapshot.requestId !== head.mainRequestId
                     && (stream.current?.revision ?? 0) < head.inputRevision));
+            // Allow baseline suppression to span sending -> queued -> activated
+            // awaiting claim (even after `inputRevision` advances on activation),
+            // exiting immediately on unconfirmed, failed/cancelled, claim, handled
+            // watermark advance, or a newer request's terminal error.
+            let pendingNewFollowup = false;
+            const baseline = suppressedTerminalErrorRef.current;
+            if (baseline) {
+                const handledSeq = snapshot.handledInputSeq ?? 0;
+                const receipt = expectedQueueOrder === queueReadOrder.current && Array.isArray(snapshot.mainRequests)
+                    ? snapshot.mainRequests.find(item => item.clientMessageId === baseline.clientMessageId)
+                    : undefined;
+                const receiptTerminal = receipt?.state === 'failed'
+                    || receipt?.state === 'cancelled'
+                    || receipt?.state === 'superseded';
+                const receiptWaiting = receipt?.state === 'queued' || receipt?.state === 'activated';
+                const sendingBaseline = pendingDelivery.current?.id === baseline.clientMessageId
+                    && deliveryStateRef.current === 'sending';
+                const sameErrorOwner = !snapshot.terminalError
+                    || (snapshot.requestId ?? null) === baseline.baselineRequestId;
+                const shouldClear = baseline.conversationId !== expectedConversationId
+                    || deliveryStateRef.current === 'unconfirmed'
+                    || Boolean(snapshot.active)
+                    || handledSeq > baseline.baselineHandledInputSeq
+                    || receiptTerminal
+                    || !sameErrorOwner;
+                if (shouldClear) {
+                    suppressedTerminalErrorRef.current = null;
+                } else if (sendingBaseline || receiptWaiting) {
+                    pendingNewFollowup = true;
+                }
+            }
             setSteerWaiting(waitingForClaim);
             if (head) {
                 const previous = activeRequest.current ?? snapshotActiveRequest.current;
@@ -1176,7 +1275,25 @@ export function useAiAgentChat({
             setStopConfirmation(current => current && (current.session !== snapshot.sessionId
                 || current.inputRevision !== snapshot.inputRevision || current.controlRevision !== snapshot.controlRevision)
                 ? null : current);
-            snapshotActiveRequest.current = snapshot.active && !waitingForClaim ? snapshot.requestId ?? null : null;
+            const answered = answeredTurnRef.current;
+            const snapshotIsDifferentRequest = Boolean(
+                answered?.requestId && snapshot.requestId && snapshot.requestId !== answered.requestId,
+            );
+            const latestMessageTurnId = [...snapshot.messages].reverse().find(message => message.turnId)?.turnId ?? null;
+            const answeredTurnLocked = Boolean(
+                snapshot.active && !waitingForClaim && !snapshotIsDifferentRequest && answered && (
+                    (answered.requestId && snapshot.requestId && snapshot.requestId === answered.requestId)
+                    || (answered.turnId && answered.turnId === latestMessageTurnId && snapshot.messages.some(
+                        message => message.role === 'assistant' && message.finalAnswer === true && message.turnId === answered.turnId,
+                    ))
+                ),
+            );
+            if (!snapshot.active || snapshotIsDifferentRequest) {
+                answeredTurnRef.current = null;
+            }
+            snapshotActiveRequest.current = snapshot.active && !waitingForClaim && !answeredTurnLocked
+                ? snapshot.requestId ?? null
+                : null;
             const local = activeRequest.current;
             if (local && snapshot.active && snapshot.requestId === local) acknowledgeActiveRequest(local);
             const ack = activeRequestAck.current;
@@ -1310,21 +1427,33 @@ export function useAiAgentChat({
                     });
                 }
             }
-            setRemoteActive(Boolean(snapshot.active || activeRequest.current || waitingForClaim));
+            setRemoteActive(Boolean((snapshot.active && !answeredTurnLocked) || activeRequest.current || waitingForClaim));
             if (!activeRequest.current) {
                 clearPartial();
                 const last = projected.messages.at(-1);
+                const toolCallTailHasFinalAnswer = (() => {
+                    if (last?.role !== 'tool_call') return false;
+                    if (last.turnId) {
+                        const sameTurnAssistants = projected.messages.filter(
+                            message => message.role === 'assistant' && message.turnId === last.turnId,
+                        );
+                        return sameTurnAssistants.at(-1)?.finalAnswer === true;
+                    }
+                    const lastUserIndex = projected.messages.reduce(
+                        (found, message, index) => (message.role === 'user' ? index : found),
+                        -1,
+                    );
+                    const sameTurnAssistants = projected.messages
+                        .slice(lastUserIndex + 1)
+                        .filter(message => message.role === 'assistant');
+                    return sameTurnAssistants.at(-1)?.finalAnswer === true;
+                })();
                 if (deliveryFailure.current) {
                     setStatus('error');
                     setError(deliveryFailure.current);
-                } else if (snapshot.active || waitingForClaim) {
-                    setStatus('modeling');
+                } else if (answeredTurnLocked) {
+                    setStatus('done');
                     setError(null);
-                } else if (snapshot.terminalError) {
-                    setStatus('error');
-                    setError(agentErrorMessage(translate.current, snapshot.terminalError.error_code,
-                        snapshot.terminalError.message, 'The AI Agent turn could not complete.'));
-
                 } else if (snapshot.mainStopped) {
                     setStatus('cancelled');
                     setError(null);
@@ -1343,13 +1472,23 @@ export function useAiAgentChat({
                         request.requestId === failure.requestId && request.state === 'pending');
                     if (!failedStillPending) decisionFailure.current = null;
                     setError(failedStillPending ? failure.message : null);
+                } else if (snapshot.active || waitingForClaim) {
+                    setStatus('modeling');
+                    setError(null);
+                } else if (pendingNewFollowup) {
+                    setStatus('starting');
+                    setError(null);
+                } else if (snapshot.terminalError) {
+                    setStatus('error');
+                    setError(agentErrorMessage(translate.current, snapshot.terminalError.error_code,
+                        snapshot.terminalError.message, 'The AI Agent turn could not complete.'));
                 } else if (projected.permissionRequests.some((request) =>
                     request.inputRevision === snapshot.inputRevision
                     && ['approved', 'partially_approved', 'denied'].includes(request.state),
                 )) {
                     setStatus('done');
                     setError(null);
-                } else if (last?.role === 'assistant' || last?.role === 'tool_result') {
+                } else if (last?.role === 'assistant' || last?.role === 'tool_result' || toolCallTailHasFinalAnswer) {
                     setStatus('done');
                     setError(null);
                 } else if (last?.role === 'user') {
@@ -1657,10 +1796,12 @@ export function useAiAgentChat({
         clearDeliveryRetry();
         pendingDelivery.current = null;
         deliveryFailure.current = null;
+        suppressedTerminalErrorRef.current = null;
         setDeliveryState(null);
         setAcceptedInput(null);
         removeSentInputs(() => true);
         conversationId.current = stored;
+        conversationKey.current = stored ?? `new:${++conversationKeySeq.current}`;
         temporaryConversationRef.current = false;
         setTemporaryConversation(false);
         setMessages([]);
@@ -1681,6 +1822,7 @@ export function useAiAgentChat({
         setRemoteActive(false);
         activeRequest.current = null;
         snapshotActiveRequest.current = null;
+        answeredTurnRef.current = null;
         clearStopping(true);
         contextRequest.current = null;
         if (contextTimer.current !== null) window.clearTimeout(contextTimer.current);
@@ -1734,9 +1876,24 @@ export function useAiAgentChat({
     }, [connected, initialConversationId, recoverInputs]);
 
     useEffect(() => {
-        const interval = window.setInterval(() => refreshTimeline(false), 2_000);
+        const pollIfVisible = () => {
+            if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+            refreshTimeline(false);
+        };
+        const interval = window.setInterval(pollIfVisible, 2_000);
+        const onVisibilityChange = () => {
+            if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+                refreshTimeline(false);
+            }
+        };
+        if (typeof document !== 'undefined') {
+            document.addEventListener('visibilitychange', onVisibilityChange);
+        }
         return () => {
             window.clearInterval(interval);
+            if (typeof document !== 'undefined') {
+                document.removeEventListener('visibilitychange', onVisibilityChange);
+            }
             timelineRead.current?.abortCurrent?.();
             timelineRead.current = null;
         };
@@ -1757,6 +1914,7 @@ export function useAiAgentChat({
             }
             activeRequest.current = null;
             snapshotActiveRequest.current = null;
+            answeredTurnRef.current = null;
             clearStopping(true);
             contextRequest.current = null;
             if (contextTimer.current !== null) window.clearTimeout(contextTimer.current);
@@ -1798,6 +1956,7 @@ export function useAiAgentChat({
             setMessagePage({ hasMore: false, nextBeforeMessageId: null });
             setLoadingOlderMessages(false);
             conversationId.current = event.newValue;
+            conversationKey.current = event.newValue ?? `new:${++conversationKeySeq.current}`;
             lastSeq.current = -1;
             setMessages([]);
             setTools([]);
@@ -2079,6 +2238,12 @@ export function useAiAgentChat({
             return;
         }
         if (progress && event.kind === 'turn_started') {
+            if (answeredTurnRef.current && (
+                (event.request_id && event.request_id !== answeredTurnRef.current.requestId)
+                || (event.turn_id && event.turn_id !== answeredTurnRef.current.turnId)
+            )) {
+                answeredTurnRef.current = null;
+            }
             if (event.turn_id) priorTurns.current.add(event.turn_id);
             stream.current = { id: event.request_id, turn: event.turn_id,
                 revision: event.input_revision ?? steeredRevision ?? snapshotWatermark.current?.inputRevision ?? 0 };
@@ -2143,6 +2308,9 @@ export function useAiAgentChat({
                         name: prior?.name ?? event.tool_name ?? 'unknown',
                         argumentsJson: prior?.argumentsJson ?? event.tool_arguments_json ?? '{}',
                         output: event.tool_output ?? null,
+                        modelOutput: started ? null : (event.tool_model_output ?? null),
+                        modelOutputStage: started ? null : (event.tool_model_output_stage ?? null),
+                        ...(event.message_id ? { resultMessageId: event.message_id } : {}),
                         toolStatus: event.tool_status ?? (event.awaiting_approval ? 'waiting' : null),
                         backgroundTaskId: event.background_task_id,
                         authorization: event.authorization,
@@ -2150,6 +2318,25 @@ export function useAiAgentChat({
                     });
                 });
                 refreshTimeline(true);
+                break;
+            }
+            case 'tool_model_output_projected': {
+                const callId = event.tool_call_id;
+                const messageId = event.message_id;
+                const stage = event.tool_model_output_stage ?? 'final';
+                const modelOutput = event.tool_model_output ?? null;
+                if (callId && messageId) {
+                    setTools(current => current.map(tool => {
+                        if (tool.callId !== callId || tool.resultMessageId !== messageId) return tool;
+                        if (tool.modelOutputStage === 'final' && stage !== 'final') return tool;
+                        return { ...tool, modelOutput, modelOutputStage: stage };
+                    }));
+                    setMessages(current => current.map(message => {
+                        if (message.id !== messageId) return message;
+                        if (message.modelOutputStage === 'final' && stage !== 'final') return message;
+                        return { ...message, modelOutput, modelOutputStage: stage };
+                    }));
+                }
                 break;
             }
             case 'visual_evidence':
@@ -2168,8 +2355,27 @@ export function useAiAgentChat({
                 break;
             case 'answer':
             case 'permission_required':
-                if (event.kind === 'answer') queueStreamIds.current.delete(event.request_id);
-                holdPartialForSnapshot(event.kind === 'answer' ? event.answer : null);
+                if (event.kind === 'answer') {
+                    queueStreamIds.current.delete(event.request_id);
+                    const answerTurnId = event.turn_id ?? stream.current?.turn ?? null;
+                    const answerRequestId = event.request_id || null;
+                    answeredTurnRef.current = (answerRequestId || answerTurnId)
+                        ? { requestId: answerRequestId, turnId: answerTurnId }
+                        : null;
+                    // Only deduplicate partial preview against a committed answer
+                    // when explicit turn correlation matches; never fall back to text matching.
+                    const alreadyCommitted = Boolean(
+                        answerTurnId && historyWindow.current?.messages.some(
+                            message => message.role === 'assistant'
+                                && message.finalAnswer === true
+                                && message.turnId === answerTurnId,
+                        ),
+                    );
+                    if (alreadyCommitted) clearPartial();
+                    else holdPartialForSnapshot(event.answer);
+                } else {
+                    holdPartialForSnapshot(null);
+                }
                 snapshotAcceptanceFloor.current = snapshotRequestOrder.current + 1;
                 snapshotActiveRequest.current = null;
                 setStatus(event.kind === 'answer' ? 'done' : 'permission_required');
@@ -2447,6 +2653,7 @@ export function useAiAgentChat({
         if (nativeTurn) {
             setDraft(null);
             clearPartial();
+            answeredTurnRef.current = null;
             setRemoteActive(true);
             documentPreviewPageRequests.current.clear();
         }
@@ -2476,6 +2683,20 @@ export function useAiAgentChat({
             } satisfies AiAgentAsk;
         pendingDelivery.current = { id: clientMessageId, question: trimmed,
             conversation, requestId, payload, sentAt: Date.now(), draftGeneration };
+        const snap = appliedSnapshot.current;
+        if (!nativeTurn && !startGoal && snap?.terminalError) {
+            suppressedTerminalErrorRef.current = {
+                conversationId: conversation,
+                clientMessageId,
+                streamId: requestId,
+                baselineInputRevision: typeof snap.inputRevision === 'number' ? snap.inputRevision : 0,
+                baselineHandledInputSeq: typeof snap.handledInputSeq === 'number' ? snap.handledInputSeq : 0,
+                baselineSnapshotSeq: typeof snap.seq === 'number' ? snap.seq : 0,
+                baselineRequestId: typeof snap.requestId === 'string' ? snap.requestId : null,
+            };
+        } else {
+            suppressedTerminalErrorRef.current = null;
+        }
         if (!nativeTurn && !temporaryConversationRef.current) storeInputIdentity(conversationStorageScope, conversation,
             clientMessageId, { clientMessageId, intent: payload.intent, session: snapshotWatermark.current?.sessionId });
         setDeliveryState('sending');
@@ -2619,7 +2840,6 @@ export function useAiAgentChat({
                 resource_scope: item.resourceScope,
                 operation_scope: item.operationScope,
                 export_destinations: item.exportDestinations,
-                ttl_seconds: item.suggestedTtlSeconds,
                 max_uses: item.suggestedMaxUses,
             }
             : { itemId: item.itemId, decision: 'deny' }),
@@ -2906,11 +3126,13 @@ export function useAiAgentChat({
         clearDeliveryRetry();
         pendingDelivery.current = null;
         deliveryFailure.current = null;
+        suppressedTerminalErrorRef.current = null;
         setDeliveryState(null);
         setAcceptedInput(null);
         removeSentInputs(() => true);
         activeRequest.current = null;
         snapshotActiveRequest.current = null;
+        answeredTurnRef.current = null;
         clearStopping(true);
         contextRequest.current = null;
         if (contextTimer.current !== null) window.clearTimeout(contextTimer.current);
@@ -2925,6 +3147,7 @@ export function useAiAgentChat({
         olderRequest.current = null;
         setContextCompressing(false);
         conversationId.current = null;
+        conversationKey.current = `new:${++conversationKeySeq.current}`;
         lastSeq.current = -1;
         setMessages([]);
         setTools([]);
@@ -2989,6 +3212,7 @@ export function useAiAgentChat({
             || grantRevoking || hydrating) return false;
         reset();
         conversationId.current = id;
+        conversationKey.current = id;
         try {
             localStorage.setItem(storageKey(conversationStorageScope), id);
         } catch { /* Continuation still works without local storage. */ }
@@ -3076,6 +3300,7 @@ export function useAiAgentChat({
     return {
         temporaryConversation,
         conversationId: conversationId.current,
+        conversationKey: conversationKey.current,
         ensureConversation,
         sessionId: snapshotWatermark.current?.conversationId === conversationId.current ? snapshotWatermark.current.sessionId : undefined,
         inputRevision: snapshotWatermark.current?.conversationId === conversationId.current ? snapshotWatermark.current.inputRevision : undefined,

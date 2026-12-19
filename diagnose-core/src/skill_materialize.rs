@@ -561,7 +561,6 @@ mod tests {
                         "skill_ref": "platform/canvas-design",
                         "directory_request_id": "dir1"
                     },
-                    "suggested_ttl_seconds": 300,
                     "suggested_max_uses": 5,
                     "reason": "Materialize fonts and scripts into work folder"
                 }]
@@ -606,7 +605,6 @@ mod tests {
                 resource_scope: item.resource_scope.clone(),
                 operation_scope: item.operation_scope.clone(),
                 export_destinations: Vec::new(),
-                ttl_seconds: 300,
                 max_uses: 1,
             },
         }];

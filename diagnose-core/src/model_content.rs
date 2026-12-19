@@ -600,6 +600,7 @@ impl crate::chat::ChatMessage {
         )?;
         self.text = content.text().into();
         self.stored_roots = content.stored_roots();
+        self.sent_model_output = None;
         Ok(self)
     }
 
@@ -609,6 +610,7 @@ impl crate::chat::ChatMessage {
         self.text = content.text().into();
         self.stored_roots = content.stored_roots();
         self.data_envelope = label;
+        self.sent_model_output = None;
         self
     }
 

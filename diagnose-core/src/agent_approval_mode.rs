@@ -133,7 +133,6 @@ impl AgentApprovalPreference {
                     resource_scope: item.resource_scope.clone(),
                     operation_scope: item.operation_scope.clone(),
                     export_destinations: vec![],
-                    ttl_seconds: item.suggested_ttl_seconds,
                     max_uses: 1,
                 },
             }],

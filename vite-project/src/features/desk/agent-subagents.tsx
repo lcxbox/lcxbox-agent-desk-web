@@ -23,6 +23,7 @@ import { AgentAttachments } from './agent-attachments';
 import { AgentPermissionRecords, permissionIsAutomaticallyReviewed } from './agent-permission-records';
 import { AgentFileScope } from './agent-file-scope';
 import { AgentBackgroundTasks } from './agent-background-tasks';
+import { AgentTaskStatusBar } from './agent-task-status-bar';
 import { AgentDetailsSheet } from './agent-details-sheet';
 import { AgentComposerTools } from './agent-composer-tools';
 import { AgentComposerMenu } from './agent-composer-menu';
@@ -154,18 +155,11 @@ export function AgentSubagents({ agents, connected, canDecide, interactive, expo
         <p className="break-words text-xs text-muted-foreground">{subagent.device_refs?.length
             ? subagent.device_refs.join(' · ') : t('pages.aiAgent.subagents.allDevices')}</p>
         <p className="text-xs text-muted-foreground">{formatLocalTime(subagent.created_at)}</p>
-        {!!child?.taskStatusProjection?.items.length && <Disclosure title={t('pages.aiAgent.subagents.progress')} summaryClassName="text-sm">
-            <ul className="mt-2 list-disc space-y-2 pl-5 text-sm">
-                {child.taskStatusProjection.items.map(item => <li key={item.itemId} className="break-words">
-                    {item.description} · {t(`pages.aiAgent.taskStatus.${item.status}`)}{item.note && <p className="text-xs text-muted-foreground">{item.note}</p>}
-                </li>)}
-            </ul>
-        </Disclosure>}
         {!!child?.capabilityGrants?.length && <Disclosure title={t('pages.aiAgent.grantTitle')} summaryClassName="text-sm">
             {child.capabilityGrants.map(grant => <div key={grant.grantId} className="mt-2 space-y-2 rounded-md border p-2">
                 <p className="break-all text-xs">{grant.grantId}</p>
                 <p className="break-words text-xs">{permissionToolLabel(t, grant.toolName)} · {grant.operationScope.map(value => permissionOperationLabel(t, value, grant.toolName)).join(', ')}</p>
-                {grant.revokedAtUnixMs == null && grant.expiresAtUnixMs > Date.now() && <Button type="button" size="sm" variant="outline"
+                {grant.revokedAtUnixMs == null && <Button type="button" size="sm" variant="outline"
                     disabled={controlsDisabled} onClick={() => void agents.revokeGrant(grant.grantId)}>{t('pages.aiAgent.grantRevoke')}</Button>}
             </div>)}
         </Disclosure>}
@@ -235,6 +229,9 @@ export function AgentSubagents({ agents, connected, canDecide, interactive, expo
                 className="agent-jump-action absolute bottom-3 right-3 rounded-full bg-background shadow-md"
                 aria-label={t('pages.aiAgent.scrollToLatest')}><ArrowDown className="h-4 w-4" /></Button>}
         </div>
+        {!!child?.taskStatusProjection?.items.length && (
+            <AgentTaskStatusBar projection={child.taskStatusProjection} />
+        )}
         <div className="agent-composer mx-auto flex w-full max-w-[840px] shrink-0 flex-wrap items-center justify-between gap-2 rounded-xl border bg-background p-3 shadow-sm">
             <div className="flex min-w-0 flex-wrap items-center gap-1">
                 <AgentSubagentMenu onSelect={setPanel} onDeviceSettings={onDeviceSettings} onApprovalSettings={onApprovalSettings} />

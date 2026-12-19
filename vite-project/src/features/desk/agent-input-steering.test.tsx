@@ -64,6 +64,30 @@ describe('agent input mode', () => {
         expect(second.result.current.disabled).toBe(false);
     });
 
+    it('keeps a normal or queue draft sendable when scope or model initializes, without flipping it to steer', () => {
+        const { result, rerender } = setup({ ...empty, scope: 'account:new:1', model: '', editing: false, busy: true, target: phase });
+        act(() => result.current.choose('steer'));
+        rerender({ ...empty, scope: 'account:new:1', model: '', editing: true, busy: false, target: null });
+        expect(result.current.mode).toBe('queue');
+        expect(result.current.stale).toBe(false);
+        expect(result.current.disabled).toBe(false);
+        expect(result.current.visible).toBe(false);
+
+        // Selecting a directory or hydrating the active model must not disable a non-steering draft.
+        rerender({ ...empty, scope: 'account:new:2', model: 'model', editing: true, busy: false, target: null });
+        expect(result.current.mode).toBe('queue');
+        expect(result.current.stale).toBe(false);
+        expect(result.current.disabled).toBe(false);
+        expect(result.current.visible).toBe(false);
+
+        // Even if the original scope later becomes busy with a steer preference, the queue draft stays queued.
+        rerender({ ...empty, scope: 'account:new:1', model: 'model', editing: true, busy: true, target: phase });
+        expect(result.current.mode).toBe('queue');
+        expect(result.current.stale).toBe(false);
+        expect(result.current.disabled).toBe(false);
+        expect(result.current.visible).toBe(true);
+    });
+
     it('shows the actual action and lets the user explicitly reselect the same mode', async () => {
         const choose = vi.fn();
         render(<AgentComposerActions turnRunning canStop stopping={false} sendDisabled allowQueue onStop={vi.fn()}

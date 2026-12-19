@@ -2142,6 +2142,7 @@ impl UiReferenceState {
             if let Some(envelope) = &message.data_envelope {
                 self.project_cursors(&envelope.provenance.source_tool_name, &mut value);
             }
+            crate::ui_model_output::compact_model_windows(&mut value);
             let omitted = message
                 .text
                 .trim_end()

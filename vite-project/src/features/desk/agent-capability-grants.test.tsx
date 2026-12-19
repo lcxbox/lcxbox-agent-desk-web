@@ -5,11 +5,10 @@ import { AgentCapabilityGrants } from './agent-capability-grants';
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 
-const future = Date.now() + 60_000;
 const grant = (overrides: Partial<CapabilityGrantDto>): CapabilityGrantDto => ({
     grantId: 'grant-active', providerId: 'system.command', capabilityId: 'exec', toolName: 'exec_command',
     riskTier: 'high', resourceScope: [], operationScope: [], remainingUses: 1,
-    expiresAtUnixMs: future, revokedAtUnixMs: null, revokedReason: null,
+    revokedAtUnixMs: null, revokedReason: null,
     ...overrides,
 } as unknown as CapabilityGrantDto);
 
@@ -24,10 +23,9 @@ describe('capability grants', () => {
         render(<AgentCapabilityGrants canRevoke revoking={null} onRevoke={onRevoke} grants={[
             grant({}),
             grant({ grantId: 'grant-revoked', revokedAtUnixMs: 1, revokedReason: 'owner revoked' }),
-            grant({ grantId: 'grant-expired', expiresAtUnixMs: 1 }),
             grant({ grantId: 'grant-used', remainingUses: 0 }),
         ]} />);
-        for (const state of ['active', 'revoked', 'expired', 'exhausted']) {
+        for (const state of ['active', 'revoked', 'exhausted']) {
             expect(screen.getByText(`pages.aiAgent.grantState.${state}`)).toBeInTheDocument();
         }
         expect(screen.getByText('owner revoked')).toBeInTheDocument();

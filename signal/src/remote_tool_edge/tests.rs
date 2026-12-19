@@ -1021,7 +1021,6 @@ async fn target_version_gates_block_all_edge_entries_and_allow_central_and_targe
         canonical_input_digest_sha256: None,
         issued_by: CapabilityGrantIssuer::UserDecision,
         issued_at_unix_ms: now_ms,
-        expires_at_unix_ms: now_ms + 60_000,
         remaining_uses: 3,
         limits: CapabilityGrantLimits {
             max_bytes_per_call: sys_cap.wire.limits.max_output_bytes,

@@ -702,33 +702,17 @@ async fn the_largest_read_is_delivered_whole_lines_first() {
     let saved = sess.inner.borrow().clone().unwrap();
     let recorded = result(&saved, "r1");
     assert_eq!(recorded.tool_ok, Some(true), "{}", recorded.text);
-    // A result this large is delivered as stored attachments the model reads
-    // on; the whole answer stays restorable behind the reference.
-    let reference: serde_json::Value = serde_json::from_str(&recorded.text).unwrap();
-    assert_eq!(reference["result_externalized"], true, "{}", recorded.text);
+    // The bounded task output payload fits within the 32 KiB inline JSON limit,
+    // so it is delivered directly without externalizing into an attachment.
+    assert_eq!(recorded.text, content);
     assert!(
-        !sess
-            .stored_attachments
+        sess.stored_attachments
             .as_ref()
             .unwrap()
             .borrow()
             .is_empty()
     );
-    // The whole answer is restored from those stored attachments alone.
-    let mut restored = saved.clone();
-    for message in &mut restored.conversation {
-        message.resolved_result = None;
-    }
-    crate::conversation_attachment::delivery::resolve_session(&sess, &mut restored)
-        .await
-        .unwrap();
-    let whole = &result(&restored, "r1")
-        .resolved_result
-        .as_ref()
-        .expect("the whole answer is restorable")
-        .text;
-    assert_eq!(*whole, content);
-    let value: serde_json::Value = serde_json::from_str(whole).unwrap();
+    let value: serde_json::Value = serde_json::from_str(&recorded.text).unwrap();
     for (stream, end) in [("stdout", "stdout end\n"), ("stderr", "stderr end\n")] {
         let text = value[stream].as_str().unwrap();
         assert!(text.ends_with(end), "{stream}");

@@ -308,7 +308,12 @@ impl Store {
                 .one(&read_db)
                 .await?
                 .is_some();
-            if !has_unapplied && self.association_candidates(&read_db, now).await?.is_empty() {
+            if !has_unapplied
+                && self
+                    .association_candidates(&read_db, now, 1)
+                    .await?
+                    .is_empty()
+            {
                 return Ok(BatchResult::default());
             }
         }
@@ -317,22 +322,26 @@ impl Store {
             txn.rollback().await?;
             return Ok(BatchResult::default());
         }
-        // Give every dependency class a bounded share. A missing source or a
-        // result waiting for dispatch must not starve its later prerequisite.
-        let mut pending = Vec::with_capacity(100);
+        // Total per-transaction budget is <= 16 rows (pending + recovery) so a
+        // single SQLite write transaction stays brief under backlog.
+        const PENDING_BUDGET: usize = 12;
+        const PENDING_PER_PRIORITY: u64 = 3;
+        const RECOVERY_WITH_PENDING: u64 = 4;
+        const RECOVERY_ONLY: u64 = 16;
+        let mut pending = Vec::with_capacity(PENDING_BUDGET);
         for priority in [3, 2, 1, 0] {
             pending.extend(
                 event::Entity::find()
                     .filter(event::Column::Applied.eq(false))
                     .filter(event::Column::Binding.eq(priority))
                     .order_by_asc(event::Column::Id)
-                    .limit(25)
+                    .limit(PENDING_PER_PRIORITY)
                     .all(&txn)
                     .await?,
             );
         }
-        if pending.len() < 100 {
-            let remaining_limit = 100 - pending.len();
+        if pending.len() < PENDING_BUDGET {
+            let remaining_limit = PENDING_BUDGET - pending.len();
             let mut remaining = event::Entity::find().filter(event::Column::Applied.eq(false));
             if !pending.is_empty() {
                 remaining =
@@ -349,7 +358,9 @@ impl Store {
         }
         pending.sort_by_key(|row| (std::cmp::Reverse(row.binding), row.id));
         let (config_row, config, early_candidates) = if pending.is_empty() {
-            let candidates = self.association_candidates(&txn, now).await?;
+            let candidates = self
+                .association_candidates(&txn, now, RECOVERY_ONLY)
+                .await?;
             if candidates.is_empty() {
                 txn.commit().await?;
                 return Ok(BatchResult::default());
@@ -365,12 +376,13 @@ impl Store {
             self.process_event(&txn, &row, &config_row, &config, now, &mut result)
                 .await?;
         }
-        // Recovery has its own fixed share and runs after new prerequisites.
-        // Raw unresolved facts are acknowledged, so they do not occupy normal
-        // event slots or contribute to model, input, operation or token totals.
+        // Recovery shares the total transaction budget and runs after new prerequisites.
         let candidates = match early_candidates {
             Some(candidates) => candidates,
-            None => self.association_candidates(&txn, now).await?,
+            None => {
+                self.association_candidates(&txn, now, RECOVERY_WITH_PENDING)
+                    .await?
+            }
         };
         for row in candidates {
             self.process_event(&txn, &row, &config_row, &config, now, &mut result)
@@ -1373,12 +1385,32 @@ impl desk_signal_facade::service::model_metrics::collector::MetricsBackend for S
         &self,
         now: i64,
     ) -> Result<desk_signal_facade::service::model_metrics::collector::AggregateProgress, ()> {
-        let result = Store::aggregate(self, now).await.map_err(|_| ())?;
+        let started = std::time::Instant::now();
+        let mut total = BatchResult::default();
+        for batch in 0..4 {
+            let result = Store::aggregate(self, now).await.map_err(|_| ())?;
+            let progressed = result.applied > 0 || result.discarded > 0;
+            total.applied = total.applied.saturating_add(result.applied);
+            total.discarded = total.discarded.saturating_add(result.discarded);
+            if let Some(received) = result.last_received_ms {
+                total.last_received_ms = Some(
+                    total
+                        .last_received_ms
+                        .map_or(received, |prev| prev.max(received)),
+                );
+            }
+            if !progressed || started.elapsed() >= std::time::Duration::from_millis(200) {
+                break;
+            }
+            if batch < 3 {
+                tokio::task::yield_now().await;
+            }
+        }
         Ok(
             desk_signal_facade::service::model_metrics::collector::AggregateProgress {
-                applied: result.applied,
-                discarded: result.discarded,
-                last_received_ms: result.last_received_ms,
+                applied: total.applied,
+                discarded: total.discarded,
+                last_received_ms: total.last_received_ms,
             },
         )
     }

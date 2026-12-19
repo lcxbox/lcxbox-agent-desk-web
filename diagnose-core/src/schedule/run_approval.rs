@@ -6,7 +6,8 @@ use crate::{
     session::{PersistedAgentSession, TriggerOrigin},
 };
 use desk_agent_protocol::capability_grant::{
-    CapabilityGrant, CapabilityGrantIssuer, CapabilityGrantUsePolicy,
+    CapabilityGrant, CapabilityGrantIssuer, CapabilityGrantUsePolicy, DecidedGrantIssuer,
+    ScheduledRunExceptionProvenance,
 };
 use sha2::{Digest, Sha256};
 
@@ -35,7 +36,9 @@ fn approval_grant_id(
 fn decided(grant: &CapabilityGrant) -> bool {
     matches!(
         grant.issued_by,
-        CapabilityGrantIssuer::UserDecision | CapabilityGrantIssuer::AiApproval(_)
+        CapabilityGrantIssuer::UserDecision
+            | CapabilityGrantIssuer::AiApproval(_)
+            | CapabilityGrantIssuer::ScheduledRunException(_)
     )
 }
 
@@ -45,7 +48,14 @@ pub fn matches_one_call_approval(
     session: &PersistedAgentSession,
     grant: &CapabilityGrant,
     call: &CapabilityGrantCall<'_>,
+    current_approval: Option<&desk_agent_protocol::capability_grant::AiApprovalGrantProvenance>,
 ) -> bool {
+    let matched = match current_approval {
+        Some(approval) => {
+            crate::capability_grant::match_ai_capability_grant(grant, call, approval).is_ok()
+        }
+        None => match_capability_grant(grant, call).is_ok(),
+    };
     if session.trigger_origin != TriggerOrigin::ScheduledTask
         || session.conversation_id != call.run_id
         || session.actor_id != call.actor_id
@@ -55,7 +65,7 @@ pub fn matches_one_call_approval(
         || grant.use_policy != CapabilityGrantUsePolicy::OneShotExact
         || grant.remaining_uses != 1
         || grant.limits.max_calls != 1
-        || match_capability_grant(grant, call).is_err()
+        || !matched
     {
         return false;
     }
@@ -126,7 +136,25 @@ pub fn constrain_approval(
         {
             return Err("approval exceeds the requested call");
         }
-        grant.expires_at_unix_ms = grant.expires_at_unix_ms.min(valid_until);
+        let decided_by = match &grant.issued_by {
+            CapabilityGrantIssuer::UserDecision => DecidedGrantIssuer::UserDecision,
+            CapabilityGrantIssuer::AiApproval(parent) => {
+                DecidedGrantIssuer::AiApproval(parent.clone())
+            }
+            CapabilityGrantIssuer::ScheduledRunException(existing) => existing.decided_by.clone(),
+            _ => return Err("approval exceeds the requested call"),
+        };
+        let bound_valid_until = match &grant.issued_by {
+            CapabilityGrantIssuer::ScheduledRunException(existing) => {
+                existing.valid_until_unix_ms.min(valid_until)
+            }
+            _ => valid_until,
+        };
+        grant.issued_by =
+            CapabilityGrantIssuer::ScheduledRunException(ScheduledRunExceptionProvenance {
+                valid_until_unix_ms: bound_valid_until,
+                decided_by,
+            });
         grant.validate().map_err(|_| "invalid approval limits")?;
     }
     Ok(())
@@ -192,11 +220,10 @@ pub fn request_for_original_call(
     if created_ms != call.now_unix_ms {
         return Err(invalid);
     }
-    let ttl = valid_until_unix_ms
+    let _remaining = valid_until_unix_ms
         .checked_sub(call.now_unix_ms)
         .filter(|remaining| *remaining >= 1000)
-        .ok_or("the run has no time left for an approval")?
-        / 1000;
+        .ok_or("the run has no time left for an approval")?;
     let executed =
         crate::ui_model_ids::resolve_recorded_call(original, session).map_err(|_| invalid)?;
     let canonical = crate::permission_tools::canonical_tool_permission_input_json(
@@ -223,7 +250,7 @@ pub fn request_for_original_call(
             "expected_effect": call.effect, "resource_scope": call.resource_scope,
             "operation_scope": call.operation_scope,
             "exact_input": serde_json::from_str::<serde_json::Value>(&canonical).map_err(|_| invalid)?,
-            "suggested_ttl_seconds": ttl.min(300), "suggested_max_uses": 1,
+            "suggested_max_uses": 1,
             "reason": "This scheduled operation needs approval before it runs."
         }] })
         .to_string(),

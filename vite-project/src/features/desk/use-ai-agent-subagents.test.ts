@@ -127,4 +127,66 @@ describe('owner subagent tabs', () => {
         expect(result.current.selected).toBeNull();
         unmount();
     });
+
+    it('discards out-of-order child poll responses with a lower seq and resets watermark on switch', async () => {
+        vi.useFakeTimers();
+        try {
+            let resolveStale!: (value: unknown) => void;
+            let call = 0;
+            const other: AiAgentSubAgentSummary = {
+                ...subagent,
+                subagent_id: 'agent-2',
+                child_session_id: 'child-2',
+                name: 'Other checker',
+            };
+            vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+                if (url.includes('/subagents/tasks?')) return ok({ items: [], next_cursor: null });
+                if (url.endsWith('/subagents/read')) return ok(subagent);
+                if (url.includes('session=child-2')) {
+                    return ok({
+                        ...child,
+                        sessionId: 'child-2',
+                        seq: 1,
+                        subagents: { parent_session_id: 'root-1', subagent_id: 'agent-2', subagents: [] },
+                    });
+                }
+                call += 1;
+                if (call === 1) return ok({ ...child, seq: 5, requestId: 'req-5' });
+                if (call === 2) {
+                    return new Promise(resolve => { resolveStale = resolve; });
+                }
+                return ok({ ...child, seq: 8, requestId: 'req-8' });
+            }));
+            const { result, unmount } = renderHook(() => useAiAgentSubagents({
+                ...props,
+                snapshot: { ...snapshot, subagents: [subagent, other] },
+            }));
+            act(() => result.current.open(subagent));
+            await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+            expect(result.current.detail?.seq).toBe(5);
+
+            // Trigger poll #2 (will stay pending) and poll #3 (resolves immediately at seq 8).
+            await act(async () => { vi.advanceTimersByTime(2_000); await Promise.resolve(); });
+            await act(async () => { vi.advanceTimersByTime(2_000); await Promise.resolve(); await Promise.resolve(); });
+            expect(result.current.detail?.seq).toBe(8);
+
+            // Now resolve poll #2 with a stale seq 6 — must be discarded.
+            await act(async () => {
+                resolveStale(ok({ ...child, seq: 6, requestId: 'req-6-stale' }));
+                await Promise.resolve();
+                await Promise.resolve();
+            });
+            expect(result.current.detail?.seq).toBe(8);
+            expect(result.current.detail?.requestId).toBe('req-8');
+
+            // Switching to another subagent resets the watermark and accepts its seq 1.
+            act(() => result.current.open(other));
+            await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+            expect(result.current.detail?.sessionId).toBe('child-2');
+            expect(result.current.detail?.seq).toBe(1);
+            unmount();
+        } finally {
+            vi.useRealTimers();
+        }
+    });
 });

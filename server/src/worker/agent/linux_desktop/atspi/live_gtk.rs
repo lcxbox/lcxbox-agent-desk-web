@@ -17,6 +17,7 @@ fn params() -> UiInspectParams {
         wait: None,
         allow_unfiltered: true,
         overview: false,
+        focused_only: false,
         query: None,
         element_only: false,
         scope: Default::default(),

@@ -323,9 +323,12 @@ fn project_with_observation(
         return Err(invalid());
     }
     if desk_diagnose_core::application_batch::supports(tool_name) {
-        let reported = desk_diagnose_core::application_batch::completion_receipt_reported(
+        let max_steps = desk_diagnose_core::application_batch::max_steps_for_actions(&plan.actions)
+            .ok_or_else(invalid)?;
+        let reported = desk_diagnose_core::application_batch::completion_receipt_reported_for_max(
             completed,
             Some(plan.actions.len()),
+            max_steps,
         )?;
         *batch = reported.observation;
         if let Some((failed, content)) = reported.receipt {
@@ -704,5 +707,103 @@ mod wait_tests {
             ..ok
         };
         validate_output(&action, "device", &failed).unwrap();
+    }
+
+    #[test]
+    fn completion_projection_enforces_20_step_ui_vs_64_step_background_limit() {
+        use desk_agent_protocol::background_input::BackgroundInputAction;
+        use desk_agent_protocol::computer_use::{
+            COMPUTER_USE_SCHEMA_VERSION, ComputerActionKind, ComputerActionStep,
+            ComputerUseAdapterKind, ComputerUseAdapterRef, ObjectKind, ObjectRef, UiSemanticAction,
+        };
+        let make_ref = |token: &str, kind: ObjectKind| ObjectRef {
+            token: token.into(),
+            snapshot_id: "snap-1".into(),
+            object_kind: kind,
+            expires_at: "2030-01-01T00:00:00Z".into(),
+        };
+        let make_plan = |kind: ComputerUseAdapterKind, steps: Vec<ComputerActionStep>| {
+            SealedComputerActionPlan {
+                turn_scope: None,
+                schema_version: COMPUTER_USE_SCHEMA_VERSION,
+                work_id: "1".into(),
+                action_request_id: "req-1".into(),
+                execution_generation: "gen-1".into(),
+                device_id: "dev-1".into(),
+                interactive_session_incarnation: "inc-1".into(),
+                adapter: ComputerUseAdapterRef {
+                    kind,
+                    version: "1".into(),
+                },
+                approval_id: "grant-1".into(),
+                approved_actor_id: "1".into(),
+                draft_hash: "a".repeat(64),
+                expires_at: "2030-01-01T00:00:00Z".into(),
+                timeout_ms: 30_000,
+                actions: steps,
+            }
+        };
+        let bg_step = ComputerActionStep {
+            target: make_ref("win", ObjectKind::Window),
+            action: ComputerActionKind::BackgroundInput {
+                application: make_ref("app", ObjectKind::Application),
+                input: BackgroundInputAction::TypeText { text: "ok".into() },
+                geometry: None,
+            },
+            before_summary: "before".into(),
+            after_intent: "after".into(),
+            verification: "verify".into(),
+        };
+        let bg_plan = make_plan(
+            ComputerUseAdapterKind::MacosBackgroundInput,
+            vec![bg_step; 25],
+        );
+        let bg_completed = ComputerActionCompleted {
+            work_id: "1".into(),
+            action_request_id: "req-1".into(),
+            execution_generation: "gen-1".into(),
+            result: ComputerActionResultClass::ChangedButUnverified,
+            facts: vec![],
+            message: Some("{\"status\":\"completed\",\"completed_steps\":25}".into()),
+            output: None,
+        };
+        let projected = project_reported(
+            &bg_plan,
+            "send_background_input",
+            "run-1",
+            "{}",
+            &bg_completed,
+        )
+        .unwrap();
+        assert!(projected.projection.is_some());
+
+        let ui_step = ComputerActionStep {
+            target: make_ref("el", ObjectKind::UiElement),
+            action: ComputerActionKind::UiInApplication {
+                application: make_ref("app", ObjectKind::Application),
+                action: UiSemanticAction::Invoke,
+            },
+            before_summary: "before".into(),
+            after_intent: "after".into(),
+            verification: "verify".into(),
+        };
+        let ui_plan = make_plan(
+            ComputerUseAdapterKind::MacosAccessibility,
+            vec![ui_step; 20],
+        );
+        let oversized_ui_completed = ComputerActionCompleted {
+            message: Some("{\"status\":\"completed\",\"completed_steps\":25}".into()),
+            ..bg_completed
+        };
+        assert!(
+            project_reported(
+                &ui_plan,
+                "execute_ui_actions",
+                "run-1",
+                "{}",
+                &oversized_ui_completed,
+            )
+            .is_err()
+        );
     }
 }

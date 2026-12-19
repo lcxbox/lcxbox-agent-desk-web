@@ -276,7 +276,6 @@ async fn real_object_read_transport_keeps_original_refs_bounds_and_lineage_and_r
         )
         .unwrap();
         let issued_at = jiff::Timestamp::now().as_millisecond() as u64;
-        let grant_expires_at = issued_at + 120_000;
         let output_limit = if oversized {
             512
         } else {
@@ -313,7 +312,6 @@ async fn real_object_read_transport_keeps_original_refs_bounds_and_lineage_and_r
                 canonical_input_digest_sha256: Some(format!("{:x}", Sha256::digest(canonical))),
                 issued_by: CapabilityGrantIssuer::UserDecision,
                 issued_at_unix_ms: issued_at,
-                expires_at_unix_ms: grant_expires_at,
                 remaining_uses: 1,
                 limits: CapabilityGrantLimits {
                     max_bytes_per_call: output_limit,
@@ -356,7 +354,10 @@ async fn real_object_read_transport_keeps_original_refs_bounds_and_lineage_and_r
             )
             .map(desk_utils::datetime::unix_millis)
             .unwrap() as u64;
-            assert!(execution_expiry <= grant_expires_at);
+            let reference_expiry = desk_utils::datetime::parse_rfc3339(&reference.expires_at)
+                .map(desk_utils::datetime::unix_millis)
+                .unwrap() as u64;
+            assert!(execution_expiry <= reference_expiry);
             assert!(
                 !serde_json::to_string(&request)
                     .unwrap()

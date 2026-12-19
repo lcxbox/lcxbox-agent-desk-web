@@ -444,6 +444,24 @@ async fn finish_permission_review(
         .await
         .is_ok();
     }
+    if send_phase(|| {
+        crate::agent_approval_store::permission_batch_hands_off_to_owner(
+            &db,
+            &subject.conversation_id,
+            &subject.owner_id,
+            &subject.device_id,
+            &candidates,
+        )
+    })
+    .await
+    .unwrap_or(false)
+    {
+        log::info!(
+            "[approval-executor] handing off permission request to owner after unavailable AI review: request={}",
+            subject.request_id
+        );
+        return true;
+    }
     let now = jiff::Timestamp::now();
     let Some(device) = current_device_context(&db, connections.as_ref(), &subject, now).await
     else {

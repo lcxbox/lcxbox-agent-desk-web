@@ -604,4 +604,28 @@ describe("useDeskSignaling close code", () => {
             vi.useRealTimers();
         }
     });
+
+    it("does not open a WebSocket while disabled and connects when enabled flips to true", async () => {
+        const { result, rerender } = renderHook(
+            ({ enabled }: { enabled: boolean }) => useDeskSignaling({ enabled }),
+            { initialProps: { enabled: false } },
+        );
+        await act(async () => {
+            await new Promise((r) => setTimeout(r, 1));
+        });
+        expect(StubWebSocket.instances).toHaveLength(0);
+        expect(result.current.isConnected).toBe(false);
+
+        rerender({ enabled: true });
+        await act(async () => {
+            await new Promise((r) => setTimeout(r, 1));
+        });
+        expect(StubWebSocket.instances).toHaveLength(1);
+        expect(result.current.isConnected).toBe(true);
+
+        const close = vi.spyOn(StubWebSocket.instances[0], "close");
+        rerender({ enabled: false });
+        expect(close).toHaveBeenCalledTimes(1);
+        expect(result.current.isConnected).toBe(false);
+    });
 });

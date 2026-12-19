@@ -4,9 +4,10 @@ use super::*;
 use crate::config::connection::DatabaseTransaction;
 use sea_orm::Set;
 
-pub(crate) async fn save_child_session(
+pub(crate) async fn save_child_session_with_event(
     db: &DatabaseConnection,
     session: &mut PersistedAgentSession,
+    task_status_event: Option<&desk_diagnose_core::dynamic_run::TaskStatusUpdatedEvent>,
 ) -> Result<(), DbErr> {
     desk_diagnose_core::image_input::retain_latest_session_image(&mut session.conversation)
         .map_err(|_| invalid())?;
@@ -29,6 +30,11 @@ pub(crate) async fn save_child_session(
         write_child_session_on(&txn, session, now).await
     })
     .await?;
+    if let Some(update) = task_status_event {
+        crate::agent_session_store::insert_task_status_event_on(&txn, session, update)
+            .await
+            .map_err(|error| DbErr::Custom(error.message))?;
+    }
     if let Some(history) = &history {
         desk_diagnose_core::future::boxed(|| history.capture_on(&txn)).await?;
     }

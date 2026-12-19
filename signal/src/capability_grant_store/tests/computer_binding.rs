@@ -254,7 +254,6 @@ impl Fixture {
         permission.resource_scope = authority.resource_scope.to_vec();
         permission.operation_scope = authority.operation_scope.to_vec();
         permission.issued_at_unix_ms = now - 1;
-        permission.expires_at_unix_ms = now + 300_000;
         let store = SignalCapabilityGrantStore::new(db);
         store.issue(&permission).await.unwrap();
         let request = || PrepareCapabilityCall {

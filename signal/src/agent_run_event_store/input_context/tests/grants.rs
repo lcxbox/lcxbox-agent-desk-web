@@ -36,7 +36,7 @@ async fn all_object_read_grants_ignore_later_objects_display_names_and_ambient_r
             arguments_json: serde_json::json!({"items":[{
                 "item_id":"read", "provider_id":provider.wire.provider_id,
                 "tool_name":name, "expected_effect":capability.wire.effect,
-                "suggested_ttl_seconds":120,"suggested_max_uses":1,"reason":"Read original object"
+                "suggested_max_uses":1,"reason":"Read original object"
             }]})
             .to_string(),
         };
@@ -72,7 +72,6 @@ async fn all_object_read_grants_ignore_later_objects_display_names_and_ambient_r
                 resource_scope: request.items[0].resource_scope.clone(),
                 operation_scope: request.items[0].operation_scope.clone(),
                 export_destinations: vec![],
-                ttl_seconds: 120,
                 max_uses: 1,
             },
         }];
@@ -117,7 +116,7 @@ async fn all_object_read_grants_ignore_later_objects_display_names_and_ambient_r
             desk_diagnose_core::capability_grant::fresh_object_resource_scope(&[reference]),
             "{surface:?}/{name}"
         );
-        assert_eq!(grants[0].expires_at_unix_ms, deadline);
+        assert!(grants[0].revoked_at_unix_ms.is_none());
         assert!(build_permission_grants(&session, &request, &decisions, &context, None).is_err());
         let denied = [PermissionDecisionItem {
             item_id: "read".into(),

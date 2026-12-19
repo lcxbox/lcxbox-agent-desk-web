@@ -18,7 +18,7 @@ pub(super) async fn match_current_on(
     grant: &CapabilityGrant,
     call: &CapabilityGrantCall<'_>,
     reserved: bool,
-) -> Result<(), DbErr> {
+) -> Result<Option<u64>, DbErr> {
     let invalid = || DbErr::Custom("capability grant is not authorized by the current run".into());
     let row = desk_diagnose_core::future::boxed(|| async {
         agent_session::Entity::find()
@@ -54,7 +54,7 @@ pub(super) async fn match_current_on(
         let fresh = session
             .as_ref()
             .is_some_and(|session| session.trigger_origin == TriggerOrigin::ScheduledTask);
-        let task_grant = matches!(grant.issued_by, CapabilityGrantIssuer::ScheduledRun(_));
+        let task_grant = matches!(grant.issued_by, CapabilityGrantIssuer::ScheduledRun { .. });
         if fresh || task_grant {
             if !fresh || !task_grant {
                 return Err(invalid());
@@ -81,18 +81,73 @@ pub(super) async fn match_current_on(
             } else {
                 match_task_capability_grant(grant, call, current.provenance())
             }
-            .map_err(|_| invalid())
+            .map_err(|_| invalid())?;
+            let mut valid_until = u64::try_from(current.valid_until()).map_err(|_| invalid())?;
+            if let CapabilityGrantIssuer::ScheduledRun {
+                exception: Some(binding),
+                ..
+            } = &grant.issued_by
+            {
+                if call.now_unix_ms >= binding.valid_until_unix_ms {
+                    return Err(invalid());
+                }
+                valid_until = valid_until.min(binding.valid_until_unix_ms);
+                let exc_row = desk_diagnose_core::future::boxed(|| async {
+                    crate::entity::agent_capability_grant::Entity::find()
+                        .filter(
+                            crate::entity::agent_capability_grant::Column::GrantId
+                                .eq(&binding.exception_grant_id),
+                        )
+                        .filter(
+                            crate::entity::agent_capability_grant::Column::RunId.eq(call.run_id),
+                        )
+                        .one(txn)
+                        .await
+                })
+                .await?
+                .ok_or_else(invalid)?;
+                let exc_grant = crate::capability_grant_store::decode_grant(&exc_row)?;
+                if exc_grant.revoked_at_unix_ms.is_some() {
+                    return Err(invalid());
+                }
+                if let CapabilityGrantIssuer::ScheduledRunException(exc_prov) = &exc_grant.issued_by
+                {
+                    valid_until = valid_until.min(exc_prov.valid_until_unix_ms);
+                    if exc_grant.issued_by.ai_approval().is_some() {
+                        let (_, ai_valid_until) = desk_diagnose_core::future::boxed(|| async {
+                            crate::agent_approval_store::current_grant_parent_with_deadline_on(
+                                txn,
+                                &session,
+                                &exc_grant,
+                                call.now_unix_ms,
+                            )
+                            .await
+                        })
+                        .await?;
+                        valid_until = valid_until.min(ai_valid_until);
+                    }
+                } else {
+                    return Err(invalid());
+                }
+            }
+            if valid_until <= call.now_unix_ms {
+                return Err(invalid());
+            }
+            Ok(Some(valid_until))
         } else if matches!(grant.issued_by, CapabilityGrantIssuer::ApprovalExemption(_)) {
             // Selected only by its own call's deterministic id; the scope
             // match is the call's exact match.
-            match_exemption_command_grant(grant, call, reserved).map_err(|_| invalid())
+            match_exemption_command_grant(grant, call, reserved).map_err(|_| invalid())?;
+            Ok(None)
         } else if matches!(grant.issued_by, CapabilityGrantIssuer::OwnerNoReview(_)) {
             let session = session.ok_or_else(invalid)?;
             let current = desk_diagnose_core::future::boxed(|| async {
                 crate::agent_approval_store::current_no_review_parent_on(txn, &session, grant).await
             })
             .await?;
-            match_no_review_command_grant(grant, call, &current, reserved).map_err(|_| invalid())
+            match_no_review_command_grant(grant, call, &current, reserved)
+                .map_err(|_| invalid())?;
+            Ok(None)
         } else if let CapabilityGrantIssuer::DirectoryScope(issued) = &grant.issued_by {
             let session = session.ok_or_else(invalid)?;
             if session.actor_id != call.actor_id {
@@ -119,13 +174,14 @@ pub(super) async fn match_current_on(
                 file_scope_revision: rev,
                 consent_source,
             };
-            match_directory_scope_grant(grant, call, &current, reserved).map_err(|_| invalid())
+            match_directory_scope_grant(grant, call, &current, reserved).map_err(|_| invalid())?;
+            Ok(None)
         } else if matches!(grant.issued_by, CapabilityGrantIssuer::AiApproval(_)) {
             let session = session.ok_or_else(invalid)?;
             // The recorded decision binds the grant to the action device even
             // when the conversation itself has no fixed device.
-            let current = desk_diagnose_core::future::boxed(|| async {
-                crate::agent_approval_store::current_grant_parent_on(
+            let (current, ai_valid_until) = desk_diagnose_core::future::boxed(|| async {
+                crate::agent_approval_store::current_grant_parent_with_deadline_on(
                     txn,
                     &session,
                     grant,
@@ -139,14 +195,16 @@ pub(super) async fn match_current_on(
             } else {
                 match_ai_capability_grant(grant, call, &current)
             }
-            .map_err(|_| invalid())
+            .map_err(|_| invalid())?;
+            Ok(Some(ai_valid_until))
         } else {
             if reserved {
                 match_reserved_capability_grant(grant, call)
             } else {
                 match_capability_grant(grant, call)
             }
-            .map_err(|_| invalid())
+            .map_err(|_| invalid())?;
+            Ok(None)
         }
     })
     .await

@@ -240,6 +240,7 @@ pub(super) async fn run<M: FnMut() -> String>(
                 tool_batch: &tool_batch,
                 continuation: true,
                 prior_ui_writes: &mut prior_ui_writes,
+                finalization: None,
             },
             start,
             halted,
@@ -1044,7 +1045,6 @@ mod tests {
                         "item_id": "call",
                         "tool_name": "read_current_screen",
                         "exact_input": {"display": "main"},
-                        "suggested_ttl_seconds": 300,
                         "suggested_max_uses": 1,
                         "reason": "Inspect"
                     }]

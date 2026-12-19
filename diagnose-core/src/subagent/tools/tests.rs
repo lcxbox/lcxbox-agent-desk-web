@@ -273,13 +273,13 @@ fn evidence_aliases_are_durable_local_and_name_terminal_results_only() {
     for (i, message) in wire.messages[2..4].iter().enumerate() {
         let (label, body) = message.text.split_once('\n').unwrap();
         assert_eq!(label, format!("[evidence_ref=msg{}]", i + 1));
-        assert!(body.contains("completed"));
-        assert!(body.ends_with(&child.conversation[i + 2].text));
+        assert!(!body.contains("host_call"));
+        assert_eq!(body, child.conversation[i + 2].text);
     }
     let fields: serde_json::Value = serde_json::from_str(&wire.messages[4].text).unwrap();
     assert_eq!(fields["evidence_ref"], "msg3");
     assert_eq!(fields["temperature"], 27);
-    assert_eq!(fields["host_call"]["status"], "completed");
+    assert!(fields.get("host_call").is_none());
     let update = |session: &PersistedAgentSession, reference: &str| {
         parse_observed(
             session,

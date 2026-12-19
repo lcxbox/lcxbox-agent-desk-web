@@ -779,7 +779,7 @@ mod tests {
     fn request(id: &str) -> crate::dynamic_run::PermissionRequest {
         crate::permission_tools::build_permission_request(
             &crate::chat::ToolCall { id:"private-provider-call".into(),name:"request_permissions".into(),
-                arguments_json:r#"{"items":[{"item_id":"capture","tool_name":"read_current_screen","exact_input":{"display":"private-display"},"suggested_ttl_seconds":300,"suggested_max_uses":1,"reason":"private-owner-reason"}]}"#.into() },
+                arguments_json:r#"{"items":[{"item_id":"capture","tool_name":"read_current_screen","exact_input":{"display":"private-display"},"suggested_max_uses":1,"reason":"private-owner-reason"}]}"#.into() },
             &crate::ai_agent::ai_agent_provider_registry(),id.into(),1,"2026-10-08T00:00:00Z".into(),
         ).unwrap()
     }

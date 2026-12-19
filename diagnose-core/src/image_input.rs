@@ -220,7 +220,7 @@ pub(crate) fn remove_image(message: &mut ChatMessage) {
         }
         text.push_str(IMAGE_NOT_RETAINED_PLACEHOLDER);
     }
-    message.replace_content(text, None);
+    message.replace_content_for_image_strip(text, None);
     if let Some(mut envelope) = source {
         let Ok(bytes) = crate::model_egress::message_content_bytes(message) else {
             return;

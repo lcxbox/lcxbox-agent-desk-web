@@ -407,6 +407,8 @@ impl SignalCapabilityGrantStore {
                 Ok(report) => {
                     // Only committed, authenticated facts enter the side channel.
                     report.submit(completed);
+                    crate::remote_tool_edge::global_computer_action_pending()
+                        .notify_waiters(&completed.execution_generation);
                     return Ok(report.observation);
                 }
                 Err(error) => return Err(error),

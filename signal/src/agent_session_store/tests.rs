@@ -998,7 +998,6 @@ fn populate_thousand_turn_lcc_matrix(session: &mut PersistedAgentSession) {
             export_destinations: Vec::new(),
             canonical_input_json: None,
             canonical_input_digest_sha256: None,
-            suggested_ttl_seconds: 300,
             suggested_max_uses: 1,
             reason: "matrix permission".into(),
         }],
@@ -1027,7 +1026,10 @@ async fn task_status_projection_and_event_commit_together() {
     let store = store().await;
     let mut session = store.claim_turn(claim("status-turn")).await.unwrap();
     session.input_revision = 1;
+    session.latest_input_seq = 1;
     session.last_event_seq = 1;
+    session.focus_epoch.input_revision = 1;
+    session.capability_disclosure.focus_input_revision = 1;
     let projection = TaskStatusProjection {
         schema_version: TASK_STATUS_PROJECTION_SCHEMA_VERSION,
         revision: 1,
@@ -1035,14 +1037,18 @@ async fn task_status_projection_and_event_commit_together() {
             item_id: "inspect".into(),
             description: "Inspect the workbook".into(),
             status: TaskStatus::InProgress,
-            note: None,
+            note: Some("sensitive note body".into()),
             last_updated_step_id: "step-1".into(),
+            item_id_source_message_id: Some("assistant-msg-1".into()),
+            description_source_message_id: Some("assistant-msg-1".into()),
+            note_source_message_id: Some("assistant-msg-1".into()),
         }],
         updated_at: "2026-08-26T00:00:00Z".into(),
     };
     session.task_status_projection = Some(projection.clone());
-    let update = TaskStatusUpdatedEvent {
-        event: AgentRunEvent {
+    session.focus_epoch.task_status_input_revision = Some(session.input_revision);
+    let update = TaskStatusUpdatedEvent::from_projection(
+        AgentRunEvent {
             schema_version: AGENT_RUN_EVENT_SCHEMA_VERSION,
             event_id: "status-event-1".into(),
             run_id: session.conversation_id.clone(),
@@ -1054,8 +1060,10 @@ async fn task_status_projection_and_event_commit_together() {
             result_envelope_ids: Vec::new(),
             created_at: "2026-08-26T00:00:00Z".into(),
         },
-        projection: projection.clone(),
-    };
+        &projection,
+        false,
+        "assistant-msg-1".into(),
+    );
 
     store
         .save_task_status_update(&mut session, &update)
@@ -1078,6 +1086,9 @@ async fn task_status_projection_and_event_commit_together() {
     assert_eq!(events.len(), 1);
     assert_eq!(events[0].kind, "task_status_updated");
     assert_eq!(events[0].event_seq, 1);
+    assert!(!events[0].payload_json.contains("Inspect the workbook"));
+    assert!(!events[0].payload_json.contains("sensitive note body"));
+    assert!(!events[0].payload_json.contains("\"inspect\""));
 }
 
 #[tokio::test]
@@ -1341,7 +1352,6 @@ async fn permission_request_event_is_atomic_and_new_input_fences_approval() {
             export_destinations: Vec::new(),
             canonical_input_json: None,
             canonical_input_digest_sha256: None,
-            suggested_ttl_seconds: 300,
             suggested_max_uses: 1,
             reason: "Inspect the requested target".into(),
         }],
@@ -1438,7 +1448,6 @@ async fn permission_decision_mints_scoped_grant_but_never_dispatches() {
             export_destinations: Vec::new(),
             canonical_input_json: None,
             canonical_input_digest_sha256: None,
-            suggested_ttl_seconds: 300,
             suggested_max_uses: 1,
             reason: "Inspect the requested target".into(),
         }],
@@ -1499,7 +1508,6 @@ async fn permission_decision_mints_scoped_grant_but_never_dispatches() {
                     resource_scope: vec!["target:device-1".into()],
                     operation_scope: vec!["observe".into()],
                     export_destinations: Vec::new(),
-                    ttl_seconds: 120,
                     max_uses: 1,
                 },
             }],
@@ -1558,7 +1566,7 @@ async fn permission_decision_mints_scoped_grant_but_never_dispatches() {
     assert_eq!(grant.resource_scope, vec!["target:device-1"]);
     assert_eq!(grant.operation_scope, vec!["observe"]);
     assert_eq!(grant.remaining_uses, 1);
-    assert_eq!(grant.expires_at_unix_ms, 121_000);
+    assert!(grant.revoked_at_unix_ms.is_none());
     assert_eq!(
         grant.risk_tier,
         desk_agent_protocol::capability_grant::CapabilityRiskTier::R1
@@ -1613,7 +1621,6 @@ async fn semantic_ui_grant_requires_application_scope_and_rejects_exact_authorit
             export_destinations: Vec::new(),
             canonical_input_json: Some(canonical_input_json),
             canonical_input_digest_sha256: Some(canonical_input_digest_sha256.clone()),
-            suggested_ttl_seconds: 120,
             suggested_max_uses: 1,
             reason: "Focus the selected UI element".into(),
         }],
@@ -1628,7 +1635,6 @@ async fn semantic_ui_grant_requires_application_scope_and_rejects_exact_authorit
             export_destinations: vec![DestinationIdentity::EmailAccount {
                 account_id: "must-not-survive".into(),
             }],
-            ttl_seconds: 120,
             max_uses: 1,
         },
     }];
@@ -1657,7 +1663,6 @@ async fn semantic_ui_grant_requires_application_scope_and_rejects_exact_authorit
         resource_scope: exact_resource_scope.clone(),
         operation_scope: request.items[0].operation_scope.clone(),
         export_destinations: Vec::new(),
-        ttl_seconds: 120,
         max_uses: 1,
     };
     let grants = build_permission_grants(&session, &request, &decisions, &context, None).unwrap();
@@ -1679,7 +1684,6 @@ async fn semantic_ui_grant_requires_application_scope_and_rejects_exact_authorit
         resource_scope: Vec::new(),
         operation_scope: Vec::new(),
         export_destinations: Vec::new(),
-        ttl_seconds: 120,
         max_uses: 1,
     };
     assert!(build_permission_grants(&session, &request, &decisions, &context, None).is_err());
@@ -3363,4 +3367,220 @@ async fn retire_unsupported_rejects_renewed_lease_deadline_and_rotated_token() {
     assert_eq!(retired.version, 4);
     assert_eq!(retired.lease_token, 11);
     assert!(retired.lease_deadline.is_none());
+}
+
+#[tokio::test]
+async fn task_status_event_insert_failure_rolls_back_projection() {
+    let store = store().await;
+    let mut session = store.claim_turn(claim("status-rollback")).await.unwrap();
+    session.input_revision = 1;
+    session.latest_input_seq = 1;
+    session.last_event_seq = 1;
+    session.focus_epoch.input_revision = 1;
+    session.capability_disclosure.focus_input_revision = 1;
+    let projection = TaskStatusProjection {
+        schema_version: TASK_STATUS_PROJECTION_SCHEMA_VERSION,
+        revision: 1,
+        items: vec![TaskStatusItem {
+            item_id: "step-a".into(),
+            description: "First step".into(),
+            status: TaskStatus::Done,
+            note: None,
+            last_updated_step_id: "s1".into(),
+            item_id_source_message_id: Some("a1".into()),
+            description_source_message_id: Some("a1".into()),
+            note_source_message_id: None,
+        }],
+        updated_at: "2026-12-18T00:00:00Z".into(),
+    };
+    session.task_status_projection = Some(projection.clone());
+    session.focus_epoch.task_status_input_revision = Some(session.input_revision);
+    let update = TaskStatusUpdatedEvent::from_projection(
+        AgentRunEvent {
+            schema_version: AGENT_RUN_EVENT_SCHEMA_VERSION,
+            event_id: "dup-event-id".into(),
+            run_id: session.conversation_id.clone(),
+            event_seq: 1,
+            input_revision: 1,
+            kind: AgentRunEventKind::TaskStatusUpdated,
+            correlation_id: Some("call-1".into()),
+            source_envelope_ids: Vec::new(),
+            result_envelope_ids: Vec::new(),
+            created_at: "2026-12-18T00:00:00Z".into(),
+        },
+        &projection,
+        false,
+        "a1".into(),
+    );
+    store
+        .save_task_status_update(&mut session, &update)
+        .await
+        .unwrap();
+    let version_after_first = session.version;
+
+    // Duplicate event_id must fail and roll back the updated projection revision.
+    let mut next_projection = projection.clone();
+    next_projection.revision = 2;
+    session.task_status_projection = Some(next_projection.clone());
+    session.last_event_seq = 2;
+    let dup = TaskStatusUpdatedEvent::from_projection(
+        AgentRunEvent {
+            event_id: "dup-event-id".into(),
+            event_seq: 2,
+            ..update.event.clone()
+        },
+        &next_projection,
+        true,
+        "a2".into(),
+    );
+    assert!(
+        store
+            .save_task_status_update(&mut session, &dup)
+            .await
+            .is_err()
+    );
+
+    let row = agent_session::Entity::find()
+        .filter(agent_session::Column::ConversationId.eq("conversation-1"))
+        .one(&store.db)
+        .await
+        .unwrap()
+        .unwrap();
+    let stored = PersistedAgentSession::decode_json(&row.state_json).unwrap();
+    assert_eq!(row.version, version_after_first);
+    assert_eq!(stored.task_status_projection.unwrap().revision, 1);
+}
+
+#[tokio::test]
+async fn expiry_and_claim_recovery_settle_explicit_final_answer_only_and_preserve_followup() {
+    use desk_diagnose_core::chat::{ChatMessage, ChatRole, ToolCallRef};
+
+    let store = store()
+        .await
+        .with_client_metadata(None, AgentSessionSurface::AiAgent);
+    let mut session = store.claim_turn(claim("explicit-rec")).await.unwrap();
+    session.current_turn_id = Some("turn-exp".into());
+    session.input_revision = 2;
+    session.latest_input_seq = 2;
+    session.handled_input_seq = 1;
+    session.focus_epoch.input_revision = 2;
+    session.capability_disclosure.focus_input_revision = 2;
+    let mut assistant = ChatMessage::agent_tool_calls(
+        "a-exp",
+        "All done",
+        vec![ToolCallRef {
+            id: "tc-exp".into(),
+            name: "update_task_status".into(),
+            arguments_json: "{}".into(),
+        }],
+    );
+    assistant.turn_id = Some("turn-exp".into());
+    assistant.final_answer = true;
+    let mut tool = ChatMessage::tool_result("t-exp", "tc-exp", "{}");
+    tool.turn_id = Some("turn-exp".into());
+    tool.tool_ok = Some(true);
+    tool.tool_status = Some(desk_agent_protocol::agent_event::ToolStatus::Completed);
+    session.conversation.push(assistant);
+    session.conversation.push(tool);
+    store.save_response(&mut session, &[]).await.unwrap();
+
+    // Concurrent N+1: settle_committed_answer keeps handled_input_seq=1 and latest_input_seq=2.
+    assert!(
+        store
+            .settle_committed_answer(&session, "2026-12-18T00:01:00Z")
+            .await
+            .unwrap()
+    );
+    let after_settle = agent_session::Entity::find()
+        .filter(agent_session::Column::ConversationId.eq("conversation-1"))
+        .one(&store.db)
+        .await
+        .unwrap()
+        .unwrap();
+    let decoded = PersistedAgentSession::decode_json(&after_settle.state_json).unwrap();
+    assert_eq!(decoded.turn_state, TurnState::Idle);
+    assert_eq!(decoded.handled_input_seq, 1);
+    assert_eq!(decoded.latest_input_seq, 2);
+    assert!(decoded.terminal_error.is_none());
+
+    // Now test settle_lapsed_session on explicit final_answer -> Idle.
+    let now = desk_agent_data_store::datetime::utc_now();
+    let past = now
+        - desk_agent_data_store::datetime::database_interval(jiff::SignedDuration::from_mins(5));
+    let mut lapsed = decoded.clone();
+    lapsed.turn_state = TurnState::Running;
+    let encoded_lapsed = lapsed.encode_json_for_storage().unwrap();
+    agent_session::Entity::update_many()
+        .col_expr(
+            agent_session::Column::StateJson,
+            Expr::value(encoded_lapsed),
+        )
+        .col_expr(agent_session::Column::TurnState, Expr::value("running"))
+        .col_expr(
+            agent_session::Column::LeaseDeadline,
+            Expr::value(Some(past)),
+        )
+        .filter(agent_session::Column::Id.eq(after_settle.id))
+        .exec(&store.db)
+        .await
+        .unwrap();
+    let row = agent_session::Entity::find_by_id(after_settle.id)
+        .one(&store.db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(store.settle_lapsed_session(&row, now).await.unwrap());
+    let recovered = PersistedAgentSession::decode_json(
+        &agent_session::Entity::find_by_id(after_settle.id)
+            .one(&store.db)
+            .await
+            .unwrap()
+            .unwrap()
+            .state_json,
+    )
+    .unwrap();
+    assert_eq!(recovered.turn_state, TurnState::Idle);
+    assert_eq!(recovered.handled_input_seq, 1);
+    assert_eq!(recovered.latest_input_seq, 2);
+    assert!(recovered.terminal_error.is_none());
+
+    // Counterexample: plain-text answer crash (final_answer == false) must NOT settle to Idle.
+    let mut plain = recovered.clone();
+    plain.turn_state = TurnState::Running;
+    plain.current_turn_id = Some("turn-plain".into());
+    plain.handled_input_seq = 1;
+    plain.latest_input_seq = 2;
+    let mut plain_assistant = ChatMessage::text("a-plain", ChatRole::Assistant, "Halfway text");
+    plain_assistant.turn_id = Some("turn-plain".into());
+    plain.conversation.push(plain_assistant);
+    agent_session::Entity::update_many()
+        .col_expr(
+            agent_session::Column::StateJson,
+            Expr::value(plain.encode_json_for_storage().unwrap()),
+        )
+        .col_expr(agent_session::Column::TurnState, Expr::value("running"))
+        .col_expr(
+            agent_session::Column::LeaseDeadline,
+            Expr::value(Some(past)),
+        )
+        .filter(agent_session::Column::Id.eq(after_settle.id))
+        .exec(&store.db)
+        .await
+        .unwrap();
+    let plain_row = agent_session::Entity::find_by_id(after_settle.id)
+        .one(&store.db)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(store.settle_lapsed_session(&plain_row, now).await.unwrap());
+    let plain_recovered = PersistedAgentSession::decode_json(
+        &agent_session::Entity::find_by_id(after_settle.id)
+            .one(&store.db)
+            .await
+            .unwrap()
+            .unwrap()
+            .state_json,
+    )
+    .unwrap();
+    assert_eq!(plain_recovered.turn_state, TurnState::Failed);
 }

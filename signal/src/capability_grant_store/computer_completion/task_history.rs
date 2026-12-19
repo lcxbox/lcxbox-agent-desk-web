@@ -78,14 +78,17 @@ impl SignalCapabilityGrantStore {
             || issued.surface != ProductSurface::OssPersonalOwner
             || issued.policy_revision != work.policy_revision
             || match (&issued.issued_by, parent) {
-                (CapabilityGrantIssuer::ScheduledRun(issued_parent), Some(current)) => {
-                    issued_parent != current
-                }
-                (CapabilityGrantIssuer::ScheduledRun(_), None) | (_, Some(_)) => true,
+                (
+                    CapabilityGrantIssuer::ScheduledRun {
+                        task: issued_parent,
+                        ..
+                    },
+                    Some(current),
+                ) => issued_parent != current,
+                (CapabilityGrantIssuer::ScheduledRun { .. }, None) | (_, Some(_)) => true,
                 (_, None) => false,
             }
             || at_ms < issued.issued_at_unix_ms
-            || at_ms >= issued.expires_at_unix_ms
             || issued
                 .revoked_at_unix_ms
                 .is_some_and(|revoked| revoked <= at_ms)

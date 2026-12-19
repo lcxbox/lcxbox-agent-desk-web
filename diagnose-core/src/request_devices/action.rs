@@ -42,8 +42,18 @@ pub(super) fn permission_resources(
             &serde_json::from_str(&call.arguments_json)
                 .map_err(|_| crate::application_ui::invalid())?,
         )?;
-        return crate::provider_preflight::RawInputCallPreflight::build(
-            registry, surface, call, now,
+        let device_os = device
+            .native_readiness
+            .as_ref()
+            .map(|r| r.os.as_str())
+            .unwrap_or("");
+        return crate::provider_preflight::RawInputCallPreflight::from_history(
+            registry,
+            surface,
+            call,
+            &session.conversation,
+            device_os,
+            now,
         )
         .map(|_| None);
     }

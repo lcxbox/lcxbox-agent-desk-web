@@ -1,5 +1,7 @@
 //! Per-request authority projection. This is discovery, never dispatch authority.
 
+use std::collections::BTreeSet;
+
 use crate::{provider_registry::ProviderRegistry, session::PersistedAgentSession};
 
 use desk_agent_protocol::{capability_grant::CapabilityGrant, capability_provider::ProductSurface};
@@ -12,6 +14,9 @@ pub struct GrantDisclosureSnapshot {
     pub ready_capabilities: Vec<desk_agent_protocol::Capability>,
     /// Existing runtime-specific read policy, still checked against real input.
     pub policy_read_capabilities: Vec<desk_agent_protocol::Capability>,
+    /// Exhausted read grants that still hold an unexpired original use receipt
+    /// supporting same-source free reuse (and revocation must trigger rebuild).
+    pub reusable_read_grant_ids: BTreeSet<String>,
 }
 
 impl GrantDisclosureSnapshot {
@@ -74,11 +79,79 @@ impl GrantDisclosureSnapshot {
     }
 }
 
+/// Whether a grant is effectively usable for disclosure at `(now, revision)`.
+/// Host builders must already exclude grants whose AI parent approval expired.
+#[inline(never)]
+pub fn is_grant_effective_for_disclosure(
+    grant: &CapabilityGrant,
+    now: u64,
+    revision: u64,
+    reusable_read_grant_ids: &BTreeSet<String>,
+) -> bool {
+    grant.issued_at_unix_ms <= now
+        && grant.revoked_at_unix_ms.is_none()
+        && grant.readiness_revision == revision
+        && (!grant.use_policy.consumes_uses()
+            || grant.remaining_uses > 0
+            || reusable_read_grant_ids.contains(&grant.grant_id))
+}
+
+/// Compare two disclosure snapshots using only effectively usable grants so
+/// exhausted/revoked historical rows never force spurious context rebuilds.
+#[inline(never)]
+pub fn effective_disclosure_changed(
+    before: Option<&GrantDisclosureSnapshot>,
+    after: Option<&GrantDisclosureSnapshot>,
+    session: &PersistedAgentSession,
+    registry: &ProviderRegistry,
+    before_now: u64,
+    after_now: u64,
+) -> bool {
+    match (before, after) {
+        (None, None) => false,
+        (Some(_), None) | (None, Some(_)) => true,
+        (Some(before), Some(after)) => {
+            if before.surface != after.surface
+                || before.readiness_revision != after.readiness_revision
+                || before.ready_capabilities != after.ready_capabilities
+                || before.policy_read_capabilities != after.policy_read_capabilities
+            {
+                return true;
+            }
+            let before_effective: Vec<CapabilityGrant> = before
+                .subject_grants(session, registry)
+                .into_iter()
+                .filter(|grant| {
+                    is_grant_effective_for_disclosure(
+                        grant,
+                        before_now,
+                        before.readiness_revision,
+                        &before.reusable_read_grant_ids,
+                    )
+                })
+                .collect();
+            let after_effective: Vec<CapabilityGrant> = after
+                .subject_grants(session, registry)
+                .into_iter()
+                .filter(|grant| {
+                    is_grant_effective_for_disclosure(
+                        grant,
+                        after_now,
+                        after.readiness_revision,
+                        &after.reusable_read_grant_ids,
+                    )
+                })
+                .collect();
+            before_effective != after_effective
+        }
+    }
+}
+
 /// Closed status for a tool that has no currently active matching grant.
 pub fn inactive_grant_reason(
     grants: &[CapabilityGrant],
     name: &str,
-    now: u64,
+    _now: u64,
     revision: u64,
 ) -> &'static str {
     let Some(grant) = grants
@@ -90,8 +163,6 @@ pub fn inactive_grant_reason(
     };
     if grant.revoked_at_unix_ms.is_some() {
         "grant_revoked"
-    } else if grant.expires_at_unix_ms <= now {
-        "grant_expired"
     } else if grant.remaining_uses == 0 {
         "grant_exhausted"
     } else if grant.readiness_revision != revision {
@@ -118,7 +189,6 @@ pub fn active_tool_names(
         .iter()
         .filter(|grant| {
             grant.issued_at_unix_ms <= now
-                && now < grant.expires_at_unix_ms
                 && grant.remaining_uses > 0
                 && grant.revoked_at_unix_ms.is_none()
                 && grant.readiness_revision == revision
@@ -179,7 +249,6 @@ pub(crate) mod tests {
             canonical_input_digest_sha256: None,
             issued_by: CapabilityGrantIssuer::UserDecision,
             issued_at_unix_ms: 100,
-            expires_at_unix_ms: 1000,
             remaining_uses: 1,
             limits: CapabilityGrantLimits {
                 max_bytes_per_call: 1024,
@@ -198,6 +267,7 @@ pub(crate) mod tests {
             readiness_revision: 1,
             ready_capabilities: vec![capability.required_capability],
             policy_read_capabilities: vec![],
+            reusable_read_grant_ids: BTreeSet::new(),
         };
         (session, registry, snapshot)
     }
@@ -206,10 +276,8 @@ pub(crate) mod tests {
     fn authority_boundaries_and_other_grants_keep_scopes_separate() {
         let (mut session, registry, mut snapshot) = fixture();
         assert_eq!(snapshot.subject_grants(&session, &registry).len(), 1);
-        for now in [99, 1000, 1001] {
-            assert!(active_tool_names(&snapshot.grants, &session, now, 1).is_empty());
-        }
-        for now in [100, 999] {
+        assert!(active_tool_names(&snapshot.grants, &session, 99, 1).is_empty());
+        for now in [100, 999, 1000, 1001] {
             assert_eq!(
                 active_tool_names(&snapshot.grants, &session, now, 1).len(),
                 1
@@ -246,6 +314,7 @@ pub(crate) mod tests {
                 readiness_revision: 1,
                 ready_capabilities: vec![],
                 policy_read_capabilities: vec![],
+                reusable_read_grant_ids: BTreeSet::new(),
             };
             let grant = &mut changed.grants[0];
             match field {
@@ -261,5 +330,57 @@ pub(crate) mod tests {
                 "{field}"
             );
         }
+    }
+
+    #[test]
+    fn effective_disclosure_respects_reusable_read_grants_and_revocation() {
+        let (session, registry, mut before) = fixture();
+        before.grants[0].remaining_uses = 0;
+        let mut after = before.clone();
+        // Zero remaining uses without reuse eligibility means inactive on both sides.
+        assert!(!effective_disclosure_changed(
+            Some(&before),
+            Some(&after),
+            &session,
+            &registry,
+            500,
+            600,
+        ));
+
+        // Grant becomes reusable under an unexpired read window -> effective change.
+        after
+            .reusable_read_grant_ids
+            .insert(after.grants[0].grant_id.clone());
+        assert!(effective_disclosure_changed(
+            Some(&before),
+            Some(&after),
+            &session,
+            &registry,
+            500,
+            600,
+        ));
+
+        // While reusable read window is live, identical snapshot shows no change.
+        let mut still_live = after.clone();
+        assert!(!effective_disclosure_changed(
+            Some(&after),
+            Some(&still_live),
+            &session,
+            &registry,
+            500,
+            600,
+        ));
+
+        // Revoking even with reusable_read_grant_ids set invalidates disclosure.
+        still_live.grants[0].revoked_at_unix_ms = Some(100);
+        still_live.grants[0].revoked_reason = Some("owner".into());
+        assert!(effective_disclosure_changed(
+            Some(&after),
+            Some(&still_live),
+            &session,
+            &registry,
+            500,
+            600,
+        ));
     }
 }

@@ -43,6 +43,8 @@ pub mod macos_background_input;
 pub mod macos_input_ownership;
 #[cfg(target_os = "macos")]
 pub mod macos_iwork_adapter;
+#[cfg(target_os = "macos")]
+pub mod macos_raw_input;
 pub(crate) mod native_ui_identity;
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 pub mod office_files;
@@ -446,15 +448,35 @@ async fn dispatch_read_context(
                 ensure_read_unexpired(read_expiry)?;
                 let resolved =
                     collectors::screen_capture::display::resolve(&desk_settings, &params)?;
-                let capture_permit = computer_use_broker
-                    .acquire_screen_capture_permit(&params, &resolved.video_device_name)?;
-                let output = collectors::screen_capture::collect(
-                    &params,
-                    &resolved,
-                    capture_permit.window_target(),
-                )?;
-                capture_permit.validate_window_after_capture()?;
-                Ok::<_, AgentError>(output)
+                let mut attempt = 0u8;
+                loop {
+                    ensure_read_unexpired(read_expiry)?;
+                    #[cfg(target_os = "macos")]
+                    let start_epoch = computer_use_broker.human_input_epoch();
+                    let capture_permit = computer_use_broker
+                        .acquire_screen_capture_permit(&params, &resolved.video_device_name)?;
+                    let mut output = collectors::screen_capture::collect(
+                        &params,
+                        &resolved,
+                        capture_permit.window_target(),
+                    )?;
+                    if let Err(err) = capture_permit.validate_window_after_capture() {
+                        // Never approve the already-captured frame on post-check failure; discard it first.
+                        drop(output);
+                        drop(capture_permit);
+                        if attempt == 0 && err.kind == AgentErrorKind::SessionUnavailable {
+                            attempt += 1;
+                            std::thread::sleep(std::time::Duration::from_millis(120));
+                            continue;
+                        }
+                        return Err(err);
+                    }
+                    #[cfg(target_os = "macos")]
+                    if params.window.is_none() {
+                        computer_use_broker.record_raw_input_observation(start_epoch, &mut output);
+                    }
+                    return Ok::<_, AgentError>(output);
+                }
             })
             .await??;
             Ok(OperationOutput::ReadContext(

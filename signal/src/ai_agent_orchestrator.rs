@@ -117,7 +117,6 @@ fn has_active_resume_desktop_read_grant(
                 && grant.effect == capability.wire.effect
                 && grant.issued_at_unix_ms <= now_unix_ms
                 && grant.revoked_at_unix_ms.is_none()
-                && grant.expires_at_unix_ms > now_unix_ms
                 && grant.remaining_uses > 0
         })
 }
@@ -2308,7 +2307,6 @@ async fn prepare_composed_turn(
                                 grant.grant_id == desk_diagnose_core::permission_grant::permission_item_grant_id(&conversation_id, request, &item.item_id)
                                     && grant.readiness_revision == target.readiness_revision
                                     && grant.revoked_at_unix_ms.is_none() && grant.remaining_uses > 0
-                                    && grant.expires_at_unix_ms > now_unix_ms
                             }) { selected_source_tools.insert(item.tool_name.clone()); }
                         }
                     }
@@ -4123,7 +4121,6 @@ mod tests {
             canonical_input_digest_sha256: None,
             issued_by: CapabilityGrantIssuer::UserDecision,
             issued_at_unix_ms: 100,
-            expires_at_unix_ms: 1_000,
             remaining_uses: 2,
             limits: CapabilityGrantLimits {
                 max_bytes_per_call: 64 * 1024,
@@ -4201,8 +4198,16 @@ mod tests {
             "inspect_desktop_ui",
             500
         ));
+        assert!(has_active_resume_desktop_read_grant(
+            std::slice::from_ref(&grant),
+            "inspect_desktop_ui",
+            1_000
+        ));
+        let mut revoked = grant;
+        revoked.revoked_at_unix_ms = Some(1_000);
+        revoked.revoked_reason = Some("owner revoked".into());
         assert!(!has_active_resume_desktop_read_grant(
-            &[grant],
+            &[revoked],
             "inspect_desktop_ui",
             1_000
         ));

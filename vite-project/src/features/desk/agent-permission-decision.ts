@@ -10,7 +10,6 @@ export type PermissionItemEdit = {
     resourceScope?: string[];
     operationScope?: string[];
     exportDestinationIndexes?: number[];
-    ttlSeconds?: number;
     maxUses?: number;
 };
 
@@ -69,7 +68,6 @@ export function permissionDecisionItems(
             operation_scope: edit.operationScope ?? item.operationScope,
             export_destinations: item.exportDestinations.filter((_, index) =>
                 destinationIndexes.includes(index)),
-            ttl_seconds: edit.ttlSeconds ?? item.suggestedTtlSeconds,
             max_uses: isReusableWebHost(item) || isOutputInput(item)
                 ? 1
                 : (edit.maxUses ?? item.suggestedMaxUses),

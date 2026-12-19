@@ -69,6 +69,7 @@ export function useAiAgentSubagents({ connection, conversation, session, snapsho
     const [error, setError] = useState<string | null>(null);
     const operation = useRef<object | null>(null);
     const readThrough = useRef(new Map<string, number>());
+    const childSeqWatermark = useRef(new Map<string, number>());
 
     const subagents = snapshot.subagents;
     const selected = useMemo(() => subagents.find(item => item.subagent_id === selectedId) ?? null, [subagents, selectedId]);
@@ -84,10 +85,12 @@ export function useAiAgentSubagents({ connection, conversation, session, snapsho
         historyRef.current = null; setHistory(null); setHistoryLoading(false);
         setDetail(null); setTasks([]); setTasksCursor(null); setTasksLoading(false);
         setDetailLoading(false); setError(null);
+        childSeqWatermark.current.clear();
     }, []);
     useEffect(() => {
         setSelectedId(null); reset(); operation.current = null; setUpdating(false);
         readThrough.current.clear();
+        childSeqWatermark.current.clear();
     }, [scope, reset]);
     // A deleted subagent leaves the snapshot; its tab closes.
     useEffect(() => {
@@ -118,6 +121,9 @@ export function useAiAgentSubagents({ connection, conversation, session, snapsho
                 || child.subagents.subagent_id !== subagent.subagent_id || !Array.isArray(child.messages)) {
                 throw new Error(t('pages.aiAgent.subagents.readFailed'));
             }
+            const watermark = childSeqWatermark.current.get(subagent.child_session_id);
+            if (watermark !== undefined && child.seq < watermark) return;
+            childSeqWatermark.current.set(subagent.child_session_id, child.seq);
             historyRef.current = refreshSubagentHistory(historyRef.current, child);
             setHistory(historyRef.current); setDetail(child);
             setTasks(prior => mergeTasks(prior, page.items));

@@ -131,11 +131,24 @@ pub async fn list_goal_attention(
                 u64::try_from(row.updated_at.timestamp_millis()).unwrap_or_default(),
             ));
         }
+        let handed_off = if automatic {
+            crate::agent_approval_store::handed_off_permission_request_ids_on(
+                db,
+                &row.conversation_id,
+                actor_id,
+                &row.device_id,
+                &session.permission_requests,
+            )
+            .await?
+        } else {
+            std::collections::HashSet::new()
+        };
         for request in &session.permission_requests {
             if request.state == PermissionRequestState::Pending
                 && request.input_revision == session.input_revision
                 && (!automatic
-                    || desk_diagnose_core::approval_review::requires_owner_decision(request))
+                    || desk_diagnose_core::approval_review::requires_owner_decision(request)
+                    || handed_off.contains(&request.request_id))
             {
                 items.push(AiAgentAttentionItemDto::from_permission(
                     &row.conversation_id,

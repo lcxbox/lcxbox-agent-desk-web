@@ -24,7 +24,7 @@ Reservations use the latest request preparation and are not added to conversatio
 
 An existing conversation updates its request details after the next normal AI call.
 
-On the bottom row of the composer, alongside Send, the left side contains the context ring, Task details icon, then Permission request history icon. Hover to see their names and select an icon to open its panel. The top-right Task details text button is no longer shown.
+On the bottom row of the composer, alongside Send, the left side contains the context ring, Task details icon, then Permission request history icon. Hover to see their names and select an icon to open its panel. The top-right Task details text button is no longer shown. When the agent maintains a task checklist, a compact collapsible progress bar appears directly above the composer in both main and subagent conversations; click it to expand the full list.
 
 Compaction/trimming notices stay at their recorded message boundary and display the server-recorded time; later messages do not move them. Unlocated older records appear in collapsed history, with missing times marked as unrecorded rather than replaced by refresh time.
 
@@ -40,7 +40,7 @@ The agent preserves completed tool calls and results. Ordinary tool history does
 
 After an address, API key or protocol change, the first answer does not continue the previous turn's reasoning. Incompatible images or insufficient context capacity produce an explicit error instead of silently removing history. Explicit context compression produces a summary.
 
-Structured (JSON) results and text bodies over 16 KiB are stored as conversation attachments; smaller results are returned inline. The model receives references and reading instructions, without partial previews. JSON must remain valid and fit within 32 KiB; larger results fail explicitly and require supported source filters or ranges. Never repeat an already executed action merely to obtain a smaller result. Tool-output text attachments retain up to 400,000 bytes at a UTF-8 boundary, with original size and truncation metadata.
+Structured (JSON) results and text bodies over 32 KiB are stored as conversation attachments; smaller results are returned inline. The model receives references and reading instructions, without partial previews. JSON must remain valid and fit within 32 KiB; larger results fail explicitly and require supported source filters or ranges. Never repeat an already executed action merely to obtain a smaller result. Tool-output text attachments retain up to 400,000 bytes at a UTF-8 boundary, with original size and truncation metadata.
 
 Command stdout and stderr are separate text bodies; PTY output is combined. Text files uploaded by the owner in the main composer are stored as conversation attachments as well (up to 2 MiB each after conversion, 8 per message), can be opened from the message or managed (viewed, downloaded, deleted) in the attachments panel, and are deleted with the conversation.
 
@@ -66,7 +66,7 @@ The search provider receives the query. Each search requires authorization for t
 
 AI can choose public HTTP or HTTPS URLs for your task, including links from search results or earlier messages. The URL does not need to appear in your current message. The first permission card authorizes the complete hostname, such as `example.com`.
 
-Within that conversation and the approved expiry, other paths, query parameters, HTTP/HTTPS schemes and ports on the same host can be accessed repeatedly without consuming uses. Other subdomains, such as `docs.example.com`, require separate authorization. Hostname case, internationalized names and trailing dots are normalized. Revoked or expired grants require fresh authorization. A read returns converted Markdown.
+Within that conversation and until revoked, other paths, query parameters, HTTP/HTTPS schemes and ports on the same host can be accessed repeatedly without consuming uses. Other subdomains, such as `docs.example.com`, require separate authorization. Hostname case, internationalized names and trailing dots are normalized. Revoked grants require fresh authorization. A read returns converted Markdown.
 
 Web pages keep headings, paragraphs, lists, tables, code blocks and links (as absolute URLs), drop navigation, scripts and other non-content parts, and prefer the text in `<main>` or `<article>`. Public PDF, Markdown and plain-text files can be read as well. Common non-UTF-8 encodings such as GBK and Shift_JIS are decoded by the declared character set.
 

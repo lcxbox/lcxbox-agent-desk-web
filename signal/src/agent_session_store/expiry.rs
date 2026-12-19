@@ -36,7 +36,20 @@ impl SignalAgentSessionStore {
         }
 
         let now_text = now.to_rfc3339();
-        let pending_wait_ends = recover_dangling_calls(&self.db, &mut session, &now_text).await?;
+        let pending_wait_ends = if session.can_settle_committed_final_answer_on_recovery() {
+            let protection = session.context_protection_set();
+            let _ = desk_diagnose_core::conversation_attachment::model_read::release_session_reads(
+                &mut session,
+                &protection,
+            );
+            desk_diagnose_core::image_input::strip_session_images(&mut session.conversation);
+            desk_diagnose_core::visual_evidence::strip_previews(&mut session.visual_evidence);
+            session.terminal_error = None;
+            session.finish_turn(TurnState::Idle, &now_text);
+            desk_diagnose_core::model_observability::permission::PendingWaitEnds::default()
+        } else {
+            recover_dangling_calls(&self.db, &mut session, &now_text).await?
+        };
         let txn = crate::db::begin_write(&self.db, agent_session::Entity)
             .await
             .map_err(|e| internal(format!("begin lapsed session transaction: {e}")))?;

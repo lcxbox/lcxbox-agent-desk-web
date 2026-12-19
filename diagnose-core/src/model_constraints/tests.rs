@@ -193,7 +193,7 @@ fn already_batched_tools_get_one_reminder_without_rewrapping_the_schema() {
         assert!(!tool.description.contains("1–20"));
         assert_eq!(
             tool.parameters_schema["properties"]["steps"]["maxItems"],
-            crate::application_batch::MAX_STEPS
+            crate::application_batch::max_steps_for_tool(name)
         );
         assert!(
             tool.parameters_schema["properties"]["steps"]
@@ -329,4 +329,38 @@ fn all_registered_tool_projections_remain_idempotent_on_one_and_two_mib_stacks()
             .join()
             .unwrap();
     }
+}
+
+#[test]
+fn inspect_desktop_ui_root_id_allows_omitted_or_true_overview_and_rejects_false() {
+    let mut inspect = crate::read_tools::ai_agent_read_tool_registry()
+        .into_iter()
+        .find(|tool| tool.name() == crate::tool_names::INSPECT_DESKTOP_UI)
+        .unwrap()
+        .spec;
+    crate::ui_model_ids::project_tool(&mut inspect);
+    assert!(
+        crate::model_input::validate_format_reported(
+            &inspect.name,
+            &inspect.parameters_schema,
+            &json!({"root_id": "w1"}),
+        )
+        .is_ok()
+    );
+    assert!(
+        crate::model_input::validate_format_reported(
+            &inspect.name,
+            &inspect.parameters_schema,
+            &json!({"root_id": "w1", "overview": true}),
+        )
+        .is_ok()
+    );
+    assert!(
+        crate::model_input::validate_format_reported(
+            &inspect.name,
+            &inspect.parameters_schema,
+            &json!({"root_id": "w1", "overview": false}),
+        )
+        .is_err()
+    );
 }

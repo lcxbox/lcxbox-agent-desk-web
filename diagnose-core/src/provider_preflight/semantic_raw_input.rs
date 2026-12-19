@@ -110,6 +110,38 @@ impl RawInputCallPreflight {
         })
     }
 
+    pub fn from_history(
+        registry: &ProviderRegistry,
+        surface: ProductSurface,
+        call: &ToolCall,
+        history: &[crate::chat::ChatMessage],
+        device_os: &str,
+        now_unix_ms: u64,
+    ) -> Result<Self, AgentError> {
+        let preflight = Self::build(registry, surface, call, now_unix_ms)?;
+        if device_os == "macos" {
+            let obs_id = preflight
+                .action
+                .observation_id
+                .as_deref()
+                .ok_or_else(unavailable)?;
+            verify_raw_input_screen_observation(
+                history,
+                obs_id,
+                &preflight.action.screen,
+                now_unix_ms,
+            )?;
+        } else if let Some(obs_id) = preflight.action.observation_id.as_deref() {
+            verify_raw_input_screen_observation(
+                history,
+                obs_id,
+                &preflight.action.screen,
+                now_unix_ms,
+            )?;
+        }
+        Ok(preflight)
+    }
+
     pub fn target(&self) -> &ObjectRef {
         &self.target
     }
@@ -165,6 +197,86 @@ impl RawInputCallPreflight {
             now_unix_ms: subject.now_unix_ms,
         })
     }
+}
+
+fn verify_raw_input_screen_observation(
+    history: &[crate::chat::ChatMessage],
+    observation_id: &str,
+    screen: &desk_agent_protocol::computer_use::RawInputScreenContext,
+    now_unix_ms: u64,
+) -> Result<(), AgentError> {
+    use crate::chat::ChatRole;
+    if observation_id.trim().is_empty() || observation_id.len() > 128 || now_unix_ms == 0 {
+        return Err(unavailable());
+    }
+    let mut matched = None;
+    for message in history.iter().rev() {
+        if !matches!(message.role, ChatRole::Tool | ChatRole::UntrustedOutput) {
+            continue;
+        }
+        let Some(call_id) = message.tool_call_id.as_deref() else {
+            continue;
+        };
+        let mut calls = history
+            .iter()
+            .filter(|m| m.role == ChatRole::Assistant)
+            .flat_map(|m| &m.tool_calls)
+            .filter(|call| call.id == call_id);
+        let Some(call) = calls.next() else {
+            continue;
+        };
+        if call.name != crate::tool_names::READ_CURRENT_SCREEN || calls.next().is_some() {
+            continue;
+        }
+        let Some(envelope) = &message.data_envelope else {
+            continue;
+        };
+        if envelope.validate().is_err()
+            || crate::model_egress::envelope_expires_by(envelope, now_unix_ms)
+            || envelope.provenance.source_tool_name != crate::tool_names::READ_CURRENT_SCREEN
+            || envelope.provenance.source_provider_id != crate::ai_agent::CURRENT_SCREEN_PROVIDER_ID
+            || !crate::model_egress::message_content_bytes(message)
+                .is_ok_and(|bytes| bytes.len() as u64 == envelope.content.size_bytes())
+        {
+            continue;
+        }
+        let Ok(value) = crate::image_input::structured_tool_result(&message.text) else {
+            continue;
+        };
+        let Some(value) = value.pointer("/ReadContext/ScreenCaptureCurrent") else {
+            continue;
+        };
+        let Ok(output) =
+            serde_json::from_value::<desk_agent_protocol::ScreenCaptureOutput>(value.clone())
+        else {
+            continue;
+        };
+        if output.truncated || output.window.is_some() {
+            continue;
+        }
+        let Some(observation) = output.frame_observation.as_ref() else {
+            continue;
+        };
+        if observation.observation_id != observation_id {
+            continue;
+        }
+        if output.display != screen.display
+            || output.width != screen.width
+            || output.height != screen.height
+            || output.dpi_x != screen.dpi_x
+            || output.dpi_y != screen.dpi_y
+        {
+            return Err(unavailable());
+        }
+        if let Some(prev) = &matched {
+            if prev != &output {
+                return Err(unavailable());
+            }
+        } else {
+            matched = Some(output);
+        }
+    }
+    matched.map(|_| ()).ok_or_else(unavailable)
 }
 
 #[cfg(test)]

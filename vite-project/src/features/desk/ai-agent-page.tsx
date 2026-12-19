@@ -31,6 +31,7 @@ import { AgentSchedules } from './agent-schedules';
 import { AgentDocumentPreviews } from './agent-document-preview';
 import { AgentBackgroundTasks } from './agent-background-tasks';
 import { AgentRunningCommands } from './agent-running-commands';
+import { AgentTaskStatusBar } from './agent-task-status-bar';
 import { AgentSubagentApprovalNotice, AgentSubagents, AgentConversationTabs, type AgentSubagentPanel } from './agent-subagents';
 import { AgentStopConfirmation } from './agent-stop-confirmation';
 import { AgentComposerActions } from './agent-composer-actions';
@@ -465,7 +466,7 @@ export function AiAgentWorkspace({
     const approvalAccess = useOwnApprovalAccess();
     const [permissionHistorySession, setPermissionHistorySession] = useState<string | null>(null);
     const [directorySession, setDirectorySession] = useState<string | null>(null);
-    const permissionHistoryKey = `${deskId}:${chat.conversationId}`;
+    const permissionHistoryKey = `${deskId}:${chat.conversationKey}`;
     const { scrollRef, contentRef, onScroll, showJumpToLatest, jumpToLatest } = useFollowLatest(!subagents.selected, permissionHistoryKey);
     const approvalSettingsAvailable = target?.orgId == null && !!(hasDevice || personalScope) && featureProfile.approval_delegation;
     const approvalMode = useAgentApprovalMode(chat.sessionId, approvalSettingsAvailable);
@@ -577,7 +578,7 @@ export function AiAgentWorkspace({
 
     const busy = !!chat.steerTarget || chat.turnRunning || !!chat.queuedMessages.length
         || !!chat.decisionPause || pendingPermissionCount > 0 || chat.mainStopped || !!chat.pendingInputCount;
-    const inputMode = useAgentInputMode(JSON.stringify([draftScope, chat.conversationId]),
+    const inputMode = useAgentInputMode(JSON.stringify([draftScope, chat.conversationKey]),
         providerConfig?.model ?? '', draftScope, !!question || !!uploads.items.length || !!selectedSkills.length,
         busy, chat.steerTarget, !chat.temporaryConversation);
     const deviceSelection = JSON.stringify(requestDevices.selected.map(device => device.id));
@@ -663,39 +664,13 @@ export function AiAgentWorkspace({
                 provider: providerConfig?.wire_protocol ?? t('pages.aiAgent.providerUnknown'),
                 model: providerConfig?.model ?? t('pages.aiAgent.providerUnknown'),
             })}</p>
-                                {chat.taskStatusProjection && (
-                        <div data-testid="ai-agent-task-status" className="space-y-2 rounded-md border p-3">
-                            <div className="flex flex-wrap items-center justify-between gap-2">
-                                <div>
-                                    <p className="text-sm font-medium">{t('pages.aiAgent.taskStatusTitle')}</p>
-                                    <p className="text-xs text-muted-foreground">
-                                        {t('pages.aiAgent.taskStatusDescription')}
-                                    </p>
-                                </div>
-                                <div className="flex gap-2">
-                                    {chat.pendingInputCount > 0 && (
-                                        <Badge variant="secondary">
-                                            {t('pages.aiAgent.pendingInputs', { count: chat.pendingInputCount })}
-                                        </Badge>
-                                    )}
-                                    <Badge variant="outline">rev {chat.taskStatusProjection.revision}</Badge>
-                                </div>
-                            </div>
-                            <div className="space-y-2">
-                                {chat.taskStatusProjection.items.map((item) => (
-                                    <div key={item.itemId} className="flex items-start justify-between gap-3 rounded bg-muted/50 px-3 py-2">
-                                        <div>
-                                            <p className="text-sm">{item.description}</p>
-                                            {item.note && <p className="text-xs text-muted-foreground">{item.note}</p>}
-                                        </div>
-                                        <Badge variant="outline">
-                                            {t(`pages.aiAgent.taskStatus.${item.status}`)}
-                                        </Badge>
-                                    </div>
-                                ))}
-                            </div>
-                        </div>
-                    )}
+            {chat.pendingInputCount > 0 && (
+                <div className="flex flex-wrap gap-2">
+                    <Badge variant="secondary">
+                        {t('pages.aiAgent.pendingInputs', { count: chat.pendingInputCount })}
+                    </Badge>
+                </div>
+            )}
 
                                 <AgentCapabilityGrants grants={chat.capabilityGrants}
                                     canRevoke={featureProfile.grant_revoke}
@@ -1176,6 +1151,9 @@ export function AiAgentWorkspace({
                     </div>
                     {!subagents.selected && <AgentRunningCommands key={`running:${permissionHistoryKey}`} commands={chat.commandTasks}
                         connected={isConnected} cancelling={chat.taskCancelling} onCancel={chat.cancelTask} />}
+                    {!subagents.selected && chat.taskStatusProjection && chat.taskStatusProjection.items.length > 0 && (
+                        <AgentTaskStatusBar projection={chat.taskStatusProjection} />
+                    )}
                     <form onSubmit={submit} className="agent-composer mx-auto w-full max-w-[840px] shrink-0 space-y-2 rounded-xl border bg-background p-3 shadow-sm transition-colors data-[drag-over=true]:border-primary data-[drag-over=true]:ring-2 data-[drag-over=true]:ring-primary/30"
                         data-drag-over={dragOverFiles || undefined}
                         onDragOver={event => {

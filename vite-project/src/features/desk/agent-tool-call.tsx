@@ -1,4 +1,4 @@
-import { AgentCodeBlock } from './agent-code-block';
+import { AgentCodeBlock, AgentOutputViewToggle } from './agent-code-block';
 import { Disclosure } from '@/components/ui/disclosure';
 import { useState } from 'react';
 import { Ban, CheckCircle2, CircleDot, CircleHelp, Clock, Loader2, TriangleAlert, XCircle } from 'lucide-react';
@@ -83,6 +83,7 @@ function DecisionToolCall({ tool, decision, displayName, initialOpen }: {
 export function AgentToolCall({ tool, running, displayName, initialOpen = false }: { tool?: AiAgentToolActivity; running: boolean; displayName?: string; initialOpen?: boolean }) {
     const { t } = useTranslation();
     const [open, setOpen] = useState(initialOpen);
+    const [outputView, setOutputView] = useState<'model' | 'raw'>('model');
     if (!tool) return null;
     if (tool.decision) return <DecisionToolCall tool={tool} decision={tool.decision} displayName={displayName} initialOpen={initialOpen} />;
     const prefix = 'pages.aiAgent.toolCall.';
@@ -124,7 +125,14 @@ export function AgentToolCall({ tool, running, displayName, initialOpen = false 
             {tool.permissionReview?.source && <p className="text-muted-foreground">{t(`pages.aiAgent.permissionDecisionSource.${tool.permissionReview.source}`)}</p>}
             {tool.output === null
                 ? <p className="text-muted-foreground">{statusLabel}</p>
-                : <AgentCodeBlock label={t(`${prefix}output`)} text={tool.output === '' ? t(`${prefix}empty`) : tool.output} />}
+                : (() => {
+                    const hasModelDiff = tool.modelOutput != null && tool.modelOutput !== tool.output;
+                    const displayed = hasModelDiff && outputView === 'model' ? tool.modelOutput! : tool.output;
+                    return <AgentCodeBlock label={t(`${prefix}output`)} text={displayed === '' ? t(`${prefix}empty`) : displayed}
+                        headerActions={hasModelDiff
+                            ? <AgentOutputViewToggle view={outputView} onToggle={() => setOutputView(current => current === 'model' ? 'raw' : 'model')} />
+                            : undefined} />;
+                })()}
         </div>}
     </Disclosure>;
 }

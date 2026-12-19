@@ -14,7 +14,9 @@ pub(crate) use retention::{
     purge_authority, purge_groups, reclaim_condition, redact_deleted_content, tombstone_on,
 };
 mod main_save;
+#[cfg(test)]
 pub(crate) use main_save::save_main_delegation_session;
+pub(crate) use main_save::save_main_delegation_session_with_event;
 mod main_stop;
 pub use main_stop::MainStopOutcome;
 pub(crate) use main_stop::resume_goal_parent_on;
@@ -58,7 +60,7 @@ pub(crate) use desk_agent_data_store::delegation_budget::{
 pub(crate) use initialization::{
     initialize_continuation_group_on, initialize_goal_group_on, initialize_input_group_on,
 };
-pub(crate) use session::save_child_session;
+pub(crate) use session::save_child_session_with_event;
 #[cfg(test)]
 pub(crate) use session::write_child_session_on;
 pub(crate) use snapshot::{snapshot_on, summary_on};

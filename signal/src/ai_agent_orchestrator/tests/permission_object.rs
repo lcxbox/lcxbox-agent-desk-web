@@ -527,7 +527,6 @@ async fn run_case_with_live_inner(change: Option<&str>, mode: ResumeMode, live: 
                         resource_scope: request.items[0].resource_scope.clone(),
                         operation_scope: request.items[0].operation_scope.clone(),
                         export_destinations: vec![],
-                        ttl_seconds: 120,
                         max_uses: 1,
                     }
                 },

@@ -32,14 +32,11 @@ export function AgentCapabilityGrants({ grants, canRevoke, revoking, onRevoke }:
                 </p>
             </div>
             {grants.map((grant) => {
-                const expired = grant.expiresAtUnixMs <= Date.now();
                 const state = grant.revokedAtUnixMs != null
                     ? 'revoked'
-                    : expired
-                        ? 'expired'
-                        : grant.remainingUses === 0
-                            ? 'exhausted'
-                            : 'active';
+                    : grant.remainingUses === 0
+                        ? 'exhausted'
+                        : 'active';
                 const grantScopes = splitBindingFingerprints(grant.resourceScope);
                 return (
                     <div key={grant.grantId} className="space-y-2 rounded-md bg-muted/50 p-3">
@@ -60,9 +57,6 @@ export function AgentCapabilityGrants({ grants, canRevoke, revoking, onRevoke }:
                             <p>{isReusableWebHost(grant)
                                 ? t('pages.aiAgent.webHostReusableUntilExpiry')
                                 : t('pages.aiAgent.grantRemainingUses', { count: grant.remainingUses })}</p>
-                            <p>{t('pages.aiAgent.grantExpiresAt', {
-                                time: new Date(grant.expiresAtUnixMs).toLocaleString(),
-                            })}</p>
                             {[...grantScopes.shown, ...distinctOperationScopes(t, grant)].length > 0 && (
                                 <p className="break-all">
                                     {[...grantScopes.shown.map((scope) => permissionResourceLabel(t, scope)), ...distinctOperationScopes(t, grant).map((scope) => permissionOperationLabel(t, scope, grant.toolName))].join(' · ')}

@@ -1533,7 +1533,7 @@ pub fn read_text(params: &FileContentReadParams) -> Result<FileContentReadOutput
     if params.max_bytes == 0 || params.max_bytes > MAX_TEXT_READ_OUTPUT_BYTES {
         return Err(error(
             AgentErrorKind::InvalidInput,
-            "selected text read exceeds the 64 KiB output ceiling",
+            "selected text read exceeds the 32 KiB output ceiling",
             false,
         ));
     }
@@ -3601,7 +3601,7 @@ mod tests {
         let read = |file: &ObjectRef, selection: TextReadSelection| {
             read_text(&FileContentReadParams::for_file(
                 file.clone(),
-                64 * 1024,
+                32 * 1024,
                 selection,
             ))
         };
@@ -3674,7 +3674,7 @@ mod tests {
         let selected = issue(&path).unwrap();
         let output = read_text(&FileContentReadParams::for_file(
             selected.clone(),
-            64 * 1024,
+            32 * 1024,
             TextReadSelection::Whole,
         ))
         .unwrap();
@@ -3693,7 +3693,7 @@ mod tests {
             assert!(
                 read_text(&FileContentReadParams::for_file(
                     selected.clone(),
-                    64 * 1024,
+                    32 * 1024,
                     TextReadSelection::Whole,
                 ))
                 .is_err()
@@ -3702,7 +3702,7 @@ mod tests {
             assert!(
                 read_text(&FileContentReadParams::for_file(
                     selected.clone(),
-                    64 * 1024,
+                    32 * 1024,
                     TextReadSelection::Whole,
                 ))
                 .is_ok()
@@ -3715,7 +3715,7 @@ mod tests {
         assert!(
             read_text(&FileContentReadParams::for_file(
                 binary,
-                64 * 1024,
+                32 * 1024,
                 TextReadSelection::Whole,
             ))
             .is_err()
@@ -3725,7 +3725,7 @@ mod tests {
         std::fs::write(&path, "replacement").unwrap();
         let error = read_text(&FileContentReadParams::for_file(
             selected,
-            64 * 1024,
+            32 * 1024,
             TextReadSelection::Whole,
         ))
         .unwrap_err();
@@ -4040,9 +4040,9 @@ mod tests {
         })
         .unwrap();
         let match_paths: std::collections::BTreeSet<&str> = search_out
-            .matches
+            .files
             .iter()
-            .map(|m| m.relative_path.as_str())
+            .map(|group| group.relative_path.as_str())
             .collect();
         assert_eq!(
             match_paths,
@@ -4051,11 +4051,76 @@ mod tests {
         assert!(search_out.skipped_credential_files >= 2);
         assert!(search_out.skipped_binary_or_large_files >= 1);
 
+        // Single-file search_text_files groups multiple hits from one file into a single group,
+        // rejects staging files, and returns PermissionDenied for explicit multi-hardlink targets.
+        std::fs::write(
+            root.join("src/nested/multi.rs"),
+            "let needle_one = 1;\nlet ok = 2;\nlet needle_two = 3;\n",
+        )
+        .unwrap();
+        let single_out = search_text(&FileContentSearchParams {
+            directory: dir_ref.clone(),
+            relative_path: Some("src/nested/multi.rs".into()),
+            query: "needle".into(),
+            regex: false,
+            case_sensitive: false,
+            file_extensions: vec![],
+            max_depth: 1,
+            context_lines: 0,
+            max_matches: 10,
+            max_bytes: 32 * 1024,
+            include_ignored_dirs: false,
+        })
+        .unwrap();
+        assert_eq!(single_out.files.len(), 1);
+        assert_eq!(single_out.files[0].relative_path, "src/nested/multi.rs");
+        assert_eq!(single_out.files[0].matches.len(), 2);
+        assert_eq!(single_out.files_matched, 1);
+
+        let stage_name = ".lad-artifact-00000000-0000-0000-0000-000000000001";
+        std::fs::write(root.join("src").join(stage_name), "needle").unwrap();
+        assert_eq!(
+            search_text(&FileContentSearchParams {
+                directory: dir_ref.clone(),
+                relative_path: Some(format!("src/{stage_name}")),
+                query: "needle".into(),
+                regex: false,
+                case_sensitive: false,
+                file_extensions: vec![],
+                max_depth: 1,
+                context_lines: 0,
+                max_matches: 10,
+                max_bytes: 32 * 1024,
+                include_ignored_dirs: false,
+            })
+            .unwrap_err()
+            .kind,
+            AgentErrorKind::InvalidInput
+        );
+        assert_eq!(
+            search_text(&FileContentSearchParams {
+                directory: dir_ref.clone(),
+                relative_path: Some("src/hardlinked.txt".into()),
+                query: "needle".into(),
+                regex: false,
+                case_sensitive: false,
+                file_extensions: vec![],
+                max_depth: 1,
+                context_lines: 0,
+                max_matches: 10,
+                max_bytes: 32 * 1024,
+                include_ignored_dirs: false,
+            })
+            .unwrap_err()
+            .kind,
+            AgentErrorKind::PermissionDenied
+        );
+
         // read_text via { directory, relative_path } works and returns ephemeral handle without altering durable registry.
         let read_out = read_text(&FileContentReadParams::for_directory_relative(
             dir_ref.clone(),
             "src/nested/mod.rs".into(),
-            64 * 1024,
+            MAX_TEXT_READ_OUTPUT_BYTES,
             TextReadSelection::Whole,
         ))
         .unwrap();
@@ -4070,7 +4135,7 @@ mod tests {
         // Follow-up paging using returned ephemeral handle works.
         let paged = read_text(&FileContentReadParams::for_file(
             read_out.file,
-            64 * 1024,
+            MAX_TEXT_READ_OUTPUT_BYTES,
             TextReadSelection::Lines {
                 start_line: 1,
                 max_lines: Some(1),
@@ -4087,28 +4152,41 @@ mod tests {
             "src/hardlinked.txt",
             "../outside",
         ] {
+            let err = read_text(&FileContentReadParams::for_directory_relative(
+                dir_ref.clone(),
+                blocked.into(),
+                MAX_TEXT_READ_OUTPUT_BYTES,
+                TextReadSelection::Whole,
+            ))
+            .unwrap_err();
             assert!(
-                read_text(&FileContentReadParams::for_directory_relative(
-                    dir_ref.clone(),
-                    blocked.into(),
-                    64 * 1024,
-                    TextReadSelection::Whole,
-                ))
-                .is_err(),
-                "{blocked} should be rejected"
+                !err.message.contains("output ceiling"),
+                "{blocked} should be rejected for security, not budget: {err:?}"
             );
         }
+        assert!(
+            read_text(&FileContentReadParams::for_directory_relative(
+                dir_ref.clone(),
+                "src/nested/mod.rs".into(),
+                MAX_TEXT_READ_OUTPUT_BYTES + 1,
+                TextReadSelection::Whole,
+            ))
+            .unwrap_err()
+            .message
+            .contains("32 KiB output ceiling")
+        );
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         for sym in ["src/link.txt", "src/link_dir"] {
+            let err = read_text(&FileContentReadParams::for_directory_relative(
+                dir_ref.clone(),
+                sym.into(),
+                MAX_TEXT_READ_OUTPUT_BYTES,
+                TextReadSelection::Whole,
+            ))
+            .unwrap_err();
             assert!(
-                read_text(&FileContentReadParams::for_directory_relative(
-                    dir_ref.clone(),
-                    sym.into(),
-                    64 * 1024,
-                    TextReadSelection::Whole,
-                ))
-                .is_err(),
-                "{sym} symlink should be rejected"
+                !err.message.contains("output ceiling"),
+                "{sym} symlink should be rejected for security, not budget: {err:?}"
             );
         }
         configure_durable_artifact_store(None);

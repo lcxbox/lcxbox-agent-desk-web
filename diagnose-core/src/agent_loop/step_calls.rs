@@ -32,6 +32,15 @@ pub(super) struct StepCalls<'s, 'a> {
     pub continuation: bool,
     /// Authoritative UI write states tracked across the issuing step.
     pub prior_ui_writes: &'s mut Vec<crate::session::PriorUiWriteState>,
+    /// Context required for explicit same-turn `update_task_status(..., finalize: true)` settlement.
+    pub finalization: Option<FinalizationContext<'s>>,
+}
+
+pub(super) struct FinalizationContext<'s> {
+    pub issuing_text: &'s str,
+    pub adjustment: bool,
+    pub recalled_history_ids: &'s HashSet<String>,
+    pub authorized_shown_pending_ids: &'s [String],
 }
 
 /// Process `step.calls[start..]` in order. Returns an outcome that ends the
@@ -70,6 +79,7 @@ pub(super) async fn run<M: FnMut() -> String>(
         tool_batch,
         continuation,
         prior_ui_writes,
+        finalization,
     } = step;
     // Mutating tools in one step run serially; once one fails, times out, or
     // goes to an unknown outcome at execution, the rest of the step's calls
@@ -619,8 +629,10 @@ pub(super) async fn run<M: FnMut() -> String>(
             && !selected_device_read
             && !selected_browser
             && !selected_device_command
+            && tool.effect != ToolEffect::ActionPreview
             && let Some(providers) = deps.provider_registry
             && let Some(capability) = providers.capability_for_tool(&call.name)
+            && capability.target_binding != crate::provider_registry::TargetBinding::HostPure
             && let Some(snapshot) = deps.tools.current_grant_disclosure().await?
         {
             let grants = snapshot.subject_grants(session, providers);
@@ -830,6 +842,13 @@ pub(super) async fn run<M: FnMut() -> String>(
                         Err(error) => return Err(error),
                     };
                     record_tool_completion(session, &call.id, ok);
+                    let custom_redaction = crate::redaction::custom::installed();
+                    preview_tool_completion(
+                        session,
+                        &call.id,
+                        &custom_redaction,
+                        &deps.known_secrets,
+                    );
                     deps.session_seam.save(session).await?;
                     notify_tool_completion(session, &call.id, ok, sink);
                     Ok(None)
@@ -867,6 +886,13 @@ pub(super) async fn run<M: FnMut() -> String>(
                         session.conversation.push(message);
                     }
                     record_tool_completion(session, &call.id, ok);
+                    let custom_redaction = crate::redaction::custom::installed();
+                    preview_tool_completion(
+                        session,
+                        &call.id,
+                        &custom_redaction,
+                        &deps.known_secrets,
+                    );
                     deps.session_seam.save(session).await?;
                     notify_tool_completion(session, &call.id, ok, sink);
                     Ok(None)
@@ -1265,24 +1291,48 @@ pub(super) async fn run<M: FnMut() -> String>(
                     sink.on_tool_started(&call.name, &call.id, &call.arguments_json);
                     let updated_at = (deps.clock)();
                     let step_id = stable_lineage_id("status-step", &call.id);
-                    let current_revision = session
-                        .task_status_projection
-                        .as_ref()
-                        .map_or(0, |projection| projection.revision);
-                    let projection = crate::task_status_tools::build_task_status_projection(
+                    let built = crate::task_status_tools::build_task_status_projection(
                         call,
-                        current_revision,
+                        session.task_status_projection.as_ref(),
+                        response_message_id,
                         updated_at.clone(),
                         step_id,
                     );
-                    tool_observation.preflight_result(&projection);
-                    match projection {
-                        Ok(projection) => {
+                    tool_observation.preflight_result(&built);
+                    match built {
+                        Ok(built) => {
+                            let finalizing = built.finalize
+                                && calls.len() == 1
+                                && !continuation
+                                && session.surface == AgentSessionSurface::AiAgent
+                                && session.agent_role.is_main()
+                                && !crate::owner_question::planning_reply(session)
+                                && matches!(
+                                    session.trigger_origin,
+                                    TriggerOrigin::User
+                                        | TriggerOrigin::IssueSubscription
+                                        | TriggerOrigin::PermissionDecision
+                                        | TriggerOrigin::ProposalDecision
+                                        | TriggerOrigin::SubAgentCompletion
+                                        | TriggerOrigin::WorkContinuation
+                                        | TriggerOrigin::ExecCompletion
+                                        | TriggerOrigin::WorkCompletion { .. }
+                                )
+                                && finalization.as_ref().is_some_and(|ctx| {
+                                    !ctx.adjustment && !ctx.issuing_text.trim().is_empty()
+                                })
+                                && !built.projection.items.is_empty()
+                                && built
+                                    .projection
+                                    .items
+                                    .iter()
+                                    .all(|item| item.status.is_terminal());
                             let content =
                                 crate::model_content::ModelContent::json(&TaskStatusReceipt {
                                     status: "updated",
-                                    revision: projection.revision,
-                                    item_count: projection.items.len(),
+                                    revision: built.projection.revision,
+                                    item_count: built.projection.items.len(),
+                                    finalized: finalizing,
                                 })?;
                             let result_envelope = crate::model_message_labels::composed_envelope(
                                 &content,
@@ -1301,8 +1351,8 @@ pub(super) async fn run<M: FnMut() -> String>(
                                         error_code: None,
                                     }
                                 })?;
-                            let event = crate::dynamic_run::TaskStatusUpdatedEvent {
-                                event: crate::dynamic_run::AgentRunEvent {
+                            let event = crate::dynamic_run::TaskStatusUpdatedEvent::from_projection(
+                                crate::dynamic_run::AgentRunEvent {
                                     schema_version:
                                         crate::dynamic_run::AGENT_RUN_EVENT_SCHEMA_VERSION,
                                     event_id: stable_lineage_id(
@@ -1323,8 +1373,10 @@ pub(super) async fn run<M: FnMut() -> String>(
                                         .unwrap_or_default(),
                                     created_at: updated_at,
                                 },
-                                projection: projection.clone(),
-                            };
+                                &built.projection,
+                                finalizing,
+                                response_message_id.clone(),
+                            );
                             event.validate().map_err(|error| AgentError {
                                 kind: AgentErrorKind::Internal,
                                 message: format!("invalid task-status update event: {error}"),
@@ -1332,10 +1384,11 @@ pub(super) async fn run<M: FnMut() -> String>(
                                 safe_for_model: false,
                                 error_code: None,
                             })?;
-                            session.focus_epoch.bind_task_status();
-                            session.task_status_projection = Some(projection);
-                            session.last_event_seq = event_seq;
-                            let message = ChatMessage::tool_result_from(
+                            let mut staged = session.clone_boxed();
+                            staged.focus_epoch.bind_task_status();
+                            staged.task_status_projection = Some(built.projection);
+                            staged.last_event_seq = event_seq;
+                            let mut message = ChatMessage::tool_result_from(
                                 (state.mint)(),
                                 &call.id,
                                 &content,
@@ -1343,11 +1396,50 @@ pub(super) async fn run<M: FnMut() -> String>(
                                 crate::model_message_labels::ServerResultSource::UpdateTaskStatus,
                             )?;
                             debug_assert_eq!(message.data_envelope, result_envelope);
-                            session.conversation.push(message);
+                            message.tool_ok = Some(true);
+                            message.tool_status =
+                                Some(desk_agent_protocol::agent_event::ToolStatus::Completed);
+                            staged.conversation.push(message);
+                            if finalizing && let Some(ctx) = finalization.as_ref() {
+                                let issuer = staged
+                                    .conversation
+                                    .iter_mut()
+                                    .rev()
+                                    .find(|m| m.message_id == *response_message_id)
+                                    .ok_or_else(|| AgentError {
+                                        kind: AgentErrorKind::Internal,
+                                        message:
+                                            "issuing assistant message missing for finalization"
+                                                .into(),
+                                        retryable: false,
+                                        safe_for_model: false,
+                                        error_code: None,
+                                    })?;
+                                issuer.final_answer = true;
+                                super::phases::reconcile_seen_events_on_save(
+                                    &mut staged,
+                                    request_message_ids,
+                                    ctx.recalled_history_ids,
+                                    ctx.authorized_shown_pending_ids,
+                                    true,
+                                );
+                                staged.advance_steering_phase();
+                                staged.handled_input_seq =
+                                    staged.handled_input_seq.max(staged.latest_input_seq);
+                            }
                             deps.session_seam
-                                .save_task_status_update(session, &event)
+                                .save_task_status_update(&mut staged, &event)
                                 .await?;
-                            finish_tool(session, &call.id, true, sink);
+                            std::mem::swap(session, &mut *staged);
+                            drop(staged);
+                            notify_tool_completion(session, &call.id, true, sink);
+                            if finalizing && let Some(ctx) = finalization.as_ref() {
+                                sink.on_answer_committed(ctx.issuing_text);
+                                title::generate(deps, session).await;
+                                return Ok(Some(LoopOutcome::Answered(
+                                    ctx.issuing_text.to_owned(),
+                                )));
+                            }
                         }
                         // The task list is built from the call alone.
                         Err(error) => {
@@ -1867,6 +1959,13 @@ pub(super) async fn run<M: FnMut() -> String>(
                         )?,
                     }
                     record_tool_completion(session, &call.id, ok);
+                    let custom_redaction = crate::redaction::custom::installed();
+                    preview_tool_completion(
+                        session,
+                        &call.id,
+                        &custom_redaction,
+                        &deps.known_secrets,
+                    );
                     deps.session_seam.save(session).await?;
                     notify_tool_completion(session, &call.id, ok, sink);
                     Ok(None)
@@ -1939,6 +2038,13 @@ pub(super) async fn run<M: FnMut() -> String>(
                         )?,
                     }
                     record_tool_completion(session, &call.id, ok);
+                    let custom_redaction = crate::redaction::custom::installed();
+                    preview_tool_completion(
+                        session,
+                        &call.id,
+                        &custom_redaction,
+                        &deps.known_secrets,
+                    );
                     deps.session_seam.save(session).await?;
                     flush_pending_wait_ends(deps, session, &mut state.pending_wait_ends);
                     std::mem::swap(live, session);
@@ -1949,7 +2055,7 @@ pub(super) async fn run<M: FnMut() -> String>(
             }
             ToolEffect::ConversationHistory => crate::future::phase(|| async {
                 sink.on_tool_started(&call.name, &call.id, &call.arguments_json);
-                let result = crate::future::boxed(|| {
+                let result = crate::future::checked_boxed(|| {
                     retrieval_accounting::dispatch_legacy(
                         deps,
                         session,
@@ -1970,6 +2076,8 @@ pub(super) async fn run<M: FnMut() -> String>(
                     retain_latest_session_image(session)?;
                 }
                 record_tool_completion(session, &call.id, ok);
+                let custom_redaction = crate::redaction::custom::installed();
+                preview_tool_completion(session, &call.id, &custom_redaction, &deps.known_secrets);
                 deps.session_seam.save(session).await?;
                 flush_pending_wait_ends(deps, session, &mut state.pending_wait_ends);
                 notify_tool_completion(session, &call.id, ok, sink);
@@ -2109,6 +2217,7 @@ crate::model_receipt! {
         status: &'static str,
         revision: u64,
         item_count: usize,
+        finalized: bool,
     }
 }
 

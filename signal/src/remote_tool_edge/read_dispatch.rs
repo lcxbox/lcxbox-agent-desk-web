@@ -358,11 +358,6 @@ impl SignalAiAgentTools {
                     canonical_input_digest_sha256: Some(canonical_input_digest_sha256.clone()),
                     issued_by: CapabilityGrantIssuer::PolicyAuto,
                     issued_at_unix_ms: now_unix_ms,
-                    expires_at_unix_ms: now_unix_ms.saturating_add(120_000).min(
-                        read_preflight
-                            .as_ref()
-                            .map_or(u64::MAX, |preflight| preflight.valid_until_unix_ms()),
-                    ),
                     remaining_uses: 1,
                     limits: CapabilityGrantLimits {
                         max_bytes_per_call: capability.wire.limits.max_output_bytes,
@@ -529,9 +524,9 @@ impl SignalAiAgentTools {
                 )
             })
         };
-        let grant = desk_diagnose_core::future::boxed(|| async {
+        let (grant, authority_valid_until) = desk_diagnose_core::future::boxed(|| async {
             store
-                .validate_claimed_dispatch_for_target(&dispatch_id, prepare(current_time()?), self.selected_device_fence.as_ref())
+                .validate_claimed_dispatch_for_target_with_deadline(&dispatch_id, prepare(current_time()?), self.selected_device_fence.as_ref())
                 .await
                 .map_err(|db_error| {
                     error(
@@ -543,11 +538,13 @@ impl SignalAiAgentTools {
                 })
         })
         .await?;
-        let authority_expiry = grant.expires_at_unix_ms.min(
-            read_preflight
-                .as_ref()
-                .map_or(u64::MAX, |preflight| preflight.valid_until_unix_ms()),
-        );
+        let authority_expiry = authority_valid_until
+            .unwrap_or(u64::MAX)
+            .min(
+                read_preflight
+                    .as_ref()
+                    .map_or(u64::MAX, |preflight| preflight.valid_until_unix_ms()),
+            );
 
         desk_diagnose_core::future::phase(|| async {
         let result: Result<ToolRunOutput, ProviderInvokeError> =

@@ -174,6 +174,7 @@ mod tests {
             location: Default::default(),
             window_fingerprint: None,
             is_collection: false,
+            collapsed_children: 0,
             native_id: None,
             parent_index: None,
             role: "check box".into(),
@@ -183,6 +184,7 @@ mod tests {
             enabled: Some(true),
             toggle_state: None,
             supported_actions: vec![],
+            ancestor_path: vec![],
             fingerprint: "native".into(),
         }
     }
@@ -238,12 +240,14 @@ mod tests {
             query: Some(desk_agent_protocol::computer_use::UiInspectQuery {
                 element_id: Some("element".into()),
                 queries: vec![],
+                roles: vec![],
             }),
             max_nodes: 10,
             max_depth: 2,
             max_bytes: 1024,
             allow_unfiltered: false,
             overview: true,
+            focused_only: false,
         }
     }
 

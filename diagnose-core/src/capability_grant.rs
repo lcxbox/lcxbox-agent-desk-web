@@ -185,7 +185,6 @@ pub enum GrantMismatch {
     DirectoryScope,
     Revoked,
     NotYetValid,
-    Expired,
     Exhausted,
     Subject,
     InputRevision,
@@ -338,14 +337,16 @@ pub fn is_capability_grant_candidate_for_use(
     consumes_use: bool,
 ) -> bool {
     let (task, approval, no_review) = match &grant.issued_by {
-        CapabilityGrantIssuer::ScheduledRun(parent) => (Some(parent), None, None),
+        CapabilityGrantIssuer::ScheduledRun { task, .. } => (Some(task), None, None),
         CapabilityGrantIssuer::AiApproval(parent) => (None, Some(parent), None),
         CapabilityGrantIssuer::OwnerNoReview(parent) => (None, None, Some(parent)),
         CapabilityGrantIssuer::PolicyAuto | CapabilityGrantIssuer::UserDecision => {
             (None, None, None)
         }
         // Usable only by the call it was issued for, through its own id.
-        CapabilityGrantIssuer::ApprovalExemption(_) | CapabilityGrantIssuer::DirectoryScope(_) => {
+        CapabilityGrantIssuer::ApprovalExemption(_)
+        | CapabilityGrantIssuer::DirectoryScope(_)
+        | CapabilityGrantIssuer::ScheduledRunException(_) => {
             return false;
         }
     };
@@ -502,8 +503,28 @@ fn match_capability_grant_inner(
                 return Err(GrantMismatch::ApprovalExemption);
             }
         }
-        CapabilityGrantIssuer::ScheduledRun(parent) => {
-            if current_task != Some(parent) || current_approval.is_some() {
+        CapabilityGrantIssuer::ScheduledRun { task, .. } => {
+            if current_task != Some(task) || current_approval.is_some() {
+                return Err(GrantMismatch::TaskAuthorization);
+            }
+        }
+        CapabilityGrantIssuer::ScheduledRunException(exception) => {
+            if current_task.is_some() {
+                return Err(GrantMismatch::TaskAuthorization);
+            }
+            match &exception.decided_by {
+                desk_agent_protocol::capability_grant::DecidedGrantIssuer::UserDecision => {
+                    if current_approval.is_some() {
+                        return Err(GrantMismatch::ApprovalDelegation);
+                    }
+                }
+                desk_agent_protocol::capability_grant::DecidedGrantIssuer::AiApproval(parent) => {
+                    if current_approval != Some(parent) {
+                        return Err(GrantMismatch::ApprovalDelegation);
+                    }
+                }
+            }
+            if call.now_unix_ms >= exception.valid_until_unix_ms {
                 return Err(GrantMismatch::TaskAuthorization);
             }
         }
@@ -526,9 +547,6 @@ fn match_capability_grant_inner(
     }
     if call.now_unix_ms < grant.issued_at_unix_ms {
         return Err(GrantMismatch::NotYetValid);
-    }
-    if call.now_unix_ms >= grant.expires_at_unix_ms {
-        return Err(GrantMismatch::Expired);
     }
     if require_available_use && grant.remaining_uses == 0 {
         return Err(GrantMismatch::Exhausted);
@@ -749,7 +767,6 @@ mod tests {
             canonical_input_digest_sha256: Some(digest('a')),
             issued_by: CapabilityGrantIssuer::UserDecision,
             issued_at_unix_ms: 100,
-            expires_at_unix_ms: 200,
             remaining_uses: 1,
             limits: CapabilityGrantLimits {
                 max_bytes_per_call: 1024,
@@ -891,10 +908,11 @@ mod tests {
             unavailable_grant_message(&[approved], &current)
                 .starts_with("authorization_unavailable:")
         );
-        let mut expired = grant();
-        expired.expires_at_unix_ms = current.now_unix_ms;
+        let mut revoked = grant();
+        revoked.revoked_at_unix_ms = Some(current.now_unix_ms);
+        revoked.revoked_reason = Some("owner".into());
         assert!(
-            unavailable_grant_message(&[expired], &current)
+            unavailable_grant_message(&[revoked], &current)
                 .starts_with("authorization_unavailable:")
         );
         let mut other = grant();
@@ -999,7 +1017,10 @@ mod tests {
         let parent = task_parent();
         let mut granted = grant();
         granted.schema_version = CAPABILITY_GRANT_SCHEMA_VERSION;
-        granted.issued_by = CapabilityGrantIssuer::ScheduledRun(parent.clone());
+        granted.issued_by = CapabilityGrantIssuer::ScheduledRun {
+            task: parent.clone(),
+            exception: None,
+        };
         assert_eq!(
             match_capability_grant(&granted, &current_call),
             Err(GrantMismatch::TaskAuthorization)
@@ -1111,7 +1132,10 @@ mod tests {
         for issuer in [
             CapabilityGrantIssuer::PolicyAuto,
             CapabilityGrantIssuer::UserDecision,
-            CapabilityGrantIssuer::ScheduledRun(task_parent()),
+            CapabilityGrantIssuer::ScheduledRun {
+                task: task_parent(),
+                exception: None,
+            },
             CapabilityGrantIssuer::AiApproval(AiApprovalGrantProvenance {
                 delegation_id: "delegation-1".into(),
                 delegation_revision: 1,
@@ -1218,5 +1242,61 @@ mod tests {
             match_directory_scope_grant(&g, &current, &wrong_dir, true),
             Err(GrantMismatch::DirectoryScope)
         );
+    }
+
+    #[test]
+    fn scheduled_run_matches_run_level_task_across_distinct_exceptions() {
+        use desk_agent_protocol::capability_grant::{
+            ScheduledRunExceptionBinding, TaskGrantProvenance,
+        };
+        let task = TaskGrantProvenance {
+            schedule_id: "sched-1".into(),
+            scheduled_run_id: "run-occ-1".into(),
+            task_revision: 2,
+            policy_revision: 3,
+            recovery_epoch: 4,
+        };
+        let mut g1 = grant();
+        g1.issued_by = CapabilityGrantIssuer::ScheduledRun {
+            task: task.clone(),
+            exception: Some(ScheduledRunExceptionBinding {
+                exception_grant_id: "exc-a".into(),
+                valid_until_unix_ms: 9_000,
+            }),
+        };
+        let mut g2 = g1.clone();
+        g2.issued_by = CapabilityGrantIssuer::ScheduledRun {
+            task: task.clone(),
+            exception: Some(ScheduledRunExceptionBinding {
+                exception_grant_id: "exc-b".into(),
+                valid_until_unix_ms: 12_000,
+            }),
+        };
+        let binding = digest('a');
+        let c = call(
+            &g1.resource_scope,
+            &g1.operation_scope,
+            &g1.allowed_envelope_ids,
+            &binding,
+        );
+        assert_eq!(match_task_capability_grant(&g1, &c, &task), Ok(()));
+        assert_eq!(match_task_capability_grant(&g2, &c, &task), Ok(()));
+
+        for changed in [
+            TaskGrantProvenance {
+                task_revision: 3,
+                ..task.clone()
+            },
+            TaskGrantProvenance {
+                policy_revision: 4,
+                ..task.clone()
+            },
+            TaskGrantProvenance {
+                recovery_epoch: 5,
+                ..task
+            },
+        ] {
+            assert!(match_task_capability_grant(&g1, &c, &changed).is_err());
+        }
     }
 }

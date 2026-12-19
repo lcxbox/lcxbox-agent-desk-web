@@ -407,22 +407,38 @@ async fn call_claimed_permission_review_inner(
         byte_cap: desk_diagnose_core::approval_review::MAX_APPROVAL_CONTEXT_BYTES,
         permission_resume: false,
     };
-    let decision = match output_policy.derive_model_output_envelope(
-        &turn,
-        std::slice::from_ref(&claim.authorized.prompt_envelope),
-    ) {
-        Ok(output)
-            if !(seam.is_responses()
-                && turn.stop_reason == desk_diagnose_core::chat::StopReason::MaxTokens) =>
-        {
+    let audit = classify_output_audit(
+        output_policy.derive_model_output_envelope(
+            &turn,
+            std::slice::from_ref(&claim.authorized.prompt_envelope),
+        ),
+        seam.is_responses(),
+        turn.stop_reason,
+    );
+    let decision = match audit {
+        OutputAuditDisposition::Accepted(output) => {
             desk_diagnose_core::future::boxed(|| async {
-                store.mark_succeeded(&receipt_id, &output).await
+                store.mark_succeeded(&receipt_id, output.as_ref()).await
             })
             .await
             .map_err(|_| reviewer_unavailable())?;
             decision
         }
-        _ => {
+        OutputAuditDisposition::EmptyOutputRetryable => {
+            // Keep `format_issue` on an empty EndTurn answer so the bounded
+            // format retry can re-ask the reviewer for its JSON decision.
+            log::warn!(
+                "[approval] reviewer returned empty text: candidate={}, stop_reason={:?}, tool_calls={}",
+                candidate.candidate_id,
+                turn.stop_reason,
+                turn.tool_calls.len(),
+            );
+            desk_diagnose_core::future::boxed(|| async { store.mark_failed(&receipt_id).await })
+                .await
+                .map_err(|_| reviewer_unavailable())?;
+            None
+        }
+        OutputAuditDisposition::Rejected => {
             log::warn!(
                 "[approval] reviewer output audit rejected: candidate={}, stop_reason={:?}, text_bytes={}, tool_calls={}",
                 candidate.candidate_id,
@@ -430,16 +446,12 @@ async fn call_claimed_permission_review_inner(
                 turn.text.len(),
                 turn.tool_calls.len(),
             );
-            format_issue = None;
-            // Preserve an incomplete, empty or malformed answer's classification.
-            if let Some(observation) = &observation
-                && decision.is_some()
-            {
-                observation.output(
-                    desk_diagnose_core::model_observability::OutputOutcome::PolicyRejected,
-                    jiff::Timestamp::now().as_millisecond(),
-                );
-            }
+            clear_rejected_output_audit(
+                &mut format_issue,
+                decision.as_ref(),
+                observation.as_ref(),
+                jiff::Timestamp::now().as_millisecond(),
+            );
             desk_diagnose_core::future::boxed(|| async { store.mark_failed(&receipt_id).await })
                 .await
                 .map_err(|_| reviewer_unavailable())?;
@@ -464,6 +476,53 @@ async fn call_claimed_permission_review_inner(
     })
 }
 
+enum OutputAuditDisposition {
+    Accepted(Box<desk_agent_protocol::data_lineage::DataEnvelope>),
+    EmptyOutputRetryable,
+    Rejected,
+}
+
+fn classify_output_audit(
+    output: Result<
+        desk_agent_protocol::data_lineage::DataEnvelope,
+        desk_diagnose_core::model_egress::ModelEgressError,
+    >,
+    is_responses: bool,
+    stop_reason: desk_diagnose_core::chat::StopReason,
+) -> OutputAuditDisposition {
+    let responses_max_tokens =
+        is_responses && stop_reason == desk_diagnose_core::chat::StopReason::MaxTokens;
+    match output {
+        Ok(envelope) if !responses_max_tokens => {
+            OutputAuditDisposition::Accepted(Box::new(envelope))
+        }
+        Err(desk_diagnose_core::model_egress::ModelEgressError::EmptyModelOutput)
+            if !responses_max_tokens =>
+        {
+            OutputAuditDisposition::EmptyOutputRetryable
+        }
+        _ => OutputAuditDisposition::Rejected,
+    }
+}
+
+fn clear_rejected_output_audit(
+    format_issue: &mut Option<desk_diagnose_core::approval_review::ReviewFormatIssue>,
+    decision: Option<&ApprovalReviewDecision>,
+    observation: Option<&desk_diagnose_core::model_observability::ObservationContext>,
+    now_ms: i64,
+) {
+    *format_issue = None;
+    // Preserve an incomplete, empty or malformed answer's classification.
+    if let Some(observation) = observation
+        && decision.is_some()
+    {
+        observation.output(
+            desk_diagnose_core::model_observability::OutputOutcome::PolicyRejected,
+            now_ms,
+        );
+    }
+}
+
 fn reviewer_unavailable() -> AgentError {
     AgentError {
         kind: AgentErrorKind::PermissionDenied,
@@ -471,5 +530,50 @@ fn reviewer_unavailable() -> AgentError {
         retryable: false,
         safe_for_model: true,
         error_code: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use desk_diagnose_core::{
+        approval_review::ReviewFormatIssue, chat::StopReason, model_egress::ModelEgressError,
+    };
+
+    #[test]
+    fn empty_model_output_on_end_turn_preserves_format_retry() {
+        let mut format_issue = Some(ReviewFormatIssue::JsonSyntax);
+        let disposition = classify_output_audit(
+            Err(ModelEgressError::EmptyModelOutput),
+            false,
+            StopReason::EndTurn,
+        );
+        assert!(matches!(
+            disposition,
+            OutputAuditDisposition::EmptyOutputRetryable
+        ));
+        assert_eq!(format_issue, Some(ReviewFormatIssue::JsonSyntax));
+
+        let rejected = classify_output_audit(
+            Err(ModelEgressError::DerivedDestinationLost),
+            false,
+            StopReason::EndTurn,
+        );
+        assert!(matches!(rejected, OutputAuditDisposition::Rejected));
+        clear_rejected_output_audit(&mut format_issue, None, None, 0);
+        assert_eq!(format_issue, None);
+
+        let mut truncated_issue = Some(ReviewFormatIssue::JsonSyntax);
+        let responses_truncated = classify_output_audit(
+            Err(ModelEgressError::EmptyModelOutput),
+            true,
+            StopReason::MaxTokens,
+        );
+        assert!(matches!(
+            responses_truncated,
+            OutputAuditDisposition::Rejected
+        ));
+        clear_rejected_output_audit(&mut truncated_issue, None, None, 0);
+        assert_eq!(truncated_issue, None);
     }
 }

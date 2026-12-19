@@ -190,9 +190,23 @@ impl SignalAgentSessionStore {
             if lease_live {
                 return Err(ClaimError::Busy);
             }
-            recover_dangling_calls(&self.db, &mut session, &params.now)
-                .await
-                .map_err(ClaimError::Backend)?
+            if session.can_settle_committed_final_answer_on_recovery() {
+                let protection = session.context_protection_set();
+                let _ =
+                    desk_diagnose_core::conversation_attachment::model_read::release_session_reads(
+                        &mut session,
+                        &protection,
+                    );
+                desk_diagnose_core::image_input::strip_session_images(&mut session.conversation);
+                desk_diagnose_core::visual_evidence::strip_previews(&mut session.visual_evidence);
+                session.terminal_error = None;
+                session.finish_turn(TurnState::Idle, &params.now);
+                desk_diagnose_core::model_observability::permission::PendingWaitEnds::default()
+            } else {
+                recover_dangling_calls(&self.db, &mut session, &params.now)
+                    .await
+                    .map_err(ClaimError::Backend)?
+            }
         } else {
             desk_diagnose_core::model_observability::permission::PendingWaitEnds::default()
         };

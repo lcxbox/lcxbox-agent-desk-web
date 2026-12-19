@@ -132,7 +132,7 @@ impl Dispatch<'_> {
             expires_at: desk_utils::datetime::parse_rfc3339(&plan.expires_at)
                 .unwrap_or_else(|_| jiff::Timestamp::now() - jiff::SignedDuration::from_secs(1)),
         };
-        let action_preflight = monitor_admission.and_then(|()| super::input_window_admission::admit_unexpired(&plan, jiff::Timestamp::now())).and_then(|()| if crate::worker::agent::application_batch::supports(&plan.actions) { computer_use_broker.preflight_application_batch(&plan.actions,&ceiling) } else { match &plan.actions[0].action {
+        let action_preflight = monitor_admission.and_then(|()| super::input_window_admission::admit_unexpired(&plan, jiff::Timestamp::now())).and_then(|()| if plan.actions.is_empty() { Err("desktop action batch cannot be empty".into()) } else if crate::worker::agent::application_batch::supports(&plan.actions) { computer_use_broker.preflight_application_batch(&plan.actions,&ceiling) } else { match &plan.actions[0].action {
     ComputerActionKind::UiInApplication { application, action } => computer_use_broker
         .require_ui_application(&plan.actions[0].target, application)
         .and_then(|_| computer_use_broker.preflight_ui_action(&plan.actions[0].target, action, &ceiling))
@@ -148,6 +148,7 @@ impl Dispatch<'_> {
         .preflight_raw_input(
             &plan.actions[0].target,
             action,
+            &plan.adapter,
             &ceiling,
             &selected_display,
         )
@@ -325,19 +326,18 @@ impl Dispatch<'_> {
                 let current_ceiling = application_settings.blocking_read().computer_use.clone();
                 let ceiling = &current_ceiling;
                 broker.require_writer_lease(&generation_for_call).map_err(|e|(e,false))?;
-                broker.preflight_application_step(step,ceiling).map_err(|e|(e,false))?;
                 let mut step_receipt = None;
                 match &step.action {
                     ComputerActionKind::UiInApplication {application,action} => {
                         broker.require_ui_application(&step.target,application).map_err(|e|(e,false))?;
-                        let result = broker.execute_ui_action(&step.target,action,ceiling).map_err(|e|(e,true))?;
+                        let result = broker.execute_ui_action_with_effect(&step.target,action,ceiling)?;
                         if matches!(action, desk_agent_protocol::computer_use::UiSemanticAction::Toggle { .. }) {
                             step_receipt = Some(crate::worker::agent::application_batch::toggle_receipt(
                                 result.changed, cfg!(target_os = "linux").then_some(result.verified),
                             ));
                         }
                     }
-                    ComputerActionKind::BackgroundInput {application,input,geometry} => { step_receipt = broker.execute_background_input(&step.target,application,input,geometry.as_ref(),ceiling,&generation_for_call).map_err(|e|(e,true))?; }
+                    ComputerActionKind::BackgroundInput {application,input,geometry} => { step_receipt = broker.execute_background_input_with_effect(&step.target,application,input,geometry.as_ref(),ceiling,&generation_for_call)?; }
                     _ => unreachable!(),
                 }
                 broker.require_writer_lease(&generation_for_call).map_err(|e|(e,true))?;
@@ -430,8 +430,10 @@ impl Dispatch<'_> {
                             ComputerActionKind::RawInput(input) => broker.execute_raw_input(
                                 &target,
                                 input,
+                                &plan.adapter,
                                 ceiling,
                                 &selected_display,
+                                &generation_for_call,
                             )?,
                             _ => unreachable!(),
                         };

@@ -278,7 +278,7 @@ async fn one_long_turn_can_compress_two_new_prefixes_without_replaying_tools() {
     let calls = Rc::new(RefCell::new(vec![]));
     let tools = RecordingTools {
         calls: calls.clone(),
-        reply: "x".repeat(13_500),
+        reply: "x".repeat(12_800),
     };
     let registry = vec![read_tool("bulk_read", Capability::SystemInfo)];
     let clock = || "2026-06-20T00:00:01Z".to_string();
@@ -469,7 +469,6 @@ async fn run_permission_compaction_case(mutation: u8) {
     grant.canonical_input_digest_sha256 = Some(digest.clone());
     grant.resource_scope = vec![format!("application_input:sha256:{}", "a".repeat(64))];
     grant.operation_scope = vec!["launch_application".into()];
-    let original_expiry = grant.expires_at_unix_ms;
     initial.permission_requests.push(PermissionRequest {
         input_source: None,
         schema_version: PERMISSION_REQUEST_SCHEMA_VERSION,
@@ -490,7 +489,6 @@ async fn run_permission_compaction_case(mutation: u8) {
             export_destinations: vec![],
             canonical_input_json: Some(exact.into()),
             canonical_input_digest_sha256: Some(digest),
-            suggested_ttl_seconds: 300,
             suggested_max_uses: 1,
             reason: "Open the requested app".into(),
         }],
@@ -577,7 +575,7 @@ async fn run_permission_compaction_case(mutation: u8) {
         spent.grant_id = "spent-earlier".into();
         spent.remaining_uses = 0;
         spent.canonical_input_digest_sha256 = Some("b".repeat(64));
-        spent.expires_at_unix_ms = 600;
+        spent.revoked_at_unix_ms = Some(600);
         tools.snapshot.borrow_mut().grants.push(spent);
     }
     let expired = std::cell::Cell::new(false);
@@ -688,11 +686,11 @@ async fn run_permission_compaction_case(mutation: u8) {
         .entries
         .iter()
         .any(|entry| entry.checkpoint.is_some());
-    if matches!(mutation, 1..=4) {
+    if matches!(mutation, 1 | 3 | 4) {
         match mutation {
-            1 | 2 => {
+            1 => {
                 // The summary does not depend on grants: it is committed, and
-                // the revoked or expired grant still authorizes nothing.
+                // the revoked grant still authorizes nothing.
                 assert!(
                     !matches!(&outcome, Err(error) if error.message.contains("stale_context")),
                     "{outcome:?}"
@@ -735,16 +733,12 @@ async fn run_permission_compaction_case(mutation: u8) {
         assert_eq!(tools.snapshot.borrow().grants[0].remaining_uses, 1);
         return;
     }
-    if mutation == 5 {
+    if matches!(mutation, 2 | 5) {
         assert_eq!(summaries, 1);
         assert!(checkpointed);
     }
     assert_eq!(outcome.unwrap(), LoopOutcome::Answered("done".into()));
     assert_eq!(tools.reads.get(), 1);
-    assert_eq!(
-        tools.snapshot.borrow().grants[0].expires_at_unix_ms,
-        original_expiry
-    );
     assert_eq!(tools.snapshot.borrow().grants[0].remaining_uses, 0);
     let requests = model.requests.borrow();
     assert!(
@@ -877,7 +871,7 @@ pub(super) fn append_consumed_page(
     use crate::conversation_attachment::{batch::*, model_read::*};
     // Larger than the inline limit; the page reads its first six lines.
     let line = format!("{}\n", "attachment text ".repeat(100));
-    let text = line.repeat(12);
+    let text = line.repeat(24);
     let mut delivery = prepare_delivery(
         &DeliveryIdentity {
             conversation_id: "conv",

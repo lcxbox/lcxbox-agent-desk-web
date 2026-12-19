@@ -119,7 +119,6 @@ async fn fixture_for(
     let digest = format!("{:x}", Sha256::digest(call.arguments_json.as_bytes()));
     permission.canonical_input_digest_sha256 = Some(digest.clone());
     permission.issued_at_unix_ms = now - 1;
-    permission.expires_at_unix_ms = now + 300000;
     let store = SignalCapabilityGrantStore::new(db.clone());
     store.issue(&permission).await.unwrap();
     let call_id = desk_diagnose_core::native_ids::background_action(

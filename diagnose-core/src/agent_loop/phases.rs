@@ -2093,6 +2093,13 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                 );
                 let recalled_history_ids =
                     collect_recalled_history_ids(&request.messages, &request_message_ids);
+                let sent_tool_outputs = crate::ui_model_ids::extract_first_sent_tool_outputs(
+                    &request,
+                    &request_message_ids,
+                    &session.conversation,
+                );
+                let sent_tool_outputs =
+                    (!sent_tool_outputs.is_empty()).then(|| Box::new(sent_tool_outputs));
                 let authorized_shown_pending_ids = if work_state_message_id
                     .as_deref()
                     .is_some_and(|id| request_message_ids.contains(id))
@@ -2246,14 +2253,18 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                 if disclosure_enabled {
                     let latest = deps.tools.current_grant_disclosure().await?;
                     let now = current_unix_ms(deps.clock)?;
-                    let expired_during_projection =
-                        authority_grants.as_ref().is_some_and(|grants| {
-                            grants.iter().any(|grant| {
-                                grant.expires_at_unix_ms > projection_now
-                                    && grant.expires_at_unix_ms <= now
-                            })
-                        });
-                    if latest != authority || expired_during_projection {
+                    let disclosure_changed = match deps.provider_registry {
+                        Some(registry) => crate::grant_disclosure::effective_disclosure_changed(
+                            authority.as_ref(),
+                            latest.as_ref(),
+                            session,
+                            registry,
+                            projection_now,
+                            now,
+                        ),
+                        None => latest != authority,
+                    };
+                    if disclosure_changed {
                         if state.projection_rebuilds >= 2 {
                             return Err(AgentError { kind: AgentErrorKind::PermissionDenied,
                         message: "Authorization changed repeatedly while preparing model context; retry with current permissions.".into(),
@@ -2742,6 +2753,9 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                             staged.latest_model_context =
                                 turn.provider_meta.context_observation.clone();
                         }
+                        let projected_tool_events = sent_tool_outputs
+                            .map(|items| apply_sent_tool_outputs(&mut staged.conversation, *items))
+                            .unwrap_or_default();
                         crate::conversation_attachment::model_read::mark_consumed(
                             &mut staged.conversation,
                             &request_message_ids,
@@ -2834,6 +2848,13 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                         deps.session_seam.save_response(&mut staged, &seen).await?;
                         std::mem::swap(session, &mut staged);
                         drop(staged);
+                        for (message_id, call_id, model_output) in projected_tool_events {
+                            sink.on_tool_model_output(
+                                &message_id,
+                                &call_id,
+                                model_output.as_deref(),
+                            );
+                        }
                         let mut attachment_read_budget = pinned_context
                             .max_context_bytes
                             .saturating_sub(assembled_request_cost.saturating_add(4096));
@@ -3022,6 +3043,13 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                                             tool_batch: &tool_batch,
                                             continuation: false,
                                             prior_ui_writes: &mut prior_ui_writes,
+                                            finalization: Some(step_calls::FinalizationContext {
+                                                issuing_text: &turn.text,
+                                                adjustment,
+                                                recalled_history_ids: &recalled_history_ids,
+                                                authorized_shown_pending_ids:
+                                                    &authorized_shown_pending_ids,
+                                            }),
                                         },
                                         0,
                                         None,
@@ -3160,4 +3188,39 @@ pub(super) fn reconcile_seen_events_on_save(
     session.clear_pending_model_events(seen_ref);
     session.clear_reacted_auto_triggers(if turn_ending { seen_ref } else { body_ref });
     let _ = (&mut delivered_body, &mut seen_all);
+}
+
+#[inline(never)]
+fn apply_sent_tool_outputs(
+    conversation: &mut [ChatMessage],
+    items: Vec<(String, crate::chat::SentModelOutput)>,
+) -> Vec<(String, String, Option<String>)> {
+    let mut events = Vec::new();
+    for (message_id, output) in items {
+        let Some(message) = conversation.iter_mut().find(|message| {
+            message.message_id == message_id
+                && !message
+                    .sent_model_output
+                    .as_ref()
+                    .is_some_and(crate::chat::SentModelOutput::is_frozen)
+        }) else {
+            continue;
+        };
+        let previous_projected = message
+            .sent_model_output
+            .as_ref()
+            .and_then(crate::chat::SentModelOutput::projected_text)
+            .map(str::to_owned);
+        let next_projected = output.projected_text().map(str::to_owned);
+        // Only emit a WS correction event when visible model output differs
+        // from what was already pushed (including `PreviewProjected -> Identical`
+        // emitting `None` to clear stale preview text).
+        if previous_projected != next_projected
+            && let Some(call_id) = message.tool_call_id.as_deref()
+        {
+            events.push((message_id, call_id.to_owned(), next_projected));
+        }
+        message.sent_model_output = Some(output);
+    }
+    events
 }

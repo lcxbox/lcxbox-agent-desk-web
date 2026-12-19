@@ -190,6 +190,8 @@ pub(in crate::worker::agent) fn running_applications() -> Result<Vec<ObservedApp
                 .map(|app| ObservedApplication {
                     // No native window handle is available or used by this provider.
                     window_handle: 0,
+                    scoped_window_id: None,
+                    window_title: None,
                     process_id: app.pid,
                     image_path: app.executable,
                     process_started_at: Some(app.started),
@@ -253,20 +255,29 @@ pub(in crate::worker::agent) fn collect(
                     app.pid == pid && app.executable == executable && Some(app.started) == started
                 })
                 .ok_or_else(|| error("AT-SPI application identity changed"))?;
-            let selection = params
-                .query
-                .as_ref()
-                .and_then(|query| query.element_id.clone())
-                .or(selection);
+            // Keep explicit `selection` (window/root boundary) separate from `query.element_id`
+            // so search filters never escape an approved window boundary.
             let mut found_selection = selection.is_none();
-            let mut stack = vec![(app.object.clone(), 0u16, None, found_selection, false)];
+            let mut stack = vec![(
+                app.object.clone(),
+                0u16,
+                None,
+                found_selection,
+                false,
+                Vec::<String>::new(),
+            )];
             let mut seen = HashSet::new();
             let mut nodes = Vec::new();
             let mut bytes = 0usize;
             let mut read_bytes = 0usize;
             let mut visited = 0usize;
             let mut truncated = false;
-            while let Some((object, depth, parent_index, in_selection, in_menu)) = stack.pop() {
+            let include_ancestors = params.query.as_ref().is_some_and(|q| q.has_filters())
+                || params.scope == desk_agent_protocol::computer_use::UiInspectScope::Menus
+                || params.focused_only;
+            while let Some((object, depth, parent_index, in_selection, in_menu, ancestor_names)) =
+                stack.pop()
+            {
                 if object.0 != app.object.0 || !seen.insert(object.clone()) {
                     continue;
                 }
@@ -339,18 +350,21 @@ pub(in crate::worker::agent) fn collect(
                     desk_agent_protocol::computer_use::UiInspectScope::Content => !in_menu,
                     desk_agent_protocol::computer_use::UiInspectScope::Menus => in_menu,
                 };
-                let matches = params.query.as_ref().is_none_or(|query| {
-                    query.queries.is_empty()
-                        || !crate::worker::agent::computer_use_broker::ui_matching_terms(
-                            &query.queries,
-                            name.as_deref(),
-                            None,
-                            &role,
-                        )
-                        .is_empty()
-                });
+                let matches = crate::worker::agent::computer_use_broker::ui_query_matches_fields(
+                    params.query.as_ref(),
+                    &role,
+                    name.as_deref(),
+                    None,
+                    Some(&fingerprint),
+                );
+                let focus_matches = !params.focused_only || state(&states, 12);
                 let mut next_parent = parent_index;
-                if selected && matches && scope_match && (depth == 0 || state(&states, 25)) {
+                if selected
+                    && matches
+                    && scope_match
+                    && focus_matches
+                    && (depth == 0 || state(&states, 25))
+                {
                     let supported_actions =
                         actions::supported(&bus, &object, &role, &states).await?;
                     let toggle_state = match role.as_str() {
@@ -363,16 +377,26 @@ pub(in crate::worker::agent) fn collect(
                         location: UiNodeLocation::default(),
                         window_fingerprint: None,
                         is_collection: false,
+                        collapsed_children: 0,
                         native_id: None,
-                        parent_index,
-                        role,
-                        name,
+                        parent_index: if params.focused_only {
+                            None
+                        } else {
+                            parent_index
+                        },
+                        role: role.clone(),
+                        name: name.clone(),
                         value: None,
                         is_protected: protected,
                         enabled: (!states.is_empty() && !state(&states, 27))
                             .then(|| state(&states, 8)),
                         toggle_state,
                         supported_actions,
+                        ancestor_path: if include_ancestors {
+                            ancestor_names.clone()
+                        } else {
+                            Vec::new()
+                        },
                         fingerprint,
                     };
                     bytes += serde_json::to_vec(&node).map_err(error)?.len();
@@ -382,10 +406,27 @@ pub(in crate::worker::agent) fn collect(
                     }
                     next_parent = Some(nodes.len() as u32);
                     nodes.push(node);
-                    if params.element_only && selection.is_some() {
+                    if (params.element_only && selection.is_some()) || params.focused_only {
                         break;
                     }
                 }
+                let child_ancestors = if include_ancestors && !protected {
+                    if let Some(ref label) = name
+                        && !label.trim().is_empty()
+                    {
+                        let mut next = ancestor_names;
+                        next.push(label.clone());
+                        if next.len() > 4 {
+                            let start = next.len() - 4;
+                            next.drain(..start);
+                        }
+                        next
+                    } else {
+                        ancestor_names
+                    }
+                } else {
+                    Vec::new()
+                };
                 if ((!selected && depth < 32) || (selected && depth < params.max_depth.min(32)))
                     && !protected
                 {
@@ -396,7 +437,14 @@ pub(in crate::worker::agent) fn collect(
                         continue;
                     }
                     for child in children.into_iter().rev() {
-                        stack.push((child, depth + 1, next_parent, selected, in_menu));
+                        stack.push((
+                            child,
+                            depth + 1,
+                            next_parent,
+                            selected,
+                            in_menu,
+                            child_ancestors.clone(),
+                        ));
                     }
                 } else if params.wait.is_some() && !protected {
                     let count: i32 = accessible.get_property("ChildCount").await.map_err(error)?;

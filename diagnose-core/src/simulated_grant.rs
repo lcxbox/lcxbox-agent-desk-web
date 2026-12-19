@@ -19,7 +19,6 @@ pub struct SimulatedCapabilityGrant {
     pub resource_scope: Vec<String>,
     pub operation_scope: Vec<String>,
     pub export_destinations: Vec<DestinationIdentity>,
-    pub ttl_seconds: u32,
     pub remaining_uses: u32,
 }
 
@@ -57,7 +56,6 @@ impl SimulatedGrantAuthorizer {
                 resource_scope,
                 operation_scope,
                 export_destinations,
-                ttl_seconds,
                 max_uses,
             } = &decision.decision
             else {
@@ -73,7 +71,6 @@ impl SimulatedGrantAuthorizer {
                 resource_scope: resource_scope.clone(),
                 operation_scope: operation_scope.clone(),
                 export_destinations: export_destinations.clone(),
-                ttl_seconds: *ttl_seconds,
                 remaining_uses: *max_uses,
             });
         }
@@ -138,7 +135,6 @@ mod tests {
                     export_destinations: Vec::new(),
                     canonical_input_json: None,
                     canonical_input_digest_sha256: None,
-                    suggested_ttl_seconds: 120,
                     suggested_max_uses: 1,
                     reason: "inspect the selected session".into(),
                 },
@@ -156,7 +152,6 @@ mod tests {
                     export_destinations: Vec::new(),
                     canonical_input_json: None,
                     canonical_input_digest_sha256: None,
-                    suggested_ttl_seconds: 120,
                     suggested_max_uses: 1,
                     reason: "inspect the selected UI".into(),
                 },
@@ -175,7 +170,6 @@ mod tests {
                     resource_scope: vec!["target:session".into()],
                     operation_scope: vec!["observe".into()],
                     export_destinations: Vec::new(),
-                    ttl_seconds: 60,
                     max_uses: 1,
                 },
             },
@@ -187,7 +181,6 @@ mod tests {
         let mut authorizer = SimulatedGrantAuthorizer::from_decision(&request(), &decisions)
             .expect("a narrowed complete decision should simulate one grant");
         assert_eq!(authorizer.grants().len(), 1);
-        assert_eq!(authorizer.grants()[0].ttl_seconds, 60);
         assert_eq!(authorizer.grants()[0].remaining_uses, 1);
 
         let resource_scope = vec!["target:session".into()];
@@ -223,7 +216,6 @@ mod tests {
                     resource_scope: vec!["target:other".into()],
                     operation_scope: vec!["observe".into()],
                     export_destinations: Vec::new(),
-                    ttl_seconds: 60,
                     max_uses: 1,
                 },
             },

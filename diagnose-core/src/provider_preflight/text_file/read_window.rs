@@ -2,18 +2,22 @@
 //! and literal search. The window never takes part in read authorization: a
 //! grant binds the file source, and paging one source counts as one use.
 use super::*;
-use desk_agent_protocol::computer_use::{MAX_TEXT_READ_OUTPUT_BYTES, TextReadSelection};
+use desk_agent_protocol::computer_use::{
+    DEFAULT_TEXT_READ_OUTPUT_BYTES, MAX_TEXT_READ_OUTPUT_BYTES, TextReadSelection,
+};
 
 /// Window parameters of `read_text_file`, excluded from authorization binding.
-pub const SELECTION_FIELDS: [&str; 7] = [
+pub const SELECTION_FIELDS: [&str; 8] = [
     "start_line",
     "max_lines",
     "start_byte",
+    "max_bytes",
     "query",
     "case_sensitive",
     "context_lines",
     "max_matches",
 ];
+const MIN_MAX_BYTES: u32 = 1024;
 const DEFAULT_CONTEXT_LINES: u32 = 2;
 const MAX_CONTEXT_LINES: u32 = 10;
 const DEFAULT_MAX_MATCHES: u32 = 50;
@@ -50,8 +54,9 @@ impl ReadMode {
 pub fn schema_properties() -> serde_json::Value {
     serde_json::json!({
         "start_line": {"type":"integer","minimum":1,"default":1,"description":"First line (1-based) of a line window."},
-        "max_lines": {"type":["integer","null"],"minimum":1,"default":null,"description":"Most lines in the window; null returns as many as fit 64 KiB."},
+        "max_lines": {"type":["integer","null"],"minimum":1,"default":null,"description":"Most lines in the window; null returns as many as fit max_bytes."},
         "start_byte": {"type":["integer","null"],"minimum":0,"maximum":MAX_TEXT_FILE_BYTES,"default":null,"description":"Continue a line longer than the output budget from the returned next_start_byte."},
+        "max_bytes": {"type":"integer","minimum":MIN_MAX_BYTES,"maximum":MAX_TEXT_READ_OUTPUT_BYTES,"default":DEFAULT_TEXT_READ_OUTPUT_BYTES,"x-canonical-omit-default":true,"description":"Maximum UTF-8 bytes returned for this read window (default 16 KiB, max 32 KiB)."},
         "query": {"type":["string","null"],"minLength":1,"maxLength":MAX_QUERY_BYTES,"default":null,"description":"Literal text to find; returns matches with surrounding lines instead of content."},
         "case_sensitive": {"type":"boolean","default":true,"description":"false folds ASCII case only."},
         "context_lines": {"type":"integer","minimum":0,"maximum":MAX_CONTEXT_LINES,"default":DEFAULT_CONTEXT_LINES},
@@ -77,6 +82,8 @@ pub(super) struct ReadArgs {
     #[serde(default)]
     start_byte: Option<u64>,
     #[serde(default)]
+    max_bytes: Option<u32>,
+    #[serde(default)]
     query: Option<String>,
     #[serde(default)]
     case_sensitive: Option<bool>,
@@ -93,6 +100,16 @@ fn invalid(message: &str) -> AgentError {
 impl ReadArgs {
     pub(super) fn parse(call: &ToolCall) -> Result<Self, AgentError> {
         serde_json::from_str(&call.arguments_json).map_err(|_| unavailable())
+    }
+
+    pub(super) fn requested_max_bytes(&self) -> Result<u32, AgentError> {
+        let value = self.max_bytes.unwrap_or(DEFAULT_TEXT_READ_OUTPUT_BYTES);
+        if !(MIN_MAX_BYTES..=MAX_TEXT_READ_OUTPUT_BYTES).contains(&value) {
+            return Err(invalid(
+                "max_bytes must be between 1024 and 32768. No file was read.",
+            ));
+        }
+        Ok(value)
     }
 
     /// Line range, byte continuation and search are mutually exclusive.
@@ -163,6 +180,12 @@ pub(crate) fn model_selection(mut input: serde_json::Value) -> Option<TextReadSe
         .ok()
 }
 
+/// The window and requested byte budget a `read_text_file` call asks for.
+pub fn selection_with_max_bytes(call: &ToolCall) -> Result<(TextReadSelection, u32), AgentError> {
+    let args = ReadArgs::parse(call)?;
+    Ok((args.selection()?, args.requested_max_bytes()?))
+}
+
 /// The window a `read_text_file` call asks for.
 pub fn selection(call: &ToolCall) -> Result<TextReadSelection, AgentError> {
     ReadArgs::parse(call)?.selection()
@@ -203,11 +226,13 @@ pub(super) fn validate_version(output: &FileContentReadOutput) -> Result<(), ()>
     Ok(())
 }
 
-/// Device output for one requested window.
-pub(super) fn validate_output(
+/// Device output for one requested window and effective byte budget.
+pub(crate) fn validate_output(
     selection: &TextReadSelection,
+    effective_max_bytes: u32,
     output: &FileContentReadOutput,
 ) -> Result<(), ()> {
+    let budget = effective_max_bytes.min(MAX_TEXT_READ_OUTPUT_BYTES);
     validate_version(output)?;
     let empty = output.content_utf8.is_empty();
     let lines_ok = if empty {
@@ -218,6 +243,7 @@ pub(super) fn validate_output(
             && output.end_line <= output.total_lines
     };
     if !lines_ok
+        || output.content_utf8.len() > budget as usize
         || output
             .next_start_byte
             .is_some_and(|byte| !output.truncated || byte > output.byte_len)
@@ -229,7 +255,7 @@ pub(super) fn validate_output(
             let text: usize = output.matches.iter().map(|m| m.text.len()).sum();
             if !empty
                 || output.matches.len() > *max_matches as usize
-                || text > MAX_TEXT_READ_OUTPUT_BYTES as usize
+                || text > budget as usize
                 || output.matches.iter().any(|m| {
                     m.line == 0 || m.line > output.total_lines || m.byte_offset >= output.byte_len
                 })
@@ -239,7 +265,7 @@ pub(super) fn validate_output(
         }
         _ if !output.matches.is_empty() => return Err(()),
         TextReadSelection::Whole => {
-            if output.byte_len <= u64::from(MAX_TEXT_READ_OUTPUT_BYTES)
+            if output.byte_len <= u64::from(budget)
                 && (output.truncated || output.content_utf8.len() as u64 != output.byte_len)
             {
                 return Err(());
@@ -385,18 +411,25 @@ mod tests {
     fn whole_file_digest_is_checked_only_for_a_complete_read() {
         let sha = |text: &str| format!("{:x}", Sha256::digest(text.as_bytes()));
         let complete = output("abc", 3, sha("abc"));
-        assert!(validate_output(&TextReadSelection::Whole, &complete).is_ok());
+        assert!(validate_output(&TextReadSelection::Whole, 16_384, &complete).is_ok());
         let forged = output("abc", 3, "a".repeat(64));
         assert!(validate_version(&forged).is_err());
         // A window of a 16 MiB file carries the device digest as a version.
         let mut window = output("abc", MAX_TEXT_FILE_BYTES, "a".repeat(64));
         window.truncated = true;
-        assert!(validate_output(&TextReadSelection::Whole, &window).is_ok());
+        assert!(validate_output(&TextReadSelection::Whole, 16_384, &window).is_ok());
         // A small file must be returned whole when no window was asked for.
         let mut partial = output("ab", 3, "a".repeat(64));
         partial.truncated = true;
-        assert!(validate_output(&TextReadSelection::Whole, &partial).is_err());
-        assert!(validate_output(&TextReadSelection::Bytes { start_byte: 1 }, &partial).is_ok());
+        assert!(validate_output(&TextReadSelection::Whole, 16_384, &partial).is_err());
+        assert!(
+            validate_output(
+                &TextReadSelection::Bytes { start_byte: 1 },
+                16_384,
+                &partial
+            )
+            .is_ok()
+        );
         let oversized = output(&"x".repeat(65_537), MAX_TEXT_FILE_BYTES, "a".repeat(64));
         assert!(validate_version(&oversized).is_err());
         let too_large = output("abc", MAX_TEXT_FILE_BYTES + 1, "a".repeat(64));
@@ -418,16 +451,16 @@ mod tests {
             byte_offset: 5,
             text: "x".into(),
         }];
-        assert!(validate_output(&search, &found).is_ok());
+        assert!(validate_output(&search, 16_384, &found).is_ok());
         found.matches.push(TextReadMatch {
             line: 3,
             byte_offset: 9,
             text: "x".into(),
         });
-        assert!(validate_output(&search, &found).is_err());
+        assert!(validate_output(&search, 16_384, &found).is_err());
         found.matches.truncate(1);
         found.matches[0].text = "x".repeat(65_537);
-        assert!(validate_output(&search, &found).is_err());
+        assert!(validate_output(&search, 16_384, &found).is_err());
         let mut lines = output("abc", 1_000, "a".repeat(64));
         lines.total_lines = 10;
         lines.matches = vec![TextReadMatch {
@@ -435,6 +468,56 @@ mod tests {
             byte_offset: 0,
             text: "a".into(),
         }];
-        assert!(validate_output(&TextReadSelection::Whole, &lines).is_err());
+        assert!(validate_output(&TextReadSelection::Whole, 16_384, &lines).is_err());
+    }
+
+    #[test]
+    fn validate_output_enforces_effective_max_bytes_across_all_modes() {
+        let sha = |text: &str| format!("{:x}", Sha256::digest(text.as_bytes()));
+        let text = "a".repeat(2_000);
+        let mut whole = output(&text, 2_000, sha(&text));
+        assert!(validate_output(&TextReadSelection::Whole, 1_024, &whole).is_err());
+        whole.truncated = true;
+        whole.content_utf8 = "a".repeat(1_024);
+        assert!(validate_output(&TextReadSelection::Whole, 1_024, &whole).is_ok());
+
+        let mut lines = output(&"b".repeat(1_025), 5_000, "a".repeat(64));
+        lines.start_line = 1;
+        lines.end_line = 2;
+        assert!(
+            validate_output(
+                &TextReadSelection::Lines {
+                    start_line: 1,
+                    max_lines: Some(2),
+                },
+                1_024,
+                &lines
+            )
+            .is_err()
+        );
+        assert!(
+            validate_output(&TextReadSelection::Bytes { start_byte: 0 }, 1_024, &lines).is_err()
+        );
+
+        let search = TextReadSelection::Search {
+            query: "z".into(),
+            case_sensitive: true,
+            context_lines: 0,
+            max_matches: 10,
+        };
+        let mut found = output("", 5_000, "a".repeat(64));
+        found.matches = vec![
+            TextReadMatch {
+                line: 1,
+                byte_offset: 0,
+                text: "z".repeat(600),
+            },
+            TextReadMatch {
+                line: 2,
+                byte_offset: 700,
+                text: "z".repeat(500),
+            },
+        ];
+        assert!(validate_output(&search, 1_024, &found).is_err());
     }
 }

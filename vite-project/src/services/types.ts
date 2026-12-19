@@ -2436,11 +2436,6 @@ export type CapabilityGrantDto = {
     */
     capabilityId: string;
     /**
-     * @minLength 0
-     * @type integer, int64
-    */
-    expiresAtUnixMs: number;
-    /**
      * @type string
     */
     grantId: string;
@@ -2973,6 +2968,18 @@ export type ToolAuthorization = {
     concrete_call_reviewed: boolean;
 };
 
+export const modelOutputStageEnum = {
+    preview: "preview",
+    final: "final"
+} as const;
+
+export type ModelOutputStageEnumKey = (typeof modelOutputStageEnum)[keyof typeof modelOutputStageEnum];
+
+/**
+ * @description Kind of a streamed [`AgentEvent`] frame. `Answer`, `Error`, and `Retracted` are terminal.\nLifecycle stage of `tool_model_output` for out-of-order merge protection.
+*/
+export type ModelOutputStage = ModelOutputStageEnumKey;
+
 export type SnapshotToolCallDto = {
     /**
      * @type string
@@ -3055,10 +3062,21 @@ export type SnapshotMessageDto = {
     */
     citationsIncomplete?: boolean;
     /**
+     * @description True when this assistant message was committed as the explicit final answer for its turn.
+     * @type boolean | undefined
+    */
+    finalAnswer?: boolean;
+    /**
      * @description Stable message id used to key and deduplicate rendered turns.
      * @type string
     */
     id: string;
+    /**
+     * @description Model-facing tool output for `message_id` when it differs from raw `text`.
+     * @type string,null
+    */
+    modelOutput?: string | null;
+    modelOutputStage?: (null | ModelOutputStage);
     /**
      * @description Reviewed readable reasoning; no signatures or opaque provider replay.
      * @type string,null
@@ -4165,11 +4183,6 @@ export type GrantRequestItemDto = {
      * @type integer, int32
     */
     suggestedMaxUses: number;
-    /**
-     * @minLength 0
-     * @type integer, int32
-    */
-    suggestedTtlSeconds: number;
     tableConfirmation?: (null | TableConfirmationDto);
     textFileConfirmation?: (null | TextFileConfirmationDto);
     /**
@@ -4195,6 +4208,11 @@ export type PermissionRequestStateDtoEnumKey = (typeof permissionRequestStateDto
 export type PermissionRequestStateDto = PermissionRequestStateDtoEnumKey;
 
 export type PermissionRequestDto = {
+    /**
+     * @description Whether the owner must decide this pending request now (e.g. interactive\ncommand or AI approval review ended unavailable). Computed by the host.
+     * @type boolean | undefined
+    */
+    awaitingOwner?: boolean;
     /**
      * @type string
     */
@@ -13374,11 +13392,6 @@ export type PermissionItemDecisionBody = ({
      * @type array
     */
     resource_scope: string[];
-    /**
-     * @minLength 0
-     * @type integer, int32
-    */
-    ttl_seconds: number;
 } | {
     /**
      * @type string
@@ -16391,11 +16404,6 @@ export type RestResponseCapabilityGrantDto = {
          * @type string
         */
         capabilityId: string;
-        /**
-         * @minLength 0
-         * @type integer, int64
-        */
-        expiresAtUnixMs: number;
         /**
          * @type string
         */

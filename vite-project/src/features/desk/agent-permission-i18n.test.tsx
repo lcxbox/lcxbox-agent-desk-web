@@ -19,7 +19,7 @@ describe('permission internationalization', () => {
                 itemId: 'read', providerId: 'desktop.session', toolName: 'inspect_desktop_session',
                 reason: 'User-provided reason', expectedEffect: 'read_device',
                 resourceScope: ['target:current_device', 'target:another-device'], operationScope: ['observe'],
-                exportDestinations: [], suggestedMaxUses: 2, suggestedTtlSeconds: 300,
+                exportDestinations: [], suggestedMaxUses: 2,
             }],
         };
         const onDecide = vi.fn().mockResolvedValue(true);
@@ -36,7 +36,7 @@ describe('permission internationalization', () => {
         fireEvent.click(screen.getByRole('button', { name: approveText }));
         await waitFor(() => expect(onDecide).toHaveBeenCalledWith(request, [{
             itemId: 'read', decision: 'approve', resource_scope: ['target:current_device'],
-            operation_scope: ['observe'], export_destinations: [], ttl_seconds: 300, max_uses: 2,
+            operation_scope: ['observe'], export_destinations: [], max_uses: 2,
         }]));
     });
 
@@ -50,7 +50,7 @@ describe('permission internationalization', () => {
                 itemId: 'restore', providerId: 'file.text', toolName: 'restore_changes',
                 reason: "Requested by the agent's tool call.", expectedEffect: 'write_artifact',
                 resourceScope: ['selected:sha256:abc'], operationScope: ['create_new_artifact'],
-                exportDestinations: [], suggestedMaxUses: 1, suggestedTtlSeconds: 300,
+                exportDestinations: [], suggestedMaxUses: 1,
             }],
         };
         const onDecide = vi.fn().mockResolvedValue(true);

@@ -287,7 +287,20 @@ pub(crate) async fn prepare_on<'a>(
         }) {
             if let Some(previous) = old.get(message.message_id.as_str()) {
                 if previous != &message {
-                    return Err(AgentStoreError::Inaccessible);
+                    // Allow only the strict one-way transition of display-only
+                    // `sent_model_output`: `None -> Preview*`, `None -> Frozen*`,
+                    // or `Preview* -> Frozen*`. Any other mutation fails closed.
+                    if !desk_diagnose_core::chat::SentModelOutput::allows_transition(
+                        previous.sent_model_output.as_ref(),
+                        message.sent_model_output.as_ref(),
+                    ) {
+                        return Err(AgentStoreError::Inaccessible);
+                    }
+                    let mut with_frozen_output = (*previous).clone();
+                    with_frozen_output.sent_model_output = message.sent_model_output.clone();
+                    if with_frozen_output != *message {
+                        return Err(AgentStoreError::Inaccessible);
+                    }
                 }
             } else {
                 prepared.needs_live_lease = true;

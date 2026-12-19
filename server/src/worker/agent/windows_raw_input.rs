@@ -373,6 +373,7 @@ mod tests {
                 dpi_x: dpi,
                 dpi_y: dpi,
             },
+            observation_id: None,
             step: RawInputStep::KeyPress {
                 key: RawInputKey::Escape,
             },

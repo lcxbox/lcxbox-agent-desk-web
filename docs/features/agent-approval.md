@@ -26,7 +26,7 @@ Expand a tool activity to see its authorization source, any individual review an
 
 If a tool is not loaded, ask the agent to load the available tool. If a directory is required, confirm the device and path. For stale device information, a disabled policy or an unavailable app connection, reconnect the device and check the relevant settings. Loading a tool grants no permission to use it.
 
-When a card appears, check the device, application or account, target, expiry and number of uses. Narrow the scope to the task where possible. Check the device receipt after approval to see whether the action succeeded.
+When a card appears, check the device, application or account, target and number of uses. Narrow the scope to the task where possible. Check the device receipt after approval to see whether the action succeeded.
 
 Ordinary read access does not authorize file changes, keyboard or mouse input, command execution, external sends or disclosure of protected content to a model. Eligible template commands run without an approval card.
 
@@ -73,6 +73,6 @@ Approval model settings include recording controls: enabled, 7 days, 256 MiB ins
 
 Automatic review handles the same permission request as owner review. A batch may contain approvals, model denials and system blocks. It commits once after every item finishes, and only approved items receive grants. Each item shows its source, outcome and reason. Provider, connection, timeout, output, configuration and budget failures are distinct from model risk judgments and do not cancel other approved items. Stop, new input, delegation revocation and an already committed owner decision take precedence over late reviews.
 
-Completed command receipts with verifiable content remain historical evidence after their execution references expire; this never authorizes repeating the command. Expired UI, file or attachment references remain invalid for current actions, and current-target errors are returned before a permission request is submitted. Unrelated old grant expiry or revocation does not invalidate a new request. Later approval-model configuration changes do not revoke completed grants; their own scope, lifetime, usage and revocation still apply.
+Completed command receipts with verifiable content remain historical evidence after their execution references expire; this never authorizes repeating the command. Expired UI, file or attachment references remain invalid for current actions, and current-target errors are returned before a permission request is submitted. Unrelated old grant revocation does not invalidate a new request. Later approval-model configuration changes do not revoke completed grants; their own scope, remaining uses and revocation still apply.
 
 If review fails, check permission history to see which actions ran. The service makes one extra correction attempt by default for a malformed review response. A refusal, timeout, interrupted connection or unknown outcome does not trigger format correction. Check the device before repeating a send or write whose outcome is unknown.

@@ -16,10 +16,10 @@ pub mod upload;
 pub const READ_ATTACHMENT_TOOL: &str = "read_conversation_attachment";
 /// Larger text results are externalized and read by page; a typical small
 /// source file or log excerpt stays inline.
-pub const INLINE_TEXT_BYTES: usize = 16 * 1024;
+pub const INLINE_TEXT_BYTES: usize = 32 * 1024;
 /// Structured results stay inline up to this size so a typical observation
 /// needs no extra attachment read.
-pub const INLINE_JSON_BYTES: usize = 16 * 1024;
+pub const INLINE_JSON_BYTES: usize = 32 * 1024;
 pub const MAX_JSON_BYTES: usize = 32 * 1024;
 pub const MAX_TEXT_BYTES: usize = 400_000;
 pub const MAX_UPLOAD_BYTES: usize = 2 * 1024 * 1024;

@@ -92,7 +92,7 @@ fn word_output_name_and_receipt_share_limits() {
 }
 
 #[test]
-fn existing_adapter_wire_indices_are_unchanged_and_word_is_appended() {
+fn existing_adapter_wire_indices_are_unchanged_and_word_and_macos_raw_input_preserve_order() {
     use ComputerUseAdapterKind::*;
     for (index, kind) in [
         WindowsUia,
@@ -111,6 +111,11 @@ fn existing_adapter_wire_indices_are_unchanged_and_word_is_appended() {
         BrowserExtension,
         OutlookNewMailto,
         OfficeWord,
+        LinuxAtspi,
+        LinuxWaylandOutput,
+        NativeApplication,
+        DocumentConversion,
+        MacosRawInput,
     ]
     .into_iter()
     .enumerate()
@@ -125,5 +130,9 @@ fn existing_adapter_wire_indices_are_unchanged_and_word_is_appended() {
     assert_eq!(
         serde_json::to_string(&OfficeWord).unwrap(),
         "\"office_word\""
+    );
+    assert_eq!(
+        serde_json::to_string(&MacosRawInput).unwrap(),
+        "\"macos_raw_input\""
     );
 }

@@ -264,9 +264,6 @@ pub fn bind_ai_permission_grants(
         if review.candidate_expires_at_unix_ms <= now_unix_ms {
             return Err(internal("AI review candidate has expired"));
         }
-        grant.expires_at_unix_ms = grant
-            .expires_at_unix_ms
-            .min(review.candidate_expires_at_unix_ms);
         grant.issued_by = CapabilityGrantIssuer::AiApproval(AiApprovalGrantProvenance {
             delegation_id: delegation.delegation_id.clone(),
             delegation_revision: delegation.revision,
@@ -391,7 +388,6 @@ pub fn build_permission_grants(
             resource_scope,
             operation_scope,
             export_destinations,
-            ttl_seconds,
             max_uses,
         }) = decisions.get(requested.item_id.as_str()).copied()
         else {
@@ -916,7 +912,7 @@ pub fn build_permission_grants(
             )
         };
         let (use_policy, canonical_input_digest_sha256) = if external_web_host {
-            (CapabilityGrantUsePolicy::UntilExpiry, None)
+            (CapabilityGrantUsePolicy::UntilRevoked, None)
         } else if application_scope.is_some() {
             (CapabilityGrantUsePolicy::Reusable, None)
         } else if risk_tier == desk_agent_protocol::capability_grant::CapabilityRiskTier::R3
@@ -940,16 +936,7 @@ pub fn build_permission_grants(
                 requested.canonical_input_digest_sha256.clone(),
             )
         };
-        let expires_at_unix_ms = context
-            .now_unix_ms
-            .checked_add(u64::from(*ttl_seconds).saturating_mul(1_000))
-            .ok_or_else(|| internal("grant expiry exceeds timestamp range"))?;
-        let expires_at_unix_ms = original_read.map_or(expires_at_unix_ms, |(_, expiry)| {
-            expires_at_unix_ms.min(expiry)
-        });
-        let expires_at_unix_ms = artifact.as_ref().map_or(expires_at_unix_ms, |plan| {
-            expires_at_unix_ms.min(plan.valid_until_unix_ms())
-        });
+        let _ = (&original_read, &artifact);
         let grant_id =
             permission_item_grant_id(&session.conversation_id, request, &requested.item_id);
         let export_destinations = if exact_external_query {
@@ -1006,7 +993,6 @@ pub fn build_permission_grants(
             canonical_input_digest_sha256,
             issued_by: CapabilityGrantIssuer::UserDecision,
             issued_at_unix_ms: context.now_unix_ms,
-            expires_at_unix_ms,
             remaining_uses: if external_web_host { 1 } else { *max_uses },
             limits: CapabilityGrantLimits {
                 max_bytes_per_call: capability.wire.limits.max_output_bytes,
@@ -1081,7 +1067,7 @@ pub fn tool_authorization(
     use desk_agent_protocol::capability_grant::CapabilityGrantIssuer as Issuer;
     let authority = match &grant.issued_by {
         Issuer::PolicyAuto => Source::PolicyAuto,
-        Issuer::ScheduledRun(_) => Source::ScheduledRun,
+        Issuer::ScheduledRun { .. } | Issuer::ScheduledRunException(_) => Source::ScheduledRun,
         Issuer::ApprovalExemption(_) => Source::CommandTemplate,
         Issuer::DirectoryScope(_) => Source::DirectoryScope,
         Issuer::AiApproval(_) => Source::AiApproval,
@@ -1229,7 +1215,7 @@ pub fn permission_request_can_renew(
     session: &PersistedAgentSession,
     request: &crate::dynamic_run::PermissionRequest,
     grants: &[desk_agent_protocol::capability_grant::CapabilityGrant],
-    now: u64,
+    _now: u64,
 ) -> bool {
     // A settled group whose approval issued no grant (a member's issuance
     // failed at settlement) is asked for again, never answered as approved.
@@ -1270,7 +1256,7 @@ pub fn permission_request_can_renew(
                     && grant.target_device_id == permission_device_id(session, request)
 
                     && grant.revoked_at_unix_ms.is_none()
-                    && (grant.remaining_uses == 0 || grant.expires_at_unix_ms <= now
+                    && (grant.remaining_uses == 0
                         // Included observation can outlive a consumed one-shot action.
                         // A renewed action still requires a new owner decision.
                         || (item.item_id == format!("included-{}", item.tool_name)

@@ -218,7 +218,6 @@ fn approve(
             export_destinations: vec![],
             canonical_input_json: None,
             canonical_input_digest_sha256: Some(confirmation.canonical_input_digest_sha256.clone()),
-            suggested_ttl_seconds: 300,
             suggested_max_uses: 1,
             reason: "approved".into(),
         }],

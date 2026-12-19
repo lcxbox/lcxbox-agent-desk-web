@@ -26,8 +26,8 @@ export function useAgentInputMode(scope: string, model: string, draftKey: string
     const preferred = busy ? preferences.get(scope) ?? 'queue' : 'queue';
     const mode = binding?.mode ?? preferred;
     const expected = mode === 'steer' ? (binding ? binding.expected : target) : undefined;
-    const stale = !!binding && (binding.scope !== scope || binding.model !== model
-        || (mode === 'steer' && !sameSteerTarget(expected, target)));
+    const stale = !!binding && mode === 'steer'
+        && (binding.scope !== scope || binding.model !== model || !sameSteerTarget(expected, target));
     useLayoutEffect(() => {
         if (editing && !binding) setBinding({ scope, model, mode, expected });
         if (!editing && binding) setBinding(null);

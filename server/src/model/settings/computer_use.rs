@@ -84,7 +84,7 @@ impl ComputerUseSettings {
             && (self.generic_semantic_ui
                 || self.browser_semantic
                 || (cfg!(windows) && (self.raw_input_fallback || self.communication_handoff))
-                || (cfg!(target_os = "macos") && self.iwork_semantic))
+                || (cfg!(target_os = "macos") && (self.iwork_semantic || self.raw_input_fallback)))
     }
 
     #[must_use]
@@ -469,7 +469,7 @@ mod tests {
         assert!(platform(|settings| settings.browser_semantic = true));
         assert_eq!(
             platform(|settings| settings.raw_input_fallback = true),
-            cfg!(windows)
+            cfg!(any(windows, target_os = "macos"))
         );
         assert!(!platform(|settings| settings.office_semantic = true));
         assert_eq!(

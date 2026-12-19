@@ -1765,7 +1765,6 @@ async fn run_selected_command(finish: SelectedCommandFinish) {
                         resource_scope: item.resource_scope.clone(),
                         operation_scope: item.operation_scope.clone(),
                         export_destinations: vec![],
-                        ttl_seconds: 60,
                         max_uses: 1,
                     },
                 }],
@@ -3116,7 +3115,12 @@ async fn run_selected_device_reads(scenario: SelectedReadScenario) {
                         .and_then(|m| serde_json::from_str(m["content"].as_str()?).ok())
                         .expect("model received the directory listing");
                     assert_eq!(listing["directory"], directory);
-                    for entry in listing["entries"].as_array().unwrap() {
+                    for entry in listing["files"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .chain(listing["directories"].as_array().into_iter().flatten())
+                    {
                         if let Some(file) = entry["file"].as_str() {
                             assert!(file.starts_with('f'));
                             listed_files.insert(

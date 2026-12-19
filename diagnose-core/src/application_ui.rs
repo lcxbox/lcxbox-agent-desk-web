@@ -183,7 +183,7 @@ mod tests {
     #[test]
     fn scope_review_uses_observed_application_name_and_owner_expiry() {
         let app = json!({"token":"calendar","snapshot_id":"apps","object_kind":"application","expires_at":"2026-09-11T03:10:00Z"});
-        let call = ToolCall { id:"request".into(),name:REQUEST_CAPABILITY_GRANTS_TOOL_NAME.into(),arguments_json:json!({"items":[{"item_id":"app","tool_name":"execute_ui_actions","reason":"Add meeting","suggested_ttl_seconds":900,"suggested_max_uses":8,"application_scope":{"application":app,"application_name":"invented label","actions":["invoke","set_value"]}}]}).to_string() };
+        let call = ToolCall { id:"request".into(),name:REQUEST_CAPABILITY_GRANTS_TOOL_NAME.into(),arguments_json:json!({"items":[{"item_id":"app","tool_name":"execute_ui_actions","reason":"Add meeting","suggested_max_uses":8,"application_scope":{"application":app,"application_name":"invented label","actions":["invoke","set_value"]}}]}).to_string() };
         let registry = crate::ai_agent::ai_agent_provider_registry();
         let mut request = build_permission_request(
             &call,
@@ -196,7 +196,6 @@ mod tests {
         assert!(bind_request(&mut request, &[]).is_err());
         let observation = ChatMessage::tool_result("result","inspect",json!({"ReadContext":{"DesktopSessionInspect":{"session":{"token":"session","snapshot_id":"apps","object_kind":"desktop_session","expires_at":"2026-09-11T03:10:00Z"},"os":"macos","interactive_session_incarnation":"session","active_application":app,"active_application_name":"Calendar"}}}).to_string());
         bind_request(&mut request, &[observation]).unwrap();
-        assert_eq!(request.items[0].suggested_ttl_seconds, 900);
         let scope = from_canonical(
             &request.items[0].tool_name,
             request.items[0].canonical_input_json.as_deref(),
@@ -220,7 +219,7 @@ mod tests {
         let call = ToolCall {
             id: "request".into(),
             name: REQUEST_CAPABILITY_GRANTS_TOOL_NAME.into(),
-            arguments_json: json!({"items":[{"item_id":"click","tool_name":"execute_ui_actions","reason":"Click","suggested_ttl_seconds":30,"suggested_max_uses":1,"exact_input":{"application":application,"target":target,"action":{"kind":"invoke"}}}]}).to_string(),
+            arguments_json: json!({"items":[{"item_id":"click","tool_name":"execute_ui_actions","reason":"Click","suggested_max_uses":1,"exact_input":{"application":application,"target":target,"action":{"kind":"invoke"}}}]}).to_string(),
         };
         let error = build_permission_request(
             &call,
@@ -238,7 +237,7 @@ mod tests {
     #[test]
     fn invalid_batch_reports_no_card_and_prerequisite_recovery() {
         let registry = crate::ai_agent::ai_agent_provider_registry();
-        let call = ToolCall { id:"batch".into(),name:REQUEST_CAPABILITY_GRANTS_TOOL_NAME.into(),arguments_json:json!({"items":[{"item_id":"read","tool_name":"inspect_desktop_ui","reason":"Inspect","suggested_ttl_seconds":300,"suggested_max_uses":8},{"item_id":"click","tool_name":"execute_ui_actions","reason":"Click unknown target","suggested_ttl_seconds":300,"suggested_max_uses":1}]}).to_string() };
+        let call = ToolCall { id:"batch".into(),name:REQUEST_CAPABILITY_GRANTS_TOOL_NAME.into(),arguments_json:json!({"items":[{"item_id":"read","tool_name":"inspect_desktop_ui","reason":"Inspect","suggested_max_uses":8},{"item_id":"click","tool_name":"execute_ui_actions","reason":"Click unknown target","suggested_max_uses":1}]}).to_string() };
         let error = build_permission_request(
             &call,
             &registry,

@@ -11,16 +11,39 @@ use desk_agent_protocol::{
 use foreign_types::ForeignType;
 use objc2::{class, msg_send, rc::autoreleasepool, runtime::AnyObject};
 use objc2_foundation::NSPoint;
-use std::{ffi::c_void, sync::OnceLock, time::Duration};
+use std::{
+    ffi::c_void,
+    sync::{
+        OnceLock,
+        atomic::{AtomicIsize, Ordering},
+    },
+    time::Duration,
+};
 use unicode_segmentation::UnicodeSegmentation;
 
 // Soft UTF-16 code-unit threshold per CGEvent string chunk for AppKit / Carbon /
 // Electron compatibility; core-graphics 0.23.2 CGEvent::set_string has no
 // lower-level 20-unit truncation.
-const TYPE_TEXT_CHUNK_MAX_UTF16: usize = 20;
+pub(super) const TYPE_TEXT_CHUNK_MAX_UTF16: usize = 20;
 const TYPE_TEXT_CHUNK_DELAY: Duration = Duration::from_millis(5);
+const DOUBLE_CLICK_TAP_GAP: Duration = Duration::from_millis(25);
+const CLICK_SETTLE_DELAY: Duration = Duration::from_millis(35);
 
-fn chunk_type_text(text: &str, max_utf16_units: usize) -> Vec<&str> {
+static NEXT_MOUSE_EVENT_NUMBER: AtomicIsize = AtomicIsize::new(1);
+
+fn next_mouse_event_number() -> isize {
+    NEXT_MOUSE_EVENT_NUMBER.fetch_add(1, Ordering::Relaxed)
+}
+
+fn mouse_event_pressure(kind: CGEventType) -> f32 {
+    if matches!(kind, CGEventType::LeftMouseUp) {
+        0.0
+    } else {
+        1.0
+    }
+}
+
+pub(super) fn chunk_type_text(text: &str, max_utf16_units: usize) -> Vec<&str> {
     let mut chunks = Vec::new();
     let mut chunk_start = 0;
     let mut chunk_utf16 = 0;
@@ -140,7 +163,7 @@ fn mouse_event(
     autoreleasepool(|_| unsafe {
         let process: *mut AnyObject = msg_send![class!(NSProcessInfo), processInfo];
         let uptime: f64 = msg_send![process, systemUptime];
-        let event: *mut AnyObject = msg_send![class!(NSEvent),mouseEventWithType:kind as usize location:NSPoint::new(point.x,point.y) modifierFlags:1usize<<20 timestamp:uptime windowNumber:target.window_id as isize context:std::ptr::null::<AnyObject>() eventNumber:1isize clickCount:count as isize pressure:1.0f32];
+        let event: *mut AnyObject = msg_send![class!(NSEvent),mouseEventWithType:kind as usize location:NSPoint::new(point.x,point.y) modifierFlags:1usize<<20 timestamp:uptime windowNumber:target.window_id as isize context:std::ptr::null::<AnyObject>() eventNumber:next_mouse_event_number() clickCount:count as isize pressure:mouse_event_pressure(kind)];
         if event.is_null() {
             return Err(failure("Cannot construct a window mouse event"));
         }
@@ -229,16 +252,25 @@ pub(super) fn validate(
     }
     Ok(Some(point))
 }
-/// The caller checks cancellation between events; a started down/up pair is always released.
+#[cfg(test)]
 pub(super) fn apply(
     target: &Target,
     input: &BackgroundInputAction,
     geometry: Option<&WindowInputGeometry>,
     check: impl Fn() -> Result<(), AgentError>,
 ) -> Result<(usize, Option<serde_json::Value>), AgentError> {
-    let point = validate(target, input, geometry)?;
+    apply_with_effect(target, input, geometry, check).map_err(|(error, _)| error)
+}
+
+pub(super) fn apply_with_effect(
+    target: &Target,
+    input: &BackgroundInputAction,
+    geometry: Option<&WindowInputGeometry>,
+    check: impl Fn() -> Result<(), AgentError>,
+) -> Result<(usize, Option<serde_json::Value>), (AgentError, bool)> {
+    let point = validate(target, input, geometry).map_err(|e| (e, false))?;
     tracing::debug!(pid=target.pid, window_id=target.window_id, action=?input.kind(), "dispatching macOS background input");
-    let source = source()?;
+    let source = source().map_err(|e| (e, false))?;
     let sent = std::cell::Cell::new(0usize);
     let pair = |down: CGEvent, up: CGEvent| -> Result<(), AgentError> {
         check()?;
@@ -279,16 +311,23 @@ pub(super) fn apply(
                 )?,
             )?,
             BackgroundInputAction::Click { .. } | BackgroundInputAction::DoubleClick { .. } => {
-                for count in 1..=if matches!(input, BackgroundInputAction::DoubleClick { .. }) {
+                let taps = if matches!(input, BackgroundInputAction::DoubleClick { .. }) {
                     2
                 } else {
                     1
-                } {
+                };
+                for count in 1..=taps {
+                    if count > 1 {
+                        check()?;
+                        std::thread::sleep(DOUBLE_CLICK_TAP_GAP);
+                    }
                     pair(
                         mouse_event(CGEventType::LeftMouseDown, target, point.unwrap(), count)?,
                         mouse_event(CGEventType::LeftMouseUp, target, point.unwrap(), count)?,
                     )?;
                 }
+                check()?;
+                std::thread::sleep(CLICK_SETTLE_DELAY);
             }
             BackgroundInputAction::Scroll {
                 horizontal,
@@ -335,7 +374,13 @@ pub(super) fn apply(
         Ok(())
     })();
     let sent = sent.get();
-    result.map_err(|mut e:AgentError|{e.message=format!("{}; {sent} input events dispatched. Read the current UI before deciding the next action.",e.message);e})?;
+    result.map_err(|mut e: AgentError| {
+        e.message = format!(
+            "{}; {sent} input events dispatched. Read the current UI before deciding the next action.",
+            e.message
+        );
+        (e, sent > 0)
+    })?;
     let last_scroll = match input {
         BackgroundInputAction::Scroll {
             horizontal,
@@ -477,5 +522,13 @@ mod tests {
         assert_eq!(sent_chunks.len(), 2);
         assert_eq!(sent, 4);
         assert_eq!(sent_chunks.concat(), "a".repeat(40));
+    }
+    #[test]
+    fn mouse_event_pressure_releases_on_left_mouse_up_and_event_numbers_increment() {
+        assert_eq!(mouse_event_pressure(CGEventType::LeftMouseDown), 1.0);
+        assert_eq!(mouse_event_pressure(CGEventType::LeftMouseUp), 0.0);
+        let first = next_mouse_event_number();
+        let second = next_mouse_event_number();
+        assert!(second > first);
     }
 }

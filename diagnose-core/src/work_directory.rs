@@ -337,11 +337,7 @@ pub(crate) fn decide(
         crate::dynamic_run::PermissionDecisionActor::Owner
             | crate::dynamic_run::PermissionDecisionActor::AiApproval
     );
-    if let PermissionItemDecision::Approve {
-        max_uses: 1,
-        ttl_seconds,
-        ..
-    } = &result.decision
+    if let PermissionItemDecision::Approve { max_uses: 1, .. } = &result.decision
         && allowed
         && let Ok(timestamp) = desk_utils::datetime::parse_rfc3339(&event.event.created_at)
     {
@@ -350,8 +346,7 @@ pub(crate) fn decide(
             request,
             &item.item_id,
         ));
-        intent.grant_expires =
-            (timestamp.as_millisecond() as u64).saturating_add(u64::from(*ttl_seconds) * 1000);
+        intent.grant_expires = (timestamp.as_millisecond() as u64).saturating_add(10 * 60 * 1000);
         let review = match &event.decision_source {
             PermissionDecisionSource::AutomaticReview { reviews, .. } => {
                 reviews.iter().find(|r| r.item_id == item.item_id)
@@ -483,7 +478,6 @@ pub fn eligible(
         && receipt.result == ComputerActionResultClass::Verified
         && grant.tool_name == TOOL
         && grant.revoked_at_unix_ms.is_none()
-        && grant.expires_at_unix_ms > now
         && desk_utils::datetime::parse_rfc3339(deadline)
             .is_ok_and(|t| t.as_millisecond() > now as i64)
 }

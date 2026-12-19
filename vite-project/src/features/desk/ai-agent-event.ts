@@ -10,6 +10,7 @@ export type AiAgentEventKind =
     | 'turn_started'
     | 'tool_started'
     | 'tool_finished'
+    | 'tool_model_output_projected'
     | 'visual_evidence'
     | 'document_preview'
     | 'permission_required'
@@ -39,7 +40,10 @@ export type AiAgentEvent = {
     tool_status?: ToolStatus | null;
     authorization?: ToolAuthorization | null;
     background_task_id?: string | null;
+    message_id?: string | null;
     tool_output?: string | null;
+    tool_model_output?: string | null;
+    tool_model_output_stage?: 'preview' | 'final' | null;
     visual_evidence?: AiAgentVisualEvidence | null;
     document_preview?: AiAgentDocumentPreview | null;
     document_preview_target_ref?: string | null;

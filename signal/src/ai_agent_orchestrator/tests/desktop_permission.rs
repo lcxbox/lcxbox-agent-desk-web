@@ -557,7 +557,6 @@ async fn run_desktop_history_case(
                             resource_scope: request.items[0].resource_scope.clone(),
                             operation_scope: request.items[0].operation_scope.clone(),
                             export_destinations: vec![],
-                            ttl_seconds: 120,
                             max_uses: 1,
                         }
                     } else {
@@ -995,7 +994,6 @@ async fn run_desktop_history_case(
                             resource_scope: wait_perm.items[0].resource_scope.clone(),
                             operation_scope: wait_perm.items[0].operation_scope.clone(),
                             export_destinations: vec![],
-                            ttl_seconds: 120,
                             max_uses: 1,
                         },
                     }],
@@ -1573,6 +1571,7 @@ fn concrete_ui_nodes() -> Vec<UiNodeProjection> {
             toggle_state: None,
             enabled: Some(true),
             supported_actions: vec![UiSemanticActionKind::Select],
+            ancestor_path: vec![],
         },
     )
     .collect()
@@ -1738,7 +1737,6 @@ async fn seed_command_history(db: &crate::config::connection::DatabaseConnection
                 Sha256::digest(canonical.as_bytes())
             )),
             canonical_input_json: Some(canonical),
-            suggested_ttl_seconds: 120,
             suggested_max_uses: 1,
             reason: "Synthetic retained command decision; no command is executed".into(),
         };

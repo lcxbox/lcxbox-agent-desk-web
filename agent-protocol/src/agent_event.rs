@@ -59,6 +59,26 @@ pub enum ToolStatus {
 }
 
 /// Kind of a streamed [`AgentEvent`] frame. `Answer`, `Error`, and `Retracted` are terminal.
+/// Lifecycle stage of `tool_model_output` for out-of-order merge protection.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    Serialize,
+    Deserialize,
+    SchemaWrite,
+    SchemaRead,
+    ToSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum ModelOutputStage {
+    Preview,
+    Final,
+}
+
 #[derive(
     Debug,
     Clone,
@@ -96,6 +116,9 @@ pub enum AgentEventKind {
     /// `tool_ok` + `tool_output`, plus `background_task_id` when execution
     /// continues in the background.
     ToolFinished,
+    /// First outbound model-projected text committed for an existing tool result
+    /// message (`message_id` + `tool_call_id` + `tool_model_output`).
+    ToolModelOutputProjected,
     /// A screen frame was shown to the model and is available to the active
     /// owner stream as a bounded preview plus auditable metadata.
     VisualEvidence,
@@ -162,10 +185,14 @@ pub struct AgentEvent {
     /// Consumers may pretty-print valid JSON but must treat it as untrusted text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_arguments_json: Option<String>,
-    /// `kind = ToolStarted` / `ToolFinished`: the tool call id, correlating the
-    /// start and finish of one call.
+    /// `kind = ToolStarted` / `ToolFinished` / `ToolModelOutputProjected`:
+    /// the tool call id, correlating the start and finish of one call.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_call_id: Option<String>,
+    /// Result message id correlating `ToolFinished` and `ToolModelOutputProjected`
+    /// with the authoritative persisted tool result message.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_id: Option<String>,
     /// `kind = ToolStarted`: whether the tool is a mutating one waiting for the
     /// operator's approval (vs a read tool that runs immediately).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -178,10 +205,17 @@ pub struct AgentEvent {
     pub tool_status: Option<ToolStatus>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub authorization: Option<ToolAuthorization>,
-    /// `kind = ToolFinished`: the same redacted, bounded text returned to the
-    /// model. It is Provider output, not trusted markup.
+    /// `kind = ToolFinished`: the raw, bounded text returned by the tool.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_output: Option<String>,
+    /// `kind = ToolFinished | ToolModelOutputProjected`: the protocol-neutral
+    /// model-facing text projected for `message_id` when it differs from `tool_output`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_model_output: Option<String>,
+    /// `kind = ToolFinished | ToolModelOutputProjected`: whether the model-facing
+    /// output is an immediate redacted preview or frozen at first real Agent egress.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_model_output_stage: Option<ModelOutputStage>,
     /// `kind = ToolFinished`: the server-issued execution request id when this
     /// result reports a command continuing as a background task.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -237,11 +271,14 @@ impl AgentEvent {
             tool_name: None,
             tool_arguments_json: None,
             tool_call_id: None,
+            message_id: None,
             awaiting_approval: false,
             tool_ok: None,
             tool_status: None,
             authorization: None,
             tool_output: None,
+            tool_model_output: None,
+            tool_model_output_stage: None,
             background_task_id: None,
             visual_evidence: None,
             document_preview: None,
@@ -420,6 +457,38 @@ impl AgentEvent {
         }
     }
 
+    /// Attach the durable result message id to a `ToolFinished` frame.
+    pub fn with_message_id(mut self, message_id: impl Into<String>) -> Self {
+        self.message_id = Some(message_id.into());
+        self
+    }
+
+    /// Attach an immediate, fully redacted model-facing preview to a `ToolFinished` frame.
+    pub fn with_tool_model_output_preview(mut self, model_output: Option<String>) -> Self {
+        self.tool_model_output = model_output;
+        self.tool_model_output_stage = Some(ModelOutputStage::Preview);
+        self
+    }
+
+    /// A `ToolModelOutputProjected` frame freezing or correcting the model-facing
+    /// output of an already-finished tool result message identified by `message_id`.
+    /// Passing `None` signals that the final model-facing output reverted to raw text.
+    pub fn tool_model_output_projected(
+        request_id: impl Into<String>,
+        seq: u32,
+        message_id: impl Into<String>,
+        tool_call_id: impl Into<String>,
+        model_output: Option<String>,
+    ) -> Self {
+        Self {
+            message_id: Some(message_id.into()),
+            tool_call_id: Some(tool_call_id.into()),
+            tool_model_output: model_output,
+            tool_model_output_stage: Some(ModelOutputStage::Final),
+            ..Self::base(request_id, seq, AgentEventKind::ToolModelOutputProjected)
+        }
+    }
+
     /// Attach the stable background-task correlation id to a `ToolFinished`
     /// dispatch receipt.
     pub fn with_background_task_id(mut self, background_task_id: impl Into<String>) -> Self {
@@ -493,5 +562,38 @@ mod tests {
     fn terminal_kinds_are_closed() {
         assert!(!AgentEvent::status("r", 0, "running").is_terminal());
         assert!(AgentEvent::answer("r", 1, "done").is_terminal());
+        assert!(
+            !AgentEvent::tool_model_output_projected(
+                "r",
+                2,
+                "msg-1",
+                "call-1",
+                Some("proj".into())
+            )
+            .is_terminal()
+        );
+    }
+
+    #[test]
+    fn tool_model_output_projected_roundtrips_json_and_wincode() {
+        let finished = AgentEvent::tool_finished("req-1", 1, "call-1", true, "raw")
+            .with_message_id("msg-1")
+            .with_tool_model_output_preview(Some("preview-view".into()));
+        let projected = AgentEvent::tool_model_output_projected(
+            "req-1",
+            2,
+            "msg-1",
+            "call-1",
+            Some("model-view".into()),
+        );
+        let reverted = AgentEvent::tool_model_output_projected("req-1", 3, "msg-1", "call-1", None);
+        for event in [&finished, &projected, &reverted] {
+            let json = serde_json::to_string(event).unwrap();
+            let decoded: AgentEvent = serde_json::from_str(&json).unwrap();
+            assert_eq!(&decoded, event);
+            let wire = wincode::serialize(event).unwrap();
+            let decoded_wire: AgentEvent = wincode::deserialize(&wire).unwrap();
+            assert_eq!(&decoded_wire, event);
+        }
     }
 }

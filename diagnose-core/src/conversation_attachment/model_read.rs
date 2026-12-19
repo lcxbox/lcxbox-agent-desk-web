@@ -551,7 +551,7 @@ mod tests {
             serde_json::json!({"results":[source],"padding":"x".repeat(20000)}),
         );
         let result = history.last().unwrap();
-        let mut delivery = prepare_delivery(
+        let mut delivery = prepare_delivery_with_forced(
             &DeliveryIdentity {
                 conversation_id: "run",
                 actor_id: "owner",
@@ -564,6 +564,7 @@ mod tests {
                 content: PartContent::Json(result.text.clone()),
                 source_truncated: false,
             }],
+            &[true],
             1,
         )
         .unwrap();
@@ -740,7 +741,7 @@ mod tests {
             },
             vec![OutputPart {
                 name: "result".into(),
-                content: PartContent::Text("\"\\\t\n".repeat(5000)),
+                content: PartContent::Text("\"\\\t\n".repeat(9000)),
                 source_truncated: false,
             }],
             1,
@@ -1036,9 +1037,9 @@ mod tests {
     fn credential_text() -> String {
         format!(
             "{}{KEY}token AKIA{} end\npassword=hunter2\n{}",
-            "filler line before the key\n".repeat(400),
+            "filler line before the key\n".repeat(800),
             "QWER".repeat(4),
-            "filler line after the key\n".repeat(400),
+            "filler line after the key\n".repeat(800),
         )
     }
 
@@ -1079,8 +1080,8 @@ mod tests {
     fn line_ranges_and_searches_select_from_the_redacted_view() {
         let (part, mut input) = text_attachment(credential_text());
         // The derived view has a single line where the key was.
-        input.start_line = Some(401);
-        input.end_line = Some(402);
+        input.start_line = Some(801);
+        input.end_line = Some(802);
         let text = joined(&all_pages(&part, &input, &[32768]));
         assert_eq!(
             text,

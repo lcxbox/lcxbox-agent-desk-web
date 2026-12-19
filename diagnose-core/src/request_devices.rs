@@ -1196,7 +1196,6 @@ pub fn approved_read_tools(
                                 && grant.policy_revision == session.policy_revision
                                 && grant.readiness_revision == target.readiness_revision
                                 && grant.issued_at_unix_ms <= now
-                                && now < grant.expires_at_unix_ms
                                 && grant.remaining_uses > 0
                                 && grant.revoked_at_unix_ms.is_none()
                         })

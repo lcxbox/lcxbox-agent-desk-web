@@ -25,7 +25,6 @@ fn item(device: &str) -> GrantRequestItem {
         export_destinations: vec![],
         canonical_input_json: None,
         canonical_input_digest_sha256: None,
-        suggested_ttl_seconds: 300,
         suggested_max_uses: 2,
         reason: "Inspect selected target".into(),
     }
@@ -107,7 +106,6 @@ fn approve() -> Vec<PermissionDecisionItem> {
             resource_scope: vec!["target:device-1".into()],
             operation_scope: vec!["observe".into()],
             export_destinations: vec![],
-            ttl_seconds: 120,
             max_uses: 1,
         },
     }]

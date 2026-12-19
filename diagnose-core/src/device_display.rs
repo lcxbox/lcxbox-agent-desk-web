@@ -287,6 +287,57 @@ impl TurnSink for DisplaySink<'_> {
             authorization,
         );
     }
+    fn on_tool_outcome_for_message(
+        &mut self,
+        message_id: Option<&str>,
+        call_id: &str,
+        ok: bool,
+        output: &str,
+        background_task_id: Option<&str>,
+        status: Option<desk_agent_protocol::agent_event::ToolStatus>,
+        authorization: Option<desk_agent_protocol::agent_event::ToolAuthorization>,
+    ) {
+        self.inner.on_tool_outcome_for_message(
+            message_id,
+            call_id,
+            ok,
+            output,
+            background_task_id,
+            status,
+            authorization,
+        );
+    }
+    fn on_tool_outcome_with_preview(
+        &mut self,
+        message_id: Option<&str>,
+        call_id: &str,
+        ok: bool,
+        output: &str,
+        model_output_preview: Option<Option<&str>>,
+        background_task_id: Option<&str>,
+        status: Option<desk_agent_protocol::agent_event::ToolStatus>,
+        authorization: Option<desk_agent_protocol::agent_event::ToolAuthorization>,
+    ) {
+        self.inner.on_tool_outcome_with_preview(
+            message_id,
+            call_id,
+            ok,
+            output,
+            model_output_preview,
+            background_task_id,
+            status,
+            authorization,
+        );
+    }
+    fn on_tool_model_output(
+        &mut self,
+        message_id: &str,
+        call_id: &str,
+        model_output: Option<&str>,
+    ) {
+        self.inner
+            .on_tool_model_output(message_id, call_id, model_output);
+    }
 
     fn on_visual_evidence(
         &mut self,

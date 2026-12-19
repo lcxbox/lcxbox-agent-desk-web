@@ -8,9 +8,6 @@ use desk_agent_protocol::capability_grant::{
 };
 use desk_agent_protocol::exec::ApprovalExemption;
 
-/// How long an exemption grant stays usable after its preparation.
-const EXEMPTION_GRANT_TTL_MS: u64 = 120_000;
-
 /// The grant id of the exempt call `call` (its server action id) in `run`.
 /// Only that call's own preparation issues and selects this grant.
 pub(crate) fn identity(run: &str, call: &str) -> String {
@@ -78,7 +75,6 @@ pub(super) async fn issue_on(
         canonical_input_digest_sha256: Some(call.canonical_input_digest_sha256.into()),
         issued_by: CapabilityGrantIssuer::ApprovalExemption(exemption),
         issued_at_unix_ms: call.now_unix_ms,
-        expires_at_unix_ms: call.now_unix_ms.saturating_add(EXEMPTION_GRANT_TTL_MS),
         remaining_uses: 1,
         limits: CapabilityGrantLimits {
             max_calls: 1,

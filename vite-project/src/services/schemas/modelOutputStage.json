@@ -1,0 +1,1 @@
+{"type":"string","description":"Kind of a streamed [`AgentEvent`] frame. `Answer`, `Error`, and `Retracted` are terminal.\nLifecycle stage of `tool_model_output` for out-of-order merge protection.","enum":["preview","final"],"x-readme-ref-name":"ModelOutputStage"}

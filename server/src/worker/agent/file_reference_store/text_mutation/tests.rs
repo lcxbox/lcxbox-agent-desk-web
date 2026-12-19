@@ -865,14 +865,14 @@ fn a_sixteen_mebibyte_file_reads_in_windows_and_by_search() {
     let read = |selection| {
         read_text(&FileContentReadParams::for_file(
             file.clone(),
-            64 * 1024,
+            32 * 1024,
             selection,
         ))
         .unwrap()
     };
     let first = read(TextReadSelection::Whole);
     assert!(first.truncated);
-    assert!(first.content_utf8.len() <= 64 * 1024);
+    assert!(first.content_utf8.len() <= 32 * 1024);
     assert_eq!(first.sha256, digest(content.as_bytes()));
     assert_eq!(first.byte_len, content.len() as u64);
     assert_eq!(first.total_lines, lines as u64 + 1);
@@ -898,7 +898,7 @@ fn a_sixteen_mebibyte_file_reads_in_windows_and_by_search() {
     assert!(
         read_text(&FileContentReadParams::for_file(
             issue(&path).unwrap(),
-            64 * 1024,
+            32 * 1024,
             TextReadSelection::Whole,
         ))
         .is_err()

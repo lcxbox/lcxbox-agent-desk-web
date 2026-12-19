@@ -871,6 +871,175 @@ impl SignalAgentSessionStore {
     }
 }
 
+pub(crate) async fn insert_task_status_event_on<C: sea_orm::ConnectionTrait>(
+    txn: &C,
+    session: &PersistedAgentSession,
+    update: &TaskStatusUpdatedEvent,
+) -> Result<(), AgentError> {
+    update
+        .validate()
+        .map_err(|error| internal(format!("invalid task-status event: {error}")))?;
+    if update.event.run_id != session.conversation_id
+        || update.event.event_seq != session.last_event_seq
+        || update.event.input_revision != session.input_revision
+        || !session
+            .task_status_projection
+            .as_ref()
+            .is_some_and(|p| p.revision == update.revision && p.items.len() == update.item_count)
+    {
+        return Err(internal("task-status event does not match session state"));
+    }
+    let event_seq = i64::try_from(update.event.event_seq)
+        .map_err(|_| internal("task-status event sequence exceeds SQLite range"))?;
+    let input_revision = i64::try_from(update.event.input_revision)
+        .map_err(|_| internal("task-status input revision exceeds SQLite range"))?;
+    let payload_json = serde_json::to_string(update)
+        .map_err(|error| internal(format!("encode task-status event: {error}")))?;
+    agent_run_event::ActiveModel {
+        event_id: Set(update.event.event_id.clone()),
+        run_id: Set(update.event.run_id.clone()),
+        event_seq: Set(event_seq),
+        input_revision: Set(input_revision),
+        kind: Set(update.event.kind.as_str().into()),
+        correlation_id: Set(update.event.correlation_id.clone()),
+        input_seq: Set(None),
+        actor_id: Set(Some(session.actor_id.clone())),
+        source_envelope_ids_json: Set(serde_json::to_string(&update.event.source_envelope_ids)
+            .map_err(|error| internal(format!("encode task-status source envelopes: {error}")))?),
+        result_envelope_ids_json: Set(serde_json::to_string(&update.event.result_envelope_ids)
+            .map_err(|error| internal(format!("encode task-status result envelopes: {error}")))?),
+        payload_json: Set(payload_json),
+        payload_schema_version: Set(i32::from(AGENT_RUN_EVENT_SCHEMA_VERSION)),
+        created_at: Set(now_from(&update.event.created_at)),
+        ..Default::default()
+    }
+    .insert(txn)
+    .await
+    .map_err(|error| internal(format!("append task-status event: {error}")))?;
+    Ok(())
+}
+
+impl SignalAgentSessionStore {
+    async fn save_response_with_event(
+        &self,
+        session: &mut PersistedAgentSession,
+        seen: &[desk_diagnose_core::subagent::seen::SeenTask],
+        task_status_event: Option<&TaskStatusUpdatedEvent>,
+    ) -> Result<(), AgentError> {
+        let started = std::time::Instant::now();
+        let result = desk_diagnose_core::future::boxed(|| async {
+            if !session.agent_role.is_main() {
+                return crate::agent_subagent_store::save_child_session_with_event(
+                    &self.db,
+                    session,
+                    task_status_event,
+                )
+                .await
+                .map_err(|error| internal(format!("save delegated session: {error}")));
+            }
+            if session.delegation_group_id.is_some() {
+                return desk_diagnose_core::future::send_phase(|| {
+                    crate::agent_subagent_store::save_main_delegation_session_with_event(
+                        &self.db,
+                        session,
+                        seen,
+                        task_status_event,
+                    )
+                })
+                .await
+                .map_err(|error| internal(format!("save delegation source session: {error}")));
+            }
+            let now = desk_agent_data_store::datetime::utc_now();
+            let new_version = session.version + 1;
+            desk_diagnose_core::image_input::retain_latest_session_image(&mut session.conversation)
+                .map_err(|error| internal(format!("invalid session image: {error}")))?;
+            let mut stored = session.clone();
+            // Pixels persist separately as attachments. Keep the latest validated
+            // image in the live turn for the next model step, but save only the
+            // text projection and attachment references in session JSON.
+            desk_diagnose_core::image_input::strip_session_images(&mut stored.conversation);
+            stored.version = new_version;
+            let state_json = stored
+                .encode_json_for_storage()
+                .map_err(|e| internal(format!("encode agent session state: {e}")))?;
+            let lease_deadline = session.turn_state.is_active().then_some(
+                now + desk_agent_data_store::datetime::database_interval(
+                    jiff::SignedDuration::from_secs(LEASE_TTL_SECS),
+                ),
+            );
+            let result = if session.surface == AgentSessionSurface::AiAgent
+                && session.agent_data.is_some()
+            {
+                desk_diagnose_core::future::boxed(|| {
+                    history_save::with_history(
+                        &self.db,
+                        session,
+                        &state_json,
+                        new_version,
+                        now,
+                        lease_deadline,
+                        task_status_event,
+                    )
+                })
+                .await?
+            } else if session.owner_question.as_ref().is_some_and(|w| w.open)
+                || task_status_event.is_some()
+            {
+                let txn = crate::db::begin_write(&self.db, agent_session::Entity)
+                    .await
+                    .map_err(|error| internal(format!("open session transaction: {error}")))?;
+                let update = history_save::persist_on(
+                    &txn,
+                    session,
+                    &state_json,
+                    new_version,
+                    now,
+                    lease_deadline,
+                    None,
+                )
+                .await
+                .map_err(|e| internal(format!("save agent session: {e}")))?;
+                if update.rows_affected != 1 {
+                    txn.rollback().await.ok();
+                    return Err(internal("agent session lease or version was lost"));
+                }
+                if let Some(event) = task_status_event {
+                    insert_task_status_event_on(&txn, session, event).await?;
+                }
+                txn.commit()
+                    .await
+                    .map_err(|e| internal(format!("commit agent session: {e}")))?;
+                update
+            } else {
+                history_save::persist_on(
+                    &self.db,
+                    session,
+                    &state_json,
+                    new_version,
+                    now,
+                    lease_deadline,
+                    None,
+                )
+                .await
+                .map_err(|e| internal(format!("save agent session: {e}")))?
+            };
+            if result.rows_affected != 1 {
+                return Err(internal("agent session lease or version was lost"));
+            }
+            session.version = new_version;
+            Ok(())
+        })
+        .await;
+        log::info!(
+            "[turn-timing] saved session: conversation={}, version={}, elapsed_ms={}",
+            session.conversation_id,
+            session.version,
+            started.elapsed().as_millis()
+        );
+        result
+    }
+}
+
 #[async_trait(?Send)]
 impl SessionSeam for SignalAgentSessionStore {
     async fn recover_failed_turn(
@@ -1298,100 +1467,7 @@ impl SessionSeam for SignalAgentSessionStore {
         session: &mut PersistedAgentSession,
         seen: &[desk_diagnose_core::subagent::seen::SeenTask],
     ) -> Result<(), AgentError> {
-        let started = std::time::Instant::now();
-        let result = desk_diagnose_core::future::boxed(|| async {
-            if !session.agent_role.is_main() {
-                return crate::agent_subagent_store::save_child_session(&self.db, session)
-                    .await
-                    .map_err(|error| internal(format!("save delegated session: {error}")));
-            }
-            if session.delegation_group_id.is_some() {
-                return desk_diagnose_core::future::send_phase(|| {
-                    crate::agent_subagent_store::save_main_delegation_session(
-                        &self.db, session, seen,
-                    )
-                })
-                .await
-                .map_err(|error| internal(format!("save delegation source session: {error}")));
-            }
-            let now = desk_agent_data_store::datetime::utc_now();
-            let new_version = session.version + 1;
-            desk_diagnose_core::image_input::retain_latest_session_image(&mut session.conversation)
-                .map_err(|error| internal(format!("invalid session image: {error}")))?;
-            let mut stored = session.clone();
-            // Pixels persist separately as attachments. Keep the latest validated
-            // image in the live turn for the next model step, but save only the
-            // text projection and attachment references in session JSON.
-            desk_diagnose_core::image_input::strip_session_images(&mut stored.conversation);
-            stored.version = new_version;
-            let state_json = stored
-                .encode_json_for_storage()
-                .map_err(|e| internal(format!("encode agent session state: {e}")))?;
-            let lease_deadline = session.turn_state.is_active().then_some(
-                now + desk_agent_data_store::datetime::database_interval(
-                    jiff::SignedDuration::from_secs(LEASE_TTL_SECS),
-                ),
-            );
-            let result = if session.surface == AgentSessionSurface::AiAgent
-                && session.agent_data.is_some()
-            {
-                desk_diagnose_core::future::boxed(|| {
-                    history_save::with_history(
-                        &self.db,
-                        session,
-                        &state_json,
-                        new_version,
-                        now,
-                        lease_deadline,
-                    )
-                })
-                .await?
-            } else if session.owner_question.as_ref().is_some_and(|w| w.open) {
-                let txn = crate::db::begin_write(&self.db, agent_session::Entity)
-                    .await
-                    .map_err(|error| internal(format!("open question transaction: {error}")))?;
-                let update = history_save::persist_on(
-                    &txn,
-                    session,
-                    &state_json,
-                    new_version,
-                    now,
-                    lease_deadline,
-                    None,
-                )
-                .await
-                .map_err(|e| internal(format!("save question: {e}")))?;
-                txn.commit()
-                    .await
-                    .map_err(|e| internal(format!("commit question: {e}")))?;
-                update
-            } else {
-                history_save::persist_on(
-                    &self.db,
-                    session,
-                    &state_json,
-                    new_version,
-                    now,
-                    lease_deadline,
-                    None,
-                )
-                .await
-                .map_err(|e| internal(format!("save agent session: {e}")))?
-            };
-            if result.rows_affected != 1 {
-                return Err(internal("agent session lease or version was lost"));
-            }
-            session.version = new_version;
-            Ok(())
-        })
-        .await;
-        log::info!(
-            "[turn-timing] saved session: conversation={}, version={}, elapsed_ms={}",
-            session.conversation_id,
-            session.version,
-            started.elapsed().as_millis()
-        );
-        result
+        self.save_response_with_event(session, seen, None).await
     }
 
     async fn settle_goal_slice(
@@ -1529,95 +1605,85 @@ impl SessionSeam for SignalAgentSessionStore {
         session: &mut PersistedAgentSession,
         update: &TaskStatusUpdatedEvent,
     ) -> Result<(), AgentError> {
-        update
-            .validate()
-            .map_err(|error| internal(format!("invalid task-status event: {error}")))?;
-        if update.event.run_id != session.conversation_id
-            || update.event.event_seq != session.last_event_seq
-            || update.event.input_revision != session.input_revision
-            || session.task_status_projection.as_ref() != Some(&update.projection)
-        {
-            return Err(internal("task-status event does not match session state"));
-        }
-
-        let txn = crate::db::begin_write(&self.db, crate::entity::agent_session::Entity)
+        self.save_response_with_event(session, &[], Some(update))
             .await
-            .map_err(|error| internal(format!("begin task-status transaction: {error}")))?;
-        let now = desk_agent_data_store::datetime::utc_now();
-        let old_version = session.version;
-        let new_version = old_version + 1;
-        desk_diagnose_core::image_input::retain_latest_session_image(&mut session.conversation)
-            .map_err(|error| internal(format!("invalid session image: {error}")))?;
-        let mut stored = session.clone();
-        desk_diagnose_core::image_input::strip_session_images(&mut stored.conversation);
-        stored.version = new_version;
-        let state_json = stored
-            .encode_json_for_storage()
-            .map_err(|error| internal(format!("encode agent session state: {error}")))?;
-        let lease_deadline = session.turn_state.is_active().then_some(
-            now + desk_agent_data_store::datetime::database_interval(
-                jiff::SignedDuration::from_secs(LEASE_TTL_SECS),
-            ),
-        );
-        let projection = AgentSessionProjection::from_session(&stored);
-        let result = apply_projection_to_update(
-            agent_session::Entity::update_many()
-                .col_expr(agent_session::Column::StateJson, Expr::value(state_json))
-                .col_expr(agent_session::Column::Version, Expr::value(new_version))
-                .col_expr(
-                    agent_session::Column::LeaseDeadline,
-                    Expr::value(lease_deadline),
-                )
-                .col_expr(agent_session::Column::UpdatedAt, Expr::value(now))
-                .filter(agent_session::Column::ConversationId.eq(&session.conversation_id))
-                .filter(agent_session::Column::Version.eq(old_version))
-                .filter(agent_session::Column::LeaseToken.eq(session.lease_token as i64)),
-            &projection,
-        )
-        .exec(&txn)
-        .await
-        .map_err(|error| internal(format!("save task-status session: {error}")))?;
-        if result.rows_affected != 1 {
-            txn.rollback().await.ok();
-            return Err(internal("agent session lease or version was lost"));
-        }
+    }
 
-        let event_seq = i64::try_from(update.event.event_seq)
-            .map_err(|_| internal("task-status event sequence exceeds SQLite range"))?;
-        let input_revision = i64::try_from(update.event.input_revision)
-            .map_err(|_| internal("task-status input revision exceeds SQLite range"))?;
-        let payload_json = serde_json::to_string(update)
-            .map_err(|error| internal(format!("encode task-status event: {error}")))?;
-        agent_run_event::ActiveModel {
-            event_id: Set(update.event.event_id.clone()),
-            run_id: Set(update.event.run_id.clone()),
-            event_seq: Set(event_seq),
-            input_revision: Set(input_revision),
-            kind: Set(update.event.kind.as_str().into()),
-            correlation_id: Set(update.event.correlation_id.clone()),
-            input_seq: Set(None),
-            actor_id: Set(Some(session.actor_id.clone())),
-            source_envelope_ids_json: Set(serde_json::to_string(&update.event.source_envelope_ids)
-                .map_err(|error| {
-                    internal(format!("encode task-status source envelopes: {error}"))
-                })?),
-            result_envelope_ids_json: Set(serde_json::to_string(&update.event.result_envelope_ids)
-                .map_err(|error| {
-                    internal(format!("encode task-status result envelopes: {error}"))
-                })?),
-            payload_json: Set(payload_json),
-            payload_schema_version: Set(i32::from(AGENT_RUN_EVENT_SCHEMA_VERSION)),
-            created_at: Set(now_from(&update.event.created_at)),
-            ..Default::default()
+    async fn settle_committed_answer(
+        &self,
+        stale_session: &PersistedAgentSession,
+        now: &str,
+    ) -> Result<bool, AgentError> {
+        let Some(turn_id) = stale_session.current_turn_id.as_deref() else {
+            return Ok(false);
+        };
+        if !stale_session.has_explicit_final_answer_in_turn(turn_id) {
+            return Ok(false);
         }
-        .insert(&txn)
-        .await
-        .map_err(|error| internal(format!("append task-status event: {error}")))?;
-        txn.commit()
+        for _ in 0..8 {
+            let txn = crate::db::begin_write(&self.db, agent_session::Entity)
+                .await
+                .map_err(|error| internal(format!("begin committed-answer txn: {error}")))?;
+            let Some(row) = agent_session::Entity::find()
+                .filter(agent_session::Column::ConversationId.eq(&stale_session.conversation_id))
+                .one(&txn)
+                .await
+                .map_err(|error| internal(format!("load committed-answer session: {error}")))?
+            else {
+                return Ok(false);
+            };
+            let mut current = PersistedAgentSession::decode_json(&row.state_json)
+                .map_err(|error| internal(format!("decode committed-answer session: {error}")))?;
+            if current.lease_token != stale_session.lease_token
+                || current.current_turn_id != stale_session.current_turn_id
+                || !current.turn_state.is_active()
+                || !current.has_explicit_final_answer_in_turn(turn_id)
+            {
+                return Ok(false);
+            }
+            let protection = current.context_protection_set();
+            let _ = desk_diagnose_core::conversation_attachment::model_read::release_session_reads(
+                &mut current,
+                &protection,
+            );
+            desk_diagnose_core::image_input::strip_session_images(&mut current.conversation);
+            desk_diagnose_core::visual_evidence::strip_previews(&mut current.visual_evidence);
+            current.terminal_error = None;
+            current.finish_turn(TurnState::Idle, now.to_string());
+            let old_version = row.version;
+            let new_version = old_version + 1;
+            current.version = new_version;
+            let state_json = current
+                .encode_json_for_storage()
+                .map_err(|error| internal(format!("encode committed-answer session: {error}")))?;
+            let projection = AgentSessionProjection::from_session(&current);
+            let result = apply_projection_to_update(
+                agent_session::Entity::update_many()
+                    .col_expr(agent_session::Column::StateJson, Expr::value(state_json))
+                    .col_expr(agent_session::Column::Version, Expr::value(new_version))
+                    .col_expr(
+                        agent_session::Column::LeaseDeadline,
+                        Expr::value(None::<sea_orm::prelude::DateTimeUtc>),
+                    )
+                    .col_expr(agent_session::Column::UpdatedAt, Expr::value(now_from(now)))
+                    .filter(agent_session::Column::Id.eq(row.id))
+                    .filter(agent_session::Column::Version.eq(old_version))
+                    .filter(agent_session::Column::LeaseToken.eq(stale_session.lease_token as i64)),
+                &projection,
+            )
+            .exec(&txn)
             .await
-            .map_err(|error| internal(format!("commit task-status transaction: {error}")))?;
-        session.version = new_version;
-        Ok(())
+            .map_err(|error| internal(format!("save committed-answer session: {error}")))?;
+            if result.rows_affected != 1 {
+                txn.rollback().await.ok();
+                continue;
+            }
+            txn.commit()
+                .await
+                .map_err(|error| internal(format!("commit committed-answer txn: {error}")))?;
+            return Ok(true);
+        }
+        Err(transport("committed-answer settle conflicted; retry"))
     }
 
     async fn validate_task_permission_request(

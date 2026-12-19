@@ -34,7 +34,6 @@ async fn application_catalog_passes_observation_gate_and_reaches_remote_dispatch
         canonical_input_digest_sha256: None,
         issued_by: CapabilityGrantIssuer::UserDecision,
         issued_at_unix_ms: now,
-        expires_at_unix_ms: now + 60_000,
         remaining_uses: 3,
         limits: CapabilityGrantLimits {
             max_bytes_per_call: capability.wire.limits.max_output_bytes,
@@ -102,7 +101,7 @@ async fn application_catalog_passes_observation_gate_and_reaches_remote_dispatch
             name: "list_applications".into(),
             arguments_json: arguments.into(),
         };
-        let result = tools.invoke(&call, &grant, grant.expires_at_unix_ms).await;
+        let result = tools.invoke(&call, &grant, now + 60_000).await;
         let Err(failure) = result else {
             panic!("offline target unexpectedly succeeded")
         };
@@ -119,10 +118,7 @@ async fn application_catalog_passes_observation_gate_and_reaches_remote_dispatch
         name: "list_applications".into(),
         arguments_json: "{}".into(),
     };
-    let Err(failure) = tools
-        .invoke(&invalid, &grant, grant.expires_at_unix_ms)
-        .await
-    else {
+    let Err(failure) = tools.invoke(&invalid, &grant, now + 60_000).await else {
         panic!("missing search accepted")
     };
     assert_eq!(failure.error.kind, AgentErrorKind::InvalidInput);

@@ -9,6 +9,19 @@ use crate::{
 use desk_agent_protocol::capability_grant::CapabilityGrant;
 use desk_diagnose_core::dynamic_run::BackgroundTaskRecord;
 
+struct DigestWriter<'a>(&'a mut Sha256);
+
+impl std::io::Write for DigestWriter<'_> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.update(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 pub(crate) struct AgentSnapshot {
     pub session: SessionSnapshot,
     pub background_tasks: Vec<BackgroundTaskRecord>,
@@ -219,21 +232,22 @@ async fn load_snapshot_on(
     let goal = crate::agent_goal_store::load_latest_for_subject(txn, run, actor, device).await?;
     let pending_goal_open_request =
         crate::agent_goal_open_store::pending_for_subject(txn, run, actor, device).await?;
-    let fingerprint = format!(
-        "{:x}",
-        Sha256::digest(
-            serde_json::to_vec(&(
-                &row.state_json,
-                row.version,
-                &tasks,
-                &grants,
-                &subagents,
-                &goal,
-                &pending_goal_open_request
-            ))
-            .map_err(|_| sea_orm::DbErr::Custom("encode Agent snapshot failed".into()))?
-        )
-    );
+    let mut hasher = Sha256::new();
+    hasher.update((row.state_json.len() as u64).to_le_bytes());
+    hasher.update(row.state_json.as_bytes());
+    hasher.update(row.version.to_le_bytes());
+    serde_json::to_writer(
+        DigestWriter(&mut hasher),
+        &(
+            &tasks,
+            &grants,
+            &subagents,
+            &goal,
+            &pending_goal_open_request,
+        ),
+    )
+    .map_err(|_| sea_orm::DbErr::Custom("encode Agent snapshot failed".into()))?;
+    let fingerprint = format!("{:x}", hasher.finalize());
     let previous = row.snapshot_seq.unwrap_or(row.version).max(row.version);
     if previous < 0 {
         return Err(sea_orm::DbErr::Custom(

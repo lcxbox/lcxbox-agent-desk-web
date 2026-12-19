@@ -6,10 +6,20 @@ use crate::config::connection::DatabaseTransaction;
 
 use desk_diagnose_core::subagent::seen::SeenTask;
 
+#[cfg(test)]
 pub(crate) async fn save_main_delegation_session(
     db: &DatabaseConnection,
     held: &mut PersistedAgentSession,
     seen: &[SeenTask],
+) -> Result<(), DbErr> {
+    save_main_delegation_session_with_event(db, held, seen, None).await
+}
+
+pub(crate) async fn save_main_delegation_session_with_event(
+    db: &DatabaseConnection,
+    held: &mut PersistedAgentSession,
+    seen: &[SeenTask],
+    task_status_event: Option<&desk_diagnose_core::dynamic_run::TaskStatusUpdatedEvent>,
 ) -> Result<(), DbErr> {
     let txn = desk_diagnose_core::future::boxed(|| async {
         crate::db::begin_write(db, session_row::Entity).await
@@ -38,14 +48,21 @@ pub(crate) async fn save_main_delegation_session(
     let version = if held.surface == desk_diagnose_core::session::AgentSessionSurface::AiAgent
         && held.agent_data.is_some()
     {
-        desk_diagnose_core::future::send_phase(|| save_main_history_on(&txn, held, now, seen))
-            .await?
+        desk_diagnose_core::future::send_phase(|| {
+            save_main_history_on(&txn, held, now, seen, task_status_event)
+        })
+        .await?
     } else {
         let version = desk_diagnose_core::future::boxed(|| async {
             super::session::write_child_session_on(&txn, held, now).await
         })
         .await?;
         consume_seen_on(&txn, held, seen, now.timestamp_millis()).await?;
+        if let Some(update) = task_status_event {
+            crate::agent_session_store::insert_task_status_event_on(&txn, held, update)
+                .await
+                .map_err(|error| DbErr::Custom(error.message))?;
+        }
         version
     };
     desk_diagnose_core::future::boxed(|| async { txn.commit().await }).await?;
@@ -74,6 +91,7 @@ async fn save_main_history_on(
     held: &PersistedAgentSession,
     now: sea_orm::prelude::DateTimeUtc,
     seen: &[SeenTask],
+    task_status_event: Option<&desk_diagnose_core::dynamic_run::TaskStatusUpdatedEvent>,
 ) -> Result<i64, DbErr> {
     use super::super::{agent_data_store, agent_session_store::history_save};
     use desk_agent_protocol::ai_agent::history::HistoryAdmission;
@@ -133,6 +151,11 @@ async fn save_main_history_on(
 
     txn.mark_phase("session_persisted");
     consume_seen_on(txn, held, seen, now.timestamp_millis()).await?;
+    if let Some(update) = task_status_event {
+        crate::agent_session_store::insert_task_status_event_on(txn, held, update)
+            .await
+            .map_err(|error| DbErr::Custom(error.message))?;
+    }
     // Citations are optional display metadata in their own savepoint; a
     // failure never discards the answer.
     if desk_diagnose_core::future::boxed(|| prepared.write_citations_on(txn))

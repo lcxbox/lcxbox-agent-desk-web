@@ -797,7 +797,10 @@ pub fn summarize_output(output: &OperationOutput) -> String {
             ),
             R::FileContentSearch(o) => format!(
                 "file.content.search: {} matches in {} files{}",
-                o.matches.len(),
+                o.files
+                    .iter()
+                    .map(|group| group.matches.len())
+                    .sum::<usize>(),
                 o.files_matched,
                 if o.truncated { " (truncated)" } else { "" }
             ),

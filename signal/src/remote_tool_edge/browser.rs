@@ -163,7 +163,6 @@ impl SignalAiAgentTools {
                     canonical_input_digest_sha256: Some(canonical_input_digest_sha256.clone()),
                     issued_by: CapabilityGrantIssuer::PolicyAuto,
                     issued_at_unix_ms: now_unix_ms,
-                    expires_at_unix_ms: now_unix_ms.saturating_add(60_000),
                     remaining_uses: 1,
                     limits: CapabilityGrantLimits {
                         max_bytes_per_call: capability.wire.limits.max_output_bytes,

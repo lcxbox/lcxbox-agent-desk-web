@@ -92,7 +92,7 @@ export type FatalVersionError = {
     message: string | null;
 };
 
-export function useDeskSignaling({ usePrepared = false }: { usePrepared?: boolean } = {}) {
+export function useDeskSignaling({ usePrepared = false, enabled = true }: { usePrepared?: boolean; enabled?: boolean } = {}) {
     const socketRef = useRef<WebSocket | null>(null);
     const [isConnected, setIsConnected] = useState(false);
     /** Close code of the last unexpected socket close (`null` while open).
@@ -150,6 +150,8 @@ export function useDeskSignaling({ usePrepared = false }: { usePrepared?: boolea
     const reconnectAttemptsRef = useRef<number>(0);
     const intentionalCloseRef = useRef<boolean>(false);
     const versionBlockedRef = useRef<boolean>(false);
+    const enabledRef = useRef<boolean>(enabled);
+    enabledRef.current = enabled;
 
     const clearHeartbeat = useCallback(() => {
         if (heartbeatTimerRef.current !== null) {
@@ -175,9 +177,9 @@ export function useDeskSignaling({ usePrepared = false }: { usePrepared?: boolea
     const claimSignalingSocket = usePrepared ? target?.claimSignalingSocket : undefined;
     const refreshTarget = target?.refresh;
     const connect = useCallback(async () => {
-        if (versionBlockedRef.current || intentionalCloseRef.current) return;
+        if (!enabledRef.current || versionBlockedRef.current || intentionalCloseRef.current) return;
         try { if (assertCurrent) await assertCurrent(); } catch { void refreshTarget?.(); return; }
-        if (versionBlockedRef.current || intentionalCloseRef.current) return;
+        if (!enabledRef.current || versionBlockedRef.current || intentionalCloseRef.current) return;
         if (socketRef.current && (socketRef.current.readyState === WebSocket.CONNECTING || socketRef.current.readyState === WebSocket.OPEN)) return;
 
         console.log('Connecting to signaling server...');
@@ -390,7 +392,7 @@ export function useDeskSignaling({ usePrepared = false }: { usePrepared?: boolea
             return { requestId: id, disposition: 'queued' };
         }
         enqueue({ msg, replaceKey: opts.replaceKey, scope: opts.scope, onSent: opts.onSent });
-        if (!socketRef.current || socketRef.current.readyState === WebSocket.CLOSED) {
+        if (enabledRef.current && (!socketRef.current || socketRef.current.readyState === WebSocket.CLOSED)) {
             connect();
         }
         return { requestId: id, disposition: 'queued' };
@@ -415,6 +417,10 @@ export function useDeskSignaling({ usePrepared = false }: { usePrepared?: boolea
     }, []);
 
     useEffect(() => {
+        if (!enabled) {
+            setIsConnected(false);
+            return;
+        }
         intentionalCloseRef.current = false;
         connect();
 
@@ -442,14 +448,14 @@ export function useDeskSignaling({ usePrepared = false }: { usePrepared?: boolea
             offPageFrozen();
             closeForGood();
         };
-    }, [connect, clearHeartbeat, clearReconnectTimer]);
+    }, [enabled, connect, clearHeartbeat, clearReconnectTimer]);
 
     // A failed discovery can leave no socket and no close event to schedule a
     // retry. A later successful discovery may resume this transport without
     // rebuilding an established socket or replaying a terminal operation.
     useEffect(() => {
-        if (target?.discoveryRevision) void connect();
-    }, [target?.discoveryRevision, connect]);
+        if (enabled && target?.discoveryRevision) void connect();
+    }, [enabled, target?.discoveryRevision, connect]);
 
     return {
         isConnected,

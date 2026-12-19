@@ -1,9 +1,9 @@
 import type { AiAgentToolActivity } from './use-ai-agent-chat';
 import { SecretText } from '@/components/secret-placeholder';
 import { Button } from '@/components/ui/button';
-import { AgentCodeBlock } from './agent-code-block';
+import { AgentCodeBlock, AgentOutputViewToggle } from './agent-code-block';
 import { Disclosure } from '@/components/ui/disclosure';
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { AgentFileResult, parseFileReceipt, parseTextFileChange } from './agent-file-result';
 import { AgentLaunchResult, parseLaunchReceipt } from './agent-launch-result';
@@ -92,8 +92,9 @@ export function parseFileSearchSummary(text: string): FileSearchSummary | null {
     }
 }
 
-export function AgentCommandResult({ text, tool, toolStatus = tool?.toolStatus, onLocateCall, onExportBackup, onViewChanges }: {
+export function AgentCommandResult({ text, modelOutput, tool, toolStatus = tool?.toolStatus, onLocateCall, onExportBackup, onViewChanges }: {
     text: string;
+    modelOutput?: string | null;
     tool?: AiAgentToolActivity;
     toolStatus?: AiAgentToolActivity['toolStatus'];
     onLocateCall?: () => void;
@@ -102,6 +103,13 @@ export function AgentCommandResult({ text, tool, toolStatus = tool?.toolStatus, 
     onViewChanges?: (id: string) => void;
 }) {
     const { t, i18n } = useTranslation();
+    const [outputView, setOutputView] = useState<'model' | 'raw'>('model');
+    const effectiveModelOutput = modelOutput ?? tool?.modelOutput ?? null;
+    const hasModelDiff = effectiveModelOutput != null && effectiveModelOutput !== text;
+    const activeText = hasModelDiff && outputView === 'model' ? effectiveModelOutput : text;
+    const toggleAction = hasModelDiff
+        ? <AgentOutputViewToggle view={outputView} onToggle={() => setOutputView(current => current === 'model' ? 'raw' : 'model')} />
+        : undefined;
     const command = useMemo(() => {
         if (tool?.name !== 'exec_command') return null;
         try {
@@ -111,6 +119,7 @@ export function AgentCommandResult({ text, tool, toolStatus = tool?.toolStatus, 
         } catch { return null; }
     }, [tool]);
     const receipt = useMemo(() => parseCommandReceipt(text), [text]);
+    const activeReceipt = useMemo(() => activeText === text ? receipt : parseCommandReceipt(activeText), [activeText, text, receipt]);
     const fileReceipt = useMemo(() => parseFileReceipt(text), [text]);
     const fileChange = useMemo(() => tool?.name === 'update_text_file' ? parseTextFileChange(tool.argumentsJson) : null, [tool]);
     const launchReceipt = useMemo(() => parseLaunchReceipt(text), [text]);
@@ -122,18 +131,19 @@ export function AgentCommandResult({ text, tool, toolStatus = tool?.toolStatus, 
     if (restoreReceipt) return <Disclosure className="min-w-0" title={<>{t('pages.aiAgent.commandRestore.receiptTitle')} · {t(`pages.aiAgent.fileReceipt.${restoreReceipt.verified ? 'verified' : 'unknown'}`)}</>} summaryClassName="cursor-pointer font-medium">
         <div className="mt-3 space-y-3">
             <CommandRestoreReceiptView receipt={restoreReceipt} />
-            <Disclosure title={<>{t('pages.aiAgent.commandReceipt.raw')}</>} summaryClassName="cursor-pointer text-xs"><AgentCodeBlock text={text} /></Disclosure>
+            <Disclosure title={<>{t('pages.aiAgent.commandReceipt.raw')}</>} summaryClassName="cursor-pointer text-xs"><AgentCodeBlock text={activeText} headerActions={toggleAction} /></Disclosure>
         </div>
     </Disclosure>;
     if (fileReceipt) return <AgentFileResult receipt={fileReceipt} text={text} change={fileChange} onExportBackup={onExportBackup} onViewChanges={onViewChanges} />;
-    const output = (label: string, content: string, truncated: boolean) => (
+    const output = (label: string, content: string, truncated: boolean, headerActions?: typeof toggleAction) => (
         <div className="min-w-0 space-y-1">
-            <AgentCodeBlock label={label} text={content || t('pages.aiAgent.commandReceipt.empty')} format="text" />
+            <AgentCodeBlock label={label} text={content || t('pages.aiAgent.commandReceipt.empty')} format="text" headerActions={headerActions} />
             {truncated && <p className="text-xs text-muted-foreground">{t('pages.aiAgent.commandReceipt.truncated')}</p>}
         </div>
     );
-    const duration = receipt ? t(`pages.aiAgent.commandReceipt.${receipt.duration_ms >= 60000 ? 'minutes' : receipt.duration_ms >= 1000 ? 'seconds' : 'milliseconds'}`, {
-        value: (receipt.duration_ms / (receipt.duration_ms >= 60000 ? 60000 : receipt.duration_ms >= 1000 ? 1000 : 1)).toLocaleString(i18n.language, { maximumFractionDigits: 2 }),
+    const displayedReceipt = hasModelDiff ? activeReceipt : receipt;
+    const duration = displayedReceipt ? t(`pages.aiAgent.commandReceipt.${displayedReceipt.duration_ms >= 60000 ? 'minutes' : displayedReceipt.duration_ms >= 1000 ? 'seconds' : 'milliseconds'}`, {
+        value: (displayedReceipt.duration_ms / (displayedReceipt.duration_ms >= 60000 ? 60000 : displayedReceipt.duration_ms >= 1000 ? 1000 : 1)).toLocaleString(i18n.language, { maximumFractionDigits: 2 }),
     }) : '';
     return (
         <div className="min-w-0 space-y-2">
@@ -158,24 +168,24 @@ export function AgentCommandResult({ text, tool, toolStatus = tool?.toolStatus, 
                 </>} summaryClassName="cursor-pointer rounded font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
 
                 <div className="mt-3 space-y-3">
-                    {receipt ? <>
+                    {displayedReceipt ? <>
                         <dl className="flex flex-wrap gap-x-6 gap-y-2">
-                            <div><dt className="text-muted-foreground">{t('pages.aiAgent.commandReceipt.exitCode')}</dt><dd>{receipt.exit_code ?? '—'}</dd></div>
+                            <div><dt className="text-muted-foreground">{t('pages.aiAgent.commandReceipt.exitCode')}</dt><dd>{displayedReceipt.exit_code ?? '—'}</dd></div>
                             <div><dt className="text-muted-foreground">{t('pages.aiAgent.commandReceipt.duration')}</dt><dd>{duration}</dd></div>
                         </dl>
-                        {receipt.failure && <p role="alert" className="whitespace-pre-wrap break-words text-destructive">{receipt.failure.message}</p>}
-                        {receipt.sandboxNote && <CommandSandboxDiagnostic value={receipt.sandboxNote} />}
-                        {receipt.fileChanges && <CommandFileChangesView value={receipt.fileChanges} onViewChanges={onViewChanges} />}
-                        {receipt.streams.type === 'split' ? <>
-                            {output(t('pages.aiAgent.commandReceipt.stdout'), receipt.streams.stdout, receipt.streams.stdout_truncated)}
-                            {output(t('pages.aiAgent.commandReceipt.stderr'), receipt.streams.stderr, receipt.streams.stderr_truncated)}
-                        </> : output(t('pages.aiAgent.commandReceipt.terminal'), receipt.streams.terminal, receipt.streams.truncated)}
-                        {!!receipt.redactions?.length && output(t('pages.aiAgent.commandReceipt.redactions'), receipt.redactions.join('\n'), false)}
+                        {displayedReceipt.failure && <p role="alert" className="whitespace-pre-wrap break-words text-destructive">{displayedReceipt.failure.message}</p>}
+                        {displayedReceipt.sandboxNote && <CommandSandboxDiagnostic value={displayedReceipt.sandboxNote} />}
+                        {displayedReceipt.fileChanges && <CommandFileChangesView value={displayedReceipt.fileChanges} onViewChanges={onViewChanges} />}
+                        {displayedReceipt.streams.type === 'split' ? <>
+                            {output(t('pages.aiAgent.commandReceipt.stdout'), displayedReceipt.streams.stdout, displayedReceipt.streams.stdout_truncated, toggleAction)}
+                            {output(t('pages.aiAgent.commandReceipt.stderr'), displayedReceipt.streams.stderr, displayedReceipt.streams.stderr_truncated)}
+                        </> : output(t('pages.aiAgent.commandReceipt.terminal'), displayedReceipt.streams.terminal, displayedReceipt.streams.truncated, toggleAction)}
+                        {!!displayedReceipt.redactions?.length && output(t('pages.aiAgent.commandReceipt.redactions'), displayedReceipt.redactions.join('\n'), false)}
                         <Disclosure title={<>{t('pages.aiAgent.commandReceipt.raw')}</>} summaryClassName="cursor-pointer text-xs text-muted-foreground">
 
-                            <AgentCodeBlock text={text} />
+                            <AgentCodeBlock text={activeText} />
                         </Disclosure>
-                    </> : <AgentCodeBlock text={text} />}
+                    </> : <AgentCodeBlock text={activeText} headerActions={toggleAction} />}
                     <p className="text-xs text-muted-foreground">{t('pages.aiAgent.commandResultHint')}</p>
                 </div>
             </Disclosure>

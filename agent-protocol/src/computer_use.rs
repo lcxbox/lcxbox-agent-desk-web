@@ -23,7 +23,9 @@ use crate::{
 };
 
 pub const COMPUTER_USE_SCHEMA_VERSION: u16 = 4;
-pub const MAX_COMPUTER_ACTIONS: usize = 32;
+pub const MAX_UI_ACTION_STEPS: usize = 20;
+pub const MAX_BACKGROUND_INPUT_STEPS: usize = 64;
+pub const MAX_COMPUTER_ACTIONS: usize = MAX_BACKGROUND_INPUT_STEPS;
 pub const MAX_COMPUTER_ACTION_PLAN_BYTES: usize = 256 * 1024;
 pub const MAX_COMPUTER_ACTION_TIMEOUT_MS: u32 = 120_000;
 pub const MAX_COMPUTER_USE_READINESS_ENTRIES: usize = 64;
@@ -114,6 +116,9 @@ impl std::fmt::Debug for ObjectRef {
     }
 }
 
+pub const WINDOWS_RAW_INPUT_ADAPTER_VERSION: &str = "windows-sendinput-single-step/v1";
+pub const MACOS_RAW_INPUT_ADAPTER_VERSION: &str = "macos-cgevent-single-step/v1";
+
 #[derive(
     Debug,
     Clone,
@@ -149,6 +154,7 @@ pub enum ComputerUseAdapterKind {
     LinuxWaylandOutput,
     NativeApplication,
     DocumentConversion,
+    MacosRawInput,
 }
 
 #[derive(
@@ -234,6 +240,9 @@ pub struct UiInspectQuery {
     /// native id, role and bilingual control types.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub queries: Vec<String>,
+    /// Case-insensitive role alternatives (OR within `roles`, AND with `queries` / `element_id`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub roles: Vec<String>,
 }
 
 #[derive(
@@ -302,6 +311,9 @@ pub struct UiInspectParams {
     /// Select ordinary UI, menus only, or both.
     #[serde(default)]
     pub scope: UiInspectScope,
+    /// Inspect only the current keyboard-focused element within the bounded scope.
+    #[serde(default)]
+    pub focused_only: bool,
     pub root: Option<ObjectRef>,
     pub max_depth: u16,
     pub max_nodes: u32,
@@ -387,9 +399,12 @@ pub struct UiNodeProjection {
     pub element_id: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub matched_queries: Vec<u32>,
-    /// Number of observed descendants folded out of an overview.
+    /// Direct or visible child items folded out of this overview collection node.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub collapsed_children: u32,
+    /// Up to 4 non-sensitive named ancestor labels from outer container to parent.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ancestor_path: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub native_id: Option<String>,
     pub object_ref: ObjectRef,
@@ -855,7 +870,8 @@ pub enum TextReadSelection {
 /// Largest file a text tool reads, edits, deletes, backs up or restores.
 pub const MAX_TEXT_FILE_BYTES: u64 = 16 * 1024 * 1024;
 /// Most UTF-8 bytes one text read returns.
-pub const MAX_TEXT_READ_OUTPUT_BYTES: u32 = 64 * 1024;
+pub const DEFAULT_TEXT_READ_OUTPUT_BYTES: u32 = 16 * 1024;
+pub const MAX_TEXT_READ_OUTPUT_BYTES: u32 = 32 * 1024;
 /// Most edits one text update applies.
 pub const MAX_TEXT_EDITS: usize = 32;
 /// Most UTF-8 bytes of any one edit field or a full replacement; the
@@ -925,11 +941,17 @@ pub struct FileContentSearchParams {
 #[derive(
     Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
 )]
-pub struct FileSearchMatch {
-    pub relative_path: String,
+pub struct FileSearchHit {
     pub line: u64,
-    pub byte_offset: u64,
     pub text: String,
+}
+
+#[derive(
+    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
+)]
+pub struct FileSearchFileMatches {
+    pub relative_path: String,
+    pub matches: Vec<FileSearchHit>,
 }
 
 #[derive(
@@ -937,7 +959,7 @@ pub struct FileSearchMatch {
 )]
 pub struct FileContentSearchOutput {
     pub directory_snapshot_id: String,
-    pub matches: Vec<FileSearchMatch>,
+    pub files: Vec<FileSearchFileMatches>,
     pub files_scanned: u32,
     pub files_matched: u32,
     pub skipped_credential_files: u32,
@@ -1256,6 +1278,8 @@ pub enum RawInputStep {
 #[serde(deny_unknown_fields)]
 pub struct RawInputAction {
     pub screen: RawInputScreenContext,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observation_id: Option<String>,
     pub step: RawInputStep,
 }
 
@@ -2040,39 +2064,51 @@ fn validate_actions(
             max: MAX_COMPUTER_ACTIONS,
         });
     }
-    if actions.iter().any(|step| {
-        matches!(
-            step.action,
-            ComputerActionKind::RawInput(_) | ComputerActionKind::WaylandOutputInput(_)
-        )
-    }) && actions.len() != 1
-    {
-        return Err(ComputerUseValidationError::InvalidContextReference(
-            "raw input fallback plans must contain exactly one action",
-        ));
-    }
-
-    if matches!(
-        actions[0].action,
-        ComputerActionKind::UiInApplication { .. } | ComputerActionKind::BackgroundInput { .. }
-    ) && (actions.len() > 20
-        || actions
-            .iter()
-            .any(|step| match (&actions[0].action, &step.action) {
-                (
-                    ComputerActionKind::UiInApplication { application: a, .. },
-                    ComputerActionKind::UiInApplication { application: b, .. },
-                ) => a != b,
-                (
-                    ComputerActionKind::BackgroundInput { application: a, .. },
-                    ComputerActionKind::BackgroundInput { application: b, .. },
-                ) => a != b || step.target != actions[0].target,
-                _ => true,
-            }))
-    {
-        return Err(ComputerUseValidationError::InvalidContextReference(
-            "application batches require 1–20 steps in one application and one background window",
-        ));
+    match &actions[0].action {
+        ComputerActionKind::UiInApplication { application, .. } => {
+            if actions.len() > MAX_UI_ACTION_STEPS {
+                return Err(ComputerUseValidationError::TooManyActions {
+                    actual: actions.len(),
+                    max: MAX_UI_ACTION_STEPS,
+                });
+            }
+            if actions.iter().any(|step| {
+                !matches!(
+                    &step.action,
+                    ComputerActionKind::UiInApplication { application: b, .. } if b == application
+                )
+            }) {
+                return Err(ComputerUseValidationError::InvalidContextReference(
+                    "application batches require 1–20 steps in one application",
+                ));
+            }
+        }
+        ComputerActionKind::BackgroundInput { application, .. } => {
+            if actions.len() > MAX_BACKGROUND_INPUT_STEPS {
+                return Err(ComputerUseValidationError::TooManyActions {
+                    actual: actions.len(),
+                    max: MAX_BACKGROUND_INPUT_STEPS,
+                });
+            }
+            if actions.iter().any(|step| {
+                step.target != actions[0].target
+                    || !matches!(
+                        &step.action,
+                        ComputerActionKind::BackgroundInput { application: b, .. } if b == application
+                    )
+            }) {
+                return Err(ComputerUseValidationError::InvalidContextReference(
+                    "application batches require 1–64 steps in one application and one background window",
+                ));
+            }
+        }
+        _ => {
+            if actions.len() != 1 {
+                return Err(ComputerUseValidationError::InvalidContextReference(
+                    "single-step computer actions must contain exactly one step",
+                ));
+            }
+        }
     }
     let snapshot_id = actions[0].target.snapshot_id.as_str();
     require_non_empty("object_ref.snapshot_id", snapshot_id)?;
@@ -2089,7 +2125,7 @@ fn validate_actions(
                     ComputerUseAdapterKind::MacosBackgroundInput,
                     ComputerActionKind::BackgroundInput { .. }
                 ) | (
-                    ComputerUseAdapterKind::WindowsRawInput,
+                    ComputerUseAdapterKind::WindowsRawInput | ComputerUseAdapterKind::MacosRawInput,
                     ComputerActionKind::RawInput(_)
                 ) | (
                     ComputerUseAdapterKind::LinuxWaylandOutput,
@@ -2333,6 +2369,13 @@ fn validate_actions(
 fn validate_raw_input_action(action: &RawInputAction) -> Result<(), ComputerUseValidationError> {
     let screen = &action.screen;
     require_non_empty("raw_input.screen.display", &screen.display)?;
+    if let Some(observation_id) = action.observation_id.as_deref()
+        && (observation_id.trim().is_empty() || observation_id.len() > 128)
+    {
+        return Err(ComputerUseValidationError::InvalidContextReference(
+            "raw input observation_id must be a bounded non-empty identifier",
+        ));
+    }
     if screen.width == 0
         || screen.height == 0
         || screen.dpi_x == 0
@@ -3263,6 +3306,7 @@ mod tests {
                     dpi_x: 96,
                     dpi_y: 96,
                 },
+                observation_id: None,
                 step,
             }),
             before_summary: "foreground application and screen were observed".into(),
@@ -3989,20 +4033,66 @@ fn is_zero(value: &u32) -> bool {
     *value == 0
 }
 
+impl UiInspectQuery {
+    pub fn has_filters(&self) -> bool {
+        self.element_id.is_some() || !self.queries.is_empty() || !self.roles.is_empty()
+    }
+}
+
+pub fn validate_role_filters(roles: &[String]) -> bool {
+    roles.len() <= 8
+        && roles
+            .iter()
+            .all(|role| !role.trim().is_empty() && role.len() <= 64)
+}
+
 impl UiInspectParams {
+    /// Drops empty or whitespace-only query/role arrays so they do not disable `overview`.
+    pub fn normalize(&mut self) {
+        if let Some(q) = &mut self.query {
+            q.queries.retain(|term| !term.trim().is_empty());
+            q.roles.retain(|role| !role.trim().is_empty());
+            if !q.has_filters() {
+                self.query = None;
+            }
+        }
+    }
+
     pub fn validate_selection(&self) -> Result<(), &'static str> {
         if self.query.as_ref().is_some_and(|q| {
             !crate::validate_search_terms(&q.queries)
+                || !validate_role_filters(&q.roles)
                 || [&q.element_id]
                     .into_iter()
                     .flatten()
                     .any(|v| v.trim().is_empty() || v.len() > 512)
         }) {
             return Err(
-                "queries accepts at most 16 nonempty strings of at most 128 bytes; element_id must be nonblank and at most 512 bytes",
+                "queries accepts at most 16 nonempty strings of at most 128 bytes; roles accepts at most 8 nonempty strings of at most 64 bytes; element_id must be nonblank and at most 512 bytes",
             );
         }
+        let query = self.query.as_ref().is_some_and(UiInspectQuery::has_filters);
+        if self.focused_only {
+            let valid_root = self.root.as_ref().is_none_or(|root| {
+                matches!(
+                    root.object_kind,
+                    ObjectKind::Application | ObjectKind::Window
+                )
+            });
+            if self.element_only
+                || self.allow_unfiltered
+                || self.scope != UiInspectScope::Content
+                || self.wait.is_some()
+                || query
+                || !valid_root
+            {
+                return Err(
+                    "focused_only requires scope=content, element_only=false, allow_unfiltered=false, wait=null, no queries/roles/element_id, and root=null, application, or window",
+                );
+            }
+        }
         if let Some(wait) = &self.wait {
+            let has_roles = self.query.as_ref().is_some_and(|q| !q.roles.is_empty());
             let valid_target = match wait.condition {
                 UiWaitCondition::Appeared => {
                     !self.element_only
@@ -4027,28 +4117,35 @@ impl UiInspectParams {
                 }
             };
             if !valid_target
+                || has_roles
+                || self.focused_only
                 || self.allow_unfiltered
                 || self.scope != UiInspectScope::Content
                 || !(500..=3000).contains(&wait.timeout_ms)
                 || wait.desired.is_some() != (wait.condition == UiWaitCondition::ToggleIs)
             {
                 return Err(
-                    "wait requires content scope, timeout_ms 500–3000 and a precise target. appeared needs application/window root_id and exactly one query. enabled and toggle_is need element_id and element_only=true, without queries or root_id. Only toggle_is takes a required boolean desired.",
+                    "wait requires content scope, timeout_ms 500–3000 and a precise target without roles or focused_only. appeared needs application/window root_id and exactly one query. enabled and toggle_is need element_id and element_only=true, without queries or root_id. Only toggle_is takes a required boolean desired.",
                 );
             }
         }
-        let query = self
-            .query
-            .as_ref()
-            .is_some_and(|q| !q.queries.is_empty() || q.element_id.is_some());
         let exact_element = self.element_only
             && self
                 .root
                 .as_ref()
                 .is_some_and(|r| r.object_kind == ObjectKind::UiElement);
-        if !query && !exact_element && !self.allow_unfiltered {
+        let narrowed_overview = self.overview
+            && self.root.as_ref().is_some_and(|r| {
+                matches!(r.object_kind, ObjectKind::Window | ObjectKind::UiElement)
+            });
+        if !query
+            && !exact_element
+            && !self.focused_only
+            && !narrowed_overview
+            && !self.allow_unfiltered
+        {
             return Err(
-                r#"Search conditions are required. Use {"queries":["Add event","Calendar"]} or element_id or queries. To read one known control, provide its complete UI element root and element_only=true. An application/window/session root, overview, scope or limit alone is not a search condition. Only if a broader listing is necessary, explicitly set allow_unfiltered=true; normal bounds and overview behavior still apply. No UI was read."#,
+                r#"Search conditions are required. Use {"queries":["Add event","Calendar"]}, roles, focused_only=true, element_id, or overview=true on a window/control root. To read one known control, provide its complete UI element root and element_only=true. Only if a broader listing is necessary, explicitly set allow_unfiltered=true; normal bounds and overview behavior still apply. No UI was read."#,
             );
         }
         Ok(())
@@ -4099,6 +4196,7 @@ mod required_ui_search_tests {
             query: None,
             element_only: false,
             scope: UiInspectScope::Menus,
+            focused_only: false,
             root: None,
             max_depth: 12,
             max_nodes: 1,
@@ -4121,6 +4219,9 @@ mod required_ui_search_tests {
         params.root.as_mut().unwrap().object_kind = ObjectKind::UiElement;
         assert!(params.validate_selection().is_ok());
         params.element_only = false;
+        // Narrowed Window/UiElement roots with overview=true allow omitting allow_unfiltered.
+        assert!(params.validate_selection().is_ok());
+        params.overview = false;
         assert!(params.validate_selection().is_err());
         params.allow_unfiltered = true;
         assert!(params.validate_selection().is_ok());
@@ -4129,6 +4230,192 @@ mod required_ui_search_tests {
             ..Default::default()
         });
         assert!(params.validate_selection().is_err());
+    }
+
+    #[test]
+    fn focused_only_roles_normalization_and_action_limits_enforce_contracts() {
+        let win = || ObjectRef {
+            token: "w".into(),
+            snapshot_id: "s".into(),
+            expires_at: String::new(),
+            object_kind: ObjectKind::Window,
+        };
+        let mut focused = UiInspectParams {
+            wait: None,
+            allow_unfiltered: false,
+            overview: true,
+            query: None,
+            element_only: false,
+            scope: UiInspectScope::Content,
+            focused_only: true,
+            root: Some(win()),
+            max_depth: 12,
+            max_nodes: 32,
+            max_bytes: 8192,
+        };
+        assert!(focused.validate_selection().is_ok());
+        focused.scope = UiInspectScope::Menus;
+        assert!(focused.validate_selection().is_err());
+        focused.scope = UiInspectScope::Content;
+        focused.root = Some(ObjectRef {
+            object_kind: ObjectKind::DesktopSession,
+            ..win()
+        });
+        assert!(focused.validate_selection().is_err());
+        focused.root = Some(ObjectRef {
+            object_kind: ObjectKind::UiElement,
+            ..win()
+        });
+        assert!(focused.validate_selection().is_err());
+        focused.root = None;
+        focused.query = Some(UiInspectQuery {
+            queries: vec![" ".into()],
+            roles: vec!["  ".into()],
+            element_id: None,
+        });
+        focused.normalize();
+        assert!(focused.query.is_none());
+        assert!(focused.validate_selection().is_ok());
+
+        // roles cannot combine with wait, and max 8 / <=64 bytes.
+        let mut with_roles = UiInspectParams {
+            wait: Some(UiWait {
+                condition: UiWaitCondition::Appeared,
+                desired: None,
+                timeout_ms: 1000,
+            }),
+            allow_unfiltered: false,
+            overview: true,
+            query: Some(UiInspectQuery {
+                element_id: None,
+                queries: vec!["Save".into()],
+                roles: vec!["AXButton".into()],
+            }),
+            element_only: false,
+            scope: UiInspectScope::Content,
+            focused_only: false,
+            root: Some(win()),
+            max_depth: 12,
+            max_nodes: 32,
+            max_bytes: 8192,
+        };
+        assert!(with_roles.validate_selection().is_err());
+        with_roles.wait = None;
+        assert!(with_roles.validate_selection().is_ok());
+        with_roles.query.as_mut().unwrap().roles = vec!["AXButton".into(); 9];
+        assert!(with_roles.validate_selection().is_err());
+
+        // wincode round-trip for updated inspect params and node projection.
+        let cfg = wincode::config::Configuration::default();
+        with_roles.query.as_mut().unwrap().roles = vec!["AXButton".into()];
+        let bytes = wincode::config::serialize(&with_roles, cfg).unwrap();
+        let decoded: UiInspectParams = wincode::config::deserialize(&bytes, cfg).unwrap();
+        assert_eq!(decoded, with_roles);
+        let node = UiNodeProjection {
+            location: UiNodeLocation::default(),
+            application_state: None,
+            element_id: Some("e1".into()),
+            matched_queries: vec![0],
+            collapsed_children: 3,
+            ancestor_path: vec!["Insert".into(), "Table".into()],
+            native_id: None,
+            object_ref: win(),
+            parent_index: None,
+            role: "AXMenuItem".into(),
+            name: Some("Row".into()),
+            value: None,
+            is_protected: false,
+            enabled: Some(true),
+            toggle_state: None,
+            supported_actions: vec![],
+        };
+        let n_bytes = wincode::config::serialize(&node, cfg).unwrap();
+        let n_decoded: UiNodeProjection = wincode::config::deserialize(&n_bytes, cfg).unwrap();
+        assert_eq!(n_decoded, node);
+
+        // validate_actions strictly enforces 20 for UI and 64 for BackgroundInput.
+        let app = ObjectRef {
+            token: "app".into(),
+            snapshot_id: "snap".into(),
+            object_kind: ObjectKind::Application,
+            expires_at: String::new(),
+        };
+        let el = ObjectRef {
+            token: "el".into(),
+            snapshot_id: "snap".into(),
+            object_kind: ObjectKind::UiElement,
+            expires_at: String::new(),
+        };
+        let ui_step = ComputerActionStep {
+            target: el,
+            action: ComputerActionKind::UiInApplication {
+                application: app.clone(),
+                action: UiSemanticAction::Invoke,
+            },
+            before_summary: "b".into(),
+            after_intent: "a".into(),
+            verification: "v".into(),
+        };
+        assert!(
+            validate_actions(
+                &ComputerUseAdapterRef {
+                    kind: ComputerUseAdapterKind::MacosAccessibility,
+                    version: "v1".into(),
+                },
+                &vec![ui_step.clone(); MAX_UI_ACTION_STEPS],
+            )
+            .is_ok()
+        );
+        assert!(matches!(
+            validate_actions(
+                &ComputerUseAdapterRef {
+                    kind: ComputerUseAdapterKind::MacosAccessibility,
+                    version: "v1".into(),
+                },
+                &vec![ui_step; MAX_UI_ACTION_STEPS + 1],
+            ),
+            Err(ComputerUseValidationError::TooManyActions {
+                actual: 21,
+                max: 20
+            })
+        ));
+        let bg_step = ComputerActionStep {
+            target: win(),
+            action: ComputerActionKind::BackgroundInput {
+                application: app,
+                input: crate::background_input::BackgroundInputAction::KeyPress {
+                    key: "Tab".into(),
+                    modifiers: vec![],
+                },
+                geometry: None,
+            },
+            before_summary: "b".into(),
+            after_intent: "a".into(),
+            verification: "v".into(),
+        };
+        assert!(
+            validate_actions(
+                &ComputerUseAdapterRef {
+                    kind: ComputerUseAdapterKind::MacosBackgroundInput,
+                    version: "v1".into(),
+                },
+                &vec![bg_step.clone(); MAX_BACKGROUND_INPUT_STEPS],
+            )
+            .is_ok()
+        );
+        assert!(matches!(
+            validate_actions(
+                &ComputerUseAdapterRef {
+                    kind: ComputerUseAdapterKind::MacosBackgroundInput,
+                    version: "v1".into(),
+                },
+                &vec![bg_step; MAX_BACKGROUND_INPUT_STEPS + 1],
+            ),
+            Err(ComputerUseValidationError::TooManyActions {
+                actual: 65,
+                max: 64
+            })
+        ));
     }
 }
 

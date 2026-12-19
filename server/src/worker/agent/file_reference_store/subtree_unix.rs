@@ -75,6 +75,74 @@ pub(super) fn open_subdirectory_handle(
     Ok(current)
 }
 
+pub(super) enum SubtreeTarget {
+    Directory(File),
+    File(OpenedFile),
+}
+
+pub(super) fn open_subtree_target(
+    stored: &StoredFile,
+    root_handle: &File,
+    segments: &[&str],
+) -> Result<SubtreeTarget, AgentError> {
+    let (leaf, parent_segments) = segments.split_last().ok_or_else(|| {
+        error(
+            AgentErrorKind::InvalidInput,
+            "relative_path must identify a file or directory inside the root",
+            false,
+        )
+    })?;
+    let parent = if parent_segments.is_empty() {
+        root_handle
+            .try_clone()
+            .map_err(|cause| io_error("duplicate selected directory handle", cause))?
+    } else {
+        open_subdirectory_handle(stored, root_handle, parent_segments)?
+    };
+    let c_leaf = CString::new(*leaf).map_err(|_| {
+        error(
+            AgentErrorKind::InvalidInput,
+            "relative_path contains invalid NUL byte",
+            false,
+        )
+    })?;
+    let handle =
+        open_relative_unix(&parent, &c_leaf).map_err(|cause| map_open_error(cause, false))?;
+    let metadata = handle
+        .metadata()
+        .map_err(|cause| io_error("read subtree target metadata", cause))?;
+    if metadata.dev() != stored.identity.primary {
+        return Err(error(
+            AgentErrorKind::PermissionDenied,
+            "cross-filesystem subtree target is not permitted",
+            false,
+        ));
+    }
+    if metadata.is_dir() {
+        return Ok(SubtreeTarget::Directory(handle));
+    }
+    if !metadata.is_file() {
+        return Err(error(
+            AgentErrorKind::InvalidInput,
+            "selected relative_path is not a regular file or directory",
+            false,
+        ));
+    }
+    if metadata.nlink() != 1 {
+        return Err(error(
+            AgentErrorKind::PermissionDenied,
+            "hardlinked files cannot be read across directory scope",
+            false,
+        ));
+    }
+    let identity = identity_from_metadata(&metadata);
+    Ok(SubtreeTarget::File(OpenedFile {
+        handle,
+        identity,
+        metadata,
+    }))
+}
+
 pub(super) fn open_subtree_file(
     stored: &StoredFile,
     root_handle: &File,

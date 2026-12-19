@@ -153,7 +153,6 @@ export function AgentPermissionRequest({ request, canDecide, disabled = false, b
                 resource_scope: interactiveItem.resourceScope,
                 operation_scope: interactiveItem.operationScope,
                 export_destinations: [],
-                ttl_seconds: interactiveItem.suggestedTtlSeconds,
                 max_uses: 1,
             }], carrierId)} />
     ) : request.state === 'pending' && (
@@ -359,27 +358,7 @@ export function AgentPermissionRequest({ request, canDecide, disabled = false, b
                                                 ))}
                                             </div>
                                         )}
-                                        <div className="grid gap-3 sm:grid-cols-2">
-                                            <label className="space-y-1 text-xs">
-                                                <span>{t('pages.aiAgent.permissionTtlSeconds')}</span>
-                                                <Input
-                                                    type="number"
-                                                    min={1}
-                                                    max={item.suggestedTtlSeconds}
-                                                    value={edit.ttlSeconds ?? item.suggestedTtlSeconds}
-                                                    onChange={(event) => updatePermissionItemEdit(
-                                                        request.requestId,
-                                                        item.itemId,
-                                                        (current) => ({
-                                                            ...current,
-                                                            ttlSeconds: Math.max(1, Math.min(
-                                                                item.suggestedTtlSeconds,
-                                                                Number(event.target.value) || 1,
-                                                            )),
-                                                        }),
-                                                    )}
-                                                />
-                                            </label>
+                                        <div className="grid gap-3">
                                             {reusableWebHost ? <p className="self-center text-xs text-muted-foreground">
                                                 {t('pages.aiAgent.webHostReusableUntilExpiry')}
                                             </p> : <label className="space-y-1 text-xs">

@@ -47,6 +47,12 @@ pub enum TaskStatus {
     Skipped,
 }
 
+impl TaskStatus {
+    pub const fn is_terminal(self) -> bool {
+        matches!(self, Self::Done | Self::Skipped | Self::Blocked)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskStatusItem {
     pub item_id: String,
@@ -55,6 +61,13 @@ pub struct TaskStatusItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
     pub last_updated_step_id: String,
+    /// Server-bound issuing Assistant message IDs for retained model-authored fields.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item_id_source_message_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description_source_message_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note_source_message_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -89,6 +102,15 @@ impl TaskStatusProjection {
             validate_id("last_updated_step_id", &item.last_updated_step_id)?;
             if let Some(note) = &item.note {
                 validate_text("note", note, MAX_TASK_NOTE_BYTES)?;
+            }
+            if let Some(id) = &item.item_id_source_message_id {
+                validate_id("item_id_source_message_id", id)?;
+            }
+            if let Some(id) = &item.description_source_message_id {
+                validate_id("description_source_message_id", id)?;
+            }
+            if let Some(id) = &item.note_source_message_id {
+                validate_id("note_source_message_id", id)?;
             }
             if !ids.insert(item.item_id.as_str()) {
                 return Err(DynamicRunContractError::DuplicateProjectionItem);
@@ -557,24 +579,85 @@ impl AgentInputTarget {
     }
 }
 
+/// Body-free append-only audit metadata for a task-status projection update.
+/// Model-authored `item_id`, `description`, and `note` text remain only in
+/// `session.task_status_projection` under session retention rules.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskStatusAuditItem {
+    pub status: TaskStatus,
+    pub last_updated_step_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item_id_source_message_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description_source_message_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note_source_message_id: Option<String>,
+}
+
 /// Append-only evidence for a model-maintained task-status projection update.
 /// The projection remains advisory UX state and carries no grant or execution
 /// authority.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskStatusUpdatedEvent {
     pub event: AgentRunEvent,
-    pub projection: TaskStatusProjection,
+    pub revision: u64,
+    pub item_count: usize,
+    pub finalized: bool,
+    pub issuing_message_id: String,
+    #[serde(default)]
+    pub items: Vec<TaskStatusAuditItem>,
 }
 
 impl TaskStatusUpdatedEvent {
+    pub fn from_projection(
+        event: AgentRunEvent,
+        projection: &TaskStatusProjection,
+        finalized: bool,
+        issuing_message_id: String,
+    ) -> Self {
+        Self {
+            event,
+            revision: projection.revision,
+            item_count: projection.items.len(),
+            finalized,
+            issuing_message_id,
+            items: projection
+                .items
+                .iter()
+                .map(|item| TaskStatusAuditItem {
+                    status: item.status,
+                    last_updated_step_id: item.last_updated_step_id.clone(),
+                    item_id_source_message_id: item.item_id_source_message_id.clone(),
+                    description_source_message_id: item.description_source_message_id.clone(),
+                    note_source_message_id: item.note_source_message_id.clone(),
+                })
+                .collect(),
+        }
+    }
+
     pub fn validate(&self) -> Result<(), DynamicRunContractError> {
         self.event.validate()?;
         if self.event.kind != AgentRunEventKind::TaskStatusUpdated {
             return Err(DynamicRunContractError::WrongEventKind);
         }
-        self.projection.validate()?;
-        if self.event.input_revision == 0 {
+        if self.event.input_revision == 0 || self.revision == 0 {
             return Err(DynamicRunContractError::InvalidRevision);
+        }
+        if self.item_count != self.items.len() || self.item_count > MAX_TASK_STATUS_ITEMS {
+            return Err(DynamicRunContractError::TooManyProjectionItems);
+        }
+        validate_id("issuing_message_id", &self.issuing_message_id)?;
+        for item in &self.items {
+            validate_id("last_updated_step_id", &item.last_updated_step_id)?;
+            if let Some(id) = &item.item_id_source_message_id {
+                validate_id("item_id_source_message_id", id)?;
+            }
+            if let Some(id) = &item.description_source_message_id {
+                validate_id("description_source_message_id", id)?;
+            }
+            if let Some(id) = &item.note_source_message_id {
+                validate_id("note_source_message_id", id)?;
+            }
         }
         Ok(())
     }
@@ -710,7 +793,6 @@ pub struct GrantRequestItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skill_materialize_confirmation:
         Option<crate::skill_materialize::SkillMaterializeConfirmationBinding>,
-    pub suggested_ttl_seconds: u32,
     pub suggested_max_uses: u32,
     pub reason: String,
 }
@@ -747,7 +829,7 @@ impl GrantRequestItem {
                     && format!("{:x}", Sha256::digest(input.as_bytes())) == digest => {}
             _ => return Err(DynamicRunContractError::InvalidCanonicalPermissionInput),
         }
-        if self.suggested_ttl_seconds == 0 || self.suggested_max_uses == 0 {
+        if self.suggested_max_uses == 0 {
             return Err(DynamicRunContractError::InvalidPermissionLimit);
         }
         if let Some(confirmation) = &self.command_confirmation
@@ -989,7 +1071,6 @@ pub enum PermissionItemDecision {
         operation_scope: Vec<String>,
         #[serde(default)]
         export_destinations: Vec<DestinationIdentity>,
-        ttl_seconds: u32,
         max_uses: u32,
     },
     Deny,
@@ -1261,7 +1342,6 @@ impl PermissionDecidedEvent {
                 resource_scope,
                 operation_scope,
                 export_destinations,
-                ttl_seconds,
                 max_uses,
             } = &item.decision
             {
@@ -1277,7 +1357,7 @@ impl PermissionDecidedEvent {
                         DynamicRunContractError::InvalidDestination(error.to_string())
                     })?;
                 }
-                if *ttl_seconds == 0 || *max_uses == 0 {
+                if *max_uses == 0 {
                     return Err(DynamicRunContractError::InvalidPermissionLimit);
                 }
             }
@@ -1410,7 +1490,6 @@ impl PermissionRequest {
                 resource_scope,
                 operation_scope,
                 export_destinations,
-                ttl_seconds,
                 max_uses,
             } = decision
             {
@@ -1419,9 +1498,7 @@ impl PermissionRequest {
                     || !export_destinations
                         .iter()
                         .all(|destination| requested.export_destinations.contains(destination))
-                    || *ttl_seconds > requested.suggested_ttl_seconds
                     || *max_uses > requested.suggested_max_uses
-                    || *ttl_seconds == 0
                     || *max_uses == 0
                 {
                     return Err(DynamicRunContractError::PermissionDecisionWidensScope);
@@ -1580,6 +1657,9 @@ mod tests {
                 status: TaskStatus::InProgress,
                 note: Some("AI assessment; user may correct it".into()),
                 last_updated_step_id: "step-1".into(),
+                item_id_source_message_id: None,
+                description_source_message_id: None,
+                note_source_message_id: None,
             }],
             updated_at: "2026-08-25T00:00:00Z".into(),
         }
@@ -1633,8 +1713,9 @@ mod tests {
 
     #[test]
     fn task_status_event_carries_projection_without_authority() {
-        let update = TaskStatusUpdatedEvent {
-            event: AgentRunEvent {
+        let proj = projection();
+        let update = TaskStatusUpdatedEvent::from_projection(
+            AgentRunEvent {
                 schema_version: AGENT_RUN_EVENT_SCHEMA_VERSION,
                 event_id: "status-1".into(),
                 run_id: "run-1".into(),
@@ -1646,13 +1727,17 @@ mod tests {
                 result_envelope_ids: Vec::new(),
                 created_at: "2026-08-25T00:00:00Z".into(),
             },
-            projection: projection(),
-        };
+            &proj,
+            false,
+            "assistant-1".into(),
+        );
         update.validate().unwrap();
         let json = serde_json::to_value(update).unwrap();
         let encoded = json.to_string();
         assert!(!encoded.contains("grant_id"));
         assert!(!encoded.contains("execution_id"));
+        assert!(!encoded.contains(&proj.items[0].description));
+        assert!(!encoded.contains(&proj.items[0].item_id));
     }
 
     fn permission_request() -> PermissionRequest {
@@ -1676,7 +1761,6 @@ mod tests {
                 export_destinations: Vec::new(),
                 canonical_input_json: None,
                 canonical_input_digest_sha256: None,
-                suggested_ttl_seconds: 900,
                 suggested_max_uses: 1,
                 reason: "Create the report requested by the user".into(),
             }],
@@ -1746,7 +1830,6 @@ mod tests {
                 resource_scope: vec!["directory:chosen-output".into()],
                 operation_scope: vec!["create_file".into()],
                 export_destinations: Vec::new(),
-                ttl_seconds: 300,
                 max_uses: 1,
             },
         }];

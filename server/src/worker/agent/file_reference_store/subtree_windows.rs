@@ -206,6 +206,89 @@ pub(super) fn open_subdirectory_handle(
     Ok(current)
 }
 
+pub(super) enum SubtreeTarget {
+    Directory(File),
+    File(OpenedFile),
+}
+
+pub(super) fn open_subtree_target(
+    stored: &StoredFile,
+    root_handle: &File,
+    segments: &[&str],
+) -> Result<SubtreeTarget, AgentError> {
+    let (leaf, parent_segments) = segments.split_last().ok_or_else(|| {
+        error(
+            AgentErrorKind::InvalidInput,
+            "relative_path must identify a file or directory inside the root",
+            false,
+        )
+    })?;
+    let parent = if parent_segments.is_empty() {
+        root_handle
+            .try_clone()
+            .map_err(|cause| io_error("duplicate selected directory handle", cause))?
+    } else {
+        open_subdirectory_handle(stored, root_handle, parent_segments)?
+    };
+    let (handle, info) = nt_open_relative(
+        &parent,
+        leaf,
+        FILE_GENERIC_READ.0,
+        (FILE_SHARE_READ | FILE_SHARE_DELETE).0,
+        0,
+    )
+    .map_err(|status| {
+        error(
+            AgentErrorKind::InvalidInput,
+            format!(
+                "open subtree target failed with NTSTATUS {:#x}",
+                status.0 as u32
+            ),
+            false,
+        )
+    })?;
+    if info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
+        return Err(error(
+            AgentErrorKind::PermissionDenied,
+            "reparse-point entries cannot be traversed or read inside directory scope",
+            false,
+        ));
+    }
+    if info.dwVolumeSerialNumber as u64 != stored.identity.primary {
+        return Err(error(
+            AgentErrorKind::PermissionDenied,
+            "cross-volume subtree target is not permitted",
+            false,
+        ));
+    }
+    verify_exact_segment_name(&handle, leaf)?;
+    let metadata = handle
+        .metadata()
+        .map_err(|cause| io_error("read subtree target metadata", cause))?;
+    if metadata.is_dir() {
+        return Ok(SubtreeTarget::Directory(handle));
+    }
+    if !metadata.is_file() {
+        return Err(error(
+            AgentErrorKind::InvalidInput,
+            "selected relative_path is not a regular file or directory",
+            false,
+        ));
+    }
+    if info.nNumberOfLinks != 1 {
+        return Err(error(
+            AgentErrorKind::PermissionDenied,
+            "hardlinked files cannot be read across directory scope",
+            false,
+        ));
+    }
+    Ok(SubtreeTarget::File(OpenedFile {
+        handle,
+        identity: identity_from_info(&info),
+        metadata,
+    }))
+}
+
 pub(super) fn open_subtree_file(
     stored: &StoredFile,
     root_handle: &File,

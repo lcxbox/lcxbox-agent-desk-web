@@ -30,6 +30,7 @@ impl WaylandOutputInputAction {
     pub fn validate(&self) -> Result<(), ComputerUseValidationError> {
         RawInputAction {
             screen: self.screen.clone(),
+            observation_id: None,
             step: self.step.clone(),
         }
         .validate()?;

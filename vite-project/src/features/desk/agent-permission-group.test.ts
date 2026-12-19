@@ -2,14 +2,14 @@ import { describe, expect, it, vi } from 'vitest';
 import type { GrantRequestItemDto, PermissionRequestDto } from '@/services/types';
 import {
     decidePermissionGroup, permissionEntries, permissionGroupApproveAll, permissionGroupDecidedCount, permissionGroupDenyAll,
-    permissionWaitsForGroup, type PermissionGroup,
+    permissionIsAutomaticallyReviewed, permissionWaitsForGroup, type PermissionGroup,
 } from './agent-permission-group';
 import { permissionDecisionItems } from './agent-permission-decision';
 
 const item = (overrides: Partial<GrantRequestItemDto> = {}): GrantRequestItemDto => ({
     itemId: 'read', providerId: 'desktop.session', toolName: 'inspect_desktop_session',
     reason: 'Inspect selected device', expectedEffect: 'read_device', resourceScope: ['target:a'],
-    operationScope: ['observe'], exportDestinations: [], suggestedMaxUses: 2, suggestedTtlSeconds: 300,
+    operationScope: ['observe'], exportDestinations: [], suggestedMaxUses: 2,
     ...overrides,
 });
 const request = (requestId: string, state: PermissionRequestDto['state'], order?: number, items = [item()]): PermissionRequestDto => ({
@@ -82,7 +82,7 @@ describe('permission card groups', () => {
         expect(log).toEqual(['start:one', 'end:one', 'start:two', 'end:two']);
         expect(decide.mock.calls[1][1]).toEqual(permissionDecisionItems(members[1]));
         expect(decide.mock.calls[1][1][1]).toEqual({ itemId: 'output', decision: 'deny' });
-        expect(decide.mock.calls[0][1][0]).toMatchObject({ decision: 'approve', ttl_seconds: 300, max_uses: 2 });
+        expect(decide.mock.calls[0][1][0]).toMatchObject({ decision: 'approve', max_uses: 2 });
     });
 
     it('denies every item when denying all', async () => {
@@ -99,5 +99,17 @@ describe('permission card groups', () => {
         const thrown = vi.fn().mockRejectedValueOnce(new Error('offline')).mockResolvedValue(true);
         await expect(decidePermissionGroup(members, false, thrown)).resolves.toEqual({ decided: [], failed: 'one' });
         expect(thrown).toHaveBeenCalledTimes(1);
+    });
+
+    it('treats awaitingOwner pending requests as manual even when automaticApproval is enabled', () => {
+        const autoReviewed = request('auto', 'pending');
+        const handedOff = { ...request('handoff', 'pending'), awaitingOwner: true };
+        expect(permissionIsAutomaticallyReviewed(autoReviewed, true)).toBe(true);
+        expect(permissionIsAutomaticallyReviewed(handedOff, true)).toBe(false);
+        const plan = permissionGroupApproveAll(group([autoReviewed, handedOff]), {
+            automaticApproval: true,
+            canDecide: () => true,
+        });
+        expect(plan.send.map(value => value.requestId)).toEqual(['handoff']);
     });
 });

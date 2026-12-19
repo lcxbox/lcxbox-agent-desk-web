@@ -219,6 +219,23 @@ pub fn prepare_delivery(
     parts: Vec<OutputPart>,
     created_at_unix_ms: u64,
 ) -> Result<PreparedDelivery, AgentError> {
+    let force_external = vec![false; parts.len()];
+    prepare_delivery_with_forced(identity, parts, &force_external, created_at_unix_ms)
+}
+
+/// Prepare a delivery where callers may force specific text parts external so
+/// mixed inline/external templates stay within `MAX_JSON_BYTES`.
+pub fn prepare_delivery_with_forced(
+    identity: &DeliveryIdentity<'_>,
+    parts: Vec<OutputPart>,
+    force_external: &[bool],
+    created_at_unix_ms: u64,
+) -> Result<PreparedDelivery, AgentError> {
+    if parts.len() != force_external.len() {
+        return Err(invalid(
+            "Attachment force-external mask length does not match part count",
+        ));
+    }
     if parts.len() > MAX_PARTS
         || identity.device_id.len() > 256
         || (identity.device_id.is_empty()
@@ -244,7 +261,7 @@ pub fn prepare_delivery(
         attachments: vec![],
         stored_bytes: 0,
     };
-    for part in parts {
+    for (part, force) in parts.into_iter().zip(force_external.iter().copied()) {
         if part.name.is_empty()
             || part.name.len() > 32
             || !part
@@ -255,32 +272,53 @@ pub fn prepare_delivery(
         {
             return Err(invalid("Attachment parts must have distinct bounded names"));
         }
-        let (kind, content, original_bytes, storage_truncated, external, media_type) = match part
-            .content
-        {
-            PartContent::Json(text) => prepare_body(ContentKind::Json, text, "application/json")?,
-            PartContent::Text(text) => prepare_body(ContentKind::Text, text, "text/plain")?,
-            PartContent::ImageDataUrl(url) => {
-                let info = crate::image_input::validate_image_data_url(&url)
-                    .map_err(|_| invalid("Invalid image attachment input"))?;
-                let bytes = STANDARD
-                    .decode(
-                        url.split_once(',')
-                            .ok_or_else(|| invalid("Invalid image URL"))?
-                            .1,
+        let (kind, content, original_bytes, storage_truncated, external, media_type) =
+            match part.content {
+                PartContent::Json(text) => {
+                    let (kind, content, original_bytes, storage_truncated, external, media_type) =
+                        prepare_body(ContentKind::Json, text, "application/json")?;
+                    (
+                        kind,
+                        content,
+                        original_bytes,
+                        storage_truncated,
+                        external || force,
+                        media_type,
                     )
-                    .map_err(|_| invalid("Invalid image attachment encoding"))?;
-                let size = bytes.len() as u64;
-                (
-                    ContentKind::Image,
-                    bytes,
-                    size,
-                    false,
-                    true,
-                    info.media_type,
-                )
-            }
-        };
+                }
+                PartContent::Text(text) => {
+                    let (kind, content, original_bytes, storage_truncated, external, media_type) =
+                        prepare_body(ContentKind::Text, text, "text/plain")?;
+                    (
+                        kind,
+                        content,
+                        original_bytes,
+                        storage_truncated,
+                        external || force,
+                        media_type,
+                    )
+                }
+                PartContent::ImageDataUrl(url) => {
+                    let info = crate::image_input::validate_image_data_url(&url)
+                        .map_err(|_| invalid("Invalid image attachment input"))?;
+                    let bytes = STANDARD
+                        .decode(
+                            url.split_once(',')
+                                .ok_or_else(|| invalid("Invalid image URL"))?
+                                .1,
+                        )
+                        .map_err(|_| invalid("Invalid image attachment encoding"))?;
+                    let size = bytes.len() as u64;
+                    (
+                        ContentKind::Image,
+                        bytes,
+                        size,
+                        false,
+                        true,
+                        info.media_type,
+                    )
+                }
+            };
         let delivered = if external {
             let attachment_id = crate::native_ids::stable(
                 crate::native_ids::Kind::Attachment,

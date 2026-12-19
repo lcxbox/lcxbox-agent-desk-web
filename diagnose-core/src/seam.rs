@@ -287,6 +287,64 @@ pub trait TurnSink {
         self.on_tool_finished(call_id, ok, output, background_task_id);
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn on_tool_outcome_for_message(
+        &mut self,
+        message_id: Option<&str>,
+        call_id: &str,
+        ok: bool,
+        output: &str,
+        background_task_id: Option<&str>,
+        status: Option<desk_agent_protocol::agent_event::ToolStatus>,
+        authorization: Option<desk_agent_protocol::agent_event::ToolAuthorization>,
+    ) {
+        let _ = message_id;
+        self.on_tool_outcome(
+            call_id,
+            ok,
+            output,
+            background_task_id,
+            status,
+            authorization,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn on_tool_outcome_with_preview(
+        &mut self,
+        message_id: Option<&str>,
+        call_id: &str,
+        ok: bool,
+        output: &str,
+        model_output_preview: Option<Option<&str>>,
+        background_task_id: Option<&str>,
+        status: Option<desk_agent_protocol::agent_event::ToolStatus>,
+        authorization: Option<desk_agent_protocol::agent_event::ToolAuthorization>,
+    ) {
+        let _ = model_output_preview;
+        self.on_tool_outcome_for_message(
+            message_id,
+            call_id,
+            ok,
+            output,
+            background_task_id,
+            status,
+            authorization,
+        );
+    }
+
+    /// Notify listeners when a committed normal Agent model turn freezes or
+    /// corrects the protocol-neutral model-facing output for `message_id`.
+    /// Passing `None` signals that final output reverted to raw text.
+    fn on_tool_model_output(
+        &mut self,
+        message_id: &str,
+        call_id: &str,
+        model_output: Option<&str>,
+    ) {
+        let _ = (message_id, call_id, model_output);
+    }
+
     /// A pixel observation that was accepted for this exact tool result. The
     /// preview is live-owner-only; durable snapshots carry metadata without it.
     fn on_visual_evidence(
@@ -600,6 +658,7 @@ pub trait ModelSeam {
         _issue: crate::model_context::SummaryFormatIssue,
         _output_bytes: usize,
         _had_code_fence: bool,
+        _detail: &str,
     ) {
     }
 
@@ -1820,6 +1879,21 @@ pub trait SessionSeam {
     ) -> Result<(), AgentError> {
         let _ = event;
         self.save(session).await
+    }
+
+    /// Settle a turn whose explicit `final_answer == true` commit already
+    /// succeeded when a concurrent newer follow-up (`N+1`) caused the outer
+    /// final `save` CAS to fail. Durable runtimes reload the latest row,
+    /// preserve the appended `N+1` input and `handled_input_seq == N`, release
+    /// consumed attachments, and finish the turn as `Idle` without emitting
+    /// `Superseded`.
+    async fn settle_committed_answer(
+        &self,
+        session: &PersistedAgentSession,
+        settled_at: &str,
+    ) -> Result<bool, AgentError> {
+        let _ = (session, settled_at);
+        Ok(false)
     }
 
     /// Persist a normalized permission request and its append-only event in one

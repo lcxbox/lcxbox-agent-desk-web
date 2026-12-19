@@ -14,7 +14,7 @@ struct TextRange {
 fn text_range(pid: u32, path: &str, id: &str, attribute: &str) -> TextRange {
     let (path, id, attribute) = (path.to_owned(), id.to_owned(), attribute.to_owned());
     super::super::native_ui_identity::run(move || {
-        let element = locate_action_target(pid, &path, &id)?;
+        let element = locate_action_target(pid, &path, None, &id)?;
         let value = copy_attribute(element.0, &attribute).expect("TextEdit range attribute");
         let mut range = TextRange::default();
         assert!(unsafe { AXValueGetValue(value.0, 4, (&mut range as *mut TextRange).cast()) });
@@ -58,6 +58,7 @@ fn production_background_input_textedit() {
         collect_application_selection(
             app.process_id,
             &app.image_path,
+            None,
             16,
             1000,
             1024 * 1024,

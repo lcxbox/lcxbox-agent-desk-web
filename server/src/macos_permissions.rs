@@ -216,6 +216,13 @@ pub fn input_monitoring_granted() -> bool {
     unsafe { CGPreflightListenEventAccess() }
 }
 
+/// Whether Accessibility is granted. Only a preflight: it never prompts.
+pub fn accessibility_granted() -> bool {
+    // SAFETY: takes no arguments, never blocks, and only reads the TCC
+    // database for the calling process.
+    unsafe { AXIsProcessTrusted() }
+}
+
 /// Query Automation access for one compile-time-owned bundle identifier.
 ///
 /// CoreServices may wait indefinitely while TCC validates a broken target code

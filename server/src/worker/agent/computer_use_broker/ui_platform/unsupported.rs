@@ -41,12 +41,22 @@ pub(crate) fn validate_lifetime(_: &ObservedApplication) -> Result<(), AgentErro
 pub(crate) fn window_capture_target(
     pid: u32,
     path: &str,
+    scoped_window_id: Option<u32>,
     fingerprint: &str,
 ) -> Result<crate::worker::agent::collectors::screen_capture::WindowCaptureTarget, AgentError> {
-    let _ = (pid, path, fingerprint);
+    let _ = (pid, path, scoped_window_id, fingerprint);
     Err(super::super::error(
         desk_agent_protocol::AgentErrorKind::UnsupportedCapability,
         "independent window capture is unavailable on this platform",
         false,
     ))
+}
+
+pub(crate) fn window_capture_target_post_capture(
+    pid: u32,
+    path: &str,
+    scoped_window_id: Option<u32>,
+    fingerprint: &str,
+) -> Result<crate::worker::agent::collectors::screen_capture::WindowCaptureTarget, AgentError> {
+    window_capture_target(pid, path, scoped_window_id, fingerprint)
 }

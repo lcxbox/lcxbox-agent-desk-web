@@ -32,14 +32,19 @@ pub fn background_input_from_call(
     {
         return Err(unavailable());
     }
-    let input: Input = serde_json::from_str(&call.arguments_json).map_err(|_| {
+    let mut input: Input = serde_json::from_str(&call.arguments_json).map_err(|_| {
         error(
             AgentErrorKind::InvalidInput,
-            r#"Invalid background input. Required: {"application_id":"<app>","window_id":"<window>","action":{"kind":"type_text","text":"hello"}}. Mouse: action {"kind":"click","position":{"x":500,"y":500}} or {"kind":"click","element_id":"<control>"}, exactly one locator. Coordinates are pixels in the original window screenshot, origin top-left (0,0), x < screenshot width and y < screenshot height. They are not percentages or normalized coordinates. Keys: {"kind":"key_press","key":"ArrowLeft","modifiers":["Command"]}. No input was dispatched."#,
+            r#"Invalid background input. Required: {"application_id":"<app>","window_id":"<window>","steps":[{"kind":"type_text","text":"hello"}]}. Mouse: {"kind":"click","position":{"x":500,"y":500}} or {"kind":"click","element_id":"<control>"}, exactly one locator. Coordinates are pixels in the original window screenshot, origin top-left (0,0), x < screenshot width and y < screenshot height. They are not percentages or normalized coordinates. Keys: {"kind":"key_press","key":"ArrowLeft","modifiers":["Command"]}. No input was dispatched."#,
             false,
             true,
         )
     })?;
+    if let BackgroundInputAction::KeyPress { key, .. } = &mut input.action
+        && let Some(canonical) = desk_agent_protocol::background_input::canonical_key_name(key)
+    {
+        *key = canonical.into();
+    }
     if input.target.object_kind != ObjectKind::Window
         || input.target.token.trim().is_empty()
         || input.target.snapshot_id.trim().is_empty()
@@ -90,6 +95,33 @@ pub struct BackgroundInputCallPreflight {
     valid_until_unix_ms: u64,
 }
 
+fn canonicalize_step_action_key(step: &mut serde_json::Value) {
+    let Some(action) = step
+        .get_mut("action")
+        .and_then(serde_json::Value::as_object_mut)
+    else {
+        return;
+    };
+    if action.get("kind").and_then(serde_json::Value::as_str) == Some("key_press")
+        && let Some(key) = action.get("key").and_then(serde_json::Value::as_str)
+        && let Some(canonical) = desk_agent_protocol::background_input::canonical_key_name(key)
+    {
+        action.insert("key".into(), serde_json::Value::String(canonical.into()));
+    }
+}
+
+fn canonicalize_background_key_aliases(value: &mut serde_json::Value) {
+    canonicalize_step_action_key(value);
+    if let Some(remaining) = value
+        .get_mut("remaining_steps")
+        .and_then(serde_json::Value::as_array_mut)
+    {
+        for step in remaining {
+            canonicalize_step_action_key(step);
+        }
+    }
+}
+
 impl BackgroundInputCallPreflight {
     pub fn build(
         registry: &ProviderRegistry,
@@ -121,11 +153,11 @@ impl BackgroundInputCallPreflight {
         }
         // Object identity has no deadline; grant and dispatch leases still bound execution.
         let expiry = u64::MAX;
-        let canonical_input_json = canonical_tool_permission_input_json(
-            &call.name,
-            serde_json::from_str(&call.arguments_json).map_err(|_| unavailable())?,
-        )
-        .map_err(|_| unavailable())?;
+        let mut raw_args: serde_json::Value =
+            serde_json::from_str(&call.arguments_json).map_err(|_| unavailable())?;
+        canonicalize_background_key_aliases(&mut raw_args);
+        let canonical_input_json = canonical_tool_permission_input_json(&call.name, raw_args)
+            .map_err(|_| unavailable())?;
         let canonical_input_digest_sha256 =
             format!("{:x}", Sha256::digest(canonical_input_json.as_bytes()));
         let steps = crate::application_batch::actions(call)?;
@@ -277,5 +309,72 @@ mod tests {
                 .message
                 .contains("application_id")
         );
+    }
+
+    #[test]
+    fn key_aliases_normalize_before_digest_and_execution() {
+        let registry = crate::ai_agent::ai_agent_provider_registry();
+        let app = json!({"token":"app","snapshot_id":"native","object_kind":"application","expires_at":"2000-01-01T00:00:00Z"});
+        let window = json!({"token":"window","snapshot_id":"native","object_kind":"window","expires_at":"2000-01-01T00:00:00Z"});
+
+        for (alias, canonical) in [
+            ("Return", "Enter"),
+            ("Esc", "Escape"),
+            ("Del", "Delete"),
+            ("Spacebar", "Space"),
+            ("Left", "ArrowLeft"),
+            ("PgDn", "PageDown"),
+            ("enter", "Enter"),
+            ("tab", "Tab"),
+        ] {
+            let alias_call = ToolCall {
+                id: "input-alias".into(),
+                name: "send_background_input".into(),
+                arguments_json: json!({
+                    "application": app,
+                    "target": window,
+                    "action": {"kind": "key_press", "key": alias, "modifiers": []},
+                    "geometry": null
+                })
+                .to_string(),
+            };
+            let canonical_call = ToolCall {
+                id: "input-canonical".into(),
+                name: "send_background_input".into(),
+                arguments_json: json!({
+                    "application": app,
+                    "target": window,
+                    "action": {"kind": "key_press", "key": canonical, "modifiers": []},
+                    "geometry": null
+                })
+                .to_string(),
+            };
+            let (_, input) = background_input_from_call(&alias_call).unwrap();
+            match &input {
+                BackgroundInputAction::KeyPress { key, .. } => {
+                    assert_eq!(key, canonical, "alias {alias}");
+                }
+                other => panic!("expected key_press, got {other:?}"),
+            }
+            let alias_preflight = BackgroundInputCallPreflight::build(
+                &registry,
+                ProductSurface::OssPersonalOwner,
+                &alias_call,
+                1_800_000_000_000,
+            )
+            .unwrap();
+            let canonical_preflight = BackgroundInputCallPreflight::build(
+                &registry,
+                ProductSurface::OssPersonalOwner,
+                &canonical_call,
+                1_800_000_000_000,
+            )
+            .unwrap();
+            assert_eq!(
+                alias_preflight.canonical_input_digest_sha256,
+                canonical_preflight.canonical_input_digest_sha256,
+                "digest mismatch for {alias} -> {canonical}"
+            );
+        }
     }
 }

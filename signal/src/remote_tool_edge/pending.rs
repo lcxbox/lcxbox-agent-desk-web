@@ -153,9 +153,29 @@ struct PendingComputerAction {
 #[derive(Default)]
 pub struct SignalComputerActionPendingStore {
     inner: Mutex<HashMap<String, PendingComputerAction>>,
+    waiters: Mutex<HashMap<String, Arc<tokio::sync::Notify>>>,
 }
 
 impl SignalComputerActionPendingStore {
+    pub fn subscribe(&self, generation: &str) -> Arc<tokio::sync::Notify> {
+        let mut waiters = self.waiters.lock().expect("computer action waiter lock");
+        waiters
+            .entry(generation.to_string())
+            .or_insert_with(|| Arc::new(tokio::sync::Notify::new()))
+            .clone()
+    }
+
+    pub fn notify_waiters(&self, generation: &str) {
+        let notify = self
+            .waiters
+            .lock()
+            .expect("computer action waiter lock")
+            .remove(generation);
+        if let Some(notify) = notify {
+            notify.notify_waiters();
+        }
+    }
+
     pub fn register(
         &self,
         generation: String,
@@ -188,17 +208,20 @@ impl SignalComputerActionPendingStore {
     }
 
     pub fn complete(&self, source_connection_id: &str, completed: ComputerActionCompleted) -> bool {
+        let generation = completed.execution_generation.clone();
         let mut pending = self.inner.lock().expect("computer action pending lock");
-        let Some(entry) = pending.get(&completed.execution_generation) else {
+        let Some(entry) = pending.get(&generation) else {
             return false;
         };
         if entry.source_connection_id != source_connection_id {
             return false;
         }
         let entry = pending
-            .remove(&completed.execution_generation)
+            .remove(&generation)
             .expect("pending action checked above");
+        drop(pending);
         let _ = entry.completion.send(Ok(completed));
+        self.notify_waiters(&generation);
         true
     }
 
@@ -207,6 +230,7 @@ impl SignalComputerActionPendingStore {
             .lock()
             .expect("computer action pending lock")
             .remove(generation);
+        self.notify_waiters(generation);
     }
 
     pub fn drain_for_connection(&self, connection_id: &str) -> usize {
@@ -216,15 +240,21 @@ impl SignalComputerActionPendingStore {
             .filter(|(_, entry)| entry.source_connection_id == connection_id)
             .map(|(generation, _)| generation.clone())
             .collect::<Vec<_>>();
+        let mut removed = Vec::with_capacity(generations.len());
         for generation in &generations {
             if let Some(entry) = pending.remove(generation) {
-                let _ = entry.completion.send(Err(error(
-                    AgentErrorKind::TargetOffline,
-                    "the host disconnected during a Computer Action",
-                    false,
-                    true,
-                )));
+                removed.push((generation.clone(), entry));
             }
+        }
+        drop(pending);
+        for (generation, entry) in removed {
+            let _ = entry.completion.send(Err(error(
+                AgentErrorKind::TargetOffline,
+                "the host disconnected during a Computer Action",
+                false,
+                true,
+            )));
+            self.notify_waiters(&generation);
         }
         generations.len()
     }
@@ -235,4 +265,31 @@ pub fn global_computer_action_pending() -> Arc<SignalComputerActionPendingStore>
     STORE
         .get_or_init(|| Arc::new(SignalComputerActionPendingStore::default()))
         .clone()
+}
+
+#[cfg(test)]
+mod pending_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn waiter_subscription_wakes_without_clobbering_foreground_oneshot() {
+        let store = SignalComputerActionPendingStore::default();
+        let (tx, rx) = oneshot::channel();
+        assert!(store.register("gen-1".into(), "conn-1".into(), tx));
+        let notify = store.subscribe("gen-1");
+        let notified = notify.notified();
+        tokio::pin!(notified);
+        let completed = ComputerActionCompleted {
+            work_id: "1".into(),
+            action_request_id: "req-1".into(),
+            execution_generation: "gen-1".into(),
+            result: ComputerActionResultClass::Verified,
+            facts: vec![],
+            message: None,
+            output: None,
+        };
+        assert!(store.complete("conn-1", completed.clone()));
+        assert_eq!(rx.await.unwrap().unwrap(), completed);
+        notified.await;
+    }
 }

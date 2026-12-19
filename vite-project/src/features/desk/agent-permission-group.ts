@@ -5,6 +5,7 @@ import { permissionDecisionItems, permissionDenyItems } from './agent-permission
 /** A pending request that approval AI decides; the owner does not decide it. */
 export function permissionIsAutomaticallyReviewed(request: PermissionRequestDto, automaticApproval: boolean) {
     return automaticApproval && request.state === 'pending'
+        && !request.awaitingOwner
         && !request.items.some(item => Boolean(item.commandConfirmation?.interactive));
 }
 

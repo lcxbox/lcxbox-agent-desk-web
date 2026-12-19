@@ -2,9 +2,9 @@
 //! and full-text directory search (`search_text_files`).
 use super::*;
 use desk_agent_protocol::computer_use::{
-    FileContentSearchOutput, FileContentSearchParams, FileSearchMatch, MAX_FILE_SEARCH_DEPTH,
-    MAX_FILE_SEARCH_MATCHES, MAX_FILE_SEARCH_OUTPUT_BYTES, MAX_FILE_SEARCH_QUERY_BYTES,
-    validate_relative_path,
+    FileContentSearchOutput, FileContentSearchParams, FileSearchFileMatches, FileSearchHit,
+    MAX_FILE_SEARCH_DEPTH, MAX_FILE_SEARCH_MATCHES, MAX_FILE_SEARCH_OUTPUT_BYTES,
+    MAX_FILE_SEARCH_QUERY_BYTES, validate_relative_path,
 };
 use std::collections::VecDeque;
 use std::io::Write;
@@ -77,16 +77,12 @@ pub(super) fn encoded_inspect_len(
 
 fn encoded_search_len(
     directory_snapshot_id: &str,
-    matches: &[FileSearchMatch],
-    files_scanned: u32,
-    files_matched: u32,
-    skipped_credential_files: u32,
-    skipped_binary_or_large_files: u32,
+    files: &[FileSearchFileMatches],
 ) -> Result<usize, AgentError> {
     #[derive(serde::Serialize)]
     struct SearchWire<'a> {
         directory_snapshot_id: &'a str,
-        matches: &'a [FileSearchMatch],
+        files: &'a [FileSearchFileMatches],
         files_scanned: u32,
         files_matched: u32,
         skipped_credential_files: u32,
@@ -108,11 +104,12 @@ fn encoded_search_len(
         read_context: ReadContextWire {
             inner: SearchWire {
                 directory_snapshot_id,
-                matches,
-                files_scanned,
-                files_matched,
-                skipped_credential_files,
-                skipped_binary_or_large_files,
+                files,
+                // Reserve worst-case decimal width for every counter so later increments cannot overflow max_bytes.
+                files_scanned: u32::MAX,
+                files_matched: u32::MAX,
+                skipped_credential_files: u32::MAX,
+                skipped_binary_or_large_files: u32::MAX,
                 truncated: true,
                 // Upper bound across possible reasons ("max_scan_bytes" is longest).
                 truncation_reason: "max_scan_bytes",
@@ -128,6 +125,140 @@ fn encoded_search_len(
         )
     })?;
     Ok(counter.0)
+}
+
+fn exact_encoded_search_len(output: &FileContentSearchOutput) -> Result<usize, AgentError> {
+    #[derive(serde::Serialize)]
+    struct ReadContextWire<'a> {
+        #[serde(rename = "FileContentSearch")]
+        inner: &'a FileContentSearchOutput,
+    }
+    #[derive(serde::Serialize)]
+    struct OutputWire<'a> {
+        #[serde(rename = "ReadContext")]
+        read_context: ReadContextWire<'a>,
+    }
+    let payload = OutputWire {
+        read_context: ReadContextWire { inner: output },
+    };
+    let mut counter = CountingWriter::default();
+    serde_json::to_writer(&mut counter, &payload).map_err(|_| {
+        error(
+            AgentErrorKind::Internal,
+            "cannot encode directory search output",
+            false,
+        )
+    })?;
+    Ok(counter.0)
+}
+
+fn check_relative_non_staging(segments: &[&str]) -> Result<(), AgentError> {
+    if segments.iter().any(|segment| is_artifact_stage(segment)) {
+        return Err(error(
+            AgentErrorKind::InvalidInput,
+            "private publication staging file",
+            false,
+        ));
+    }
+    Ok(())
+}
+
+struct SearchScanState {
+    files: Vec<FileSearchFileMatches>,
+    total_matches: usize,
+    files_scanned: u32,
+    files_matched: u32,
+    total_bytes_scanned: u64,
+    skipped_credential_files: u32,
+    skipped_binary_or_large_files: u32,
+    truncated: bool,
+    truncation_reason: Option<String>,
+}
+
+fn scan_single_file(
+    snapshot_id: &str,
+    rel_path: &str,
+    mut opened_file: OpenedFile,
+    matcher: &SearchMatcher,
+    params: &FileContentSearchParams,
+    state: &mut SearchScanState,
+) {
+    if opened_file.metadata.len() > MAX_SEARCH_FILE_BYTES {
+        state.skipped_binary_or_large_files = state.skipped_binary_or_large_files.saturating_add(1);
+        return;
+    }
+    let mut bytes = Vec::with_capacity(opened_file.metadata.len() as usize);
+    if Read::by_ref(&mut opened_file.handle)
+        .take(MAX_SEARCH_FILE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .is_err()
+    {
+        return;
+    }
+    if bytes.len() as u64 > MAX_SEARCH_FILE_BYTES || bytes.contains(&0) {
+        state.skipped_binary_or_large_files = state.skipped_binary_or_large_files.saturating_add(1);
+        return;
+    }
+    let Ok(text) = String::from_utf8(bytes) else {
+        state.skipped_binary_or_large_files = state.skipped_binary_or_large_files.saturating_add(1);
+        return;
+    };
+    state.total_bytes_scanned = state.total_bytes_scanned.saturating_add(text.len() as u64);
+    state.files_scanned = state.files_scanned.saturating_add(1);
+    if crate::credential_paths::contains_private_key_block(&text) {
+        state.skipped_credential_files = state.skipped_credential_files.saturating_add(1);
+        return;
+    }
+
+    let lines: Vec<&str> = text.lines().collect();
+    let mut file_matched = false;
+    for (index, line_text) in lines.iter().enumerate() {
+        if !matcher.matches_line(line_text) {
+            continue;
+        }
+        if state.total_matches >= params.max_matches as usize {
+            state.truncated = true;
+            state.truncation_reason = Some("max_matches".into());
+            break;
+        }
+        let ctx = params.context_lines as usize;
+        let snippet = if ctx == 0 {
+            bound_snippet(line_text)
+        } else {
+            let start = index.saturating_sub(ctx);
+            let end = (index + ctx + 1).min(lines.len());
+            bound_snippet(&lines[start..end].join("\n"))
+        };
+        let hit = FileSearchHit {
+            line: (index + 1) as u64,
+            text: snippet,
+        };
+        if !file_matched {
+            state.files.push(FileSearchFileMatches {
+                relative_path: rel_path.to_owned(),
+                matches: vec![hit],
+            });
+        } else if let Some(last) = state.files.last_mut() {
+            last.matches.push(hit);
+        }
+        state.total_matches += 1;
+        if encoded_search_len(snapshot_id, &state.files)
+            .is_ok_and(|len| len > params.max_bytes as usize)
+        {
+            if let Some(last) = state.files.last_mut() {
+                last.matches.pop();
+                if last.matches.is_empty() {
+                    state.files.pop();
+                }
+            }
+            state.total_matches = state.total_matches.saturating_sub(1);
+            state.truncated = true;
+            state.truncation_reason = Some("max_bytes".into());
+            break;
+        }
+        file_matched = true;
+    }
+    state.files_matched = state.files.len() as u32;
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -486,37 +617,55 @@ pub(super) fn search_directory_text(
         ));
     }
 
-    let (start_handle, start_rel) = if let Some(rel) = params.relative_path.as_deref() {
+    let mut state = SearchScanState {
+        files: Vec::new(),
+        total_matches: 0,
+        files_scanned: 0,
+        files_matched: 0,
+        total_bytes_scanned: 0,
+        skipped_credential_files: 0,
+        skipped_binary_or_large_files: 0,
+        truncated: false,
+        truncation_reason: None,
+    };
+
+    let mut queue = VecDeque::new();
+    let started = Instant::now();
+    if let Some(rel) = params.relative_path.as_deref() {
         let segments = validate_relative_path(rel)
             .map_err(|msg| error(AgentErrorKind::InvalidInput, msg, false))?;
+        check_relative_non_staging(&segments)?;
         check_relative_dir_credentials(&stored.path, rel)?;
-        let handle = subtree::open_subdirectory_handle(&stored, &opened.handle, &segments)?;
-        (handle, rel.to_owned())
+        match subtree::open_subtree_target(&stored, &opened.handle, &segments)? {
+            subtree::SubtreeTarget::Directory(handle) => {
+                queue.push_back((handle, rel.to_owned(), 1u8));
+            }
+            subtree::SubtreeTarget::File(opened_file) => {
+                let leaf = segments.last().copied().unwrap_or(rel);
+                if matches_extension(&extensions, leaf) {
+                    scan_single_file(
+                        &stored.snapshot_id,
+                        rel,
+                        opened_file,
+                        &matcher,
+                        params,
+                        &mut state,
+                    );
+                }
+            }
+        }
     } else {
         let handle = opened
             .handle
             .try_clone()
             .map_err(|cause| io_error("duplicate selected directory handle", cause))?;
-        (handle, String::new())
-    };
-
-    let started = Instant::now();
-    let mut queue = VecDeque::new();
-    queue.push_back((start_handle, start_rel, 1u8));
-
-    let mut matches = Vec::new();
-    let mut files_scanned = 0u32;
-    let mut files_matched = 0u32;
-    let mut total_bytes_scanned = 0u64;
-    let mut skipped_credential_files = 0u32;
-    let mut skipped_binary_or_large_files = 0u32;
-    let mut truncated = false;
-    let mut truncation_reason = None;
+        queue.push_back((handle, String::new(), 1u8));
+    }
 
     while let Some((dir_handle, rel_prefix, depth)) = queue.pop_front() {
         if started.elapsed() >= MAX_SEARCH_DURATION {
-            truncated = true;
-            truncation_reason = Some("time_limit".into());
+            state.truncated = true;
+            state.truncation_reason = Some("time_limit".into());
             break;
         }
         let mut children = subtree::list_subdirectory_entries(&stored, &dir_handle)?;
@@ -529,8 +678,8 @@ pub(super) fn search_directory_text(
 
         for child in children {
             if started.elapsed() >= MAX_SEARCH_DURATION {
-                truncated = true;
-                truncation_reason = Some("time_limit".into());
+                state.truncated = true;
+                state.truncation_reason = Some("time_limit".into());
                 break;
             }
             let child_rel = join_rel(&rel_prefix, &child.name);
@@ -540,7 +689,8 @@ pub(super) fn search_directory_text(
             let full_path = full_candidate_path(&stored.path, &child_rel);
             if crate::credential_paths::credential_kind(&full_path).is_some() {
                 if child.is_file {
-                    skipped_credential_files = skipped_credential_files.saturating_add(1);
+                    state.skipped_credential_files =
+                        state.skipped_credential_files.saturating_add(1);
                 }
                 continue;
             }
@@ -560,126 +710,66 @@ pub(super) fn search_directory_text(
                 continue;
             }
             if child.byte_len > MAX_SEARCH_FILE_BYTES {
-                skipped_binary_or_large_files = skipped_binary_or_large_files.saturating_add(1);
+                state.skipped_binary_or_large_files =
+                    state.skipped_binary_or_large_files.saturating_add(1);
                 continue;
             }
             if !child.single_link {
                 continue;
             }
-            if files_scanned >= MAX_SEARCH_FILES {
-                truncated = true;
-                truncation_reason = Some("max_files".into());
+            if state.files_scanned >= MAX_SEARCH_FILES {
+                state.truncated = true;
+                state.truncation_reason = Some("max_files".into());
                 break;
             }
-            if total_bytes_scanned >= MAX_SEARCH_TOTAL_BYTES {
-                truncated = true;
-                truncation_reason = Some("max_scan_bytes".into());
+            if state.total_bytes_scanned >= MAX_SEARCH_TOTAL_BYTES {
+                state.truncated = true;
+                state.truncation_reason = Some("max_scan_bytes".into());
                 break;
             }
-            let Some(mut opened_file) =
+            let Some(opened_file) =
                 subtree::open_child_file_for_search(&stored, &dir_handle, &child.name)?
             else {
                 continue;
             };
-            if opened_file.metadata.len() > MAX_SEARCH_FILE_BYTES {
-                skipped_binary_or_large_files = skipped_binary_or_large_files.saturating_add(1);
-                continue;
-            }
-            let mut bytes = Vec::with_capacity(opened_file.metadata.len() as usize);
-            if Read::by_ref(&mut opened_file.handle)
-                .take(MAX_SEARCH_FILE_BYTES + 1)
-                .read_to_end(&mut bytes)
-                .is_err()
-            {
-                continue;
-            }
-            if bytes.len() as u64 > MAX_SEARCH_FILE_BYTES || bytes.contains(&0) {
-                skipped_binary_or_large_files = skipped_binary_or_large_files.saturating_add(1);
-                continue;
-            }
-            let Ok(text) = String::from_utf8(bytes) else {
-                skipped_binary_or_large_files = skipped_binary_or_large_files.saturating_add(1);
-                continue;
-            };
-            total_bytes_scanned = total_bytes_scanned.saturating_add(text.len() as u64);
-            files_scanned = files_scanned.saturating_add(1);
-            if crate::credential_paths::contains_private_key_block(&text) {
-                skipped_credential_files = skipped_credential_files.saturating_add(1);
-                continue;
-            }
-
-            let lines: Vec<&str> = text.lines().collect();
-            let mut file_matched = false;
-            let mut line_byte_offset = 0u64;
-            for (index, line_text) in lines.iter().enumerate() {
-                let is_hit = matcher.matches_line(line_text);
-                if is_hit {
-                    if matches.len() >= params.max_matches as usize {
-                        truncated = true;
-                        truncation_reason = Some("max_matches".into());
-                        break;
-                    }
-                    let ctx = params.context_lines as usize;
-                    let snippet = if ctx == 0 {
-                        bound_snippet(line_text)
-                    } else {
-                        let start = index.saturating_sub(ctx);
-                        let end = (index + ctx + 1).min(lines.len());
-                        bound_snippet(&lines[start..end].join("\n"))
-                    };
-                    matches.push(FileSearchMatch {
-                        relative_path: child_rel.clone(),
-                        line: (index + 1) as u64,
-                        byte_offset: line_byte_offset,
-                        text: snippet,
-                    });
-                    if encoded_search_len(
-                        &stored.snapshot_id,
-                        &matches,
-                        files_scanned,
-                        files_matched + u32::from(!file_matched),
-                        skipped_credential_files,
-                        skipped_binary_or_large_files,
-                    )
-                    .is_ok_and(|len| len > params.max_bytes as usize)
-                    {
-                        matches.pop();
-                        truncated = true;
-                        truncation_reason = Some("max_bytes".into());
-                        break;
-                    }
-                    file_matched = true;
-                }
-                // Compute next line byte offset cleanly using remaining slice if needed.
-                let line_len = line_text.len();
-                line_byte_offset = line_byte_offset.saturating_add(line_len as u64);
-                if text.as_bytes().get(line_byte_offset as usize) == Some(&b'\r') {
-                    line_byte_offset = line_byte_offset.saturating_add(1);
-                }
-                if text.as_bytes().get(line_byte_offset as usize) == Some(&b'\n') {
-                    line_byte_offset = line_byte_offset.saturating_add(1);
-                }
-            }
-            if file_matched {
-                files_matched = files_matched.saturating_add(1);
-            }
-            if truncated {
+            scan_single_file(
+                &stored.snapshot_id,
+                &child_rel,
+                opened_file,
+                &matcher,
+                params,
+                &mut state,
+            );
+            if state.truncated {
                 break;
             }
         }
-        if truncated {
+        if state.truncated {
             break;
         }
     }
 
-    Ok(FileContentSearchOutput {
+    let mut output = FileContentSearchOutput {
         directory_snapshot_id: stored.snapshot_id,
-        matches,
-        files_scanned,
-        files_matched,
-        skipped_credential_files,
-        skipped_binary_or_large_files,
-        truncated,
-        truncation_reason,
-    })
+        files: state.files,
+        files_scanned: state.files_scanned,
+        files_matched: state.files_matched,
+        skipped_credential_files: state.skipped_credential_files,
+        skipped_binary_or_large_files: state.skipped_binary_or_large_files,
+        truncated: state.truncated,
+        truncation_reason: state.truncation_reason,
+    };
+    while exact_encoded_search_len(&output)? > params.max_bytes as usize {
+        let Some(last) = output.files.last_mut() else {
+            break;
+        };
+        last.matches.pop();
+        if last.matches.is_empty() {
+            output.files.pop();
+        }
+        output.files_matched = output.files.len() as u32;
+        output.truncated = true;
+        output.truncation_reason = Some("max_bytes".into());
+    }
+    Ok(output)
 }

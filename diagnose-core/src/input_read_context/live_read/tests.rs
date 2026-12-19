@@ -638,7 +638,7 @@ fn all_live_read_grants_survive_readiness_ref_rotation_on_both_servers() {
         let mut request = crate::permission_tools::build_permission_request(&ToolCall {
             id:"request".into(),name:"request_permissions".into(),arguments_json:serde_json::json!({"items":[{
                 "item_id":"read","provider_id":provider.wire.provider_id,"tool_name":name,"expected_effect":capability.wire.effect,
-                "suggested_ttl_seconds":120,"suggested_max_uses":1,"reason":"Read original document"}]}).to_string(),
+                "suggested_max_uses":1,"reason":"Read original document"}]}).to_string(),
         },&registry,"request".into(),1,"2026-08-31T00:00:01Z".into()).unwrap();
         request.items[0].selected_device_target =
             Some(crate::request_devices::SelectedDeviceTarget {
@@ -653,7 +653,6 @@ fn all_live_read_grants_survive_readiness_ref_rotation_on_both_servers() {
                 resource_scope: request.items[0].resource_scope.clone(),
                 operation_scope: request.items[0].operation_scope.clone(),
                 export_destinations: vec![],
-                ttl_seconds: 120,
                 max_uses: 1,
             },
         }];
@@ -697,10 +696,7 @@ fn all_live_read_grants_survive_readiness_ref_rotation_on_both_servers() {
                 )),
                 "{surface:?}/{name}"
             );
-            assert_eq!(
-                grants[0].expires_at_unix_ms,
-                millis("2026-08-31T00:02:00Z").unwrap()
-            );
+            assert!(grants[0].revoked_at_unix_ms.is_none());
             let rotated = PermissionGrantIssuanceContext {
                 implicit_fresh_object_refs: std::slice::from_ref(&ambient),
                 ..context

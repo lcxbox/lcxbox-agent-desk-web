@@ -227,7 +227,7 @@ pub fn validate_output(
             p.entries.len().saturating_add(p.directory_entries.len())
         }
         (ContextKind::FileContentSearch(_), ReadContextOutput::FileContentSearch(p)) => {
-            p.matches.len()
+            p.files.iter().map(|group| group.matches.len()).sum()
         }
         (ContextKind::SpreadsheetFileInspect(_), ReadContextOutput::SpreadsheetFileInspect(p)) => {
             p.workbooks.len()
@@ -244,8 +244,23 @@ pub fn validate_output(
         (ContextKind::TerminalOutputInspect(_), ReadContextOutput::TerminalOutputInspect(p)) => {
             p.entries.len()
         }
-        (ContextKind::FileContentRead(_), ReadContextOutput::FileContentRead(_))
-        | (ContextKind::SpreadsheetLiveInspect(_), ReadContextOutput::SpreadsheetLiveInspect(_))
+        (ContextKind::FileContentRead(params), ReadContextOutput::FileContentRead(read)) => {
+            let effective_budget = params
+                .max_bytes
+                .min(u32::try_from(limits.max_bytes_per_call).unwrap_or(u32::MAX))
+                .min(desk_agent_protocol::computer_use::MAX_TEXT_READ_OUTPUT_BYTES);
+            if crate::provider_preflight::text_file::read_window::validate_output(
+                &params.selection,
+                effective_budget,
+                &read,
+            )
+            .is_err()
+            {
+                return Err(unavailable());
+            }
+            1
+        }
+        (ContextKind::SpreadsheetLiveInspect(_), ReadContextOutput::SpreadsheetLiveInspect(_))
         | (ContextKind::SpreadsheetCopyInspect(_), ReadContextOutput::SpreadsheetCopyInspect(_))
         | (ContextKind::DocumentCopyInspect(_), ReadContextOutput::DocumentCopyInspect(_))
         | (

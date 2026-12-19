@@ -27,6 +27,13 @@ pub const REMOTE_INPUT_MARKER: i64 = 0x4C43_5842_4F58_0001;
 /// and unsigned readings of the Quartz field.
 const _: () = assert!(REMOTE_INPUT_MARKER > 0);
 
+/// Distinct marker stamped on AI raw-input fallback events so the session
+/// input-ownership monitor does not self-preempt, while the privacy screen tap
+/// keeps allowing only `REMOTE_INPUT_MARKER`.
+pub const AI_INPUT_MARKER: i64 = 0x4C43_5842_4F58_0002;
+
+const _: () = assert!(AI_INPUT_MARKER > 0 && AI_INPUT_MARKER != REMOTE_INPUT_MARKER);
+
 /// The Quartz event field the marker lives in.
 ///
 /// Exposed so the event tap can read the same field without re-deriving the
@@ -34,14 +41,25 @@ const _: () = assert!(REMOTE_INPUT_MARKER > 0);
 pub const REMOTE_INPUT_MARKER_FIELD: u32 = EventField::EVENT_SOURCE_USER_DATA;
 
 /// Whether a raw `EVENT_SOURCE_USER_DATA` value identifies an event injected by
-/// this crate. The comparison is exact: near-miss values are treated as foreign.
+/// this crate for remote desktop sessions.
 pub fn is_remote_input_marker(user_data: i64) -> bool {
     user_data == REMOTE_INPUT_MARKER
+}
+
+/// Whether a raw `EVENT_SOURCE_USER_DATA` value identifies an AI raw-input
+/// fallback event.
+pub fn is_ai_input_marker(user_data: i64) -> bool {
+    user_data == AI_INPUT_MARKER
 }
 
 /// Stamp the remote-input marker onto an event that is about to be posted.
 pub fn mark_remote_input_event(event: &CGEvent) {
     event.set_integer_value_field(REMOTE_INPUT_MARKER_FIELD, REMOTE_INPUT_MARKER);
+}
+
+/// Stamp the AI raw-input marker onto an event that is about to be posted.
+pub fn mark_ai_input_event(event: &CGEvent) {
+    event.set_integer_value_field(REMOTE_INPUT_MARKER_FIELD, AI_INPUT_MARKER);
 }
 
 /// Post an injected event onto the HID tap location after marking it.
@@ -51,6 +69,13 @@ pub fn mark_remote_input_event(event: &CGEvent) {
 /// privacy screen tap cannot distinguish from physical input and would drop.
 pub fn post_remote_input_event(event: &CGEvent) {
     mark_remote_input_event(event);
+    event.post(CGEventTapLocation::HID);
+}
+
+/// Post an AI raw-input fallback event onto the HID tap location with the AI
+/// input marker.
+pub fn post_ai_input_event(event: &CGEvent) {
+    mark_ai_input_event(event);
     event.post(CGEventTapLocation::HID);
 }
 
@@ -84,6 +109,13 @@ mod tests {
     #[test]
     fn the_marker_encodes_the_brand_and_version() {
         assert_eq!(REMOTE_INPUT_MARKER.to_be_bytes(), *b"LCXBOX\x00\x01");
+        assert_eq!(AI_INPUT_MARKER.to_be_bytes(), *b"LCXBOX\x00\x02");
+        assert!(is_ai_input_marker(AI_INPUT_MARKER));
+        assert!(!is_ai_input_marker(REMOTE_INPUT_MARKER));
+        assert!(!is_remote_input_marker(AI_INPUT_MARKER));
+        assert!(!is_ai_input_marker(0));
+        assert!(!is_ai_input_marker(AI_INPUT_MARKER - 1));
+        assert!(!is_ai_input_marker(AI_INPUT_MARKER + 1));
     }
 
     /// Marking writes the agreed field, and reading it back identifies the

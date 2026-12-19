@@ -8,9 +8,6 @@ use desk_agent_protocol::capability_grant::{
 };
 use desk_agent_protocol::capability_provider::ProductSurface;
 
-/// How long a per-call directory-scope grant stays usable after preparation.
-const DIRECTORY_SCOPE_GRANT_TTL_MS: u64 = 120_000;
-
 /// Deterministic grant id for one directory-scoped read call inside `run`.
 pub(crate) fn identity(run: &str, call: &str) -> String {
     let mut hash = Sha256::new();
@@ -93,9 +90,6 @@ pub(super) async fn issue_on(
             consent_source,
         }),
         issued_at_unix_ms: call.now_unix_ms,
-        expires_at_unix_ms: call
-            .now_unix_ms
-            .saturating_add(DIRECTORY_SCOPE_GRANT_TTL_MS),
         remaining_uses: 1,
         limits,
         policy_revision: call.policy_revision,

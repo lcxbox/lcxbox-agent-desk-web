@@ -54,6 +54,9 @@ pub(super) async fn dispatch_legacy(
                 &call.id,
                 expected_remaining,
             )?)
+        } else if call.name == crate::conversation_attachment::READ_ATTACHMENT_TOOL {
+            let err_json = crate::model_input::describe_error(&call.name, "budget exhausted");
+            Some(serialized_tool_response_bytes(&call.id, &err_json, None).map_err(invalid)?)
         } else {
             None
         };
@@ -87,7 +90,7 @@ pub(super) async fn dispatch_legacy(
         };
     let result = if call.name == crate::conversation_attachment::READ_ATTACHMENT_TOOL {
         let maximum = reservation.id.as_ref().map(|_| reservation.upper_bytes);
-        crate::future::boxed(|| {
+        crate::future::checked_boxed(|| {
             read_conversation_attachment(
                 deps,
                 session,
@@ -180,32 +183,48 @@ pub(super) async fn dispatch_legacy(
                     &call.id,
                     &message.text,
                 )?;
-            Ok(message)
+            Ok(AttachmentReadOutcome {
+                message,
+                image_payload_accounted_separately: false,
+            })
         })
     };
     observation.preflight_result(&result);
-    let (mut message, mut ok) = match result {
-        Ok(mut message) => {
+    let (mut message, mut ok, mut exclude_image_payload, image_metadata_budget_error) = match result
+    {
+        Ok(outcome) => {
+            let mut message = outcome.message;
             message.message_id = result_message_id.clone();
             message.tool_call_id = Some(call.id.clone());
-            (message, true)
+            (
+                message,
+                true,
+                outcome.image_payload_accounted_separately,
+                false,
+            )
         }
         Err(error) if error.safe_for_model => (
             legacy_error(session, call, &result_message_id, parent, &error.message)?,
             false,
+            false,
+            error.message == IMAGE_ATTACHMENT_METADATA_BUDGET_ERROR,
         ),
         Err(error) => return Err(error),
     };
     message.turn_id = session.current_turn_id.clone();
-    if !fits(&reservation, &message) {
+    if !fits_with_policy(&reservation, &message, exclude_image_payload) {
         let mut bounded = legacy_error(
             session,
             call,
             &result_message_id,
             parent,
-            "Response exceeds the framed byte limit; narrow the source window. No source content was returned.",
+            if image_metadata_budget_error {
+                "budget exhausted"
+            } else {
+                "Response exceeds the framed byte limit; narrow the source window. No source content was returned."
+            },
         )?;
-        if !fits(&reservation, &bounded) {
+        if !image_metadata_budget_error && !fits(&reservation, &bounded) {
             bounded = legacy_error(
                 session,
                 call,
@@ -216,8 +235,9 @@ pub(super) async fn dispatch_legacy(
         }
         message = bounded;
         ok = false;
+        exclude_image_payload = false;
     }
-    settle(session, &reservation, &message)?;
+    settle_with_policy(session, &reservation, &message, exclude_image_payload)?;
     message.tool_ok = Some(ok);
     Ok(LegacyToolResult {
         message: Box::new(message),
@@ -328,14 +348,15 @@ pub(super) async fn reserve_with_min_bytes(
             .limits
             .read_bytes
             .saturating_sub(data.retrieval_budget.read_bytes);
+        let effective_upper = upper_bytes.min(u32::try_from(remaining).unwrap_or(u32::MAX));
         if remaining == 0
-            || min_settleable_bytes.is_some_and(|min_bytes| remaining < u64::from(min_bytes))
+            || min_settleable_bytes.is_some_and(|min_bytes| effective_upper < min_bytes)
         {
             return Err(invalid(
                 "history read byte budget exhausted; report the unexpanded scope as partial",
             ));
         }
-        upper_bytes.min(u32::try_from(remaining).unwrap_or(u32::MAX))
+        effective_upper
     } else {
         upper_bytes
     };
@@ -370,13 +391,24 @@ pub(super) fn settle(
     reservation: &RetrievalCall,
     message: &ChatMessage,
 ) -> Result<(), AgentError> {
+    settle_with_policy(session, reservation, message, false)
+}
+
+pub(super) fn settle_with_policy(
+    session: &mut PersistedAgentSession,
+    reservation: &RetrievalCall,
+    message: &ChatMessage,
+    exclude_image_payload: bool,
+) -> Result<(), AgentError> {
     let Some(id) = &reservation.id else {
         return Ok(());
     };
     let actual = serialized_tool_response_bytes(
         message.tool_call_id.as_deref().unwrap_or_default(),
         &message.text,
-        message.image_data_url.as_deref(),
+        (!exclude_image_payload)
+            .then_some(message.image_data_url.as_deref())
+            .flatten(),
     )
     .map_err(invalid)?;
     if actual > reservation.upper_bytes {
@@ -394,13 +426,23 @@ pub(super) fn settle(
 }
 
 pub(super) fn fits(reservation: &RetrievalCall, message: &ChatMessage) -> bool {
+    fits_with_policy(reservation, message, false)
+}
+
+pub(super) fn fits_with_policy(
+    reservation: &RetrievalCall,
+    message: &ChatMessage,
+    exclude_image_payload: bool,
+) -> bool {
     if reservation.id.is_none() {
         return true;
     }
     serialized_tool_response_bytes(
         message.tool_call_id.as_deref().unwrap_or_default(),
         &message.text,
-        message.image_data_url.as_deref(),
+        (!exclude_image_payload)
+            .then_some(message.image_data_url.as_deref())
+            .flatten(),
     )
     .is_ok_and(|bytes| bytes <= reservation.upper_bytes)
 }

@@ -238,3 +238,122 @@ async fn pure_action_preview_completes_without_a_device_executor_on_both_entries
         assert!(saved.permission_requests.is_empty());
     }
 }
+
+struct DisclosurePreviewTools {
+    snapshot: crate::grant_disclosure::GrantDisclosureSnapshot,
+    calls: Rc<RefCell<Vec<String>>>,
+}
+
+#[async_trait(?Send)]
+impl ToolSeam for DisclosurePreviewTools {
+    async fn current_grant_disclosure(
+        &self,
+    ) -> Result<Option<crate::grant_disclosure::GrantDisclosureSnapshot>, AgentError> {
+        Ok(Some(self.snapshot.clone()))
+    }
+    async fn run_read(&self, call: &ToolCall) -> Result<ToolRunOutput, AgentError> {
+        self.calls.borrow_mut().push(call.name.clone());
+        unreachable!("preview_computer_action must not dispatch to a device read seam")
+    }
+    async fn run_read_versioned(
+        &self,
+        call: &ToolCall,
+        _: &crate::seam::ExecContext,
+        _: Option<&crate::action_version::ActionVersion>,
+    ) -> crate::seam::ReadCompletion {
+        self.calls.borrow_mut().push(call.name.clone());
+        unreachable!("preview_computer_action must not dispatch to a versioned read seam")
+    }
+    async fn confirm_and_exec(
+        &self,
+        call: &ToolCall,
+        _: &crate::seam::ExecContext,
+    ) -> Result<ExecOutcome, AgentError> {
+        self.calls.borrow_mut().push(call.name.clone());
+        unreachable!("preview_computer_action must not dispatch to a mutating seam")
+    }
+}
+
+#[tokio::test]
+async fn pure_action_preview_skips_grant_disclosure_and_never_proposes_permission() {
+    let (mut seed, providers, mut snapshot) = crate::grant_disclosure::tests::fixture();
+    snapshot.grants.clear();
+    let app = serde_json::json!({"token":"app","snapshot_id":"ui","object_kind":"application","expires_at":""});
+    let target = serde_json::json!({"token":"button","snapshot_id":"ui","object_kind":"ui_element","expires_at":""});
+    let node = |reference: serde_json::Value, role: &str| serde_json::json!({"object_ref":reference,"parent_index":null,"role":role,"name":"Allow","value":null,"is_protected":false,"enabled":true,"supported_actions":["invoke"],"location":{"status":"unavailable"}});
+    seed.conversation = crate::result_model_ids::tests::evidence(
+        "inspect_desktop_ui",
+        "ui-read",
+        serde_json::json!({"queries":["Allow"]}),
+        serde_json::json!({"ReadContext":{"DesktopUiInspect":{"snapshot_id":"ui","adapter":{"kind":"macos_accessibility","version":crate::ai_agent::MACOS_ACCESSIBILITY_ADAPTER_VERSION},"nodes":[node(app,"application"),node(target,"button")],"truncated":false}}}),
+    );
+    for message in &mut seed.conversation {
+        if message.role == ChatRole::Assistant {
+            message.replay_disposition = tool_meta().replay;
+        }
+        if let Some(label) = message.data_envelope.as_mut() {
+            label.allowed_destinations = vec![
+                desk_agent_protocol::data_lineage::DestinationIdentity::Model {
+                    connection_id: "gateway".into(),
+                    connection_revision: 1,
+                    model_id: "model".into(),
+                    profile_revision: 1,
+                },
+            ];
+        }
+    }
+    seed.ui_references.observe(&seed.conversation).unwrap();
+    let scope = seed.scope_snapshot.clone();
+    let sessions = MemSession::default();
+    *sessions.inner.borrow_mut() = Some(seed);
+    let mut preview = tool_use("preview", crate::ai_agent::PREVIEW_COMPUTER_ACTION_TOOL);
+    preview.tool_calls[0].arguments_json = serde_json::json!({
+        "risk": "medium",
+        "reversible": false,
+        "data_egress": false,
+        "actions": [{
+            "target_id": "e1",
+            "action": {"adapter": "ui_in_application", "action": {"application_id": "a1", "action": {"kind": "invoke"}}},
+            "before_summary": "Dialog visible",
+            "after_intent": "Click Allow",
+            "verification": "Dialog closes"
+        }]
+    })
+    .to_string();
+    let model = SkillModel(ScriptModel {
+        turns: RefCell::new([preview, answer("done")].into()),
+        requests: Rc::new(RefCell::new(vec![])),
+    });
+    let calls = Rc::new(RefCell::new(vec![]));
+    let tools = DisclosurePreviewTools {
+        snapshot,
+        calls: calls.clone(),
+    };
+    let registry = crate::agent_policy::targetless_web_internal_tools();
+    let clock = || "1970-01-01T00:00:00.500Z".to_string();
+    let mut turn_deps = deps(&sessions, &model, &tools, &registry, &clock);
+    turn_deps.provider_registry = Some(&providers);
+    let mut params = claim();
+    params.current_pdp_scope = scope;
+    assert_eq!(
+        run_agent_turn(
+            &turn_deps,
+            params,
+            ChatMessage::text("user", ChatRole::User, "Click Allow"),
+            &mut NullTurnSink,
+        )
+        .await
+        .unwrap(),
+        LoopOutcome::Answered("done".into())
+    );
+    assert!(calls.borrow().is_empty());
+    let saved = sessions.inner.borrow();
+    let saved = saved.as_ref().unwrap();
+    assert!(saved.permission_requests.is_empty());
+    let result = saved
+        .conversation
+        .iter()
+        .find(|message| message.tool_call_id.as_deref() == Some("preview"))
+        .unwrap();
+    assert_eq!(result.tool_ok, Some(true), "{}", result.text);
+}

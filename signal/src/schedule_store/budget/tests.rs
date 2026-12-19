@@ -501,9 +501,11 @@ async fn budget_and_exact_task_grant_commit_or_rollback_together() {
             allowed_envelope_ids: vec![],
             use_policy: CapabilityGrantUsePolicy::OneShotExact,
             canonical_input_digest_sha256: Some(canonical),
-            issued_by: CapabilityGrantIssuer::ScheduledRun(authority.provenance().clone()),
+            issued_by: CapabilityGrantIssuer::ScheduledRun {
+                task: authority.provenance().clone(),
+                exception: None,
+            },
             issued_at_unix_ms: authority.verified_at() as u64,
-            expires_at_unix_ms: authority.valid_until() as u64,
             remaining_uses: 1,
             limits: CapabilityGrantLimits {
                 max_calls: 1,

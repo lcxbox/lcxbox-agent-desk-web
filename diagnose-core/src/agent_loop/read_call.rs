@@ -349,6 +349,8 @@ pub(super) async fn run<F: FnMut() -> String>(
     if call.name == terminal_input::TOOL {
         record_tool_completion(session, &call.id, ok);
     }
+    let custom_redaction = crate::redaction::custom::installed();
+    preview_tool_completion(session, &call.id, &custom_redaction, &deps.known_secrets);
     // Persist each read-only result before advancing to the
     // next call. On a crash, the OSS recovery layer can then
     // distinguish the still-unstarted calls from any later

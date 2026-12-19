@@ -77,7 +77,7 @@ export function RunResult({ scheduleId, runId, connected, onBack, client, connec
             <p className="text-sm font-medium">{t(['user', 'assistant', 'tool'].includes(message.role) ? `schedules.result.role.${message.role}` : 'schedules.result.role.other')}
                 {message.turnId === `${runId}-turn` && <span className="ml-2">{t('schedules.result.thisRun')}</span>}</p>
             {message.text && (message.role === 'tool'
-                ? <AgentCommandResult text={message.text} toolStatus={message.toolStatus} />
+                ? <AgentCommandResult text={message.text} modelOutput={message.modelOutput} toolStatus={message.toolStatus} />
                 : <div className="whitespace-pre-wrap break-words text-sm"><SecretText text={message.text} /></div>)}
             {message.toolCalls?.map(call => <Disclosure key={call.id} title={<>{call.name}</>}><pre className="overflow-x-auto whitespace-pre-wrap text-xs">{call.argumentsJson}</pre></Disclosure>)}
         </article>)}

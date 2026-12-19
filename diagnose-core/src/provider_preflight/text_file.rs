@@ -906,6 +906,8 @@ pub struct ResultFileRead {
     recursive: bool,
     /// Window of a text read; `None` for every other read.
     text_window: Option<desk_agent_protocol::computer_use::TextReadSelection>,
+    /// Requested UTF-8 output budget for a `read_text_file` call.
+    text_max_bytes: u32,
     pub source_envelope_id: String,
     pub valid_until_unix_ms: u64,
 }
@@ -1167,6 +1169,7 @@ impl ResultFileRead {
                 relative_path,
                 recursive: max_depth > 1,
                 text_window: None,
+                text_max_bytes: desk_agent_protocol::computer_use::MAX_TEXT_READ_OUTPUT_BYTES,
                 source_envelope_id: owner.envelope_id.clone(),
                 valid_until_unix_ms: now.saturating_add(120_000),
             });
@@ -1202,6 +1205,7 @@ impl ResultFileRead {
                 relative_path: params.relative_path,
                 recursive: false,
                 text_window: None,
+                text_max_bytes: desk_agent_protocol::computer_use::MAX_TEXT_READ_OUTPUT_BYTES,
                 source_envelope_id: owner.envelope_id.clone(),
                 valid_until_unix_ms: now.saturating_add(120_000),
             });
@@ -1210,7 +1214,8 @@ impl ResultFileRead {
             let args = read_window::ReadArgs::parse(call)?;
             if let Some(relative_path) = args.relative_path.clone() {
                 read_result_id(call)?;
-                let text_window = Some(read_window::selection(call)?);
+                let (window, text_max_bytes) = read_window::selection_with_max_bytes(call)?;
+                let text_window = Some(window);
                 let owner = session
                     .authorization_requirement()
                     .and_then(|m| m.data_envelope.as_ref())
@@ -1234,6 +1239,7 @@ impl ResultFileRead {
                     relative_path: Some(relative_path),
                     recursive: false,
                     text_window,
+                    text_max_bytes,
                     source_envelope_id: owner.envelope_id.clone(),
                     valid_until_unix_ms: now.saturating_add(120_000),
                 });
@@ -1288,6 +1294,15 @@ impl ResultFileRead {
         if now == 0 || now >= valid_until_unix_ms {
             return Err(unavailable());
         }
+        let (text_window, text_max_bytes) = if call.name == crate::tool_names::READ_TEXT_FILE {
+            let (window, max_bytes) = read_window::selection_with_max_bytes(call)?;
+            (Some(window), max_bytes)
+        } else {
+            (
+                None,
+                desk_agent_protocol::computer_use::MAX_TEXT_READ_OUTPUT_BYTES,
+            )
+        };
         Ok(Self {
             file: evidence.reference.clone(),
             additional: vec![],
@@ -1296,9 +1311,8 @@ impl ResultFileRead {
             paginated: false,
             relative_path: None,
             recursive: false,
-            text_window: (call.name == crate::tool_names::READ_TEXT_FILE)
-                .then(|| read_window::selection(call))
-                .transpose()?,
+            text_window,
+            text_max_bytes,
             source_envelope_id: source_id.into(),
             valid_until_unix_ms,
         })
@@ -1518,15 +1532,19 @@ impl ResultFileRead {
                 else {
                     return Err(unavailable());
                 };
+                let total_matches: usize =
+                    search.files.iter().map(|group| group.matches.len()).sum();
                 if search.directory_snapshot_id != self.file.snapshot_id
-                    || search.matches.len()
+                    || search.files_matched as usize != search.files.len()
+                    || total_matches
                         > desk_agent_protocol::computer_use::MAX_FILE_SEARCH_MATCHES as usize
-                    || search.matches.iter().any(|matched| {
-                        desk_agent_protocol::computer_use::validate_relative_path(
-                            &matched.relative_path,
-                        )
-                        .is_err()
-                            || matched.line == 0
+                    || search.files.iter().any(|group| {
+                        group.matches.is_empty()
+                            || desk_agent_protocol::computer_use::validate_relative_path(
+                                &group.relative_path,
+                            )
+                            .is_err()
+                            || group.matches.iter().any(|hit| hit.line == 0)
                     })
                 {
                     return Err(unavailable());
@@ -1549,7 +1567,9 @@ impl ResultFileRead {
                 } else {
                     read.file == self.file && read.relative_path.is_none()
                 };
-                if !target_ok || read_window::validate_output(window, &read).is_err() {
+                if !target_ok
+                    || read_window::validate_output(window, self.text_max_bytes, &read).is_err()
+                {
                     return Err(unavailable());
                 }
                 Ok(())
@@ -2620,7 +2640,7 @@ mod tests {
             desk_agent_protocol::ReadContextOutput::FileMetadataInspect(large_metadata),
         ))
         .unwrap();
-        assert!(large_text.len() > crate::conversation_attachment::INLINE_JSON_BYTES);
+        assert!(large_text.len() <= crate::conversation_attachment::INLINE_JSON_BYTES);
         externalized.conversation[1].tool_calls[0].arguments_json =
             r#"{"directory_request_id":"directory"}"#.into();
         let mut large_receipt = ChatMessage::tool_result("receipt", &source.id, &large_text);
@@ -2650,16 +2670,11 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_ne!(
-            externalized.conversation[2].data_envelope,
-            session.conversation[2].data_envelope
-        );
+        // Valid JSON <= 32 KiB stays inline without attachment externalization.
+        assert_eq!(externalized.conversation[2].text, large_text);
+        assert!(externalized.conversation[2].raw_result.is_none());
         let encoded = externalized.encode_json_for_storage().unwrap();
-        let mut restored = PersistedAgentSession::decode_json(&encoded).unwrap();
-        assert!(ResultFileRead::build(&restored, &call, &destination, 1000).is_err());
-        crate::conversation_attachment::delivery::resolve_session(&attachments, &mut restored)
-            .await
-            .unwrap();
+        let restored = PersistedAgentSession::decode_json(&encoded).unwrap();
         assert_eq!(
             ResultFileRead::build(&restored, &call, &destination, 1000)
                 .unwrap()
@@ -2671,7 +2686,23 @@ mod tests {
             validate_read_permission_input(&restored, &call.name, Some(&call.arguments_json), 1000)
                 .is_ok()
         );
-        let mut missing = PersistedAgentSession::decode_json(&encoded).unwrap();
+        // Verify > 32 KiB externalized text attachment loss still invalidates resolved_result.
+        let mut text_ext = session.clone();
+        let big_body = "z".repeat(crate::conversation_attachment::INLINE_TEXT_BYTES + 128);
+        let big_msg = ChatMessage::tool_result("big-text", &source.id, &big_body);
+        text_ext.conversation[2] = crate::conversation_attachment::delivery::externalize(
+            &attachments,
+            &text_ext,
+            big_msg,
+            crate::seam::ToolOutputFormat::Text,
+            None,
+            Ok(1000),
+        )
+        .await
+        .unwrap();
+        let mut missing =
+            PersistedAgentSession::decode_json(&text_ext.encode_json_for_storage().unwrap())
+                .unwrap();
         crate::conversation_attachment::delivery::resolve_with(&mut missing, |_| async {
             Err::<crate::conversation_attachment::batch::PreparedAttachment, _>(unavailable())
         })
@@ -3238,7 +3269,7 @@ mod tests {
             let request_call = ToolCall { id: "permission".into(), name: crate::permission_tools::REQUEST_CAPABILITY_GRANTS_TOOL_NAME.into(), arguments_json: serde_json::json!({"items":[{
                 "item_id":"mutation", "provider_id":crate::ai_agent::TEXT_FILE_PROVIDER_ID,
                 "tool_name":tool,"expected_effect":"write_artifact", "exact_input":serde_json::from_str::<serde_json::Value>(&call.arguments_json).unwrap(),
-                "suggested_ttl_seconds":60,"suggested_max_uses":50,"reason":"Perform the requested exact text change"
+                "suggested_max_uses":50,"reason":"Perform the requested exact text change"
             }]}).to_string() };
             let mut request = crate::permission_tools::build_permission_request(
                 &request_call,
@@ -3263,7 +3294,6 @@ mod tests {
                     resource_scope: request.items[0].resource_scope.clone(),
                     operation_scope: request.items[0].operation_scope.clone(),
                     export_destinations: vec![],
-                    ttl_seconds: 60,
                     max_uses: 1,
                 },
             }];

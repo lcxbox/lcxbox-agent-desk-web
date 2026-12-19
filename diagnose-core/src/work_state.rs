@@ -110,7 +110,7 @@ pub(crate) fn build(
     let latest_parent = crate::permission_resume::latest_user_requirement(&session.conversation)
         .and_then(|message| message.data_envelope.as_ref());
 
-    let task_section = build_task_checklist(session, latest_parent.is_some());
+    let task_section = build_task_checklist(session, visible_message_ids, latest_parent.is_some());
     let bg_section = build_background_tasks(session);
     let unknown_section = build_unknown_outcomes(session);
     let subagent_section = build_subagent_wait(session);
@@ -265,16 +265,23 @@ pub(crate) fn build(
     })
 }
 
+const MAX_TASK_CHECKLIST_SOURCE_ENVELOPES: usize = 64;
+
 struct TaskChecklistSection {
     revision: u64,
-    issuing_label: Option<DataEnvelope>,
-    include_text: bool,
+    labelled_conversation: bool,
     items: Vec<TaskItemLine>,
+    omitted_footer: Option<String>,
 }
 
 struct TaskItemLine {
     prefix: String,
-    model_text: String,
+    item_id: String,
+    item_id_label: Option<DataEnvelope>,
+    description_text: Option<String>,
+    description_label: Option<DataEnvelope>,
+    note_text: Option<String>,
+    note_label: Option<DataEnvelope>,
 }
 
 fn task_status_str(status: TaskStatus) -> &'static str {
@@ -287,25 +294,25 @@ fn task_status_str(status: TaskStatus) -> &'static str {
     }
 }
 
-fn latest_task_status_issuer(session: &PersistedAgentSession) -> Option<DataEnvelope> {
-    let current_dest = session
-        .authorization_requirement()
-        .and_then(|msg| msg.data_envelope.as_ref())
-        .and_then(|env| match env.allowed_destinations.as_slice() {
-            [dest] => Some(dest),
-            _ => None,
-        });
+fn sanitize_single_line(text: &str) -> String {
+    text.chars()
+        .map(|ch| if ch.is_control() { ' ' } else { ch })
+        .collect()
+}
+
+fn resolve_task_status_source_envelope(
+    session: &PersistedAgentSession,
+    visible_message_ids: &BTreeSet<String>,
+    message_id: &str,
+    current_dest: Option<&desk_agent_protocol::data_lineage::DestinationIdentity>,
+) -> Option<DataEnvelope> {
+    if !visible_message_ids.contains(message_id) {
+        return None;
+    }
     session
         .conversation
         .iter()
-        .rev()
-        .find(|message| {
-            message.role == ChatRole::Assistant
-                && message
-                    .tool_calls
-                    .iter()
-                    .any(|call| call.name == crate::task_status_tools::UPDATE_TASK_STATUS_TOOL_NAME)
-        })
+        .find(|message| message.message_id == message_id && message.role == ChatRole::Assistant)
         .and_then(|message| message.data_envelope.as_ref())
         .filter(|env| {
             env.validate().is_ok()
@@ -318,39 +325,137 @@ fn latest_task_status_issuer(session: &PersistedAgentSession) -> Option<DataEnve
         .cloned()
 }
 
+fn reserve_envelope(
+    used: &mut BTreeSet<String>,
+    envelope: Option<&DataEnvelope>,
+) -> Option<DataEnvelope> {
+    let env = envelope?;
+    if !used.contains(&env.envelope_id) {
+        if used.len() >= MAX_TASK_CHECKLIST_SOURCE_ENVELOPES {
+            return None;
+        }
+        used.insert(env.envelope_id.clone());
+    }
+    Some(env.clone())
+}
+
 fn build_task_checklist(
     session: &PersistedAgentSession,
+    visible_message_ids: &BTreeSet<String>,
     labelled_conversation: bool,
 ) -> Option<TaskChecklistSection> {
     let projection = session.task_status_projection.as_ref()?;
     if projection.items.is_empty() {
         return None;
     }
-    let issuing_label = latest_task_status_issuer(session);
-    // Only include model-authored descriptions/notes when we can bind them to
-    // their issuing model-output label (or in an unlabelled unit-test session).
-    let include_text = issuing_label.is_some() || !labelled_conversation;
-    let items = projection
-        .items
-        .iter()
-        .map(|item| {
-            let prefix = format!("- [{}] {}", task_status_str(item.status), item.item_id);
-            let model_text = if include_text {
-                match item.note.as_deref().filter(|n| !n.trim().is_empty()) {
-                    Some(note) => format!(": {} (note: {})", item.description, note),
-                    None => format!(": {}", item.description),
-                }
-            } else {
-                String::new()
+    let current_dest = session
+        .authorization_requirement()
+        .and_then(|msg| msg.data_envelope.as_ref())
+        .and_then(|env| match env.allowed_destinations.as_slice() {
+            [dest] => Some(dest),
+            _ => None,
+        });
+    let mut used_envelopes = BTreeSet::new();
+    let mut items = Vec::new();
+    let mut omitted_counts: [usize; 5] = [0; 5];
+    for item in &projection.items {
+        let status_idx = match item.status {
+            TaskStatus::Todo => 0,
+            TaskStatus::InProgress => 1,
+            TaskStatus::Blocked => 2,
+            TaskStatus::Done => 3,
+            TaskStatus::Skipped => 4,
+        };
+        let item_id_label = if labelled_conversation {
+            let resolved = item.item_id_source_message_id.as_deref().and_then(|id| {
+                resolve_task_status_source_envelope(session, visible_message_ids, id, current_dest)
+            });
+            let Some(label) = reserve_envelope(&mut used_envelopes, resolved.as_ref()) else {
+                omitted_counts[status_idx] += 1;
+                continue;
             };
-            TaskItemLine { prefix, model_text }
-        })
-        .collect();
+            Some(label)
+        } else {
+            None
+        };
+        let (description_text, description_label) = if labelled_conversation {
+            let resolved = item
+                .description_source_message_id
+                .as_deref()
+                .and_then(|id| {
+                    resolve_task_status_source_envelope(
+                        session,
+                        visible_message_ids,
+                        id,
+                        current_dest,
+                    )
+                });
+            match reserve_envelope(&mut used_envelopes, resolved.as_ref()) {
+                Some(label) => (
+                    Some(format!(": {}", sanitize_single_line(&item.description))),
+                    Some(label),
+                ),
+                None => (None, None),
+            }
+        } else {
+            (
+                Some(format!(": {}", sanitize_single_line(&item.description))),
+                None,
+            )
+        };
+        let (note_text, note_label) = match item.note.as_deref().filter(|n| !n.trim().is_empty()) {
+            None => (None, None),
+            Some(note) if labelled_conversation => {
+                let resolved = item.note_source_message_id.as_deref().and_then(|id| {
+                    resolve_task_status_source_envelope(
+                        session,
+                        visible_message_ids,
+                        id,
+                        current_dest,
+                    )
+                });
+                match reserve_envelope(&mut used_envelopes, resolved.as_ref()) {
+                    Some(label) => (
+                        Some(format!(" (note: {})", sanitize_single_line(note))),
+                        Some(label),
+                    ),
+                    None => (None, None),
+                }
+            }
+            Some(note) => (
+                Some(format!(" (note: {})", sanitize_single_line(note))),
+                None,
+            ),
+        };
+        items.push(TaskItemLine {
+            prefix: format!("- [{}] ", task_status_str(item.status)),
+            item_id: item.item_id.clone(),
+            item_id_label,
+            description_text,
+            description_label,
+            note_text,
+            note_label,
+        });
+    }
+    let omitted_total: usize = omitted_counts.iter().sum();
+    let omitted_footer = (omitted_total > 0).then(|| {
+        let labels = ["todo", "in_progress", "blocked", "done", "skipped"];
+        let parts: Vec<String> = omitted_counts
+            .iter()
+            .zip(labels)
+            .filter(|&(count, _)| *count > 0)
+            .map(|(count, label)| format!("{count} {label}"))
+            .collect();
+        format!(
+            "Omitted items (outside current request lineage/budget): {}",
+            parts.join(", ")
+        )
+    });
     Some(TaskChecklistSection {
         revision: projection.revision,
-        issuing_label,
-        include_text,
+        labelled_conversation,
         items,
+        omitted_footer,
     })
 }
 
@@ -368,23 +473,36 @@ fn append_task_section(
     }
     builder = builder.text("\n").server(&ServerText::generated(&header));
     let mut used = header.len();
+    let footer_reserve = section.omitted_footer.as_ref().map_or(0, |f| 1 + f.len());
+    let item_budget = budget.saturating_sub(footer_reserve);
     for item in &section.items {
-        let line_need = 1 + item.prefix.len();
-        if used + line_need > budget {
+        let line_need = 1 + item.prefix.len() + item.item_id.len();
+        if used + line_need > item_budget {
             break;
         }
         builder = builder
             .text("\n")
             .server(&ServerText::generated(&item.prefix));
+        if let Some(label) = &item.item_id_label {
+            builder = builder.sourced(&Sourced::new(item.item_id.clone(), label.clone()));
+        } else if !section.labelled_conversation {
+            builder = builder.server(&ServerText::generated(&item.item_id));
+        }
         used += line_need;
-        if section.include_text && !item.model_text.is_empty() {
-            let text_room = budget.saturating_sub(used);
+        for (text_opt, label_opt) in [
+            (&item.description_text, &item.description_label),
+            (&item.note_text, &item.note_label),
+        ] {
+            let Some(text) = text_opt else {
+                continue;
+            };
+            let text_room = item_budget.saturating_sub(used);
             if text_room == 0 {
                 break;
             }
-            let slice = truncate_utf8(&item.model_text, text_room);
+            let slice = truncate_utf8(text, text_room);
             if !slice.is_empty() {
-                if let Some(label) = &section.issuing_label {
+                if let Some(label) = label_opt {
                     builder = builder.sourced(&Sourced::new(slice.to_owned(), label.clone()));
                 } else {
                     builder = builder.server(&ServerText::generated(slice));
@@ -392,6 +510,11 @@ fn append_task_section(
                 used += slice.len();
             }
         }
+    }
+    if let Some(footer) = &section.omitted_footer
+        && used + 1 + footer.len() <= budget
+    {
+        builder = builder.text("\n").server(&ServerText::generated(footer));
     }
     builder
 }
@@ -577,7 +700,7 @@ fn checkpoint_suffix_is_actively_unanswered(
             && !crate::permission_resume::is_resume_control_message(message))
             || (message.role == ChatRole::Assistant
                 && !display_summaries.contains(&message.message_id)
-                && message.tool_calls.is_empty())
+                && message.is_committed_final_answer())
     })
 }
 
@@ -1210,6 +1333,9 @@ mod tests {
                 status: TaskStatus::InProgress,
                 note: Some("checking nginx".into()),
                 last_updated_step_id: "s1".into(),
+                item_id_source_message_id: Some("m-task-call".into()),
+                description_source_message_id: Some("m-task-call".into()),
+                note_source_message_id: Some("m-task-call".into()),
             }],
             updated_at: "2026-12-09T00:01:00Z".into(),
         });
@@ -1261,13 +1387,14 @@ mod tests {
         let cp = state.entries[0].checkpoint.as_ref().unwrap().v1();
 
         observe_handoff_aliases(&mut session.ui_references, Some(cp), &omitted).unwrap();
+        let visible = BTreeSet::from(["m-task-call".to_owned()]);
         let msg = build(
             &session,
             &session.ui_references,
             Some(cp),
             &omitted,
             &BTreeSet::new(),
-            &BTreeSet::new(),
+            &visible,
             1000,
             "ws-handoff",
         )
@@ -1314,6 +1441,9 @@ mod tests {
                     status: TaskStatus::Todo,
                     note: Some("n".repeat(200)),
                     last_updated_step_id: "s1".into(),
+                    item_id_source_message_id: None,
+                    description_source_message_id: None,
+                    note_source_message_id: None,
                 })
                 .collect(),
             updated_at: "2026-12-09T00:01:00Z".into(),
@@ -1432,6 +1562,9 @@ mod tests {
                     status: TaskStatus::Todo,
                     note: None,
                     last_updated_step_id: "s1".into(),
+                    item_id_source_message_id: None,
+                    description_source_message_id: None,
+                    note_source_message_id: None,
                 })
                 .collect(),
             updated_at: "2026-12-09T00:01:00Z".into(),
@@ -1725,5 +1858,237 @@ mod tests {
         .message
         .unwrap();
         assert!(!built_user.text.contains("Unconsumed tool results"));
+    }
+
+    fn labelled_assistant_call(
+        message_id: &str,
+        env_id: &str,
+        dest: DestinationIdentity,
+    ) -> ChatMessage {
+        let owner = crate::model_message_labels::model_bound_user_message(
+            format!("owner-{message_id}"),
+            "req".into(),
+            dest,
+        )
+        .unwrap();
+        let mut env = owner.data_envelope.unwrap();
+        env.envelope_id = env_id.into();
+        let mut msg = ChatMessage::agent_tool_calls(message_id, "", vec![]);
+        msg.set_label(Some(env));
+        msg
+    }
+
+    #[test]
+    fn task_checklist_preserves_per_field_lineage_and_omits_cross_gateway_text() {
+        let mut session = empty_session();
+        let dest_a = DestinationIdentity::Model {
+            connection_id: "gw-a".into(),
+            connection_revision: 1,
+            model_id: "m-a".into(),
+            profile_revision: 1,
+        };
+        let dest_b = DestinationIdentity::Model {
+            connection_id: "gw-b".into(),
+            connection_revision: 1,
+            model_id: "m-b".into(),
+            profile_revision: 1,
+        };
+        let owner_b = crate::model_message_labels::model_bound_user_message(
+            "m-owner-b".into(),
+            "continue on gateway b".into(),
+            dest_b.clone(),
+        )
+        .unwrap();
+        let call_a = labelled_assistant_call("m-call-a", "env-a", dest_a);
+        let call_b = labelled_assistant_call("m-call-b", "env-b", dest_b);
+        session.conversation = vec![call_a, owner_b, call_b];
+        session.task_status_projection = Some(TaskStatusProjection {
+            schema_version: TASK_STATUS_PROJECTION_SCHEMA_VERSION,
+            revision: 2,
+            items: vec![
+                TaskStatusItem {
+                    item_id: "from-b".into(),
+                    description: "Current gateway item".into(),
+                    status: TaskStatus::InProgress,
+                    note: Some("line1\r\nline2\tnote".into()),
+                    last_updated_step_id: "s2".into(),
+                    item_id_source_message_id: Some("m-call-b".into()),
+                    description_source_message_id: Some("m-call-b".into()),
+                    note_source_message_id: Some("m-call-a".into()),
+                },
+                TaskStatusItem {
+                    item_id: "from-a".into(),
+                    description: "Old gateway item".into(),
+                    status: TaskStatus::Todo,
+                    note: None,
+                    last_updated_step_id: "s1".into(),
+                    item_id_source_message_id: Some("m-call-a".into()),
+                    description_source_message_id: Some("m-call-a".into()),
+                    note_source_message_id: None,
+                },
+            ],
+            updated_at: "2026-12-18T00:00:00Z".into(),
+        });
+        let visible = BTreeSet::from([
+            "m-owner-b".to_owned(),
+            "m-call-a".to_owned(),
+            "m-call-b".to_owned(),
+        ]);
+        let msg = build(
+            &session,
+            &session.ui_references,
+            None,
+            &[],
+            &BTreeSet::new(),
+            &visible,
+            1000,
+            "ws-lineage",
+        )
+        .unwrap()
+        .message
+        .unwrap();
+        assert!(msg.text.contains("from-b: Current gateway item"));
+        // Cross-gateway note must be omitted while item itself stays visible.
+        assert!(!msg.text.contains("line1"));
+        // Item whose item_id came from another gateway is folded into omission footer.
+        assert!(!msg.text.contains("Old gateway item"));
+        assert!(
+            msg.text
+                .contains("Omitted items (outside current request lineage/budget)")
+        );
+    }
+
+    #[test]
+    fn task_checklist_folds_items_outside_visible_message_ids_into_omission_footer() {
+        let mut session = empty_session();
+        let dest = DestinationIdentity::Model {
+            connection_id: "gw".into(),
+            connection_revision: 1,
+            model_id: "m".into(),
+            profile_revision: 1,
+        };
+        let owner = crate::model_message_labels::model_bound_user_message(
+            "m-owner".into(),
+            "go".into(),
+            dest.clone(),
+        )
+        .unwrap();
+        let compacted_call = labelled_assistant_call("m-compacted", "env-comp", dest);
+        session.conversation = vec![compacted_call, owner];
+        session.task_status_projection = Some(TaskStatusProjection {
+            schema_version: TASK_STATUS_PROJECTION_SCHEMA_VERSION,
+            revision: 3,
+            items: vec![TaskStatusItem {
+                item_id: "item#1".into(),
+                description: "Hidden after compaction".into(),
+                status: TaskStatus::Done,
+                note: None,
+                last_updated_step_id: "s1".into(),
+                item_id_source_message_id: Some("m-compacted".into()),
+                description_source_message_id: Some("m-compacted".into()),
+                note_source_message_id: None,
+            }],
+            updated_at: "2026-12-18T00:00:00Z".into(),
+        });
+        // m-compacted stays in session.conversation, but is NOT in visible_message_ids.
+        let visible = BTreeSet::from(["m-owner".to_owned()]);
+        let msg = build(
+            &session,
+            &session.ui_references,
+            None,
+            &[],
+            &BTreeSet::new(),
+            &visible,
+            1000,
+            "ws-comp",
+        )
+        .unwrap()
+        .message
+        .unwrap();
+        assert!(!msg.text.contains("Hidden after compaction"));
+        assert!(
+            msg.text
+                .contains("Omitted items (outside current request lineage/budget)")
+        );
+        assert!(msg.text.contains("1 done"));
+        let env = msg.data_envelope.expect("derived envelope");
+        assert!(env.validate().is_ok());
+    }
+
+    #[test]
+    fn task_checklist_caps_distinct_source_envelopes_at_64_and_sanitizes_control_chars() {
+        let mut session = empty_session();
+        let dest = DestinationIdentity::Model {
+            connection_id: "gw".into(),
+            connection_revision: 1,
+            model_id: "m".into(),
+            profile_revision: 1,
+        };
+        let owner = crate::model_message_labels::model_bound_user_message(
+            "m-owner".into(),
+            "go".into(),
+            dest.clone(),
+        )
+        .unwrap();
+        session.conversation.push(owner);
+        let mut visible = BTreeSet::from(["m-owner".to_owned()]);
+        let mut items = Vec::new();
+        for i in 0..80 {
+            let msg_id = format!("m-call-{i}");
+            let env_id = format!("env-{i}");
+            session
+                .conversation
+                .push(labelled_assistant_call(&msg_id, &env_id, dest.clone()));
+            visible.insert(msg_id.clone());
+            items.push(TaskStatusItem {
+                item_id: format!("k-{i}"),
+                description: if i == 0 {
+                    "first\r\nsecond\x07end".into()
+                } else {
+                    format!("step {i}")
+                },
+                status: TaskStatus::Todo,
+                note: if i == 0 {
+                    Some("n1\r\nn2".into())
+                } else {
+                    None
+                },
+                last_updated_step_id: "s1".into(),
+                item_id_source_message_id: Some(msg_id.clone()),
+                description_source_message_id: Some(msg_id.clone()),
+                note_source_message_id: if i == 0 { Some(msg_id) } else { None },
+            });
+        }
+        session.task_status_projection = Some(TaskStatusProjection {
+            schema_version: TASK_STATUS_PROJECTION_SCHEMA_VERSION,
+            revision: 1,
+            items,
+            updated_at: "2026-12-18T00:00:00Z".into(),
+        });
+        let msg = build(
+            &session,
+            &session.ui_references,
+            None,
+            &[],
+            &BTreeSet::new(),
+            &visible,
+            1000,
+            "ws-cap-env",
+        )
+        .unwrap()
+        .message
+        .unwrap();
+        let env = msg.data_envelope.unwrap();
+        assert!(
+            env.provenance.source_envelope_ids.len() <= MAX_TASK_CHECKLIST_SOURCE_ENVELOPES + 1
+        );
+        assert!(msg.text.contains("first  second end"));
+        assert!(msg.text.contains("note: n1  n2"));
+        assert!(!msg.text.contains('\r'));
+        assert!(!msg.text.contains('\x07'));
+        assert!(
+            msg.text
+                .contains("Omitted items (outside current request lineage/budget)")
+        );
     }
 }

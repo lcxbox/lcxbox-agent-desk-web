@@ -332,9 +332,18 @@ pub async fn pending_permission_reviews(
                     kind: PendingRequestKind::Goal,
                 });
             }
+            let handed_off = handed_off_permission_request_ids_on(
+                db,
+                &session.conversation_id,
+                &owner_id,
+                &row.device_id,
+                &session.permission_requests,
+            )
+            .await?;
             for request in &session.permission_requests {
                 if request.state == PermissionRequestState::Pending
                     && request.input_revision == session.input_revision
+                    && !handed_off.contains(&request.request_id)
                 {
                     let target = desk_diagnose_core::permission_grant::permission_device_id(
                         &session, request,
@@ -1692,9 +1701,26 @@ pub(crate) async fn current_grant_parent_on(
     grant: &desk_agent_protocol::capability_grant::CapabilityGrant,
     now_unix_ms: u64,
 ) -> Result<desk_agent_protocol::capability_grant::AiApprovalGrantProvenance, DbErr> {
-    use desk_agent_protocol::capability_grant::{AiApprovalGrantProvenance, CapabilityGrantIssuer};
+    current_grant_parent_with_deadline_on(txn, session, grant, now_unix_ms)
+        .await
+        .map(|(provenance, _)| provenance)
+}
+
+pub(crate) async fn current_grant_parent_with_deadline_on(
+    txn: &DatabaseTransaction,
+    session: &PersistedAgentSession,
+    grant: &desk_agent_protocol::capability_grant::CapabilityGrant,
+    now_unix_ms: u64,
+) -> Result<
+    (
+        desk_agent_protocol::capability_grant::AiApprovalGrantProvenance,
+        u64,
+    ),
+    DbErr,
+> {
+    use desk_agent_protocol::capability_grant::AiApprovalGrantProvenance;
     use desk_diagnose_core::approval_review::{ApprovalReviewDecision, ApprovalVerdict};
-    let CapabilityGrantIssuer::AiApproval(parent) = &grant.issued_by else {
+    let Some(parent) = grant.issued_by.ai_approval() else {
         return Err(invalid());
     };
     if session.surface != AgentSessionSurface::AiAgent
@@ -1850,16 +1876,26 @@ pub(crate) async fn current_grant_parent_on(
     {
         return Err(invalid());
     }
-    Ok(AiApprovalGrantProvenance {
-        delegation_id: delegation.delegation_id,
-        delegation_revision: delegation.revision,
-        model_config_revision: u64::try_from(review_row.model_config_revision)
-            .map_err(|_| invalid())?,
-        candidate_id: review.candidate_id.clone(),
-        decision_event_id: event.event.event_id,
-        goal_id: goal.as_ref().map(|(id, _, _)| id.clone()),
-        goal_revision: goal.as_ref().map(|(_, revision, _)| *revision),
-    })
+    let review_expires = u64::try_from(review_row.expires_at).map_err(|_| invalid())?;
+    let valid_until = goal.as_ref().map_or(review_expires, |(_, _, deadline)| {
+        review_expires.min(*deadline)
+    });
+    if valid_until <= now_unix_ms {
+        return Err(invalid());
+    }
+    Ok((
+        AiApprovalGrantProvenance {
+            delegation_id: delegation.delegation_id,
+            delegation_revision: delegation.revision,
+            model_config_revision: u64::try_from(review_row.model_config_revision)
+                .map_err(|_| invalid())?,
+            candidate_id: review.candidate_id.clone(),
+            decision_event_id: event.event.event_id,
+            goal_id: goal.as_ref().map(|(id, _, _)| id.clone()),
+            goal_revision: goal.as_ref().map(|(_, revision, _)| *revision),
+        },
+        valid_until,
+    ))
 }
 
 fn schedule_error(error: crate::schedule_store::ScheduleStoreError) -> DbErr {
@@ -3183,4 +3219,95 @@ pub(crate) async fn validate_goal_source_on(
         return Err(invalid());
     }
     Ok(())
+}
+
+/// Pending requests whose automatic review settled as `unavailable` for a
+/// reviewer failure (rather than a policy/expiry block) wait for the owner.
+pub(crate) async fn handed_off_permission_request_ids_on<C: ConnectionTrait>(
+    db: &C,
+    conversation_id: &str,
+    actor_id: &str,
+    device_id: &str,
+    requests: &[desk_diagnose_core::dynamic_run::PermissionRequest],
+) -> Result<std::collections::HashSet<String>, DbErr> {
+    use desk_diagnose_core::dynamic_run::PermissionRequestState;
+    let mut source_to_request = std::collections::HashMap::new();
+    for request in requests {
+        if request.state != PermissionRequestState::Pending {
+            continue;
+        }
+        for item in &request.items {
+            if let Ok(source_id) = permission_review_source_id(&request.request_id, &item.item_id) {
+                source_to_request.insert(source_id, request.request_id.as_str());
+            }
+        }
+    }
+    if source_to_request.is_empty() {
+        return Ok(std::collections::HashSet::new());
+    }
+    let source_ids: Vec<&str> = source_to_request.keys().map(String::as_str).collect();
+    let mut handed_off = std::collections::HashSet::new();
+    for chunk in source_ids.chunks(256) {
+        let rows = review_row::Entity::find()
+            .filter(review_row::Column::ConversationId.eq(conversation_id))
+            .filter(review_row::Column::ActorId.eq(actor_id))
+            .filter(review_row::Column::DeviceId.eq(device_id))
+            .filter(review_row::Column::SourceKind.eq(APPROVAL_REVIEW_SOURCE_PERMISSION_ITEM))
+            .filter(
+                review_row::Column::Status
+                    .eq(desk_diagnose_core::approval_review::APPROVAL_REVIEW_STATUS_UNAVAILABLE),
+            )
+            .filter(review_row::Column::SourceId.is_in(chunk.iter().copied()))
+            .all(db)
+            .await?;
+        for row in rows {
+            if desk_diagnose_core::approval_review::review_hands_off_to_owner(
+                &row.status,
+                row.statistics_json.as_deref(),
+            ) && let Some(request_id) = source_to_request.get(&row.source_id)
+            {
+                handed_off.insert((*request_id).to_owned());
+            }
+        }
+    }
+    Ok(handed_off)
+}
+
+pub(crate) async fn permission_batch_hands_off_to_owner(
+    db: &DatabaseConnection,
+    conversation_id: &str,
+    actor_id: &str,
+    device_id: &str,
+    candidates: &[desk_diagnose_core::approval_review::ApprovalReviewCandidate],
+) -> Result<bool, DbErr> {
+    if candidates.is_empty() {
+        return Ok(false);
+    }
+    let candidate_ids: Vec<&str> = candidates
+        .iter()
+        .map(|candidate| candidate.candidate_id.as_str())
+        .collect();
+    for chunk in candidate_ids.chunks(256) {
+        let rows = review_row::Entity::find()
+            .filter(review_row::Column::ConversationId.eq(conversation_id))
+            .filter(review_row::Column::ActorId.eq(actor_id))
+            .filter(review_row::Column::DeviceId.eq(device_id))
+            .filter(review_row::Column::SourceKind.eq(APPROVAL_REVIEW_SOURCE_PERMISSION_ITEM))
+            .filter(
+                review_row::Column::Status
+                    .eq(desk_diagnose_core::approval_review::APPROVAL_REVIEW_STATUS_UNAVAILABLE),
+            )
+            .filter(review_row::Column::CandidateId.is_in(chunk.iter().copied()))
+            .all(db)
+            .await?;
+        if rows.iter().any(|row| {
+            desk_diagnose_core::approval_review::review_hands_off_to_owner(
+                &row.status,
+                row.statistics_json.as_deref(),
+            )
+        }) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }

@@ -18,6 +18,7 @@ fn action() -> RawInputAction {
             dpi_x: 96,
             dpi_y: 96,
         },
+        observation_id: None,
         step: RawInputStep::Click {
             x: 100,
             y: 200,
@@ -159,4 +160,188 @@ fn raw_input_reference_deadline_and_subject_facts_are_not_renewed() {
                 .is_err()
         );
     }
+}
+
+#[test]
+fn macos_raw_input_requires_direct_untruncated_screen_observation_and_rejects_restored_attachments()
+{
+    use crate::chat::{ChatMessage, ChatRole, ToolCallRef};
+    use desk_agent_protocol::data_lineage::*;
+
+    let registry = ai_agent_provider_registry();
+    let display = "display:69733248";
+    let screen_json = json!({"ReadContext":{"ScreenCaptureCurrent":{
+        "display": display, "width": 1440, "height": 900, "dpi_x": 96, "dpi_y": 96,
+        "format": "png", "window": null, "window_geometry": null, "image": [], "truncated": false,
+        "frame_observation": {
+            "observation_id": "obs-live-1",
+            "stream_generation": 0,
+            "received_at_unix_ms": now(),
+            "receipt_age_ms": 0,
+            "source_timestamp_ns": null,
+            "freshness": "fresh",
+            "output_reference": null
+        }
+    }}})
+    .to_string();
+
+    let mut assistant = ChatMessage::text("a1", ChatRole::Assistant, "");
+    assistant.tool_calls.push(ToolCallRef {
+        id: "screen-1".into(),
+        name: crate::tool_names::READ_CURRENT_SCREEN.into(),
+        arguments_json: "{}".into(),
+    });
+    let mut screen_msg = ChatMessage::tool_result("r1", "screen-1", screen_json)
+        .with_image("data:image/png;base64,AQID");
+    let bytes = crate::model_egress::message_content_bytes(&screen_msg).unwrap();
+    screen_msg.data_envelope = Some(DataEnvelope {
+        schema_version: DATA_ENVELOPE_SCHEMA_VERSION,
+        envelope_id: "env-screen-1".into(),
+        content: ContentRef::EphemeralObservation {
+            observation_id: "obs-live-1".into(),
+            size_bytes: bytes.len() as u64,
+            expires_at_unix_ms: now() + 60_000,
+        },
+        provenance: DataProvenance {
+            source_provider_id: CURRENT_SCREEN_PROVIDER_ID.into(),
+            source_tool_name: crate::tool_names::READ_CURRENT_SCREEN.into(),
+            source_object_id: Some("dev-1".into()),
+            source_envelope_ids: vec![],
+        },
+        sensitivity: Sensitivity::Sensitive,
+        allowed_destinations: vec![],
+        retention: RetentionBoundary {
+            expires_at_unix_ms: None,
+            delete_with_run: true,
+        },
+    });
+    let mut history = vec![assistant.clone(), screen_msg.clone()];
+
+    // Missing observation_id on macOS is rejected.
+    let missing_obs = RawInputAction {
+        screen: RawInputScreenContext {
+            display: display.into(),
+            width: 1440,
+            height: 900,
+            dpi_x: 96,
+            dpi_y: 96,
+        },
+        observation_id: None,
+        step: RawInputStep::Click {
+            x: 100,
+            y: 200,
+            button: RawInputMouseButton::Primary,
+        },
+    };
+    assert!(
+        RawInputCallPreflight::from_history(
+            &registry,
+            ProductSurface::OssPersonalOwner,
+            &call(missing_obs.clone()),
+            &history,
+            "macos",
+            now(),
+        )
+        .is_err()
+    );
+    // Windows allows missing observation_id when no observation_id is supplied.
+    assert!(
+        RawInputCallPreflight::from_history(
+            &registry,
+            ProductSurface::OssPersonalOwner,
+            &call(missing_obs),
+            &history,
+            "windows",
+            now(),
+        )
+        .is_ok()
+    );
+
+    // Valid macOS call succeeds against live image message AND after strip_session_images.
+    let valid_macos = RawInputAction {
+        observation_id: Some("obs-live-1".into()),
+        screen: RawInputScreenContext {
+            display: display.into(),
+            width: 1440,
+            height: 900,
+            dpi_x: 96,
+            dpi_y: 96,
+        },
+        step: RawInputStep::Click {
+            x: 100,
+            y: 200,
+            button: RawInputMouseButton::Primary,
+        },
+    };
+    assert!(
+        RawInputCallPreflight::from_history(
+            &registry,
+            ProductSurface::ManagerPersonalOwner,
+            &call(valid_macos.clone()),
+            &history,
+            "macos",
+            now(),
+        )
+        .is_ok()
+    );
+    crate::image_input::strip_session_images(&mut history);
+    assert!(
+        RawInputCallPreflight::from_history(
+            &registry,
+            ProductSurface::ManagerPersonalOwner,
+            &call(valid_macos.clone()),
+            &history,
+            "macos",
+            now(),
+        )
+        .is_ok()
+    );
+
+    // Mismatched geometry or expired observation fails closed.
+    let mut bad_dim = valid_macos.clone();
+    bad_dim.screen.width = 1280;
+    assert!(
+        RawInputCallPreflight::from_history(
+            &registry,
+            ProductSurface::OssPersonalOwner,
+            &call(bad_dim),
+            &history,
+            "macos",
+            now(),
+        )
+        .is_err()
+    );
+    assert!(
+        RawInputCallPreflight::from_history(
+            &registry,
+            ProductSurface::OssPersonalOwner,
+            &call(valid_macos.clone()),
+            &history,
+            "macos",
+            now() + 60_001,
+        )
+        .is_err()
+    );
+
+    // Restored attachment message (`read_conversation_attachment`) cannot pass as fresh observation.
+    let mut restored_call = ChatMessage::text("a2", ChatRole::Assistant, "");
+    restored_call.tool_calls.push(ToolCallRef {
+        id: "att-call-1".into(),
+        name: crate::conversation_attachment::READ_ATTACHMENT_TOOL.into(),
+        arguments_json: r#"{"attachment_id":"att-1"}"#.into(),
+    });
+    let mut restored_msg = screen_msg;
+    restored_msg.tool_call_id = Some("att-call-1".into());
+    let restored_history = vec![restored_call, restored_msg];
+    assert!(
+        RawInputCallPreflight::from_history(
+            &registry,
+            ProductSurface::OssPersonalOwner,
+            &call(valid_macos),
+            &restored_history,
+            "macos",
+            now(),
+        )
+        .is_err()
+    );
 }

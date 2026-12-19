@@ -1797,7 +1797,6 @@ mod tests {
                 export_destinations: Vec::new(),
                 canonical_input_json: None,
                 canonical_input_digest_sha256: None,
-                suggested_ttl_seconds: 120,
                 suggested_max_uses: 1,
                 reason: "inspect the selected workbook directory".into(),
             }],
@@ -1810,7 +1809,6 @@ mod tests {
                 resource_scope: vec![root_scope.clone()],
                 operation_scope: vec!["enumerate_workbooks".into()],
                 export_destinations: Vec::new(),
-                ttl_seconds: 60,
                 max_uses: 1,
             },
         }];

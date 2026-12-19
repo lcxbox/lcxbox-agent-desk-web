@@ -8,7 +8,7 @@ const request = { schemaVersion: 1, requestId: 'permission', inputRevision: 3, s
     createdAt: '2026-09-15T00:00:00Z', items: [{ itemId: 'read', providerId: 'desktop.session',
         toolName: 'inspect_desktop_session', expectedEffect: 'read_device' as const, reason: 'Read selected device',
         resourceScope: ['target:device'], operationScope: ['observe'], exportDestinations: [],
-        suggestedTtlSeconds: 60, suggestedMaxUses: 1 }] };
+        suggestedMaxUses: 1 }] };
 const subscribe = () => () => undefined;
 const sendMessage = () => 'request';
 const snapshot = (active = false) => ({ ok: true, json: async () => ({ data: {

@@ -91,7 +91,7 @@ const member = (requestId: string, state: PermissionRequestDto['state'], order: 
     items: [interactive
         ? { itemId: 'pty', toolName: 'exec_command', resourceScope: [], operationScope: [], exportDestinations: [], commandConfirmation: { interactive: {} } }
         : { itemId: `${requestId}-item`, toolName: 'inspect_desktop_session', expectedEffect: 'read_device', resourceScope: [], operationScope: [],
-            exportDestinations: [], suggestedTtlSeconds: 60, suggestedMaxUses: 1 }],
+            exportDestinations: [], suggestedMaxUses: 1 }],
 } as unknown as PermissionRequestDto);
 function GroupRecords({ requests, decisions, automaticApproval = false }: {
     requests: PermissionRequestDto[]; decisions?: PermissionGroupDecisions; automaticApproval?: boolean;

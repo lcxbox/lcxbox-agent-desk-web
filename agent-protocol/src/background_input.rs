@@ -156,9 +156,43 @@ impl BackgroundInputAction {
         Ok(())
     }
 }
+/// Normalize standard key aliases and case-insensitive special keys to canonical names.
+pub fn canonical_key_name(key: &str) -> Option<&'static str> {
+    Some(match key.to_ascii_lowercase().as_str() {
+        "enter" | "return" => "Enter",
+        "tab" => "Tab",
+        "escape" | "esc" => "Escape",
+        "backspace" => "Backspace",
+        "delete" | "del" => "Delete",
+        "space" | "spacebar" => "Space",
+        "arrowleft" | "left" => "ArrowLeft",
+        "arrowright" | "right" => "ArrowRight",
+        "arrowdown" | "down" => "ArrowDown",
+        "arrowup" | "up" => "ArrowUp",
+        "home" => "Home",
+        "end" => "End",
+        "pageup" | "pgup" => "PageUp",
+        "pagedown" | "pgdn" => "PageDown",
+        "f1" => "F1",
+        "f2" => "F2",
+        "f3" => "F3",
+        "f4" => "F4",
+        "f5" => "F5",
+        "f6" => "F6",
+        "f7" => "F7",
+        "f8" => "F8",
+        "f9" => "F9",
+        "f10" => "F10",
+        "f11" => "F11",
+        "f12" => "F12",
+        _ => return None,
+    })
+}
+
 /// Hardware key locations; arbitrary text is carried by Unicode events instead.
 pub fn key_code(key: &str) -> Option<u16> {
-    Some(match key {
+    let canonical = canonical_key_name(key).unwrap_or(key);
+    Some(match canonical {
         "Enter" => 36,
         "Tab" => 48,
         "Escape" => 53,
@@ -185,7 +219,7 @@ pub fn key_code(key: &str) -> Option<u16> {
         "F10" => 109,
         "F11" => 103,
         "F12" => 111,
-        _ => match key.to_ascii_lowercase().as_str() {
+        _ => match canonical.to_ascii_lowercase().as_str() {
             "a" => 0,
             "s" => 1,
             "d" => 2,
@@ -312,6 +346,35 @@ mod tests {
         assert_eq!(key_code("ArrowRight"), Some(124));
         assert_eq!(key_code("A"), key_code("a"));
         assert!(key_code("你好").is_none());
+    }
+
+    #[test]
+    fn key_aliases_and_case_variants_canonicalize_consistently() {
+        for (input, expected) in [
+            ("Return", "Enter"),
+            ("return", "Enter"),
+            ("enter", "Enter"),
+            ("Esc", "Escape"),
+            ("esc", "Escape"),
+            ("Del", "Delete"),
+            ("Spacebar", "Space"),
+            ("Left", "ArrowLeft"),
+            ("Right", "ArrowRight"),
+            ("Up", "ArrowUp"),
+            ("Down", "ArrowDown"),
+            ("PgUp", "PageUp"),
+            ("PgDn", "PageDown"),
+            ("f5", "F5"),
+        ] {
+            assert_eq!(canonical_key_name(input), Some(expected), "{input}");
+            assert_eq!(key_code(input), key_code(expected), "{input}");
+            let action = BackgroundInputAction::KeyPress {
+                key: input.into(),
+                modifiers: vec![],
+            };
+            assert!(action.validate().is_ok(), "{input}");
+        }
+        assert_eq!(canonical_key_name("a"), None);
     }
     #[test]
     fn type_text_rejects_nul_before_dispatch_and_keeps_control_chars_at_max_len() {

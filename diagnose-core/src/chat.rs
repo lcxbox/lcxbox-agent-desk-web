@@ -198,6 +198,57 @@ pub enum OwnerInputKind {
     GoalFollowUp,
 }
 
+/// Protocol-neutral model-egress output previewed safely at tool completion
+/// and frozen the first time a tool result message is committed into a normal
+/// Agent model turn. Display-only metadata; excluded from model requests,
+/// digests, context costing, and checkpoints.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "text", rename_all = "snake_case")]
+pub enum SentModelOutput {
+    PreviewIdentical,
+    PreviewProjected(String),
+    Identical,
+    Projected(String),
+}
+
+impl SentModelOutput {
+    pub fn is_frozen(&self) -> bool {
+        matches!(self, Self::Identical | Self::Projected(_))
+    }
+
+    pub fn is_preview(&self) -> bool {
+        matches!(self, Self::PreviewIdentical | Self::PreviewProjected(_))
+    }
+
+    pub fn stage(&self) -> desk_agent_protocol::agent_event::ModelOutputStage {
+        if self.is_frozen() {
+            desk_agent_protocol::agent_event::ModelOutputStage::Final
+        } else {
+            desk_agent_protocol::agent_event::ModelOutputStage::Preview
+        }
+    }
+
+    pub fn projected_text(&self) -> Option<&str> {
+        match self {
+            Self::PreviewProjected(text) | Self::Projected(text) => Some(text.as_str()),
+            Self::PreviewIdentical | Self::Identical => None,
+        }
+    }
+
+    /// Strict one-way transition gate shared by both hosts' visible history checks:
+    /// `None -> Preview*`, `None -> Frozen*`, and `Preview* -> Frozen*` only.
+    pub fn allows_transition(previous: Option<&Self>, next: Option<&Self>) -> bool {
+        if previous == next {
+            return true;
+        }
+        match (previous, next) {
+            (None, Some(_)) => true,
+            (Some(prev), Some(nxt)) => prev.is_preview() && nxt.is_frozen(),
+            _ => false,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChatMessage {
     /// Request-only projected cost; durable source content is unchanged.
@@ -281,6 +332,23 @@ pub struct ChatMessage {
     /// Optional classification for special server-written owner inputs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner_input_kind: Option<OwnerInputKind>,
+    /// Display-only snapshot of the first model-facing tool result text sent
+    /// to the AI gateway for this exact message.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sent_model_output: Option<SentModelOutput>,
+    /// Server-committed marker for an Assistant message that finalized the turn
+    /// together with a terminal `update_task_status(..., finalize: true)` call.
+    /// Never accepted from model or client input, and never sent to providers.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub final_answer: bool,
+}
+
+impl ChatMessage {
+    /// Whether this Assistant message represents a committed final answer
+    /// (either a classic plain-text reply or an explicit same-turn finalization).
+    pub fn is_committed_final_answer(&self) -> bool {
+        self.role == ChatRole::Assistant && (self.tool_calls.is_empty() || self.final_answer)
+    }
 }
 
 /// Called only for the admitted device result, before attachment projection.
@@ -412,7 +480,9 @@ impl ChatMessage {
             resolved_result: None,
             runtime_context: None,
             owner_input_kind: None,
+            sent_model_output: None,
             reasoning: None,
+            final_answer: false,
         }
     }
 
@@ -476,7 +546,9 @@ impl ChatMessage {
             resolved_result: None,
             runtime_context: None,
             owner_input_kind: None,
+            sent_model_output: None,
             reasoning: None,
+            final_answer: false,
         }
     }
 
@@ -534,7 +606,7 @@ impl ChatMessage {
     }
 
     /// Replaces the text together with its label, as when a persisted result
-    /// is restored or replaced by its original.
+    /// is restored or replaced by its original, invalidating prior frozen output.
     pub fn replace_content(
         &mut self,
         text: String,
@@ -542,6 +614,28 @@ impl ChatMessage {
     ) {
         self.text = text;
         self.data_envelope = label;
+        self.sent_model_output = None;
+    }
+
+    /// Presentation-only content replacement used when stripping transient images
+    /// from storage: preserves an existing projected view and promotes `Identical`
+    /// to the pre-placeholder text so UI history matches the original model view.
+    pub fn replace_content_for_image_strip(
+        &mut self,
+        text: String,
+        label: Option<desk_agent_protocol::data_lineage::DataEnvelope>,
+    ) {
+        let preserved = match self.sent_model_output.take() {
+            Some(SentModelOutput::Projected(projected)) => {
+                Some(SentModelOutput::Projected(projected))
+            }
+            Some(SentModelOutput::Identical) if text != self.text => {
+                Some(SentModelOutput::Projected(std::mem::take(&mut self.text)))
+            }
+            other => other,
+        };
+        self.replace_content(text, label);
+        self.sent_model_output = preserved;
     }
 
     /// Attaches or removes the image the message carries.
@@ -605,7 +699,9 @@ impl ChatMessage {
             resolved_result: None,
             runtime_context: None,
             owner_input_kind: None,
+            sent_model_output: None,
             reasoning: None,
+            final_answer: false,
         }
     }
 
@@ -642,7 +738,9 @@ impl ChatMessage {
             resolved_result: None,
             runtime_context: None,
             owner_input_kind: None,
+            sent_model_output: None,
             reasoning: None,
+            final_answer: false,
         }
     }
 
@@ -684,7 +782,9 @@ impl ChatMessage {
             resolved_result: None,
             runtime_context: None,
             owner_input_kind: None,
+            sent_model_output: None,
             reasoning: None,
+            final_answer: false,
         }
     }
 }

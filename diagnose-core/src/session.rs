@@ -1115,6 +1115,47 @@ impl PersistedAgentSession {
         Box::new(self.clone())
     }
 
+    /// Strict predicate: whether `turn_id` has an Assistant message explicitly
+    /// committed with `final_answer == true` (whose own tool calls are all closed).
+    /// Classic plain-text answers are excluded because `save_response` does not
+    /// atomically advance `handled_input_seq` for them.
+    pub fn has_explicit_final_answer_in_turn(&self, turn_id: &str) -> bool {
+        let open = self.unclosed_tool_call_ids();
+        self.conversation.iter().rev().any(|message| {
+            message.role == ChatRole::Assistant
+                && message.turn_id.as_deref() == Some(turn_id)
+                && message.final_answer
+                && message
+                    .tool_calls
+                    .iter()
+                    .all(|call| !open.contains(&call.id))
+        })
+    }
+
+    /// Broad predicate for steering closure: matches either a classic trailing
+    /// plain-text Assistant answer or an explicit `final_answer == true` message.
+    pub fn has_committed_final_answer_in_turn(&self, turn_id: &str) -> bool {
+        if self.conversation.last().is_some_and(|message| {
+            message.turn_id.as_deref() == Some(turn_id)
+                && message.role == ChatRole::Assistant
+                && message.tool_calls.is_empty()
+        }) {
+            return true;
+        }
+        self.has_explicit_final_answer_in_turn(turn_id)
+    }
+
+    /// Recovery predicate shared by Manager `orphan.rs`, OSS `claim.rs`, and
+    /// OSS `expiry.rs`: allows settling an active lapsed turn as `Idle` only
+    /// when an explicit `final_answer == true` commit succeeded and no tool call
+    /// remains unclosed.
+    pub fn can_settle_committed_final_answer_on_recovery(&self) -> bool {
+        let Some(turn_id) = self.current_turn_id.as_deref() else {
+            return false;
+        };
+        self.has_explicit_final_answer_in_turn(turn_id) && self.unclosed_tool_call_ids().is_empty()
+    }
+
     /// Simulate the exact durable projection before allowing an output to
     /// start a tool batch. A checkpoint may release old, unprotected groups.
     pub(crate) fn protocol_replay_fits(
@@ -5047,7 +5088,6 @@ mod tests {
                 export_destinations: Vec::new(),
                 canonical_input_json: None,
                 canonical_input_digest_sha256: None,
-                suggested_ttl_seconds: 300,
                 suggested_max_uses: 1,
                 reason: "test request".into(),
             }],
@@ -7892,7 +7932,6 @@ mod stage1_wp4_and_contract_tests {
                 export_destinations: Vec::new(),
                 canonical_input_json: None,
                 canonical_input_digest_sha256: None,
-                suggested_ttl_seconds: 60,
                 suggested_max_uses: 1,
                 reason: "UI".into(),
             }],

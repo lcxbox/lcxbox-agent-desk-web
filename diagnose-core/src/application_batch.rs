@@ -1,18 +1,55 @@
 //! Model-only batch surface, expanded into a sealed native action sequence.
 use crate::chat::{ChatMessage, ToolCall, ToolSpec};
-use desk_agent_protocol::{AgentError, AgentErrorKind, computer_use::ComputerActionStep};
+use desk_agent_protocol::{
+    AgentError, AgentErrorKind,
+    computer_use::{
+        ComputerActionKind, ComputerActionStep, MAX_BACKGROUND_INPUT_STEPS, MAX_UI_ACTION_STEPS,
+    },
+};
 use serde_json::{Value, json};
 
-pub const MAX_STEPS: usize = 20;
+pub const MAX_UI_STEPS: usize = MAX_UI_ACTION_STEPS;
+pub const MAX_BACKGROUND_STEPS: usize = MAX_BACKGROUND_INPUT_STEPS;
+pub const MAX_STEPS: usize = MAX_BACKGROUND_STEPS;
+
+pub fn max_steps_for_tool(tool: &str) -> usize {
+    if matches!(tool, "send_background_input") {
+        MAX_BACKGROUND_STEPS
+    } else {
+        MAX_UI_STEPS
+    }
+}
+
+pub fn max_steps_for_actions(actions: &[ComputerActionStep]) -> Option<usize> {
+    match actions.first().map(|step| &step.action) {
+        Some(ComputerActionKind::UiInApplication { .. }) => Some(MAX_UI_STEPS),
+        Some(ComputerActionKind::BackgroundInput { .. }) => Some(MAX_BACKGROUND_STEPS),
+        _ => None,
+    }
+}
+
 pub fn supports(name: &str) -> bool {
     matches!(name, "execute_ui_actions" | "send_background_input")
 }
 fn invalid(path: &str, detail: impl std::fmt::Display) -> AgentError {
+    invalid_for_tool("", path, detail)
+}
+
+fn invalid_for_tool(tool_name: &str, path: &str, detail: impl std::fmt::Display) -> AgentError {
+    let format_hint = match tool_name {
+        "send_background_input" => format!(
+            "Background format (1–{MAX_BACKGROUND_STEPS} steps): {{\"application_id\":\"<app>\",\"window_id\":\"<window>\",\"steps\":[{{\"kind\":\"type_text\",\"text\":\"hello\"}}]}}."
+        ),
+        "execute_ui_actions" => format!(
+            "Required UI format (1–{MAX_UI_STEPS} steps): {{\"application_id\":\"<app>\",\"steps\":[{{\"element_id\":\"<control>\",\"action\":{{\"kind\":\"invoke\"}}}}]}}."
+        ),
+        _ => format!(
+            "Required UI format (1–{MAX_UI_STEPS} steps): {{\"application_id\":\"<app>\",\"steps\":[{{\"element_id\":\"<control>\",\"action\":{{\"kind\":\"invoke\"}}}}]}}. Background format (1–{MAX_BACKGROUND_STEPS} steps): {{\"application_id\":\"<app>\",\"window_id\":\"<window>\",\"steps\":[{{\"kind\":\"type_text\",\"text\":\"hello\"}}]}}."
+        ),
+    };
     AgentError {
         kind: AgentErrorKind::InvalidInput,
-        message: format!(
-            "Invalid batch at {path}: {detail}. Required UI format: {{\"application_id\":\"<app>\",\"steps\":[{{\"element_id\":\"<control>\",\"action\":{{\"kind\":\"invoke\"}}}}]}}. Background format: {{\"application_id\":\"<app>\",\"window_id\":\"<window>\",\"steps\":[{{\"action\":{{\"kind\":\"type_text\",\"text\":\"hello\"}}}}]}}. Use 1–20 steps. No step was executed."
-        ),
+        message: format!("Invalid batch at {path}: {detail}. {format_hint} No step was executed."),
         retryable: false,
         safe_for_model: true,
         error_code: None,
@@ -25,52 +62,79 @@ pub(crate) fn resolve_with_references(
     now: u64,
     expected: &[Value],
 ) -> Result<ToolCall, AgentError> {
+    let err = |path: &str, detail: &str| invalid_for_tool(&call.name, path, detail);
     if call.arguments_json.len() > 64 * 1024 {
-        return Err(invalid("$", "batch exceeds 64 KiB"));
+        return Err(err("$", "batch exceeds 64 KiB"));
     }
-    let value: Value = serde_json::from_str(&call.arguments_json).map_err(|e| invalid("$", e))?;
+    let value: Value =
+        serde_json::from_str(&call.arguments_json).map_err(|e| err("$", &e.to_string()))?;
     let obj = value
         .as_object()
-        .ok_or_else(|| invalid("$", "expected object"))?;
+        .ok_or_else(|| err("$", "expected object"))?;
     let background = call.name == "send_background_input";
     for key in obj.keys() {
         if !matches!(key.as_str(), "application_id" | "steps")
             && (!background || key != "window_id")
         {
-            return Err(invalid(key, "unexpected field"));
+            return Err(err(key, "unexpected field"));
         }
     }
     if !value["application_id"].is_string() || (background && !value["window_id"].is_string()) {
-        return Err(invalid(
+        return Err(err(
             "$",
             "observed application_id and, for background input, window_id are required",
         ));
     }
+    let max_steps = max_steps_for_tool(&call.name);
     let steps = value["steps"]
         .as_array()
-        .filter(|v| !v.is_empty() && v.len() <= MAX_STEPS)
-        .ok_or_else(|| invalid("steps", "expected 1–20 steps"))?;
+        .filter(|v| !v.is_empty() && v.len() <= max_steps)
+        .ok_or_else(|| err("steps", &format!("expected 1–{max_steps} steps")))?;
     let mut resolved = Vec::new();
     for (index, step) in steps.iter().enumerate() {
         let path = format!("steps[{}] (step {})", index, index + 1);
         let step = step
             .as_object()
-            .ok_or_else(|| invalid(&path, "expected object"))?;
-        if step
-            .keys()
-            .any(|k| k != "action" && (k != "element_id" || background))
-            || !step.contains_key("action")
-        {
-            return Err(invalid(
-                &path,
-                "allowed fields: action; UI also requires element_id",
-            ));
-        }
-        let mut args = Value::Object(step.clone());
-        args["application_id"] = value["application_id"].clone();
-        if background {
-            args["window_id"] = value["window_id"].clone();
-        }
+            .ok_or_else(|| err(&path, "expected object"))?;
+        let args = if background {
+            if step.contains_key("action")
+                || step.contains_key("application_id")
+                || step.contains_key("window_id")
+            {
+                return Err(err(
+                    &path,
+                    "background step must be a direct action object without action/application_id/window_id wrapper",
+                ));
+            }
+            let mut action = Value::Object(step.clone());
+            if action.get("kind").and_then(Value::as_str) == Some("key_press")
+                && let Some(key) = action.get("key").and_then(Value::as_str)
+                && let Some(canonical) =
+                    desk_agent_protocol::background_input::canonical_key_name(key)
+            {
+                action["key"] = Value::String(canonical.into());
+            }
+            json!({
+                "application_id": value["application_id"],
+                "window_id": value["window_id"],
+                "action": action,
+            })
+        } else {
+            if step
+                .keys()
+                .any(|k| !matches!(k.as_str(), "action" | "element_id"))
+                || !step.contains_key("action")
+                || !step.contains_key("element_id")
+            {
+                return Err(err(
+                    &path,
+                    "allowed fields for execute_ui_actions step: element_id and action",
+                ));
+            }
+            let mut args = Value::Object(step.clone());
+            args["application_id"] = value["application_id"].clone();
+            args
+        };
         let child = crate::ui_model_ids::resolve_single_call_with_references(
             &ToolCall {
                 arguments_json: args.to_string(),
@@ -80,14 +144,14 @@ pub(crate) fn resolve_with_references(
             now,
             expected,
         )
-        .map_err(|e| invalid(&path, e.message))?;
+        .map_err(|e| err(&path, &e.message))?;
         // Validate the entire sequence before any approval reservation or dispatch.
         if background {
             crate::provider_preflight::background_input_from_call(&child)
-                .map_err(|e| invalid(&path, e.message))?;
+                .map_err(|e| err(&path, &e.message))?;
         } else {
             crate::provider_preflight::ui_action_from_call(&child)
-                .map_err(|e| invalid(&path, e.message))?;
+                .map_err(|e| err(&path, &e.message))?;
         }
         resolved.push(serde_json::from_str::<Value>(&child.arguments_json).unwrap());
     }
@@ -101,19 +165,21 @@ pub(crate) fn resolve_with_references(
 
 /// Expand only server-resolved arguments; native ownership is checked on the edge.
 pub fn actions(call: &ToolCall) -> Result<Vec<ComputerActionStep>, AgentError> {
+    let err = |path: &str, detail: &str| invalid_for_tool(&call.name, path, detail);
     let mut first: Value =
-        serde_json::from_str(&call.arguments_json).map_err(|e| invalid("$", e))?;
+        serde_json::from_str(&call.arguments_json).map_err(|e| err("$", &e.to_string()))?;
     let remaining = first
         .as_object_mut()
-        .ok_or_else(|| invalid("$", "expected object"))?
+        .ok_or_else(|| err("$", "expected object"))?
         .remove("remaining_steps");
+    let max_steps = max_steps_for_tool(&call.name);
     let mut args = vec![first];
     if let Some(remaining) = remaining {
         let tail = remaining
             .as_array()
-            .ok_or_else(|| invalid("remaining_steps", "expected array"))?;
-        if tail.len() >= MAX_STEPS {
-            return Err(invalid("steps", "too many steps"));
+            .ok_or_else(|| err("remaining_steps", "expected array"))?;
+        if tail.len() >= max_steps {
+            return Err(err("steps", "too many steps"));
         }
         args.extend(tail.iter().cloned());
     }
@@ -125,7 +191,7 @@ pub fn actions(call: &ToolCall) -> Result<Vec<ComputerActionStep>, AgentError> {
             || args["application"] != app
             || (call.name == "send_background_input" && args["target"] != window)
         {
-            return Err(invalid(
+            return Err(err(
                 &format!("steps[{index}]"),
                 "all steps must use the same application and background window",
             ));
@@ -140,7 +206,7 @@ pub fn actions(call: &ToolCall) -> Result<Vec<ComputerActionStep>, AgentError> {
                 target,
                 desk_agent_protocol::computer_use::ComputerActionKind::UiInApplication {
                     application: serde_json::from_value(app.clone())
-                        .map_err(|e| invalid("application", e))?,
+                        .map_err(|e| err("application", &e.to_string()))?,
                     action,
                 },
             )
@@ -150,14 +216,14 @@ pub fn actions(call: &ToolCall) -> Result<Vec<ComputerActionStep>, AgentError> {
                 target,
                 desk_agent_protocol::computer_use::ComputerActionKind::BackgroundInput {
                     application: serde_json::from_value(app.clone())
-                        .map_err(|e| invalid("application", e))?,
+                        .map_err(|e| err("application", &e.to_string()))?,
                     input,
                     geometry: serde_json::from_value(args["geometry"].clone())
-                        .map_err(|e| invalid("geometry", e))?,
+                        .map_err(|e| err("geometry", &e.to_string()))?,
                 },
             )
         } else {
-            return Err(invalid("tool", "not an application batch"));
+            return Err(err("tool", "not an application batch"));
         };
         output.push(ComputerActionStep {target,action,before_summary:format!("Observed target for step {}",index+1),after_intent:format!("Execute step {} in order",index+1),verification:"Report native API/event dispatch only. The agent must read UI or screenshot to verify the application state.".into()});
     }
@@ -190,15 +256,18 @@ pub fn project_schema(tool: &mut ToolSpec) {
         return;
     }
     let background = tool.name == "send_background_input";
+    let max_steps = max_steps_for_tool(&tool.name);
     let p = &tool.parameters_schema["properties"];
-    let mut properties = json!({"application_id":p["application_id"],"steps":{"type":"array","minItems":1,"maxItems":MAX_STEPS,"items":{"type":"object","properties":{"action":p["action"]},"required":["action"],"additionalProperties":false}}});
+    let steps_schema = if background {
+        json!({"type":"array","minItems":1,"maxItems":max_steps,"items":p["action"]})
+    } else {
+        json!({"type":"array","minItems":1,"maxItems":max_steps,"items":{"type":"object","properties":{"element_id":p["element_id"],"action":p["action"]},"required":["element_id","action"],"additionalProperties":false}})
+    };
+    let mut properties = json!({"application_id":p["application_id"],"steps":steps_schema});
     let mut required = vec!["application_id", "steps"];
     if background {
         properties["window_id"] = p["window_id"].clone();
         required.push("window_id");
-    } else {
-        properties["steps"]["items"]["properties"]["element_id"] = p["element_id"].clone();
-        properties["steps"]["items"]["required"] = json!(["element_id", "action"]);
     }
     tool.parameters_schema = json!({"type":"object","properties":properties,"required":required,"additionalProperties":false});
     tool.description = format!(
@@ -214,7 +283,7 @@ pub fn project_schema(tool: &mut ToolSpec) {
             "Use observed element_id for each step. Prefer semantic UI over background input."
         },
         if background {
-            "Click/double_click: action contains exactly one element_id or position {x,y} in original window screenshot pixels, origin top-left (0,0), x < screenshot width and y < screenshot height; these are pixels, not percentages. Prefer execute_ui_actions set_value for full-field text writes on controls exposing set_value; use type_text (Unicode, NUL rejected) only for incremental insertion, cursor editing, or when set_value is unavailable. key_press uses named keys/modifiers. Scroll requires position {x,y}; element_id is not accepted. Choose a point inside the intended content using a current screenshot, avoiding sidebars, toolbars and dividers. AXScrollArea is only a candidate, not proof of the target region. The last_scroll receipt reports the dispatched pixel position, not verified content movement. After scrolling, read UI or a screenshot and compare identifiable content before claiming success. If unchanged, reconsider the target and choose a clearer point before increasing distance or changing direction. If repeated attempts fail, report that accurately and consider semantic alternatives; do not replay the whole batch. Scroll uses horizontal_pixels/vertical_pixels distances (e.g. vertical_pixels=-300 for 300 pixels down; -6 is only 6 pixels). TextEdit background Command+A is known ineffective; choose a different approach. Mouse support is experimental."
+            "Click/double_click: action contains exactly one element_id or position {x,y} in original window screenshot pixels, origin top-left (0,0), x < screenshot width and y < screenshot height; these are pixels, not percentages. Prefer execute_ui_actions set_value for full-field text writes on controls exposing set_value; use type_text (Unicode, NUL rejected) only for incremental insertion, cursor editing, or when set_value is unavailable. key_press uses named keys/modifiers. Combine sequential clicks, keys, and text inputs (up to 64 steps) into one batch before reading the screen to verify. Scroll requires position {x,y}; element_id is not accepted. Choose a point inside the intended content using a current screenshot, avoiding sidebars, toolbars and dividers. AXScrollArea is only a candidate, not proof of the target region. The last_scroll receipt reports the dispatched pixel position, not verified content movement. After scrolling, read UI or a screenshot and compare identifiable content before claiming success. If unchanged, reconsider the target and choose a clearer point before increasing distance or changing direction. If repeated attempts fail, report that accurately and consider semantic alternatives; do not replay the whole batch. Scroll uses horizontal_pixels/vertical_pixels distances (e.g. vertical_pixels=-300 for 300 pixels down; -6 is only 6 pixels). TextEdit background Command+A is known ineffective; choose a different approach. Mouse support is experimental."
         } else {
             "Never use it for secure/password fields or an action absent from the inspected node's supported_actions. set_value uses action {kind: set_value, params: {value: text}}; for macOS native dates the value is RFC3339 with offset, YYYY-MM-DD to keep the local time, or HH:MM[:SS] to keep the local date. toggle uses params.desired. invoke/select/focus need only kind. Scroll requires an observed element exposing scroll and params {horizontal,vertical}: each axis is 0 for none, -1/+1 for a small increment, -2/+2 for a large increment. Positive moves right/down; negative left/up. At least one axis must be nonzero. These are discrete increments, never pixel distances. Inspect afterward; do not retry unchanged content automatically."
         }
@@ -226,7 +295,16 @@ pub fn completion_receipt(
     completed: &desk_agent_protocol::computer_use::ComputerActionCompleted,
     expected_steps: Option<usize>,
 ) -> Result<Option<(bool, String)>, AgentError> {
-    completion_receipt_reported(completed, expected_steps).map(|result| result.receipt)
+    completion_receipt_for_max(completed, expected_steps, MAX_STEPS)
+}
+
+pub fn completion_receipt_for_max(
+    completed: &desk_agent_protocol::computer_use::ComputerActionCompleted,
+    expected_steps: Option<usize>,
+    max_steps: usize,
+) -> Result<Option<(bool, String)>, AgentError> {
+    completion_receipt_reported_for_max(completed, expected_steps, max_steps)
+        .map(|result| result.receipt)
 }
 
 /// Counts originate in the same validated receipt parse as the business result.
@@ -246,6 +324,14 @@ pub fn completion_receipt_reported(
     completed: &desk_agent_protocol::computer_use::ComputerActionCompleted,
     expected_steps: Option<usize>,
 ) -> Result<ReportedBatchReceipt, AgentError> {
+    completion_receipt_reported_for_max(completed, expected_steps, MAX_STEPS)
+}
+
+pub fn completion_receipt_reported_for_max(
+    completed: &desk_agent_protocol::computer_use::ComputerActionCompleted,
+    expected_steps: Option<usize>,
+    max_steps: usize,
+) -> Result<ReportedBatchReceipt, AgentError> {
     use desk_agent_protocol::computer_use::ComputerActionResultClass as Class;
     let Some(message) = completed.message.as_deref() else {
         return Ok(ReportedBatchReceipt {
@@ -259,11 +345,20 @@ pub fn completion_receipt_reported(
             observation: None,
         });
     };
-    let Some(failed) = compact_failed(&value) else {
-        return Ok(ReportedBatchReceipt {
-            receipt: None,
-            observation: None,
-        });
+    let failed = match value["status"].as_str() {
+        Some("completed") if value["completed_steps"].as_u64().is_some() => false,
+        Some("stopped_on_error")
+            if value["failed_step_number"].as_u64().is_some()
+                && value["error"]["message"].is_string() =>
+        {
+            true
+        }
+        _ => {
+            return Ok(ReportedBatchReceipt {
+                receipt: None,
+                observation: None,
+            });
+        }
     };
     let number = value[if failed {
         "failed_step_number"
@@ -276,7 +371,7 @@ pub fn completion_receipt_reported(
         || !completed.facts.is_empty()
         || completed.output.is_some()
         || number == 0
-        || number > MAX_STEPS
+        || number > max_steps
         || expected_steps.is_some_and(|n| if failed { number > n } else { number != n })
         || if failed {
             !failure_class_matches(&value, completed.result, number)
@@ -333,18 +428,22 @@ fn failure_class_matches(
 }
 
 pub fn compact_failed(value: &Value) -> Option<bool> {
+    compact_failed_for_max(value, MAX_STEPS)
+}
+
+pub fn compact_failed_for_max(value: &Value, max_steps: usize) -> Option<bool> {
     match value["status"].as_str() {
         Some("completed")
             if value["completed_steps"]
                 .as_u64()
-                .is_some_and(|n| n > 0 && n <= MAX_STEPS as u64) =>
+                .is_some_and(|n| n > 0 && n <= max_steps as u64) =>
         {
             Some(false)
         }
         Some("stopped_on_error")
             if value["failed_step_number"]
                 .as_u64()
-                .is_some_and(|n| n > 0 && n <= MAX_STEPS as u64)
+                .is_some_and(|n| n > 0 && n <= max_steps as u64)
                 && value["error"]["message"].is_string() =>
         {
             Some(true)
@@ -431,5 +530,34 @@ mod receipt_tests {
         completed.message=Some(json!({"status":"stopped_on_error","failed_step_number":2,"effect":"may_have_effect","error":{"message":"AX rejected"}}).to_string());
         assert!(completion_receipt(&completed, Some(2)).unwrap().unwrap().0);
         assert!(completion_receipt(&completed, Some(1)).is_err());
+
+        // Enforce 20-step ceiling for UI actions vs 64-step ceiling for background input.
+        completed.result = ComputerActionResultClass::ChangedButUnverified;
+        for steps in [20usize, 21, 64] {
+            completed.message =
+                Some(json!({"status":"completed","completed_steps":steps}).to_string());
+            assert_eq!(
+                completion_receipt_for_max(&completed, Some(steps), MAX_UI_STEPS).is_ok(),
+                steps <= MAX_UI_STEPS
+            );
+            assert!(
+                completion_receipt_for_max(&completed, Some(steps), MAX_BACKGROUND_STEPS).is_ok()
+            );
+        }
+        completed.message = Some(json!({"status":"completed","completed_steps":65}).to_string());
+        assert!(completion_receipt_for_max(&completed, Some(65), MAX_BACKGROUND_STEPS).is_err());
+        assert!(
+            compact_failed_for_max(
+                &json!({"status":"completed","completed_steps":65}),
+                MAX_BACKGROUND_STEPS
+            )
+            .is_none()
+        );
+
+        let err = invalid_for_tool("send_background_input", "steps", "too many steps").message;
+        assert!(err.contains("1–64 steps"), "{err}");
+        assert!(!err.contains("1–20 steps"), "{err}");
+        let ui_err = invalid_for_tool("execute_ui_actions", "steps", "too many steps").message;
+        assert!(ui_err.contains("1–20 steps"), "{ui_err}");
     }
 }

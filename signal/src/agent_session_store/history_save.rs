@@ -13,6 +13,7 @@ pub(super) async fn with_history(
     new_version: i64,
     now: sea_orm::prelude::DateTimeUtc,
     lease_deadline: Option<sea_orm::prelude::DateTimeUtc>,
+    task_status_event: Option<&TaskStatusUpdatedEvent>,
 ) -> Result<sea_orm::UpdateResult, AgentError> {
     let txn = crate::db::begin_write(db, agent_session::Entity)
         .await
@@ -51,6 +52,9 @@ pub(super) async fn with_history(
     if result.rows_affected != 1 {
         txn.rollback().await.map_err(history_error)?;
         return Ok(result);
+    }
+    if let Some(update) = task_status_event {
+        super::insert_task_status_event_on(&txn, session, update).await?;
     }
     if desk_diagnose_core::future::boxed(|| prepared.write_citations_on(&txn))
         .await

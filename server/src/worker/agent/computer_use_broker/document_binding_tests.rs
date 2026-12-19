@@ -220,6 +220,7 @@ fn a_cold_start_keeps_the_mail_handler_reference_but_input_does_not() {
         ObjectKind::Application,
         ResolvedObject::Application {
             window_handle: 0,
+            scoped_window_id: None,
             process_id: 0,
             image_path: "/Applications/Mail.app".into(),
             process_started_at: None,

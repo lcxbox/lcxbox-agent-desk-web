@@ -60,12 +60,12 @@ async fn local_attachments_are_durable_scoped_atomic_and_do_not_resurrect() {
         vec![
             OutputPart {
                 name: "stdout".into(),
-                content: PartContent::Text("x".repeat(20000)),
+                content: PartContent::Text("x".repeat(34000)),
                 source_truncated: false,
             },
             OutputPart {
                 name: "stderr".into(),
-                content: PartContent::Text("e".repeat(21000)),
+                content: PartContent::Text("e".repeat(35000)),
                 source_truncated: false,
             },
         ],
@@ -76,7 +76,7 @@ async fn local_attachments_are_durable_scoped_atomic_and_do_not_resurrect() {
         .await
         .unwrap();
     assert_eq!(saved.len(), 2);
-    assert_eq!(usage(&db, "conversation", "owner").await.unwrap(), 41000);
+    assert_eq!(usage(&db, "conversation", "owner").await.unwrap(), 69000);
     let id = &saved[0].attachment_id;
     let original_time = saved[0].last_accessed_at_unix_ms;
     assert_eq!(
@@ -85,7 +85,7 @@ async fn local_attachments_are_durable_scoped_atomic_and_do_not_resurrect() {
             .unwrap()
             .content
             .len(),
-        20000
+        34000
     );
     assert_eq!(
         list(&db, "conversation", "owner", None)
@@ -103,7 +103,7 @@ async fn local_attachments_are_durable_scoped_atomic_and_do_not_resurrect() {
     assert_eq!(retry, saved);
     // Reusing an attachment id for other bytes of the same size is rejected.
     let mut changed = prepared.attachments.clone();
-    changed[0].content = vec![b'y'; 20000];
+    changed[0].content = vec![b'y'; 34000];
     assert!(store_batch(&db, &session, &changed).await.is_err());
     let mut stale = session.clone();
     stale.version += 1;
@@ -142,12 +142,12 @@ async fn local_attachments_are_durable_scoped_atomic_and_do_not_resurrect() {
             .await
             .unwrap()
             .content,
-        vec![b'x'; 20000]
+        vec![b'x'; 34000]
     );
     delete(&db, "conversation", "owner", std::slice::from_ref(id))
         .await
         .unwrap();
-    assert_eq!(usage(&db, "conversation", "owner").await.unwrap(), 21000);
+    assert_eq!(usage(&db, "conversation", "owner").await.unwrap(), 35000);
     assert!(
         read(&db, "conversation", "owner", id, false)
             .await
@@ -190,7 +190,7 @@ async fn local_attachments_are_durable_scoped_atomic_and_do_not_resurrect() {
             .unwrap()
             .content
             .len(),
-        21000
+        35000
     );
 
     let image = prepare_delivery(
@@ -421,7 +421,7 @@ async fn cleanup_two_phase_crash_preserves_live_tombstones_and_drains_pending_de
         },
         vec![OutputPart {
             name: "stdout".into(),
-            content: PartContent::Text("live-data".repeat(2000)),
+            content: PartContent::Text("live-data".repeat(4000)),
             source_truncated: false,
         }],
         1,
@@ -441,7 +441,7 @@ async fn cleanup_two_phase_crash_preserves_live_tombstones_and_drains_pending_de
         },
         vec![OutputPart {
             name: "stdout".into(),
-            content: PartContent::Text("orphan-data".repeat(2000)),
+            content: PartContent::Text("orphan-data".repeat(4000)),
             source_truncated: false,
         }],
         1,
@@ -502,7 +502,7 @@ async fn cleanup_two_phase_crash_preserves_live_tombstones_and_drains_pending_de
         },
         vec![OutputPart {
             name: "stdout".into(),
-            content: PartContent::Text("new-live".repeat(3000)),
+            content: PartContent::Text("new-live".repeat(5000)),
             source_truncated: false,
         }],
         2,

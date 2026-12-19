@@ -139,6 +139,7 @@ async fn fixture() -> (DatabaseConnection, i64) {
     .unwrap();
     reservation::ActiveModel {
         reservation_id: Set(prepared.reservation_id.clone()),
+        origin_reservation_id: Set(prepared.reservation_id.clone()),
         grant_id: Set(prepared.grant_id),
         run_id: Set("child".into()),
         call_id: Set(prepared.call_id),

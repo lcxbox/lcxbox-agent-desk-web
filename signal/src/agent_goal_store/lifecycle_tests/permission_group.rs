@@ -17,7 +17,7 @@ fn grouped_request(
             "item_id": format!("call-{request_id}"), "provider_id": "desktop.session",
             "tool_name": "inspect_desktop_session", "expected_effect": "read_device",
             "resource_scope": ["target:current_device"], "operation_scope": ["observe"],
-            "suggested_ttl_seconds": 120, "suggested_max_uses": 1, "reason": "Inspect"
+            "suggested_max_uses": 1, "reason": "Inspect"
         }],
         "group": { "group_id": "group-1", "order": order, "size": 2 }
     }))

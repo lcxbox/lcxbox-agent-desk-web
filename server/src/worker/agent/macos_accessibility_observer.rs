@@ -1,6 +1,7 @@
 //! Bounded macOS Accessibility observation for the active Aqua session.
 
 use desk_agent_protocol::computer_use::UiInspectScope;
+use std::collections::VecDeque;
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::time::{Duration, Instant};
 
@@ -17,14 +18,14 @@ use super::computer_use_broker::{
     CollectedUiNode, CollectedUiTree, ObservedApplication, ObservedDesktop,
 };
 
-type CfTypeRef = *const c_void;
-type CfStringRef = *const c_void;
-type CfArrayRef = *const c_void;
-type CfTypeId = usize;
-type AxUiElementRef = *const c_void;
+pub(super) type CfTypeRef = *const c_void;
+pub(super) type CfStringRef = *const c_void;
+pub(super) type CfArrayRef = *const c_void;
+pub(super) type CfTypeId = usize;
+pub(super) type AxUiElementRef = *const c_void;
 
 const CF_STRING_ENCODING_UTF8: u32 = 0x0800_0100;
-const AX_SUCCESS: i32 = 0;
+pub(super) const AX_SUCCESS: i32 = 0;
 const HARD_DEADLINE: Duration = Duration::from_secs(2);
 const AX_MESSAGE_TIMEOUT_SECONDS: f32 = 0.1;
 // Traversal uses short per-node reads; actions may open a popover or run an
@@ -32,18 +33,34 @@ const AX_MESSAGE_TIMEOUT_SECONDS: f32 = 0.1;
 // outcome after a successful click. Never retry a mutation on timeout.
 const AX_ACTION_TIMEOUT_SECONDS: f32 = 3.0;
 const MAX_STRING_BYTES: usize = 16 * 1024;
-const OBJECT_REF_BUDGET: usize = 320;
+const OBJECT_REF_BUDGET: usize = 96;
+const MAX_BFS_VISITED: usize = 4096;
+const MAX_BFS_QUEUE: usize = 8192;
+const MAX_GROUP_UNWRAP: usize = 16;
+const MAX_WINDOW_TITLE_BYTES: usize = 64;
+const MAX_ANCESTOR_PATH_LEN: usize = 4;
+const AX_ERROR_INVALID_UI_ELEMENT: i32 = -25202;
 const CF_NUMBER_SINT64_TYPE: i32 = 4;
+pub(super) const CF_NUMBER_DOUBLE_TYPE: i32 = 13;
 const AX_VALUE_CGPOINT_TYPE: i32 = 1;
 const AX_VALUE_CGSIZE_TYPE: i32 = 2;
+pub(super) const CG_WINDOW_LIST_ON_SCREEN_EXCLUDE_DESKTOP: u32 = 1 | 16;
 
 #[link(name = "AppKit", kind = "framework")]
 unsafe extern "C" {}
 
 #[link(name = "ApplicationServices", kind = "framework")]
 unsafe extern "C" {
-    fn AXUIElementCreateApplication(pid: libc::pid_t) -> AxUiElementRef;
-    fn AXUIElementCopyAttributeValue(
+    pub(super) fn AXUIElementCreateApplication(pid: libc::pid_t) -> AxUiElementRef;
+    pub(super) fn AXUIElementCreateSystemWide() -> AxUiElementRef;
+    pub(super) fn AXUIElementCopyElementAtPosition(
+        application: AxUiElementRef,
+        x: f32,
+        y: f32,
+        element: *mut AxUiElementRef,
+    ) -> i32;
+    pub(super) fn AXUIElementGetPid(element: AxUiElementRef, pid: *mut libc::pid_t) -> i32;
+    pub(super) fn AXUIElementCopyAttributeValue(
         element: AxUiElementRef,
         attribute: CfStringRef,
         value: *mut CfTypeRef,
@@ -73,12 +90,12 @@ unsafe extern "C" {
 
 #[link(name = "CoreFoundation", kind = "framework")]
 unsafe extern "C" {
-    fn CFArrayGetTypeID() -> CfTypeId;
+    pub(super) fn CFArrayGetTypeID() -> CfTypeId;
     fn CFRelease(value: CfTypeRef);
     fn CFEqual(a: CfTypeRef, b: CfTypeRef) -> u8;
     fn CFHash(value: CfTypeRef) -> usize;
-    fn CFRetain(value: CfTypeRef) -> CfTypeRef;
-    fn CFGetTypeID(value: CfTypeRef) -> CfTypeId;
+    pub(super) fn CFRetain(value: CfTypeRef) -> CfTypeRef;
+    pub(super) fn CFGetTypeID(value: CfTypeRef) -> CfTypeId;
     fn CFStringGetTypeID() -> CfTypeId;
     fn CFDateGetTypeID() -> CfTypeId;
     fn CFDateGetAbsoluteTime(value: CfTypeRef) -> f64;
@@ -86,8 +103,9 @@ unsafe extern "C" {
     fn CFNumberCreate(allocator: CfTypeRef, number_type: i32, value: *const c_void) -> CfTypeRef;
     fn CFBooleanGetTypeID() -> CfTypeId;
     fn CFBooleanGetValue(value: CfTypeRef) -> bool;
-    fn CFNumberGetTypeID() -> CfTypeId;
-    fn CFNumberGetValue(number: CfTypeRef, number_type: i32, value: *mut c_void) -> bool;
+    pub(super) fn CFNumberGetTypeID() -> CfTypeId;
+    pub(super) fn CFNumberGetValue(number: CfTypeRef, number_type: i32, value: *mut c_void)
+    -> bool;
     static kCFBooleanTrue: CfTypeRef;
     static kCFBooleanFalse: CfTypeRef;
     fn CFStringCreateWithCString(
@@ -103,11 +121,11 @@ unsafe extern "C" {
         buffer_size: isize,
         encoding: u32,
     ) -> bool;
-    fn CFArrayGetCount(array: CfArrayRef) -> isize;
-    fn CFArrayGetValueAtIndex(array: CfArrayRef, index: isize) -> CfTypeRef;
+    pub(super) fn CFArrayGetCount(array: CfArrayRef) -> isize;
+    pub(super) fn CFArrayGetValueAtIndex(array: CfArrayRef, index: isize) -> CfTypeRef;
 }
 
-struct OwnedCf(CfTypeRef);
+pub(super) struct OwnedCf(pub(super) CfTypeRef);
 
 impl Clone for OwnedCf {
     fn clone(&self) -> Self {
@@ -135,6 +153,7 @@ struct WalkState {
 
 struct WalkConfig {
     query: Option<desk_agent_protocol::computer_use::UiInspectQuery>,
+    overview: bool,
     element_only: bool,
     menu_window: Option<String>,
     scope: UiInspectScope,
@@ -236,6 +255,7 @@ pub(super) fn collect_application_with_window_scope(
     collect_application_selection(
         expected_process_id,
         expected_image_path,
+        None,
         max_depth,
         max_nodes,
         max_bytes,
@@ -246,13 +266,36 @@ pub(super) fn collect_application_with_window_scope(
     )
 }
 
+pub(super) fn collect_application_with_params(
+    expected_process_id: u32,
+    expected_image_path: &str,
+    scoped_window_id: Option<u32>,
+    params: &desk_agent_protocol::computer_use::UiInspectParams,
+    menu_window: Option<&str>,
+) -> Result<CollectedUiTree, AgentError> {
+    let expected_image_path = expected_image_path.to_owned();
+    let params = params.clone();
+    let selection = menu_window.map(str::to_owned);
+    super::native_ui_identity::run(move || {
+        collect_application_with_params_inner(
+            expected_process_id,
+            &expected_image_path,
+            scoped_window_id,
+            &params,
+            selection.as_deref(),
+        )
+    })
+}
+
+#[cfg(test)]
 #[allow(
     clippy::too_many_arguments,
-    reason = "explicit per-call inputs shared by platform backends; grouping them is a separate refactor"
+    reason = "legacy test helper delegating into UiInspectParams inspection"
 )]
 pub(super) fn collect_application_selection(
     expected_process_id: u32,
     expected_image_path: &str,
+    scoped_window_id: Option<u32>,
     max_depth: u16,
     max_nodes: u32,
     max_bytes: u32,
@@ -261,38 +304,34 @@ pub(super) fn collect_application_selection(
     query: Option<&desk_agent_protocol::computer_use::UiInspectQuery>,
     element_only: bool,
 ) -> Result<CollectedUiTree, AgentError> {
-    let expected_image_path = expected_image_path.to_owned();
-    let query = query.cloned();
-    let selection = menu_window.map(str::to_owned);
-    super::native_ui_identity::run(move || {
-        collect_application_selection_inner(
-            expected_process_id,
-            &expected_image_path,
-            max_depth,
-            max_nodes,
-            max_bytes,
-            scope,
-            selection.as_deref(),
-            query.as_ref(),
-            element_only,
-        )
-    })
+    let params = desk_agent_protocol::computer_use::UiInspectParams {
+        wait: None,
+        allow_unfiltered: true,
+        overview: false,
+        focused_only: false,
+        query: query.cloned(),
+        element_only,
+        scope,
+        root: None,
+        max_depth,
+        max_nodes,
+        max_bytes,
+    };
+    collect_application_with_params(
+        expected_process_id,
+        expected_image_path,
+        scoped_window_id,
+        &params,
+        menu_window,
+    )
 }
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "explicit per-call inputs shared by platform backends; grouping them is a separate refactor"
-)]
-fn collect_application_selection_inner(
+fn collect_application_with_params_inner(
     expected_process_id: u32,
     expected_image_path: &str,
-    max_depth: u16,
-    max_nodes: u32,
-    max_bytes: u32,
-    scope: UiInspectScope,
+    scoped_window_id: Option<u32>,
+    params: &desk_agent_protocol::computer_use::UiInspectParams,
     menu_window: Option<&str>,
-    query: Option<&desk_agent_protocol::computer_use::UiInspectQuery>,
-    element_only: bool,
 ) -> Result<CollectedUiTree, AgentError> {
     if !crate::macos_permissions::probe().accessibility {
         return Err(failure(
@@ -301,46 +340,100 @@ fn collect_application_selection_inner(
             false,
         ));
     }
-    let current = application_by_pid(expected_process_id)?;
-    if current.process_id != expected_process_id || current.image_path != expected_image_path {
+    let current = application_by_pid_scoped(expected_process_id, scoped_window_id)?;
+    if current.process_id != expected_process_id
+        || current.image_path != expected_image_path
+        || current.scoped_window_id != scoped_window_id
+    {
         return Err(failure(
             AgentErrorKind::SessionUnavailable,
             "the selected application changed during Accessibility inspection",
             true,
         ));
     }
-    let root = unsafe { AXUIElementCreateApplication(expected_process_id as libc::pid_t) };
-    if root.is_null() {
+    let app_root = unsafe { AXUIElementCreateApplication(expected_process_id as libc::pid_t) };
+    if app_root.is_null() {
         return Err(failure(
             AgentErrorKind::SessionUnavailable,
             "the selected application has no Accessibility root",
             true,
         ));
     }
-    let root = OwnedCf(root);
-    let root = if let Some(id) = menu_window {
-        retained_element(id, expected_process_id, process_start(expected_process_id)?)?
-    } else {
-        root
-    };
-    set_messaging_timeout(root.0)?;
+    let app_root = OwnedCf(app_root);
+    let process_started_at = process_start(expected_process_id)?;
+    if current.process_started_at != Some(process_started_at) {
+        return Err(failure(
+            AgentErrorKind::SessionUnavailable,
+            "the selected application restarted during Accessibility inspection",
+            true,
+        ));
+    }
     let config = WalkConfig {
-        query: query.cloned(),
-        element_only,
+        query: params.query.clone(),
+        overview: params.overview,
+        element_only: params.element_only,
         menu_window: menu_window.map(str::to_owned),
-        scope,
+        scope: params.scope,
         process_id: expected_process_id,
-        process_started_at: process_start(expected_process_id)?,
-        max_depth,
-        max_nodes: max_nodes as usize,
-        max_bytes: max_bytes as usize,
+        process_started_at,
+        max_depth: params.max_depth,
+        max_nodes: params.max_nodes as usize,
+        max_bytes: params.max_bytes as usize,
         deadline: super::native_ui_identity::sample_deadline()
             .unwrap_or_else(|| Instant::now() + HARD_DEADLINE),
     };
+    if params.focused_only {
+        let tree =
+            collect_focused_element_scoped(app_root.0, scoped_window_id, menu_window, &config)?;
+        let after = application_by_pid_scoped(expected_process_id, scoped_window_id)?;
+        if after.process_started_at != current.process_started_at
+            || after.scoped_window_id != scoped_window_id
+        {
+            return Err(failure(
+                AgentErrorKind::SessionUnavailable,
+                "the selected application restarted during inspection",
+                true,
+            ));
+        }
+        return Ok(tree);
+    }
+    let selected_root = if let Some(id) = menu_window {
+        let selected = retained_element(id, expected_process_id, process_started_at)?;
+        if let Some(target_wid) = scoped_window_id {
+            let enclosing = element_enclosing_window(selected.0).ok_or_else(|| {
+                failure(
+                    AgentErrorKind::SessionUnavailable,
+                    "the selected UI element is not bound to the approved scoped window",
+                    true,
+                )
+            })?;
+            if ax_element_window_id(enclosing.0)? != target_wid {
+                return Err(failure(
+                    AgentErrorKind::PermissionDenied,
+                    "the selected UI root does not belong to the approved scoped window",
+                    false,
+                ));
+            }
+        }
+        Some(selected)
+    } else if let Some(target_wid) = scoped_window_id {
+        Some(find_unique_scoped_ax_window(app_root.0, target_wid)?)
+    } else {
+        None
+    };
+    let ancestor_boundary = selected_root.as_ref().map(|el| el.0);
+    let root_for_timeout = selected_root.as_ref().unwrap_or(&app_root);
+    set_messaging_timeout(root_for_timeout.0)?;
     let mut state = WalkState::default();
     let mut nodes = Vec::new();
-    walk(
-        root.0, None, 0, 0, false, false, &config, &mut state, &mut nodes,
+    bfs_collect(
+        app_root.0,
+        selected_root.as_ref().unwrap_or(&app_root).clone(),
+        selected_root.is_none(),
+        ancestor_boundary,
+        &config,
+        &mut state,
+        &mut nodes,
     )?;
     if menu_window.is_some()
         && !state.found_menu_window
@@ -352,7 +445,10 @@ fn collect_application_selection_inner(
             true,
         ));
     }
-    if application_by_pid(expected_process_id)?.process_started_at != current.process_started_at {
+    let after = application_by_pid_scoped(expected_process_id, scoped_window_id)?;
+    if after.process_started_at != current.process_started_at
+        || after.scoped_window_id != scoped_window_id
+    {
         return Err(failure(
             AgentErrorKind::SessionUnavailable,
             "the selected application restarted during inspection",
@@ -367,35 +463,69 @@ fn collect_application_selection_inner(
     })
 }
 
-pub(super) fn foreground_contains_protected_control(
+pub(super) fn foreground_contains_protected_control_with_retry(
     expected_process_id: u32,
     expected_image_path: &str,
+    retry_invalid_element: bool,
 ) -> Result<bool, AgentError> {
     let expected_image_path = expected_image_path.to_owned();
     super::native_ui_identity::run(move || {
-        let before = frontmost_application()?;
-        if before.process_id != expected_process_id || before.image_path != expected_image_path {
-            return Err(protection_scan_error("foreground application changed"));
+        let scan_once = || -> Result<Result<bool, ScanFailure>, AgentError> {
+            let before = frontmost_application()?;
+            if before.process_id != expected_process_id || before.image_path != expected_image_path
+            {
+                return Err(protection_scan_error("foreground application changed"));
+            }
+            let root = unsafe { AXUIElementCreateApplication(expected_process_id as libc::pid_t) };
+            if root.is_null() {
+                return Err(protection_scan_error(
+                    "application has no Accessibility root",
+                ));
+            }
+            let protected = match scan_protected_controls_raw(
+                OwnedCf(root),
+                expected_process_id,
+                "foreground_application",
+            ) {
+                Ok(protected) => protected,
+                Err(failure) => return Ok(Err(failure)),
+            };
+            let after = frontmost_application()?;
+            if after.process_id != before.process_id
+                || after.image_path != before.image_path
+                || after.process_started_at != before.process_started_at
+                || after.scoped_window_id != before.scoped_window_id
+            {
+                return Err(protection_scan_error(
+                    "foreground application changed during scan",
+                ));
+            }
+            Ok(Ok(protected))
+        };
+        match scan_once()? {
+            Ok(protected) => Ok(protected),
+            Err(first) if retry_invalid_element && first.invalid_element => {
+                std::thread::sleep(Duration::from_millis(120));
+                scan_once()?.map_err(|second| second.error)
+            }
+            Err(first) => Err(first.error),
         }
-        let root = unsafe { AXUIElementCreateApplication(expected_process_id as libc::pid_t) };
-        if root.is_null() {
-            return Err(protection_scan_error(
-                "application has no Accessibility root",
-            ));
-        }
-        let protected =
-            scan_protected_controls(OwnedCf(root), expected_process_id, "foreground_application")?;
-        let after = frontmost_application()?;
-        if after.process_id != before.process_id
-            || after.image_path != before.image_path
-            || after.process_started_at != before.process_started_at
-        {
-            return Err(protection_scan_error(
-                "foreground application changed during scan",
-            ));
-        }
-        Ok(protected)
     })
+}
+
+#[derive(Debug)]
+struct ScanFailure {
+    error: AgentError,
+    invalid_element: bool,
+}
+
+impl From<AgentError> for ScanFailure {
+    fn from(error: AgentError) -> Self {
+        Self {
+            error,
+            invalid_element: false,
+        }
+    }
 }
 
 // Screenshot preflight is not a model-facing UI projection. Walk every reachable
@@ -437,13 +567,13 @@ struct ProtectionScanPosition {
 fn scan_protection_graph<T: Eq + std::hash::Hash>(
     root: T,
     deadline: Instant,
-    mut inspect: impl FnMut(&T, ProtectionScanPosition) -> Result<(bool, Vec<T>), AgentError>,
-) -> Result<bool, AgentError> {
+    mut inspect: impl FnMut(&T, ProtectionScanPosition) -> Result<(bool, Vec<T>), ScanFailure>,
+) -> Result<bool, ScanFailure> {
     let mut pending = vec![(root, None, 0, 0)];
     let mut visited = std::collections::HashSet::new();
     while let Some((element, parent_index, depth, child_index)) = pending.pop() {
         if Instant::now() >= deadline {
-            return Err(protection_scan_error("Accessibility traversal timed out"));
+            return Err(protection_scan_error("Accessibility traversal timed out").into());
         }
         if visited.contains(&element) {
             continue;
@@ -462,7 +592,7 @@ fn scan_protection_graph<T: Eq + std::hash::Hash>(
             return Ok(true);
         }
         if Instant::now() >= deadline {
-            return Err(protection_scan_error("Accessibility traversal timed out"));
+            return Err(protection_scan_error("Accessibility traversal timed out").into());
         }
         visited.insert(element);
         pending.extend(
@@ -501,13 +631,16 @@ fn ignore_host_chrome_children_error(
                 )))
 }
 
-fn protection_attribute(
+fn protection_attribute_raw(
     element: AxUiElementRef,
     name: &str,
     is_host_application: bool,
-) -> Result<Option<OwnedCf>, AgentError> {
-    let attribute = create_string(name)
-        .ok_or_else(|| protection_scan_error("could not allocate Accessibility attribute"))?;
+) -> Result<Option<OwnedCf>, ScanFailure> {
+    let attribute = create_string(name).ok_or_else(|| {
+        ScanFailure::from(protection_scan_error(
+            "could not allocate Accessibility attribute",
+        ))
+    })?;
     let mut value = std::ptr::null();
     let started = Instant::now();
     let status = unsafe { AXUIElementCopyAttributeValue(element, attribute.0, &mut value) };
@@ -517,6 +650,13 @@ fn protection_attribute(
         AX_SUCCESS if value.is_some() => Ok(value),
         // Optional attributes: kAXErrorAttributeUnsupported / kAXErrorNoValue.
         -25205 | -25212 => Ok(None),
+        // Stale AX element torn down mid-walk: fail immediately without extra diagnostic IPCs.
+        AX_ERROR_INVALID_UI_ELEMENT => Err(ScanFailure {
+            error: protection_scan_error(&format!(
+                "reading {name} failed (AX error {AX_ERROR_INVALID_UI_ELEMENT})"
+            )),
+            invalid_element: true,
+        }),
         _ => {
             log_protection_attribute_failure(element, name, status, elapsed, value.is_some());
             let role = attribute_string(element, "AXRole");
@@ -537,11 +677,19 @@ fn protection_attribute(
                 );
                 return Ok(None);
             }
-            Err(protection_scan_error(&format!(
+            Err(ScanFailure::from(protection_scan_error(&format!(
                 "reading {name} failed (AX error {status})"
-            )))
+            ))))
         }
     }
+}
+
+fn protection_attribute(
+    element: AxUiElementRef,
+    name: &str,
+    is_host_application: bool,
+) -> Result<Option<OwnedCf>, AgentError> {
+    protection_attribute_raw(element, name, is_host_application).map_err(|failure| failure.error)
 }
 
 // Probe structure only on failure. Never read titles, identifiers, values or text.
@@ -633,11 +781,11 @@ fn role_can_contain_sensitive_value(role: Option<&str>) -> bool {
     )
 }
 
-fn scan_protected_controls(
+fn scan_protected_controls_raw(
     root: OwnedCf,
     process_id: u32,
     scope: &str,
-) -> Result<bool, AgentError> {
+) -> Result<bool, ScanFailure> {
     let scan_id = uuid::Uuid::new_v4().to_string();
     let span = tracing::warn_span!("screenshot_safety_scan", %scan_id, process_id, scope);
     let _entered = span.enter();
@@ -649,7 +797,7 @@ fn scan_protected_controls(
     } else {
         None
     };
-    let result = scan_protection_graph(
+    let result: Result<bool, ScanFailure> = scan_protection_graph(
         ProtectionElement(root, root_clip),
         Instant::now() + Duration::from_secs(10),
         |element, position| {
@@ -672,7 +820,7 @@ fn scan_protected_controls(
             if role_can_contain_sensitive_value(role.as_deref())
                 && protected_input_visible(false, protection_bounds(element.0.0), element.1)
             {
-                let subrole = protection_attribute(
+                let subrole = protection_attribute_raw(
                     element.0.0,
                     "AXSubrole",
                     process_id == std::process::id(),
@@ -694,20 +842,23 @@ fn scan_protected_controls(
             if clip.is_some_and(|bounds| bounds.size.width <= 0.0 || bounds.size.height <= 0.0) {
                 return Ok((false, Vec::new()));
             }
-            let Some(children) =
-                protection_attribute(element.0.0, "AXChildren", process_id == std::process::id())?
+            let Some(children) = protection_attribute_raw(
+                element.0.0,
+                "AXChildren",
+                process_id == std::process::id(),
+            )?
             else {
                 return Ok((false, Vec::new()));
             };
             if unsafe { CFGetTypeID(children.0) != CFArrayGetTypeID() } {
-                return Err(protection_scan_error("invalid Accessibility children"));
+                return Err(protection_scan_error("invalid Accessibility children").into());
             }
             let count = unsafe { CFArrayGetCount(children.0) }.max(0);
             let mut pending = Vec::new();
             for index in 0..count {
                 let child = unsafe { CFArrayGetValueAtIndex(children.0, index) };
                 if child.is_null() {
-                    return Err(protection_scan_error("invalid Accessibility child"));
+                    return Err(protection_scan_error("invalid Accessibility child").into());
                 }
                 pending.push(ProtectionElement(OwnedCf(unsafe { CFRetain(child) }), clip));
             }
@@ -727,9 +878,26 @@ fn scan_protected_controls(
     result
 }
 
+#[cfg(test)]
 pub(super) fn preflight_action(
     expected_process_id: u32,
     expected_image_path: &str,
+    target_fingerprint: &str,
+    action: &UiSemanticAction,
+) -> Result<(), AgentError> {
+    preflight_action_scoped(
+        expected_process_id,
+        expected_image_path,
+        None,
+        target_fingerprint,
+        action,
+    )
+}
+
+pub(super) fn preflight_action_scoped(
+    expected_process_id: u32,
+    expected_image_path: &str,
+    scoped_window_id: Option<u32>,
     target_fingerprint: &str,
     action: &UiSemanticAction,
 ) -> Result<(), AgentError> {
@@ -740,6 +908,7 @@ pub(super) fn preflight_action(
         preflight_action_inner(
             expected_process_id,
             &expected_image_path,
+            scoped_window_id,
             &target_fingerprint,
             &action,
         )
@@ -749,53 +918,96 @@ pub(super) fn preflight_action(
 fn preflight_action_inner(
     expected_process_id: u32,
     expected_image_path: &str,
+    scoped_window_id: Option<u32>,
     target_fingerprint: &str,
     action: &UiSemanticAction,
 ) -> Result<(), AgentError> {
-    let element =
-        locate_action_target(expected_process_id, expected_image_path, target_fingerprint)?;
+    let element = locate_action_target(
+        expected_process_id,
+        expected_image_path,
+        scoped_window_id,
+        target_fingerprint,
+    )?;
     validate_action_target(element.0, action)
 }
 
+pub(super) fn resolve_window_capture_target_scoped(
+    expected_process_id: u32,
+    expected_image_path: &str,
+    scoped_window_id: Option<u32>,
+    target_fingerprint: &str,
+    retry_invalid_element: bool,
+) -> Result<super::collectors::screen_capture::WindowCaptureTarget, AgentError> {
+    let expected_image_path = expected_image_path.to_owned();
+    let target_fingerprint = target_fingerprint.to_owned();
+    super::native_ui_identity::run(move || {
+        match resolve_window_capture_target_inner_raw(
+            expected_process_id,
+            &expected_image_path,
+            scoped_window_id,
+            &target_fingerprint,
+        ) {
+            Ok(target) => Ok(target),
+            Err(first) if retry_invalid_element && first.invalid_element => {
+                std::thread::sleep(Duration::from_millis(120));
+                resolve_window_capture_target_inner_raw(
+                    expected_process_id,
+                    &expected_image_path,
+                    scoped_window_id,
+                    &target_fingerprint,
+                )
+                .map_err(|second| second.error)
+            }
+            Err(first) => Err(first.error),
+        }
+    })
+}
+
+#[cfg(test)]
 pub(super) fn resolve_window_capture_target(
     expected_process_id: u32,
     expected_image_path: &str,
     target_fingerprint: &str,
 ) -> Result<super::collectors::screen_capture::WindowCaptureTarget, AgentError> {
-    let expected_image_path = expected_image_path.to_owned();
-    let target_fingerprint = target_fingerprint.to_owned();
-    super::native_ui_identity::run(move || {
-        resolve_window_capture_target_inner(
-            expected_process_id,
-            &expected_image_path,
-            &target_fingerprint,
-        )
-    })
+    resolve_window_capture_target_scoped(
+        expected_process_id,
+        expected_image_path,
+        None,
+        target_fingerprint,
+        true,
+    )
 }
 
-fn resolve_window_capture_target_inner(
+fn resolve_window_capture_target_inner_raw(
     expected_process_id: u32,
     expected_image_path: &str,
+    scoped_window_id: Option<u32>,
     target_fingerprint: &str,
-) -> Result<super::collectors::screen_capture::WindowCaptureTarget, AgentError> {
-    let element =
-        locate_action_target(expected_process_id, expected_image_path, target_fingerprint)?;
+) -> Result<super::collectors::screen_capture::WindowCaptureTarget, ScanFailure> {
+    let element = locate_action_target(
+        expected_process_id,
+        expected_image_path,
+        scoped_window_id,
+        target_fingerprint,
+    )?;
     let role = attribute_string(element.0, "AXRole").unwrap_or_default();
     if role != "AXWindow" {
         return Err(failure(
             AgentErrorKind::InvalidInput,
             "the owner-selected Accessibility reference is no longer a window",
             false,
-        ));
+        )
+        .into());
     }
     if attribute_bool(element.0, "AXMinimized").unwrap_or(false) {
         return Err(failure(
             AgentErrorKind::SessionUnavailable,
             "the selected window is minimized; restore it before requesting a fresh screenshot",
             true,
-        ));
+        )
+        .into());
     }
-    if scan_protected_controls(
+    if scan_protected_controls_raw(
         OwnedCf(unsafe { CFRetain(element.0) }),
         expected_process_id,
         "selected_window",
@@ -804,7 +1016,8 @@ fn resolve_window_capture_target_inner(
             AgentErrorKind::PermissionDenied,
             "the selected window contains a protected UI control",
             false,
-        ));
+        )
+        .into());
     }
     let title = attribute_string(element.0, "AXTitle").unwrap_or_default();
     let position = attribute_point(element.0, "AXPosition").ok_or_else(|| {
@@ -832,7 +1045,8 @@ fn resolve_window_capture_target_inner(
             AgentErrorKind::SessionUnavailable,
             "the selected window has invalid capture bounds",
             true,
-        ));
+        )
+        .into());
     }
     Ok(super::collectors::screen_capture::WindowCaptureTarget {
         process_id: expected_process_id,
@@ -855,34 +1069,60 @@ impl AppliedUiAction {
     }
 }
 
+#[cfg(test)]
 pub(super) fn apply_action(
     expected_process_id: u32,
     expected_image_path: &str,
     target_fingerprint: &str,
     action: &UiSemanticAction,
 ) -> Result<AppliedUiAction, AgentError> {
+    apply_action_scoped_with_effect(
+        expected_process_id,
+        expected_image_path,
+        None,
+        target_fingerprint,
+        action,
+    )
+    .map_err(|(err, _)| err)
+}
+
+pub(super) fn apply_action_scoped_with_effect(
+    expected_process_id: u32,
+    expected_image_path: &str,
+    scoped_window_id: Option<u32>,
+    target_fingerprint: &str,
+    action: &UiSemanticAction,
+) -> Result<AppliedUiAction, (AgentError, bool)> {
     let expected_image_path = expected_image_path.to_owned();
     let target_fingerprint = target_fingerprint.to_owned();
     let action = action.clone();
     super::native_ui_identity::run(move || {
-        apply_action_inner(
+        Ok(apply_action_inner_with_effect(
             expected_process_id,
             &expected_image_path,
+            scoped_window_id,
             &target_fingerprint,
             &action,
-        )
+        ))
     })
+    .map_err(|err| (err, false))?
 }
 
-fn apply_action_inner(
+fn apply_action_inner_with_effect(
     expected_process_id: u32,
     expected_image_path: &str,
+    scoped_window_id: Option<u32>,
     target_fingerprint: &str,
     action: &UiSemanticAction,
-) -> Result<AppliedUiAction, AgentError> {
-    let element =
-        locate_action_target(expected_process_id, expected_image_path, target_fingerprint)?;
-    validate_action_target(element.0, action)?;
+) -> Result<AppliedUiAction, (AgentError, bool)> {
+    let element = locate_action_target(
+        expected_process_id,
+        expected_image_path,
+        scoped_window_id,
+        target_fingerprint,
+    )
+    .map_err(|err| (err, false))?;
+    validate_action_target(element.0, action).map_err(|err| (err, false))?;
     match action {
         UiSemanticAction::Invoke => {
             let names = action_names(element.0);
@@ -891,54 +1131,69 @@ fn apply_action_inner(
             } else {
                 "AXConfirm"
             };
-            super::native_ui_identity::check_mutation()?;
-            perform_action(element.0, name)?;
+            super::native_ui_identity::check_mutation().map_err(|err| (err, false))?;
+            perform_action(element.0, name).map_err(|err| (err, true))?;
             Ok(AppliedUiAction::accepted(true))
         }
         UiSemanticAction::Select => {
-            super::native_ui_identity::check_mutation()?;
-            set_bool_attribute(element.0, "AXSelected", true)?;
+            super::native_ui_identity::check_mutation().map_err(|err| (err, false))?;
+            set_bool_attribute(element.0, "AXSelected", true).map_err(|err| (err, true))?;
             Ok(AppliedUiAction::accepted(true))
         }
         UiSemanticAction::Toggle { desired } => {
             let before = attribute_toggle_state(element.0).ok_or_else(|| {
-                failure(
-                    AgentErrorKind::UnsupportedCapability,
-                    "the Accessibility target has no boolean toggle state",
+                (
+                    failure(
+                        AgentErrorKind::UnsupportedCapability,
+                        "the Accessibility target has no boolean toggle state",
+                        false,
+                    ),
                     false,
                 )
             })?;
             if before != *desired {
-                super::native_ui_identity::check_mutation()?;
-                perform_action(element.0, "AXPress")?;
+                super::native_ui_identity::check_mutation().map_err(|err| (err, false))?;
+                perform_action(element.0, "AXPress").map_err(|err| (err, true))?;
             }
             Ok(AppliedUiAction::accepted(before != *desired))
         }
         UiSemanticAction::Focus => {
-            super::native_ui_identity::check_mutation()?;
-            set_bool_attribute(element.0, "AXFocused", true)?;
+            super::native_ui_identity::check_mutation().map_err(|err| (err, false))?;
+            set_bool_attribute(element.0, "AXFocused", true).map_err(|err| (err, true))?;
             Ok(AppliedUiAction::accepted(true))
         }
         UiSemanticAction::SetValue { value } => {
             if value.len() > MAX_STRING_BYTES {
-                return Err(failure(
-                    AgentErrorKind::OutputLimitExceeded,
-                    "the Accessibility value exceeds its bounded action ceiling",
+                return Err((
+                    failure(
+                        AgentErrorKind::OutputLimitExceeded,
+                        "the Accessibility value exceeds its bounded action ceiling",
+                        false,
+                    ),
                     false,
                 ));
             }
             let current = copy_attribute(element.0, "AXValue").ok_or_else(|| {
-                failure(AgentErrorKind::InvalidInput,
-                    "Cannot read the native AXValue type; inspect the current UI before choosing another action. No write was attempted.", false)
+                (
+                    failure(
+                        AgentErrorKind::InvalidInput,
+                        "Cannot read the native AXValue type; inspect the current UI before choosing another action. No write was attempted.",
+                        false,
+                    ),
+                    false,
+                )
             })?;
-            let value_ref = encode_native_value(current.0, value)?;
-            super::native_ui_identity::check_mutation()?;
-            set_attribute(element.0, "AXValue", value_ref.0)?;
+            let value_ref = encode_native_value(current.0, value).map_err(|err| (err, false))?;
+            super::native_ui_identity::check_mutation().map_err(|err| (err, false))?;
+            set_attribute(element.0, "AXValue", value_ref.0).map_err(|err| (err, true))?;
             Ok(AppliedUiAction::accepted(true))
         }
-        UiSemanticAction::Scroll { .. } => Err(failure(
-            AgentErrorKind::UnsupportedCapability,
-            "this Accessibility semantic action is not enabled by the macOS adapter",
+        UiSemanticAction::Scroll { .. } => Err((
+            failure(
+                AgentErrorKind::UnsupportedCapability,
+                "this Accessibility semantic action is not enabled by the macOS adapter",
+                false,
+            ),
             false,
         )),
     }
@@ -947,6 +1202,7 @@ fn apply_action_inner(
 fn locate_action_target(
     expected_process_id: u32,
     expected_image_path: &str,
+    scoped_window_id: Option<u32>,
     target_fingerprint: &str,
 ) -> Result<OwnedCf, AgentError> {
     if !crate::macos_permissions::probe().accessibility {
@@ -956,8 +1212,11 @@ fn locate_action_target(
             false,
         ));
     }
-    let current = application_by_pid(expected_process_id)?;
-    if current.process_id != expected_process_id || current.image_path != expected_image_path {
+    let current = application_by_pid_scoped(expected_process_id, scoped_window_id)?;
+    if current.process_id != expected_process_id
+        || current.image_path != expected_image_path
+        || current.scoped_window_id != scoped_window_id
+    {
         return Err(failure(
             AgentErrorKind::SessionUnavailable,
             "the selected application changed before the Accessibility action",
@@ -969,22 +1228,66 @@ fn locate_action_target(
         expected_process_id,
         process_start(expected_process_id)?,
     )?;
+    if let Some(target_wid) = scoped_window_id {
+        let enclosing = element_enclosing_window(element.0).ok_or_else(|| {
+            failure(
+                AgentErrorKind::SessionUnavailable,
+                "the selected control is no longer inside its scoped macOS window",
+                true,
+            )
+        })?;
+        if ax_element_window_id(enclosing.0)? != target_wid {
+            return Err(failure(
+                AgentErrorKind::PermissionDenied,
+                "target control does not belong to the approved scoped macOS window",
+                false,
+            ));
+        }
+    }
     set_messaging_timeout(element.0)?;
     Ok(element)
 }
 
-fn control_roles(element: AxUiElementRef) -> (String, String, bool) {
-    let role = attribute_string(element, "AXRole").unwrap_or_else(|| "AXUnknown".into());
-    let subrole = match protection_attribute(element, "AXSubrole", false) {
+pub(super) fn ax_attribute_optional(
+    element: AxUiElementRef,
+    attribute: &str,
+) -> Result<Option<OwnedCf>, i32> {
+    let Some(attr) = create_string(attribute) else {
+        return Err(-25200);
+    };
+    let mut value = std::ptr::null();
+    let status = unsafe { AXUIElementCopyAttributeValue(element, attr.0, &mut value) };
+    let value = (!value.is_null()).then_some(OwnedCf(value));
+    match status {
+        AX_SUCCESS if value.is_some() => Ok(value),
+        -25205 | -25212 => Ok(None),
+        _ => Err(status),
+    }
+}
+
+pub(super) fn read_control_roles(element: AxUiElementRef) -> Result<(String, String, bool), i32> {
+    let role = match ax_attribute_optional(element, "AXRole")? {
+        Some(value) => cf_string(value.0).unwrap_or_else(|| "AXUnknown".into()),
+        None => "AXUnknown".into(),
+    };
+    let subrole = match ax_attribute_optional(element, "AXSubrole") {
         Ok(None) => Some(String::new()),
         Ok(Some(value)) => cf_string(value.0),
+        Err(AX_ERROR_INVALID_UI_ELEMENT) => return Err(AX_ERROR_INVALID_UI_ELEMENT),
         Err(_) => None,
     };
     let protected = role == "AXSecureTextField"
         || subrole
             .as_deref()
             .is_none_or(|value| value == "AXSecureTextField");
-    (role, subrole.unwrap_or_default(), protected)
+    Ok((role, subrole.unwrap_or_default(), protected))
+}
+
+pub(super) fn control_roles(element: AxUiElementRef) -> (String, String, bool) {
+    match read_control_roles(element) {
+        Ok(tuple) => tuple,
+        Err(_) => ("AXUnknown".into(), String::new(), true),
+    }
 }
 
 fn validate_action_target(
@@ -1057,155 +1360,688 @@ fn element_identity(element: AxUiElementRef, config: &WalkConfig) -> Result<Stri
     })
 }
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "explicit per-call inputs shared by platform backends; grouping them is a separate refactor"
-)]
-fn walk(
-    element: AxUiElementRef,
+struct QueueEntry {
+    element: OwnedCf,
     parent: Option<(Option<u32>, String)>,
+    ancestor_names: Vec<String>,
     depth: u16,
-    _sibling_ordinal: usize,
+    unwrap_used: usize,
     inside_menu: bool,
     within_window: bool,
+}
+
+fn ax_children_count(element: AxUiElementRef, attribute: &str) -> Option<usize> {
+    let attr = create_string(attribute)?;
+    let mut count = 0_isize;
+    let status = unsafe { AXUIElementGetAttributeValueCount(element, attr.0, &mut count) };
+    (status == AX_SUCCESS && count >= 0).then_some(count as usize)
+}
+
+fn element_within_window_boundary(element: AxUiElementRef, boundary: AxUiElementRef) -> bool {
+    if unsafe { CFEqual(element, boundary) != 0 } {
+        return true;
+    }
+    if let Some(enclosing) = element_enclosing_window(element)
+        && unsafe { CFEqual(enclosing.0, boundary) != 0 }
+    {
+        return true;
+    }
+    let mut current = copy_attribute(element, "AXParent");
+    for _ in 0..32 {
+        let Some(parent) = current else {
+            break;
+        };
+        if unsafe { CFEqual(parent.0, boundary) != 0 } {
+            return true;
+        }
+        current = copy_attribute(parent.0, "AXParent");
+    }
+    false
+}
+
+fn ancestor_path(element: AxUiElementRef, boundary: Option<AxUiElementRef>) -> Vec<String> {
+    let mut path = Vec::new();
+    let mut current = copy_attribute(element, "AXParent");
+    for _ in 0..16 {
+        let Some(parent) = current else {
+            break;
+        };
+        if boundary.is_some_and(|root| unsafe { CFEqual(parent.0, root) != 0 }) {
+            break;
+        }
+        let Ok((role, _, is_protected)) = read_control_roles(parent.0) else {
+            break;
+        };
+        if role == "AXApplication" {
+            break;
+        }
+        if !is_protected {
+            let label = attribute_string(parent.0, "AXTitle")
+                .filter(|t| !t.trim().is_empty())
+                .or_else(|| {
+                    attribute_string(parent.0, "AXDescription").filter(|t| !t.trim().is_empty())
+                });
+            if let Some(text) = label {
+                let (bounded, _) = bounded_string(text);
+                if !bounded.is_empty() {
+                    path.push(bounded);
+                    if path.len() >= MAX_ANCESTOR_PATH_LEN {
+                        break;
+                    }
+                }
+            }
+        }
+        current = copy_attribute(parent.0, "AXParent");
+    }
+    path.reverse();
+    path
+}
+
+struct Stage1Meta {
+    role: String,
+    raw_role: String,
+    name: Option<String>,
+    native_id: Option<String>,
+    is_protected: bool,
+    is_collection: bool,
+    strings_truncated: bool,
+}
+
+fn read_node_stage1(element: AxUiElementRef) -> Result<Stage1Meta, i32> {
+    let (raw_role, subrole, is_protected) = match read_control_roles(element) {
+        Ok(tuple) => tuple,
+        Err(AX_ERROR_INVALID_UI_ELEMENT) => return Err(AX_ERROR_INVALID_UI_ELEMENT),
+        Err(_) => ("AXUnknown".into(), String::new(), true),
+    };
+    let identifier = attribute_string(element, "AXIdentifier").unwrap_or_default();
+    let (role, role_truncated) = bounded_string(if subrole.is_empty() {
+        raw_role.clone()
+    } else {
+        format!("{raw_role}/{subrole}")
+    });
+    let (name, name_truncated) = if is_protected {
+        (None, false)
+    } else {
+        let raw = attribute_string(element, "AXTitle")
+            .filter(|text| !text.trim().is_empty())
+            .or_else(|| {
+                attribute_string(element, "AXDescription").filter(|text| !text.trim().is_empty())
+            })
+            .or_else(|| {
+                let label = copy_attribute(element, "AXTitleUIElement")?;
+                attribute_string(label.0, "AXValue")
+                    .filter(|text| !text.trim().is_empty())
+                    .or_else(|| {
+                        attribute_string(label.0, "AXTitle").filter(|text| !text.trim().is_empty())
+                    })
+            })
+            .or_else(|| {
+                attribute_string(element, "AXPlaceholderValue")
+                    .filter(|text| !text.trim().is_empty())
+            })
+            .unwrap_or_default();
+        let (value, truncated) = bounded_string(raw);
+        ((!value.is_empty()).then_some(value), truncated)
+    };
+    let is_collection = matches!(raw_role.as_str(), "AXGrid" | "AXOutline" | "AXTable");
+    let native_id = (!is_protected && !identifier.is_empty() && identifier.len() <= 512)
+        .then_some(identifier.clone());
+    Ok(Stage1Meta {
+        role,
+        raw_role,
+        name,
+        native_id,
+        is_protected,
+        is_collection,
+        strings_truncated: role_truncated || name_truncated || identifier.len() > 512,
+    })
+}
+
+fn read_node_stage2(
+    element: AxUiElementRef,
+    stage1: Stage1Meta,
+    fingerprint: String,
+    parent_index: Option<u32>,
+    collapsed_children: u32,
+    ancestor_path: Vec<String>,
+    config: &WalkConfig,
+) -> (CollectedUiNode, bool) {
+    let enabled = attribute_bool(element, "AXEnabled");
+    let (value, value_truncated) = if stage1.is_protected {
+        (None, false)
+    } else {
+        let (value, truncated) = bounded_string(
+            copy_attribute(element, "AXValue")
+                .and_then(|value| native_value_text(value.0))
+                .unwrap_or_default(),
+        );
+        ((!value.is_empty()).then_some(value), truncated)
+    };
+    let mut supported_actions = Vec::new();
+    let mut toggle_state = None;
+    if !stage1.is_protected {
+        let actions = action_names(element);
+        if actions
+            .iter()
+            .any(|name| name == "AXPress" || name == "AXConfirm")
+        {
+            supported_actions.push(UiSemanticActionKind::Invoke);
+        }
+        if actions.iter().any(|name| name == "AXPress")
+            && let Some(state) = attribute_toggle_state(element)
+        {
+            toggle_state = Some(state);
+            supported_actions.push(UiSemanticActionKind::Toggle);
+        }
+        if attribute_settable(element, "AXSelected") {
+            supported_actions.push(UiSemanticActionKind::Select);
+        }
+        if attribute_settable(element, "AXValue")
+            && copy_attribute(element, "AXValue")
+                .is_some_and(|value| native_value_supported(value.0))
+        {
+            supported_actions.push(UiSemanticActionKind::SetValue);
+        }
+        if attribute_settable(element, "AXFocused") {
+            supported_actions.push(UiSemanticActionKind::Focus);
+        }
+    }
+    let (location, window_fingerprint) = read_node_location(element, config);
+    (
+        CollectedUiNode {
+            location,
+            window_fingerprint,
+            is_collection: stage1.is_collection,
+            collapsed_children,
+            native_id: stage1.native_id,
+            parent_index,
+            role: stage1.role,
+            name: stage1.name,
+            value,
+            is_protected: stage1.is_protected,
+            enabled,
+            toggle_state,
+            supported_actions,
+            ancestor_path,
+            fingerprint,
+        },
+        stage1.strings_truncated || value_truncated,
+    )
+}
+
+fn collect_focused_element_scoped(
+    app_root: AxUiElementRef,
+    scoped_window_id: Option<u32>,
+    menu_window: Option<&str>,
+    config: &WalkConfig,
+) -> Result<CollectedUiTree, AgentError> {
+    set_messaging_timeout(app_root)?;
+    let Some(focused) = copy_attribute(app_root, "AXFocusedUIElement") else {
+        return Ok(CollectedUiTree {
+            nodes: Vec::new(),
+            visited: 0,
+            read_bytes: 0,
+            truncated: false,
+        });
+    };
+    let mut focused_pid: libc::pid_t = 0;
+    if unsafe { AXUIElementGetPid(focused.0, &mut focused_pid) } != AX_SUCCESS
+        || focused_pid != config.process_id as libc::pid_t
+    {
+        return Ok(CollectedUiTree {
+            nodes: Vec::new(),
+            visited: 1,
+            read_bytes: 0,
+            truncated: false,
+        });
+    }
+    if let Some(target_wid) = scoped_window_id {
+        let Some(enclosing) = element_enclosing_window(focused.0) else {
+            return Ok(CollectedUiTree {
+                nodes: Vec::new(),
+                visited: 1,
+                read_bytes: 0,
+                truncated: false,
+            });
+        };
+        if ax_element_window_id(enclosing.0).ok() != Some(target_wid) {
+            return Ok(CollectedUiTree {
+                nodes: Vec::new(),
+                visited: 1,
+                read_bytes: 0,
+                truncated: false,
+            });
+        }
+    }
+    let window_boundary = if let Some(target_ref) = menu_window {
+        let boundary = retained_element(target_ref, config.process_id, config.process_started_at)?;
+        if !element_within_window_boundary(focused.0, boundary.0) {
+            return Ok(CollectedUiTree {
+                nodes: Vec::new(),
+                visited: 1,
+                read_bytes: 0,
+                truncated: false,
+            });
+        }
+        Some(boundary)
+    } else {
+        None
+    };
+    if unsafe { AXUIElementSetMessagingTimeout(focused.0, AX_MESSAGE_TIMEOUT_SECONDS) }
+        != AX_SUCCESS
+    {
+        return Ok(CollectedUiTree {
+            nodes: Vec::new(),
+            visited: 1,
+            read_bytes: 0,
+            truncated: false,
+        });
+    }
+    let Ok(stage1) = read_node_stage1(focused.0) else {
+        return Ok(CollectedUiTree {
+            nodes: Vec::new(),
+            visited: 1,
+            read_bytes: 0,
+            truncated: false,
+        });
+    };
+    if config.scope == UiInspectScope::Menus && !is_menu_role(&stage1.raw_role) {
+        return Ok(CollectedUiTree {
+            nodes: Vec::new(),
+            visited: 1,
+            read_bytes: 0,
+            truncated: false,
+        });
+    }
+    if config.scope == UiInspectScope::Content && is_menu_role(&stage1.raw_role) {
+        return Ok(CollectedUiTree {
+            nodes: Vec::new(),
+            visited: 1,
+            read_bytes: 0,
+            truncated: false,
+        });
+    }
+    let query_target = config
+        .query
+        .as_ref()
+        .and_then(|q| q.element_id.as_deref())
+        .and_then(|id| {
+            IDENTITIES.with(|store| {
+                store
+                    .borrow_mut()
+                    .get(id, config.process_id, config.process_started_at)
+            })
+        });
+    let id_ok = config.query.as_ref().is_none_or(|q| {
+        q.element_id.is_none()
+            || query_target
+                .as_ref()
+                .is_some_and(|target| unsafe { CFEqual(focused.0, target.0) != 0 })
+    });
+    let query_no_id = config.query.as_ref().map(|q| {
+        let mut cloned = q.clone();
+        cloned.element_id = None;
+        cloned
+    });
+    let matches = id_ok
+        && super::computer_use_broker::ui_query_matches_fields(
+            query_no_id.as_ref(),
+            &stage1.role,
+            stage1.name.as_deref(),
+            stage1.native_id.as_deref(),
+            None,
+        );
+    if !matches || config.max_nodes == 0 {
+        return Ok(CollectedUiTree {
+            nodes: Vec::new(),
+            visited: 1,
+            read_bytes: 0,
+            truncated: matches && config.max_nodes == 0,
+        });
+    }
+    let fingerprint = element_identity(focused.0, config)?;
+    let path = ancestor_path(focused.0, window_boundary.as_ref().map(|b| b.0));
+    let (node, strings_truncated) =
+        read_node_stage2(focused.0, stage1, fingerprint, None, 0, path, config);
+    let read_bytes = serde_json::to_vec(&node)
+        .map_or(config.max_bytes, |data| data.len())
+        .saturating_add(OBJECT_REF_BUDGET);
+    if read_bytes > config.max_bytes {
+        return Ok(CollectedUiTree {
+            nodes: Vec::new(),
+            visited: 1,
+            read_bytes: config.max_bytes.min(read_bytes) as u32,
+            truncated: true,
+        });
+    }
+    Ok(CollectedUiTree {
+        nodes: vec![node],
+        visited: 1,
+        read_bytes: read_bytes as u32,
+        truncated: strings_truncated,
+    })
+}
+
+fn bfs_collect(
+    app_root: AxUiElementRef,
+    start_element: OwnedCf,
+    is_app_root: bool,
+    _ancestor_boundary: Option<AxUiElementRef>,
     config: &WalkConfig,
     state: &mut WalkState,
     output: &mut Vec<CollectedUiNode>,
 ) -> Result<(), AgentError> {
-    if config.element_only && state.found_menu_window {
-        return Ok(());
-    }
     let sampling = super::native_ui_identity::sample_deadline().is_some();
-    if state.visited >= 4096
-        || Instant::now() >= config.deadline
-        || (sampling && (state.visited >= config.max_nodes || state.read_bytes >= config.max_bytes))
-    {
-        state.truncated = true;
-        return Ok(());
-    }
-    state.visited += 1;
-    if sampling {
-        state.read_bytes += 1;
-    }
-    if unsafe { AXUIElementSetMessagingTimeout(element, AX_MESSAGE_TIMEOUT_SECONDS) } != AX_SUCCESS
-    {
-        state.truncated = true;
-        return Ok(());
-    }
+    let has_filters = config.query.as_ref().is_some_and(|q| q.has_filters());
+    let include_ancestors = has_filters || config.scope == UiInspectScope::Menus;
+    let query_target = config
+        .query
+        .as_ref()
+        .and_then(|q| q.element_id.as_deref())
+        .and_then(|id| {
+            IDENTITIES.with(|store| {
+                store
+                    .borrow_mut()
+                    .get(id, config.process_id, config.process_started_at)
+            })
+        });
+    let query_without_id = config.query.as_ref().map(|q| {
+        let mut cloned = q.clone();
+        cloned.element_id = None;
+        cloned
+    });
 
-    let inside_menu =
-        inside_menu || attribute_string(element, "AXRole").is_some_and(|role| is_menu_role(&role));
-    if config.scope == UiInspectScope::Content && inside_menu {
-        return Ok(());
-    }
-    let identity = element_identity(element, config)?;
-    let within_window = within_window
-        || config
-            .menu_window
-            .as_ref()
-            .is_some_and(|target| target == &identity);
-    state.found_menu_window |= within_window;
-    let selected = config.menu_window.is_none() || within_window;
-    let emit = selected && (config.scope != UiInspectScope::Menus || inside_menu);
-    if output.len() >= config.max_nodes || Instant::now() >= config.deadline {
-        state.truncated = true;
-        return Ok(());
-    }
-    let (index, fingerprint) = if emit {
-        let (mut node, strings_truncated) = read_node(
-            element,
-            identity.clone(),
-            parent.as_ref().and_then(|(index, _)| *index),
-        );
-        if sampling {
-            state.read_bytes = state
-                .read_bytes
-                .saturating_add(
-                    serde_json::to_vec(&node).map_or(config.max_bytes, |data| data.len()),
-                )
-                .min(config.max_bytes);
-            if strings_truncated || state.read_bytes >= config.max_bytes {
-                state.truncated = true;
-                return Ok(());
+    let mut queue = VecDeque::new();
+    if is_app_root && config.scope == UiInspectScope::Menus && !sampling {
+        for attr in ["AXMenuBar", "AXExtrasMenuBar"] {
+            if let Some(menu_bar) = copy_attribute(app_root, attr) {
+                queue.push_back(QueueEntry {
+                    element: menu_bar,
+                    parent: None,
+                    ancestor_names: Vec::new(),
+                    depth: 0,
+                    unwrap_used: 0,
+                    inside_menu: true,
+                    within_window: true,
+                });
             }
         }
-        let matches = super::computer_use_broker::ui_query_matches(config.query.as_ref(), &node);
-        if !matches {
-            (None, node.fingerprint)
+    } else {
+        queue.push_back(QueueEntry {
+            element: start_element,
+            parent: None,
+            ancestor_names: Vec::new(),
+            depth: 0,
+            unwrap_used: 0,
+            inside_menu: false,
+            within_window: config.menu_window.is_none(),
+        });
+    }
+
+    while let Some(entry) = queue.pop_front() {
+        if state.visited >= MAX_BFS_VISITED
+            || Instant::now() >= config.deadline
+            || output.len() >= config.max_nodes
+            || (sampling
+                && (state.visited >= config.max_nodes || state.read_bytes >= config.max_bytes))
+        {
+            state.truncated = true;
+            break;
+        }
+        state.visited += 1;
+        if sampling {
+            state.read_bytes += 1;
+        }
+        let timeout_status =
+            unsafe { AXUIElementSetMessagingTimeout(entry.element.0, AX_MESSAGE_TIMEOUT_SECONDS) };
+        if timeout_status == AX_ERROR_INVALID_UI_ELEMENT {
+            continue;
+        }
+        if timeout_status != AX_SUCCESS {
+            state.truncated = true;
+            continue;
+        }
+        let stage1 = match read_node_stage1(entry.element.0) {
+            Ok(meta) => meta,
+            Err(AX_ERROR_INVALID_UI_ELEMENT) => continue,
+            Err(_) => {
+                state.truncated = true;
+                continue;
+            }
+        };
+        let inside_menu = entry.inside_menu || is_menu_role(&stage1.raw_role);
+        if config.scope == UiInspectScope::Content && inside_menu {
+            continue;
+        }
+        let mut within_window = entry.within_window;
+        if !within_window && entry.depth == 0 {
+            let root_id = element_identity(entry.element.0, config)?;
+            if config
+                .menu_window
+                .as_ref()
+                .is_some_and(|target| target == &root_id)
+            {
+                within_window = true;
+                state.found_menu_window = true;
+            }
         } else {
-            (node.location, node.window_fingerprint) = read_node_location(element, config);
+            state.found_menu_window |= within_window;
+        }
+        let selected = config.menu_window.is_none() || within_window;
+        let unwrap_anonymous_group = entry.depth > 0
+            && config.overview
+            && !has_filters
+            && !config.element_only
+            && stage1.raw_role == "AXGroup"
+            && stage1.name.is_none()
+            && stage1.native_id.is_none()
+            && !stage1.is_protected;
+        let fold_collection_in_place = config.overview
+            && !has_filters
+            && !config.element_only
+            && entry.depth > 0
+            && stage1.is_collection;
+        let id_ok = config.query.as_ref().is_none_or(|q| {
+            q.element_id.is_none()
+                || query_target
+                    .as_ref()
+                    .is_some_and(|target| unsafe { CFEqual(entry.element.0, target.0) != 0 })
+        });
+        let fields_ok = super::computer_use_broker::ui_query_matches_fields(
+            query_without_id.as_ref(),
+            &stage1.role,
+            stage1.name.as_deref(),
+            stage1.native_id.as_deref(),
+            None,
+        );
+        let emit = selected
+            && (config.scope != UiInspectScope::Menus || inside_menu)
+            && !unwrap_anonymous_group
+            && id_ok
+            && fields_ok;
+        let raw_role_for_children = stage1.raw_role.clone();
+        let next_ancestors =
+            if include_ancestors && stage1.raw_role != "AXApplication" && !stage1.is_protected {
+                if let Some(ref label) = stage1.name {
+                    let mut next = entry.ancestor_names.clone();
+                    if let Some(bounded) = truncate_utf8_bytes(label, MAX_WINDOW_TITLE_BYTES) {
+                        next.push(bounded);
+                        if next.len() > MAX_ANCESTOR_PATH_LEN {
+                            let start = next.len() - MAX_ANCESTOR_PATH_LEN;
+                            next.drain(..start);
+                        }
+                    }
+                    next
+                } else {
+                    entry.ancestor_names.clone()
+                }
+            } else if include_ancestors {
+                entry.ancestor_names.clone()
+            } else {
+                Vec::new()
+            };
+        let next_parent = if emit {
+            let collapsed_children = if fold_collection_in_place {
+                ax_children_count(entry.element.0, "AXChildren")
+                    .and_then(|c| u32::try_from(c).ok())
+                    .unwrap_or(0)
+            } else {
+                0
+            };
+            let identity = element_identity(entry.element.0, config)?;
+            let parent_index = entry.parent.as_ref().and_then(|(index, _)| *index);
+            let ancestor_path = if include_ancestors {
+                entry.ancestor_names
+            } else {
+                Vec::new()
+            };
+            let (node, strings_truncated) = read_node_stage2(
+                entry.element.0,
+                stage1,
+                identity.clone(),
+                parent_index,
+                collapsed_children,
+                ancestor_path,
+                config,
+            );
+            if sampling {
+                state.read_bytes = state
+                    .read_bytes
+                    .saturating_add(
+                        serde_json::to_vec(&node).map_or(config.max_bytes, |data| data.len()),
+                    )
+                    .min(config.max_bytes);
+                if strings_truncated || state.read_bytes >= config.max_bytes {
+                    state.truncated = true;
+                    break;
+                }
+            }
             let encoded_bytes = serde_json::to_vec(&node)
                 .map_or(config.max_bytes.saturating_add(1), |encoded| encoded.len())
                 .saturating_add(OBJECT_REF_BUDGET);
             if state.encoded_bytes.saturating_add(encoded_bytes) > config.max_bytes {
                 state.truncated = true;
-                return Ok(());
+                break;
             }
             state.encoded_bytes += encoded_bytes;
             state.truncated |= strings_truncated;
             let index = output.len() as u32;
-            let fingerprint = node.fingerprint.clone();
             output.push(node);
-            (Some(index), fingerprint)
-        }
-    } else {
-        (None, identity)
-    };
-
-    if selected && config.element_only {
-        return Ok(());
-    }
-    let children = if sampling {
-        let Ok(children) = protection_attribute(element, "AXChildren", false) else {
-            state.truncated = true;
-            return Ok(());
+            Some((Some(index), identity))
+        } else {
+            entry.parent
         };
-        children
-    } else {
-        copy_attribute(element, "AXChildren")
-    };
-    let Some(children) = children else {
-        return Ok(());
-    };
-    if unsafe { CFGetTypeID(children.0) != CFArrayGetTypeID() } {
-        state.truncated = true;
-        return Ok(());
-    }
-    let count = unsafe { CFArrayGetCount(children.0) }.max(0) as usize;
-    if depth >= config.max_depth {
-        state.truncated |= count > 0;
-        return Ok(());
-    }
-    for ordinal in 0..count {
-        if config.element_only && state.found_menu_window {
-            return Ok(());
+
+        if selected && config.element_only {
+            break;
         }
-        if output.len() >= config.max_nodes
-            || Instant::now() >= config.deadline
-            || sampling
-                && (state.truncated
-                    || state.visited >= config.max_nodes
-                    || state.read_bytes >= config.max_bytes)
-        {
-            state.truncated = true;
-            return Ok(());
-        }
-        let child = unsafe { CFArrayGetValueAtIndex(children.0, ordinal as isize) };
-        if child.is_null() {
-            state.truncated |= sampling;
+        if fold_collection_in_place {
             continue;
         }
-        walk(
-            child,
-            Some((index, fingerprint.clone())),
-            depth + 1,
-            ordinal,
-            inside_menu,
-            within_window,
-            config,
-            state,
-            output,
-        )?;
+        let next_unwrap = if unwrap_anonymous_group {
+            if entry.unwrap_used.saturating_add(1) >= MAX_GROUP_UNWRAP {
+                state.truncated = true;
+                continue;
+            }
+            entry.unwrap_used + 1
+        } else {
+            0
+        };
+        if entry.depth >= config.max_depth {
+            if ax_children_count(entry.element.0, "AXChildren").is_some_and(|count| count > 0) {
+                state.truncated = true;
+            }
+            continue;
+        }
+        let is_scrollable_or_collection = matches!(
+            raw_role_for_children.as_str(),
+            "AXScrollArea" | "AXTable" | "AXOutline" | "AXGrid" | "AXList" | "AXWebArea"
+        );
+        let child_arrays: Vec<OwnedCf> = if sampling {
+            let Ok(children) = protection_attribute(entry.element.0, "AXChildren", false) else {
+                state.truncated = true;
+                continue;
+            };
+            children.into_iter().collect()
+        } else if is_scrollable_or_collection {
+            match ax_attribute_optional(entry.element.0, "AXVisibleChildren") {
+                Ok(Some(vis)) if unsafe { CFGetTypeID(vis.0) == CFArrayGetTypeID() } => {
+                    let vis_count = unsafe { CFArrayGetCount(vis.0) }.max(0) as usize;
+                    if config.overview && !has_filters {
+                        if vis_count == 0 {
+                            copy_attribute(entry.element.0, "AXChildren")
+                                .into_iter()
+                                .collect()
+                        } else {
+                            if let Some(total) = ax_children_count(entry.element.0, "AXChildren")
+                                && vis_count < total
+                            {
+                                state.truncated = true;
+                            }
+                            vec![vis]
+                        }
+                    } else if has_filters {
+                        let mut arrays = vec![vis];
+                        if let Some(all) = copy_attribute(entry.element.0, "AXChildren") {
+                            arrays.push(all);
+                        }
+                        arrays
+                    } else {
+                        copy_attribute(entry.element.0, "AXChildren")
+                            .into_iter()
+                            .collect()
+                    }
+                }
+                _ => copy_attribute(entry.element.0, "AXChildren")
+                    .into_iter()
+                    .collect(),
+            }
+        } else {
+            copy_attribute(entry.element.0, "AXChildren")
+                .into_iter()
+                .collect()
+        };
+        if child_arrays.is_empty() {
+            continue;
+        }
+        let mut enqueued_visible: Vec<CfTypeRef> = Vec::new();
+        for (array_idx, children) in child_arrays.iter().enumerate() {
+            if unsafe { CFGetTypeID(children.0) != CFArrayGetTypeID() } {
+                state.truncated = true;
+                continue;
+            }
+            let count = unsafe { CFArrayGetCount(children.0) }.max(0) as usize;
+            for ordinal in 0..count {
+                let child = unsafe { CFArrayGetValueAtIndex(children.0, ordinal as isize) };
+                if child.is_null() {
+                    state.truncated |= sampling;
+                    continue;
+                }
+                if array_idx == 1
+                    && enqueued_visible
+                        .iter()
+                        .any(|seen| unsafe { CFEqual(*seen, child) != 0 })
+                {
+                    continue;
+                }
+                if queue.len() >= MAX_BFS_QUEUE {
+                    state.truncated = true;
+                    break;
+                }
+                if child_arrays.len() > 1 && array_idx == 0 {
+                    enqueued_visible.push(child);
+                }
+                queue.push_back(QueueEntry {
+                    element: OwnedCf(unsafe { CFRetain(child) }),
+                    parent: next_parent.clone(),
+                    ancestor_names: next_ancestors.clone(),
+                    depth: entry.depth + 1,
+                    unwrap_used: next_unwrap,
+                    inside_menu,
+                    within_window,
+                });
+            }
+        }
     }
     Ok(())
 }
@@ -1330,104 +2166,397 @@ fn read_node_location(
     (location, fingerprint)
 }
 
-fn read_node(
-    element: AxUiElementRef,
-    fingerprint: String,
-    parent_index: Option<u32>,
-) -> (CollectedUiNode, bool) {
-    let (role, subrole, is_protected) = control_roles(element);
-    let identifier = attribute_string(element, "AXIdentifier").unwrap_or_default();
-    let enabled = attribute_bool(element, "AXEnabled");
-    let (role, role_truncated) = bounded_string(if subrole.is_empty() {
-        role
-    } else {
-        format!("{role}/{subrole}")
-    });
-    let (name, name_truncated) = if is_protected {
-        (None, false)
-    } else {
-        let raw = attribute_string(element, "AXTitle")
-            .filter(|text| !text.trim().is_empty())
-            .or_else(|| {
-                attribute_string(element, "AXDescription").filter(|text| !text.trim().is_empty())
-            })
-            .or_else(|| {
-                let label = copy_attribute(element, "AXTitleUIElement")?;
-                attribute_string(label.0, "AXValue")
-                    .filter(|text| !text.trim().is_empty())
-                    .or_else(|| {
-                        attribute_string(label.0, "AXTitle").filter(|text| !text.trim().is_empty())
-                    })
-            })
-            .unwrap_or_default();
-        let (value, truncated) = bounded_string(raw);
-        ((!value.is_empty()).then_some(value), truncated)
-    };
-    let (value, value_truncated) = if is_protected {
-        (None, false)
-    } else {
-        let (value, truncated) = bounded_string(
-            copy_attribute(element, "AXValue")
-                .and_then(|value| native_value_text(value.0))
-                .unwrap_or_default(),
-        );
-        ((!value.is_empty()).then_some(value), truncated)
-    };
-    let mut supported_actions = Vec::new();
-    let mut toggle_state = None;
-    if !is_protected {
-        let actions = action_names(element);
-        if actions
-            .iter()
-            .any(|name| name == "AXPress" || name == "AXConfirm")
-        {
-            supported_actions.push(UiSemanticActionKind::Invoke);
-        }
-        if actions.iter().any(|name| name == "AXPress")
-            && let Some(state) = attribute_toggle_state(element)
-        {
-            toggle_state = Some(state);
-            supported_actions.push(UiSemanticActionKind::Toggle);
-        }
-        if attribute_settable(element, "AXSelected") {
-            supported_actions.push(UiSemanticActionKind::Select);
-        }
-        if attribute_settable(element, "AXValue")
-            && copy_attribute(element, "AXValue")
-                .is_some_and(|value| native_value_supported(value.0))
-        {
-            supported_actions.push(UiSemanticActionKind::SetValue);
-        }
-        if attribute_settable(element, "AXFocused") {
-            supported_actions.push(UiSemanticActionKind::Focus);
-        }
-    }
+pub(super) fn is_blocked_credential_process(image_or_name: &str) -> bool {
+    super::computer_use_broker::screen_capture_application_blocked(image_or_name)
+}
 
+pub(super) fn include_onscreen_window(layer: i64, alpha: f64, width: f64, height: f64) -> bool {
+    (0..1000).contains(&layer)
+        && !matches!(layer, 20 | 24 | 25)
+        && alpha.is_finite()
+        && alpha > 0.0
+        && width.is_finite()
+        && height.is_finite()
+        && width >= 16.0
+        && height >= 16.0
+}
+
+pub(super) fn should_include_running_application(
+    activation_policy: isize,
+    image_path: &str,
+    has_onscreen_window: bool,
+) -> bool {
+    if is_blocked_credential_process(image_path) {
+        return false;
+    }
+    activation_policy == 0 || has_onscreen_window
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct OnscreenWindowInfo {
+    pub(super) window_id: u32,
+    pub(super) owner_pid: u32,
+    pub(super) layer: i64,
+    pub(super) alpha: f64,
+    pub(super) bounds: CGRect,
+    pub(super) window_title: Option<String>,
+}
+
+fn truncate_utf8_bytes(value: &str, max_bytes: usize) -> Option<String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.len() <= max_bytes {
+        return Some(trimmed.to_owned());
+    }
+    let mut end = 0;
+    for (idx, ch) in trimmed.char_indices() {
+        let next = idx + ch.len_utf8();
+        if next > max_bytes {
+            break;
+        }
+        end = next;
+    }
+    (end > 0).then(|| trimmed[..end].to_owned())
+}
+
+fn scoped_window_title_for_non_regular(
+    pid: u32,
+    wid: u32,
+    cg_title: Option<&str>,
+) -> Option<String> {
+    if let Some(title) = cg_title.and_then(|t| truncate_utf8_bytes(t, MAX_WINDOW_TITLE_BYTES)) {
+        return Some(title);
+    }
+    if !crate::macos_permissions::probe().accessibility {
+        return None;
+    }
+    let app = unsafe { AXUIElementCreateApplication(pid as libc::pid_t) };
+    if app.is_null() {
+        return None;
+    }
+    let app = OwnedCf(app);
+    let win = find_unique_scoped_ax_window(app.0, wid).ok()?;
+    let subrole = ax_attribute_optional(win.0, "AXSubrole")
+        .ok()
+        .flatten()
+        .and_then(|value| cf_string(value.0));
+    if !matches!(subrole.as_deref(), Some("AXSystemDialog" | "AXDialog")) {
+        return None;
+    }
+    attribute_string(win.0, "AXTitle")
+        .and_then(|title| truncate_utf8_bytes(&title, MAX_WINDOW_TITLE_BYTES))
+}
+
+fn evaluate_credential_window_record(
+    layer: Option<i64>,
+    alpha: Option<f64>,
+    bounds: Option<CGRect>,
+    owner_pid: Option<i64>,
+    owner_name: Option<&str>,
+    resolve_pid_path: impl FnOnce(u32) -> Option<String>,
+) -> Result<bool, AgentError> {
+    let layer = layer.ok_or_else(|| protection_scan_error("CGWindow missing kCGWindowLayer"))?;
+    let alpha = alpha
+        .filter(|value| value.is_finite())
+        .ok_or_else(|| protection_scan_error("CGWindow missing valid kCGWindowAlpha"))?;
+    let bounds = bounds
+        .filter(|rect| {
+            [
+                rect.origin.x,
+                rect.origin.y,
+                rect.size.width,
+                rect.size.height,
+            ]
+            .iter()
+            .all(|v| v.is_finite())
+        })
+        .ok_or_else(|| protection_scan_error("CGWindow missing valid kCGWindowBounds"))?;
+    let owner_pid = owner_pid
+        .and_then(|pid| u32::try_from(pid).ok())
+        .filter(|&pid| pid > 0)
+        .ok_or_else(|| protection_scan_error("CGWindow missing valid kCGWindowOwnerPID"))?;
+    if layer < 0 || alpha <= 0.0 || bounds.size.width < 1.0 || bounds.size.height < 1.0 {
+        return Ok(false);
+    }
+    let owner_name = owner_name.map(str::trim).filter(|name| !name.is_empty());
+    if owner_name.is_some_and(is_blocked_credential_process) {
+        return Ok(true);
+    }
+    if let Some(path) = resolve_pid_path(owner_pid) {
+        return Ok(is_blocked_credential_process(&path));
+    }
+    if owner_name.is_some() {
+        return Ok(false);
+    }
+    Err(protection_scan_error(
+        "cannot identify owner process for visible on-screen window",
+    ))
+}
+
+fn pid_executable_path(process_id: u32) -> Option<String> {
+    if let Ok(path) = libproc::proc_pid::pidpath(process_id as i32)
+        && !path.is_empty()
+    {
+        return Some(path);
+    }
+    autoreleasepool(|_| unsafe {
+        let app: *mut AnyObject = msg_send![
+            class!(NSRunningApplication),
+            runningApplicationWithProcessIdentifier: process_id as i32
+        ];
+        if app.is_null() {
+            return None;
+        }
+        let executable_url: *mut AnyObject = msg_send![app, executableURL];
+        if executable_url.is_null() {
+            return None;
+        }
+        let path: *mut AnyObject = msg_send![executable_url, path];
+        if path.is_null() {
+            return None;
+        }
+        let utf8: *const c_char = msg_send![path, UTF8String];
+        (!utf8.is_null()).then(|| CStr::from_ptr(utf8).to_string_lossy().into_owned())
+    })
+}
+
+type CgWindowRowFields = (
+    Option<i64>,
+    Option<i64>,
+    Option<i64>,
+    Option<f64>,
+    Option<CGRect>,
+    Option<String>,
+    Option<String>,
+);
+
+fn read_cg_window_row_fields(row: CfTypeRef) -> CgWindowRowFields {
+    if row.is_null() {
+        return (None, None, None, None, None, None, None);
+    }
+    let get = |key: &str| -> CfTypeRef {
+        let Some(k) = create_string(key) else {
+            return std::ptr::null();
+        };
+        unsafe { CFDictionaryGetValue(row, k.0) }
+    };
+    let num_i64 = |key: &str| -> Option<i64> {
+        let v = get(key);
+        if v.is_null() || unsafe { CFGetTypeID(v) } != unsafe { CFNumberGetTypeID() } {
+            return None;
+        }
+        let mut n = 0_i64;
+        unsafe { CFNumberGetValue(v, CF_NUMBER_SINT64_TYPE, (&mut n as *mut i64).cast()) }
+            .then_some(n)
+    };
+    let num_f64 = |key: &str| -> Option<f64> {
+        let v = get(key);
+        if v.is_null() || unsafe { CFGetTypeID(v) } != unsafe { CFNumberGetTypeID() } {
+            return None;
+        }
+        let mut n = 0.0_f64;
+        unsafe { CFNumberGetValue(v, CF_NUMBER_DOUBLE_TYPE, (&mut n as *mut f64).cast()) }
+            .then_some(n)
+    };
+    let bounds_val = get("kCGWindowBounds");
+    let mut rect = CGRect::new(&CGPoint::new(0.0, 0.0), &CGSize::new(0.0, 0.0));
+    let bounds = (!bounds_val.is_null()
+        && unsafe { CGRectMakeWithDictionaryRepresentation(bounds_val, &mut rect) })
+    .then_some(rect);
+    let owner_name = cf_string(get("kCGWindowOwnerName"));
+    let window_title = cf_string(get("kCGWindowName"));
     (
-        CollectedUiNode {
-            location: Default::default(),
-            window_fingerprint: None,
-            is_collection: matches!(role.as_str(), "AXGrid" | "AXOutline" | "AXTable"),
-            native_id: (!is_protected && !identifier.is_empty() && identifier.len() <= 512)
-                .then(|| identifier.clone()),
-            parent_index,
-            role,
-            name,
-            value,
-            is_protected,
-            enabled,
-            toggle_state,
-            supported_actions,
-            fingerprint,
-        },
-        role_truncated || name_truncated || value_truncated || identifier.len() > 512,
+        num_i64("kCGWindowNumber"),
+        num_i64("kCGWindowOwnerPID"),
+        num_i64("kCGWindowLayer"),
+        num_f64("kCGWindowAlpha"),
+        bounds,
+        owner_name,
+        window_title,
     )
 }
 
+pub(super) fn onscreen_window_list() -> Result<Vec<OnscreenWindowInfo>, AgentError> {
+    let list =
+        OwnedCf(unsafe { CGWindowListCopyWindowInfo(CG_WINDOW_LIST_ON_SCREEN_EXCLUDE_DESKTOP, 0) });
+    if list.0.is_null() || unsafe { CFGetTypeID(list.0) != CFArrayGetTypeID() } {
+        return Err(protection_scan_error(
+            "CoreGraphics on-screen window list is unavailable",
+        ));
+    }
+    let count = unsafe { CFArrayGetCount(list.0) }.max(0);
+    let mut windows = Vec::with_capacity(count as usize);
+    for i in 0..count {
+        let row = unsafe { CFArrayGetValueAtIndex(list.0, i) };
+        let (win_num, owner_pid, layer, alpha, bounds, _, window_title) =
+            read_cg_window_row_fields(row);
+        let window_id = win_num
+            .and_then(|v| u32::try_from(v).ok())
+            .filter(|&v| v > 0)
+            .ok_or_else(|| protection_scan_error("CGWindow missing valid kCGWindowNumber"))?;
+        let owner_pid = owner_pid
+            .and_then(|v| u32::try_from(v).ok())
+            .filter(|&v| v > 0)
+            .ok_or_else(|| protection_scan_error("CGWindow missing valid kCGWindowOwnerPID"))?;
+        let layer =
+            layer.ok_or_else(|| protection_scan_error("CGWindow missing kCGWindowLayer"))?;
+        let alpha = alpha
+            .filter(|v| v.is_finite())
+            .ok_or_else(|| protection_scan_error("CGWindow missing valid kCGWindowAlpha"))?;
+        let bounds = bounds
+            .filter(|rect| {
+                [
+                    rect.origin.x,
+                    rect.origin.y,
+                    rect.size.width,
+                    rect.size.height,
+                ]
+                .iter()
+                .all(|v| v.is_finite())
+            })
+            .ok_or_else(|| protection_scan_error("CGWindow missing valid kCGWindowBounds"))?;
+        windows.push(OnscreenWindowInfo {
+            window_id,
+            owner_pid,
+            layer,
+            alpha,
+            bounds,
+            window_title,
+        });
+    }
+    Ok(windows)
+}
+
+pub(super) fn has_visible_blocked_credential_window() -> Result<bool, AgentError> {
+    let list =
+        OwnedCf(unsafe { CGWindowListCopyWindowInfo(CG_WINDOW_LIST_ON_SCREEN_EXCLUDE_DESKTOP, 0) });
+    if list.0.is_null() || unsafe { CFGetTypeID(list.0) != CFArrayGetTypeID() } {
+        return Err(protection_scan_error(
+            "CoreGraphics on-screen window list is unavailable",
+        ));
+    }
+    let count = unsafe { CFArrayGetCount(list.0) }.max(0);
+    for i in 0..count {
+        let row = unsafe { CFArrayGetValueAtIndex(list.0, i) };
+        let (_, owner_pid, layer, alpha, bounds, owner_name, _) = read_cg_window_row_fields(row);
+        if evaluate_credential_window_record(
+            layer,
+            alpha,
+            bounds,
+            owner_pid,
+            owner_name.as_deref(),
+            pid_executable_path,
+        )? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+type AxGetWindowFn = unsafe extern "C" fn(AxUiElementRef, *mut u32) -> i32;
+
+pub(super) fn ax_element_window_id(element: AxUiElementRef) -> Result<u32, AgentError> {
+    static FN_PTR: std::sync::OnceLock<Option<AxGetWindowFn>> = std::sync::OnceLock::new();
+    let func = FN_PTR.get_or_init(|| {
+        let sym = unsafe { libc::dlsym(libc::RTLD_DEFAULT, c"_AXUIElementGetWindow".as_ptr()) };
+        if sym.is_null() {
+            None
+        } else {
+            // SAFETY: `_AXUIElementGetWindow` has signature
+            // `AXError (*)(AXUIElementRef, CGWindowID *)`.
+            Some(unsafe { std::mem::transmute::<*mut c_void, AxGetWindowFn>(sym) })
+        }
+    });
+    let Some(func) = func else {
+        return Err(failure(
+            AgentErrorKind::SessionUnavailable,
+            "macOS native window binding symbol is unavailable",
+            false,
+        ));
+    };
+    let mut wid: u32 = 0;
+    let status = unsafe { func(element, &mut wid) };
+    if status == AX_SUCCESS && wid != 0 {
+        Ok(wid)
+    } else {
+        Err(failure(
+            AgentErrorKind::SessionUnavailable,
+            "cannot resolve native window identifier for the selected UI element",
+            true,
+        ))
+    }
+}
+
+pub(super) fn element_enclosing_window(element: AxUiElementRef) -> Option<OwnedCf> {
+    if attribute_string(element, "AXRole").as_deref() == Some("AXWindow") {
+        Some(OwnedCf(unsafe { CFRetain(element) }))
+    } else {
+        copy_attribute(element, "AXWindow")
+    }
+}
+
+fn find_unique_scoped_ax_window(
+    app_element: AxUiElementRef,
+    target_wid: u32,
+) -> Result<OwnedCf, AgentError> {
+    set_messaging_timeout(app_element)?;
+    let windows = copy_attribute(app_element, "AXWindows").ok_or_else(|| {
+        failure(
+            AgentErrorKind::SessionUnavailable,
+            "the selected non-Regular macOS application exposes no AXWindows",
+            true,
+        )
+    })?;
+    if unsafe { CFGetTypeID(windows.0) != CFArrayGetTypeID() } {
+        return Err(failure(
+            AgentErrorKind::SessionUnavailable,
+            "the selected macOS application returned invalid AXWindows",
+            true,
+        ));
+    }
+    let count = unsafe { CFArrayGetCount(windows.0) }.max(0);
+    let mut matches = Vec::new();
+    for index in 0..count {
+        let win = unsafe { CFArrayGetValueAtIndex(windows.0, index) };
+        if win.is_null() {
+            continue;
+        }
+        if ax_element_window_id(win).ok() == Some(target_wid) {
+            matches.push(OwnedCf(unsafe { CFRetain(win) }));
+        }
+    }
+    if matches.len() != 1 {
+        return Err(failure(
+            AgentErrorKind::SessionUnavailable,
+            "cannot uniquely bind the selected scoped macOS window in Accessibility",
+            true,
+        ));
+    }
+    Ok(matches.into_iter().next().expect("checked len == 1"))
+}
+
+#[cfg(test)]
 pub(super) fn application_by_pid(process_id: u32) -> Result<ObservedApplication, AgentError> {
+    application_by_pid_scoped(process_id, None)
+}
+
+pub(super) fn application_by_pid_scoped(
+    process_id: u32,
+    scoped_window_id: Option<u32>,
+) -> Result<ObservedApplication, AgentError> {
+    let onscreen = if scoped_window_id.is_some() {
+        Some(onscreen_window_list()?)
+    } else {
+        None
+    };
     autoreleasepool(|_| unsafe {
-        let application: *mut AnyObject = msg_send![class!(NSRunningApplication), runningApplicationWithProcessIdentifier: process_id as i32];
-        application_identity(application)
+        let application: *mut AnyObject = msg_send![
+            class!(NSRunningApplication),
+            runningApplicationWithProcessIdentifier: process_id as i32
+        ];
+        application_identity_with_scope(application, scoped_window_id, onscreen.as_deref())
     })
 }
 
@@ -1462,6 +2591,22 @@ pub(super) fn application_display_metadata(
 
 /// Metadata only: do not traverse the AX trees of unselected applications.
 pub(super) fn running_applications() -> Result<Vec<ObservedApplication>, AgentError> {
+    let windows = onscreen_window_list()?;
+    let mut windows_by_pid: std::collections::HashMap<u32, Vec<(u32, Option<String>)>> =
+        std::collections::HashMap::new();
+    for win in &windows {
+        if include_onscreen_window(
+            win.layer,
+            win.alpha,
+            win.bounds.size.width,
+            win.bounds.size.height,
+        ) {
+            let list = windows_by_pid.entry(win.owner_pid).or_default();
+            if !list.iter().any(|(id, _)| *id == win.window_id) {
+                list.push((win.window_id, win.window_title.clone()));
+            }
+        }
+    }
     autoreleasepool(|_| unsafe {
         let workspace: *mut AnyObject = msg_send![class!(NSWorkspace), sharedWorkspace];
         let applications: *mut AnyObject = msg_send![workspace, runningApplications];
@@ -1476,29 +2621,68 @@ pub(super) fn running_applications() -> Result<Vec<ObservedApplication>, AgentEr
                 continue;
             }
             let activation_policy: isize = msg_send![application, activationPolicy];
-            if activation_policy != 0 {
+            let Ok((process_id, image_path, started_at)) = raw_application_identity(application)
+            else {
+                continue;
+            };
+            let visible_wids = windows_by_pid
+                .get(&process_id)
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
+            if !should_include_running_application(
+                activation_policy,
+                &image_path,
+                !visible_wids.is_empty(),
+            ) {
                 continue;
             }
-            if let Ok(identity) = application_identity(application) {
-                result.push(identity);
+            if activation_policy == 0 {
+                result.push(ObservedApplication {
+                    window_handle: 0,
+                    scoped_window_id: None,
+                    window_title: None,
+                    process_id,
+                    image_path,
+                    process_started_at: Some(started_at),
+                });
+            } else {
+                for (wid, cg_title) in visible_wids {
+                    let window_title =
+                        scoped_window_title_for_non_regular(process_id, *wid, cg_title.as_deref());
+                    result.push(ObservedApplication {
+                        window_handle: 0,
+                        scoped_window_id: Some(*wid),
+                        window_title,
+                        process_id,
+                        image_path: image_path.clone(),
+                        process_started_at: Some(started_at),
+                    });
+                }
             }
         }
-        result.sort_by(|a, b| (&a.image_path, a.process_id).cmp(&(&b.image_path, b.process_id)));
+        result.sort_by(|a, b| {
+            (&a.image_path, a.process_id, a.scoped_window_id).cmp(&(
+                &b.image_path,
+                b.process_id,
+                b.scoped_window_id,
+            ))
+        });
         Ok(result)
     })
 }
 
-fn frontmost_application() -> Result<ObservedApplication, AgentError> {
+pub(super) fn frontmost_application() -> Result<ObservedApplication, AgentError> {
+    let onscreen = onscreen_window_list()?;
     autoreleasepool(|_| unsafe {
         let workspace: *mut AnyObject = msg_send![class!(NSWorkspace), sharedWorkspace];
         let application: *mut AnyObject = msg_send![workspace, frontmostApplication];
-        application_identity(application)
+        application_identity_from_frontmost(application, &onscreen)
     })
 }
 
-unsafe fn application_identity(
+unsafe fn raw_application_identity(
     application: *mut AnyObject,
-) -> Result<ObservedApplication, AgentError> {
+) -> Result<(u32, String, u64), AgentError> {
     if application.is_null() {
         return Err(failure(
             AgentErrorKind::SessionUnavailable,
@@ -1527,29 +2711,153 @@ unsafe fn application_identity(
                 true,
             ));
         }
-        Ok(ObservedApplication {
-            window_handle: 0,
-            process_id: process_id as u32,
-            image_path: CStr::from_ptr(utf8).to_string_lossy().into_owned(),
-            process_started_at: Some(process_start(process_id as u32)?),
-        })
+        let pid = process_id as u32;
+        let image_path = CStr::from_ptr(utf8).to_string_lossy().into_owned();
+        let started_at = process_start(pid)?;
+        Ok((pid, image_path, started_at))
     }
 }
 
-fn copy_attribute(element: AxUiElementRef, attribute: &str) -> Option<OwnedCf> {
+unsafe fn application_identity_with_scope(
+    application: *mut AnyObject,
+    scoped_window_id: Option<u32>,
+    onscreen: Option<&[OnscreenWindowInfo]>,
+) -> Result<ObservedApplication, AgentError> {
+    let (pid, image_path, started_at) = unsafe { raw_application_identity(application)? };
+    if is_blocked_credential_process(&image_path) {
+        return Err(failure(
+            AgentErrorKind::PermissionDenied,
+            "the selected macOS application is blocked for Computer Use",
+            false,
+        ));
+    }
+    let activation_policy: isize = unsafe { msg_send![application, activationPolicy] };
+    if activation_policy == 0 {
+        if scoped_window_id.is_some() {
+            return Err(failure(
+                AgentErrorKind::InvalidInput,
+                "a scoped window reference is valid only for non-Regular macOS applications",
+                false,
+            ));
+        }
+        return Ok(ObservedApplication {
+            window_handle: 0,
+            scoped_window_id: None,
+            window_title: None,
+            process_id: pid,
+            image_path,
+            process_started_at: Some(started_at),
+        });
+    }
+    let Some(target_wid) = scoped_window_id else {
+        return Err(failure(
+            AgentErrorKind::PermissionDenied,
+            "non-Regular macOS applications require a single scoped window reference",
+            false,
+        ));
+    };
+    let visible = onscreen.and_then(|windows| {
+        windows.iter().find(|w| {
+            w.owner_pid == pid
+                && w.window_id == target_wid
+                && include_onscreen_window(
+                    w.layer,
+                    w.alpha,
+                    w.bounds.size.width,
+                    w.bounds.size.height,
+                )
+        })
+    });
+    let Some(visible_win) = visible else {
+        return Err(failure(
+            AgentErrorKind::SessionUnavailable,
+            "the selected scoped macOS window is no longer visible",
+            true,
+        ));
+    };
+    Ok(ObservedApplication {
+        window_handle: 0,
+        scoped_window_id: Some(target_wid),
+        window_title: scoped_window_title_for_non_regular(
+            pid,
+            target_wid,
+            visible_win.window_title.as_deref(),
+        ),
+        process_id: pid,
+        image_path,
+        process_started_at: Some(started_at),
+    })
+}
+
+unsafe fn application_identity_from_frontmost(
+    application: *mut AnyObject,
+    onscreen: &[OnscreenWindowInfo],
+) -> Result<ObservedApplication, AgentError> {
+    let (pid, image_path, started_at) = unsafe { raw_application_identity(application)? };
+    if is_blocked_credential_process(&image_path) {
+        return Err(failure(
+            AgentErrorKind::PermissionDenied,
+            "the foreground macOS application is blocked for Computer Use",
+            false,
+        ));
+    }
+    let activation_policy: isize = unsafe { msg_send![application, activationPolicy] };
+    if activation_policy == 0 {
+        return Ok(ObservedApplication {
+            window_handle: 0,
+            scoped_window_id: None,
+            window_title: None,
+            process_id: pid,
+            image_path,
+            process_started_at: Some(started_at),
+        });
+    }
+    let mut visible_wids: Vec<&OnscreenWindowInfo> = Vec::new();
+    for w in onscreen {
+        if w.owner_pid == pid
+            && include_onscreen_window(w.layer, w.alpha, w.bounds.size.width, w.bounds.size.height)
+            && !visible_wids
+                .iter()
+                .any(|existing| existing.window_id == w.window_id)
+        {
+            visible_wids.push(w);
+        }
+    }
+    if visible_wids.len() != 1 {
+        return Err(failure(
+            AgentErrorKind::SessionUnavailable,
+            "the foreground non-Regular macOS application does not expose a single uniquely bindable window; inspect the session catalog to select a dialog window",
+            true,
+        ));
+    }
+    let win = visible_wids[0];
+    Ok(ObservedApplication {
+        window_handle: 0,
+        scoped_window_id: Some(win.window_id),
+        window_title: scoped_window_title_for_non_regular(
+            pid,
+            win.window_id,
+            win.window_title.as_deref(),
+        ),
+        process_id: pid,
+        image_path,
+        process_started_at: Some(started_at),
+    })
+}
+
+pub(super) fn copy_attribute(element: AxUiElementRef, attribute: &str) -> Option<OwnedCf> {
     let attribute = create_string(attribute)?;
     let mut value = std::ptr::null();
     let status = unsafe { AXUIElementCopyAttributeValue(element, attribute.0, &mut value) };
     (status == AX_SUCCESS && !value.is_null()).then_some(OwnedCf(value))
 }
 
-fn attribute_string(element: AxUiElementRef, attribute: &str) -> Option<String> {
+pub(super) fn attribute_string(element: AxUiElementRef, attribute: &str) -> Option<String> {
     let value = copy_attribute(element, attribute)?;
     cf_string(value.0)
 }
 
 const CF_DATE_UNIX_OFFSET: f64 = 978_307_200.0;
-const CF_NUMBER_DOUBLE_TYPE: i32 = 13;
 
 fn native_value_supported(value: CfTypeRef) -> bool {
     let kind = unsafe { CFGetTypeID(value) };
@@ -1789,7 +3097,7 @@ fn accessibility_mutation_status(status: i32, operation: &str) -> Result<(), Age
     ))
 }
 
-fn set_messaging_timeout(element: AxUiElementRef) -> Result<(), AgentError> {
+pub(super) fn set_messaging_timeout(element: AxUiElementRef) -> Result<(), AgentError> {
     if unsafe { AXUIElementSetMessagingTimeout(element, AX_MESSAGE_TIMEOUT_SECONDS) } == AX_SUCCESS
     {
         Ok(())
@@ -1846,7 +3154,7 @@ fn action_names(element: AxUiElementRef) -> Vec<String> {
         .collect()
 }
 
-fn create_string(value: &str) -> Option<OwnedCf> {
+pub(super) fn create_string(value: &str) -> Option<OwnedCf> {
     let value = CString::new(value).ok()?;
     let string = unsafe {
         CFStringCreateWithCString(std::ptr::null(), value.as_ptr(), CF_STRING_ENCODING_UTF8)
@@ -1854,7 +3162,7 @@ fn create_string(value: &str) -> Option<OwnedCf> {
     (!string.is_null()).then_some(OwnedCf(string))
 }
 
-fn cf_string(value: CfTypeRef) -> Option<String> {
+pub(super) fn cf_string(value: CfTypeRef) -> Option<String> {
     if value.is_null() || unsafe { CFGetTypeID(value) } != unsafe { CFStringGetTypeID() } {
         return None;
     }
@@ -1877,7 +3185,7 @@ fn cf_string(value: CfTypeRef) -> Option<String> {
         .map(|value| value.to_string_lossy().into_owned())
 }
 
-fn process_start(process_id: u32) -> Result<u64, AgentError> {
+pub(super) fn process_start(process_id: u32) -> Result<u64, AgentError> {
     libproc::pid_rusage::pidrusage::<libproc::pid_rusage::RUsageInfoV2>(process_id as i32)
         .map(|usage| usage.ri_proc_start_abstime)
         .map_err(|_| {
@@ -1957,6 +3265,7 @@ mod tests {
         let tree = collect_application_selection(
             app.process_id,
             &app.image_path,
+            None,
             12,
             100,
             65536,
@@ -1996,7 +3305,9 @@ mod tests {
             assert!(count > 0);
             for index in 0..count {
                 let window = OwnedCf(unsafe { CFRetain(CFArrayGetValueAtIndex(windows.0, index)) });
-                let protected = scan_protected_controls(window, app.process_id, "selected_window")?;
+                let protected =
+                    scan_protected_controls_raw(window, app.process_id, "selected_window")
+                        .map_err(|failure| failure.error)?;
                 assert!(
                     !protected,
                     "Calendar test window must not contain visible secure input"
@@ -2108,7 +3419,8 @@ mod tests {
                     failed_position = Some(position);
                     return Err(protection_scan_error(
                         "reading AXChildren failed (AX error -25200)",
-                    ));
+                    )
+                    .into());
                 }
                 Ok((false, vec![1, 2]))
             },
@@ -2155,9 +3467,10 @@ mod tests {
     fn protection_scan_reports_read_failure_and_timeout() {
         let error =
             scan_protection_graph(0_u32, Instant::now() + Duration::from_secs(5), |_, _| {
-                Err(protection_scan_error("reading AXChildren failed"))
+                Err(protection_scan_error("reading AXChildren failed").into())
             })
-            .unwrap_err();
+            .unwrap_err()
+            .error;
         assert!(error.message.contains("could not complete"));
         assert!(error.retryable);
         assert!(scan_protection_graph(0_u32, Instant::now(), |_, _| Ok((false, vec![]))).is_err());
@@ -2194,10 +3507,12 @@ mod tests {
         let query = UiInspectQuery {
             element_id: None,
             queries: vec!["AXStaticText".into()],
+            ..Default::default()
         };
         let found = collect_application_selection(
             app.process_id,
             &app.image_path,
+            None,
             12,
             300,
             262144,
@@ -2218,6 +3533,7 @@ mod tests {
         let single = collect_application_selection(
             app.process_id,
             &app.image_path,
+            None,
             12,
             300,
             262144,
@@ -2238,10 +3554,12 @@ mod tests {
         let query = UiInspectQuery {
             element_id: None,
             queries: identified.native_id.clone().into_iter().collect(),
+            ..Default::default()
         };
         let by_id = collect_application_selection(
             app.process_id,
             &app.image_path,
+            None,
             12,
             300,
             262144,
@@ -2260,11 +3578,13 @@ mod tests {
         let query = UiInspectQuery {
             element_id: None,
             queries: vec!["nonexistent-precise-query".into()],
+            ..Default::default()
         };
         assert!(
             collect_application_selection(
                 app.process_id,
                 &app.image_path,
+                None,
                 12,
                 300,
                 262144,
@@ -2281,6 +3601,7 @@ mod tests {
             collect_application_selection(
                 app.process_id,
                 &app.image_path,
+                None,
                 12,
                 300,
                 262144,
@@ -2733,6 +4054,7 @@ mod native_value_tests {
 }
 
 /// Resolve the exact native window and optional control without activating the application.
+#[cfg(test)]
 pub(super) fn background_target(
     pid: u32,
     image_path: String,
@@ -2740,8 +4062,39 @@ pub(super) fn background_target(
     element_fingerprint: Option<String>,
     keyboard: bool,
 ) -> Result<super::macos_background_input::Target, AgentError> {
+    let started_at = process_start(pid)?;
+    background_target_with_windows(
+        pid,
+        image_path,
+        started_at,
+        window_fingerprint,
+        element_fingerprint,
+        keyboard,
+        None,
+    )
+}
+
+/// Resolve the exact native window and optional control, optionally reusing a
+/// snapshot of CG windows across steps in a batch.
+pub(super) fn background_target_with_windows(
+    pid: u32,
+    image_path: String,
+    expected_process_started_at: u64,
+    window_fingerprint: String,
+    element_fingerprint: Option<String>,
+    keyboard: bool,
+    cached_windows: Option<&[OnscreenWindowInfo]>,
+) -> Result<super::macos_background_input::Target, AgentError> {
+    let cached_windows = cached_windows.map(|w| w.to_vec());
     super::native_ui_identity::run(move || {
-        let window = locate_action_target(pid, &image_path, &window_fingerprint)?;
+        if process_start(pid)? != expected_process_started_at {
+            return Err(failure(
+                AgentErrorKind::PermissionDenied,
+                "approved application process has restarted or is unavailable",
+                false,
+            ));
+        }
+        let window = locate_action_target(pid, &image_path, None, &window_fingerprint)?;
         let bad = || {
             failure(
                 AgentErrorKind::SessionUnavailable,
@@ -2788,7 +4141,7 @@ pub(super) fn background_target(
             });
         }
         let point = if let Some(fingerprint) = element_fingerprint {
-            let element = locate_action_target(pid, &image_path, &fingerprint)?;
+            let element = locate_action_target(pid, &image_path, None, &fingerprint)?;
             let owner = copy_attribute(element.0, "AXWindow").ok_or_else(bad)?;
             if !owner.same_element(&window) {
                 return Err(failure(
@@ -2834,53 +4187,31 @@ pub(super) fn background_target(
             None
         };
         let title = attribute_string(window.0, "AXTitle").unwrap_or_default();
-        let list = OwnedCf(unsafe { CGWindowListCopyWindowInfo(0, 0) });
-        if list.0.is_null() {
-            return Err(bad());
-        }
-        let mut candidates = Vec::new();
-        for i in 0..unsafe { CFArrayGetCount(list.0) } {
-            let row = unsafe { CFArrayGetValueAtIndex(list.0, i) };
-            let get = |key: &str| -> CfTypeRef {
-                let Some(k) = create_string(key) else {
-                    return std::ptr::null();
-                };
-                unsafe { CFDictionaryGetValue(row, k.0) }
-            };
-            let number = |key: &str| -> Option<i64> {
-                let v = get(key);
-                if v.is_null() {
-                    return None;
-                }
-                let mut n = 0i64;
-                unsafe { CFNumberGetValue(v, 4, (&mut n as *mut i64).cast()) }.then_some(n)
-            };
-            let bounds = get("kCGWindowBounds");
-            let mut rect = CGRect::new(&CGPoint::new(0.0, 0.0), &CGSize::new(0.0, 0.0));
-            let same_bounds = !bounds.is_null()
-                && unsafe { CGRectMakeWithDictionaryRepresentation(bounds, &mut rect) }
-                && [
-                    rect.origin.x - origin.x,
-                    rect.origin.y - origin.y,
-                    rect.size.width - size.width,
-                    rect.size.height - size.height,
-                ]
-                .iter()
-                .all(|d| d.abs() < 1.0);
-            // Window names may be redacted without capture permission. PID,
-            // layer and current geometry must still identify exactly one window.
-            let name = cf_string(get("kCGWindowName"));
-            if number("kCGWindowOwnerPID") == Some(i64::from(pid))
-                && number("kCGWindowLayer") == Some(0)
-                && same_bounds
-                && name
-                    .as_ref()
-                    .is_none_or(|name| name.is_empty() || name == &title)
-                && let Some(id) = number("kCGWindowNumber")
-            {
-                candidates.push(id as u32);
-            }
-        }
+        let windows = match cached_windows {
+            Some(list) => list,
+            None => onscreen_window_list().map_err(|_| bad())?,
+        };
+        let candidates: Vec<u32> = windows
+            .iter()
+            .filter(|w| {
+                w.owner_pid == pid
+                    && w.layer == 0
+                    && [
+                        w.bounds.origin.x - origin.x,
+                        w.bounds.origin.y - origin.y,
+                        w.bounds.size.width - size.width,
+                        w.bounds.size.height - size.height,
+                    ]
+                    .iter()
+                    .all(|d| d.abs() < 1.0)
+                    // Window names may be redacted without capture permission. PID,
+                    // layer and current geometry must still identify exactly one window.
+                    && w.window_title
+                        .as_ref()
+                        .is_none_or(|name| name.is_empty() || name == &title)
+            })
+            .map(|w| w.window_id)
+            .collect();
         if candidates.len() != 1 {
             return Err(failure(
                 AgentErrorKind::SessionUnavailable,
@@ -2901,12 +4232,15 @@ pub(super) fn background_target(
 
 #[link(name = "CoreGraphics", kind = "framework")]
 unsafe extern "C" {
-    fn CGRectMakeWithDictionaryRepresentation(dictionary: CfTypeRef, rect: *mut CGRect) -> bool;
-    fn CGWindowListCopyWindowInfo(options: u32, relative: u32) -> CfTypeRef;
+    pub(super) fn CGRectMakeWithDictionaryRepresentation(
+        dictionary: CfTypeRef,
+        rect: *mut CGRect,
+    ) -> bool;
+    pub(super) fn CGWindowListCopyWindowInfo(options: u32, relative: u32) -> CfTypeRef;
 }
 #[link(name = "CoreFoundation", kind = "framework")]
 unsafe extern "C" {
-    fn CFDictionaryGetValue(dictionary: CfTypeRef, key: CfTypeRef) -> CfTypeRef;
+    pub(super) fn CFDictionaryGetValue(dictionary: CfTypeRef, key: CfTypeRef) -> CfTypeRef;
 }
 
 #[cfg(test)]
@@ -2937,5 +4271,170 @@ mod location_tests {
         assert!(pixel_visible_bounds(zero, zero).is_none());
         let invalid = CGRect::new(&CGPoint::new(f64::NAN, 0.0), &CGSize::new(100.0, 100.0));
         assert!(pixel_visible_bounds(invalid, invalid).is_none());
+    }
+}
+
+#[cfg(test)]
+mod dialog_discovery_and_credential_guard_tests {
+    use super::*;
+
+    #[test]
+    fn onscreen_window_filter_keeps_dialog_layers_and_excludes_chrome_and_tiny_sentinels() {
+        assert!(include_onscreen_window(0, 1.0, 800.0, 600.0));
+        assert!(include_onscreen_window(3, 1.0, 320.0, 200.0));
+        assert!(include_onscreen_window(26, 0.5, 260.0, 212.0));
+        assert!(include_onscreen_window(999, 1.0, 16.0, 16.0));
+        assert!(!include_onscreen_window(-1, 1.0, 800.0, 600.0));
+        assert!(!include_onscreen_window(20, 1.0, 800.0, 60.0));
+        assert!(!include_onscreen_window(24, 1.0, 1440.0, 24.0));
+        assert!(!include_onscreen_window(25, 1.0, 120.0, 24.0));
+        assert!(!include_onscreen_window(1000, 1.0, 800.0, 600.0));
+        assert!(!include_onscreen_window(0, 0.0, 800.0, 600.0));
+        assert!(!include_onscreen_window(0, f64::NAN, 800.0, 600.0));
+        assert!(!include_onscreen_window(0, 1.0, 15.9, 100.0));
+        assert!(!include_onscreen_window(0, 1.0, 100.0, 15.0));
+    }
+
+    #[test]
+    fn running_application_filter_applies_credential_blocklist_before_regular_retention() {
+        assert!(!should_include_running_application(
+            0,
+            "/System/Library/CoreServices/loginwindow.app/Contents/MacOS/loginwindow",
+            true
+        ));
+        assert!(!should_include_running_application(
+            0,
+            "/Applications/1Password.app/Contents/MacOS/1Password",
+            true
+        ));
+        assert!(!should_include_running_application(
+            0,
+            "/System/Library/Frameworks/SecurityInterface.framework/Versions/A/XPCServices/SecurityAgent.xpc/Contents/MacOS/SecurityAgent",
+            true
+        ));
+        assert!(!should_include_running_application(
+            1,
+            "/System/Library/CoreServices/UserNotificationCenter.app/Contents/MacOS/UserNotificationCenter",
+            false
+        ));
+        assert!(should_include_running_application(
+            1,
+            "/System/Library/CoreServices/UserNotificationCenter.app/Contents/MacOS/UserNotificationCenter",
+            true
+        ));
+        assert!(should_include_running_application(
+            0,
+            "/System/Applications/Calculator.app/Contents/MacOS/Calculator",
+            false
+        ));
+    }
+
+    #[test]
+    fn credential_window_record_blocks_high_layer_cross_uid_and_fails_closed_on_missing_fields() {
+        let rect = Some(CGRect::new(
+            &CGPoint::new(0.0, 0.0),
+            &CGSize::new(300.0, 200.0),
+        ));
+        // Layer >= 1000 ScreenSaverEngine / SecurityAgent with fractional alpha must STILL block.
+        assert!(
+            evaluate_credential_window_record(
+                Some(2000),
+                Some(0.5),
+                rect,
+                Some(88),
+                Some("ScreenSaverEngine"),
+                |_| None,
+            )
+            .unwrap()
+        );
+        // Cross-UID owner_name catches SecurityAgent/coreautha even when pidpath fails.
+        assert!(
+            evaluate_credential_window_record(
+                Some(26),
+                Some(1.0),
+                rect,
+                Some(92),
+                Some("SecurityAgent"),
+                |_| None,
+            )
+            .unwrap()
+        );
+        assert!(
+            evaluate_credential_window_record(
+                Some(10),
+                Some(1.0),
+                rect,
+                Some(93),
+                Some("coreautha"),
+                |_| None,
+            )
+            .unwrap()
+        );
+        // Executable basename catches renamed/localized owner names.
+        assert!(
+            evaluate_credential_window_record(
+                Some(0),
+                Some(1.0),
+                rect,
+                Some(100),
+                Some("Password Prompt"),
+                |_| Some("/Applications/Bitwarden.app/Contents/MacOS/Bitwarden".into()),
+            )
+            .unwrap()
+        );
+        // Benign WindowServer window with owner_name passes cleanly.
+        assert!(
+            !evaluate_credential_window_record(
+                Some(24),
+                Some(1.0),
+                rect,
+                Some(150),
+                Some("Window Server"),
+                |_| None,
+            )
+            .unwrap()
+        );
+        // Missing fields or unreadable owner without owner_name or pidpath fail closed.
+        assert!(
+            evaluate_credential_window_record(Some(0), None, rect, Some(10), Some("App"), |_| None)
+                .is_err()
+        );
+        assert!(
+            evaluate_credential_window_record(
+                Some(0),
+                Some(1.0),
+                None,
+                Some(10),
+                Some("App"),
+                |_| None
+            )
+            .is_err()
+        );
+        assert!(
+            evaluate_credential_window_record(Some(0), Some(1.0), rect, None, Some("App"), |_| {
+                None
+            })
+            .is_err()
+        );
+        assert!(
+            evaluate_credential_window_record(Some(0), Some(1.0), rect, Some(10), None, |_| None)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn truncate_utf8_bytes_respects_char_boundaries_and_whitespace() {
+        assert_eq!(truncate_utf8_bytes("   ", 64), None);
+        let long = "提示：".repeat(20); // 180 bytes
+        let cut = truncate_utf8_bytes(&long, MAX_WINDOW_TITLE_BYTES).unwrap();
+        assert!(cut.len() <= MAX_WINDOW_TITLE_BYTES);
+        assert!(cut.is_char_boundary(cut.len()));
+    }
+
+    #[test]
+    fn invalid_ax_element_maps_to_retryable_scan_failure_without_panic() {
+        // Null AXUIElementRef triggers kAXErrorInvalidUIElement (-25202) or failure.
+        let result = protection_attribute_raw(std::ptr::null(), "AXSubrole", false);
+        assert!(result.is_err());
     }
 }

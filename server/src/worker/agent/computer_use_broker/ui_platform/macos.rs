@@ -6,16 +6,12 @@ pub(super) fn collect(
     params: &UiInspectParams,
     selection: Option<&str>,
 ) -> Result<CollectedUiTree, AgentError> {
-    native::collect_application_selection(
+    native::collect_application_with_params(
         application.process_id,
         &application.image_path,
-        params.max_depth,
-        params.max_nodes,
-        params.max_bytes,
-        params.scope,
+        application.scoped_window_id,
+        params,
         selection,
-        params.query.as_ref(),
-        params.element_only,
     )
 }
 
@@ -42,18 +38,30 @@ pub(crate) fn selected_application(
     target: Option<&ResolvedObject>,
 ) -> Result<Option<ObservedApplication>, AgentError> {
     match target {
-        Some(ResolvedObject::Application { process_id, .. })
-        | Some(ResolvedObject::Window { process_id, .. })
-        | Some(ResolvedObject::UiElement { process_id, .. }) => {
-            native::application_by_pid(*process_id).map(Some)
-        }
+        Some(ResolvedObject::Application {
+            process_id,
+            scoped_window_id,
+            ..
+        })
+        | Some(ResolvedObject::Window {
+            process_id,
+            scoped_window_id,
+            ..
+        })
+        | Some(ResolvedObject::UiElement {
+            process_id,
+            scoped_window_id,
+            ..
+        }) => native::application_by_pid_scoped(*process_id, *scoped_window_id).map(Some),
         _ => Ok(None),
     }
 }
 
 pub(crate) fn validate_lifetime(application: &ObservedApplication) -> Result<(), AgentError> {
-    if native::application_by_pid(application.process_id)?.process_started_at
-        != application.process_started_at
+    let current =
+        native::application_by_pid_scoped(application.process_id, application.scoped_window_id)?;
+    if current.process_started_at != application.process_started_at
+        || current.scoped_window_id != application.scoped_window_id
     {
         return Err(super::super::error(
             desk_agent_protocol::AgentErrorKind::SessionUnavailable,
@@ -67,7 +75,17 @@ pub(crate) fn validate_lifetime(application: &ObservedApplication) -> Result<(),
 pub(crate) fn window_capture_target(
     pid: u32,
     path: &str,
+    scoped_window_id: Option<u32>,
     fingerprint: &str,
 ) -> Result<crate::worker::agent::collectors::screen_capture::WindowCaptureTarget, AgentError> {
-    native::resolve_window_capture_target(pid, path, fingerprint)
+    native::resolve_window_capture_target_scoped(pid, path, scoped_window_id, fingerprint, true)
+}
+
+pub(crate) fn window_capture_target_post_capture(
+    pid: u32,
+    path: &str,
+    scoped_window_id: Option<u32>,
+    fingerprint: &str,
+) -> Result<crate::worker::agent::collectors::screen_capture::WindowCaptureTarget, AgentError> {
+    native::resolve_window_capture_target_scoped(pid, path, scoped_window_id, fingerprint, false)
 }

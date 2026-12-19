@@ -47,13 +47,11 @@ fn request() -> ReadRequest {
 
 #[test]
 fn result_thresholds_do_not_mutate_json() {
-    // Structured results and text bodies stay inline up to 16 KiB.
+    // Structured results and text bodies stay inline up to 32 KiB.
     for (size, external) in [
         (4 * 1024 + 1, false),
-        (6 * 1024, false),
-        (16 * 1024, false),
-        (16 * 1024 + 1, true),
-        (MAX_JSON_BYTES, true),
+        (16 * 1024 + 1, false),
+        (MAX_JSON_BYTES, false),
     ] {
         let content = format!("\"{}\"", "x".repeat(size - 2));
         let prepared = prepare_text(ContentKind::Json, content.clone()).unwrap();
@@ -61,10 +59,10 @@ fn result_thresholds_do_not_mutate_json() {
         assert_eq!(prepared.external, external, "{size}");
     }
     for (size, external) in [
-        (10 * 1024, false),
-        (16 * 1024, false),
-        (16 * 1024 + 1, true),
-        (17 * 1024, true),
+        (16 * 1024 + 1, false),
+        (32 * 1024, false),
+        (32 * 1024 + 1, true),
+        (33 * 1024, true),
     ] {
         let prepared = prepare_text(ContentKind::Text, "x".repeat(size)).unwrap();
         assert_eq!(prepared.external, external, "{size}");
@@ -381,14 +379,14 @@ fn source_declared_text_is_not_reclassified_as_json() {
 
 #[test]
 fn batch_retries_preserve_access_time_and_never_resurrect_tombstones() {
-    let first = delivery(vec![text_part("stdout", 20_000)], 1).unwrap();
-    let retry = delivery(vec![text_part("stdout", 20_000)], 99).unwrap();
+    let first = delivery(vec![text_part("stdout", 36_000)], 1).unwrap();
+    let retry = delivery(vec![text_part("stdout", 36_000)], 99).unwrap();
     let mut stored = first.attachments[0].metadata.clone();
     stored.last_accessed_at_unix_ms = 20;
     let plan = batch::plan_batch(std::slice::from_ref(&stored), &retry.attachments).unwrap();
     assert!(plan.insert_indices.is_empty());
     assert!(plan.evict_ids.is_empty());
-    let changed = delivery(vec![text_part("stdout", 20_001)], 99).unwrap();
+    let changed = delivery(vec![text_part("stdout", 36_001)], 99).unwrap();
     assert!(batch::plan_batch(std::slice::from_ref(&stored), &changed.attachments).is_err());
     stored.availability = Availability::Evicted { at_unix_ms: 21 };
     assert!(batch::plan_batch(std::slice::from_ref(&stored), &retry.attachments).is_err());
@@ -399,13 +397,13 @@ fn batch_retries_preserve_access_time_and_never_resurrect_tombstones() {
 #[test]
 fn batch_quota_protects_already_present_parts_from_its_own_eviction() {
     let incoming = delivery(
-        vec![text_part("stdout", 20_000), text_part("stderr", 20_000)],
+        vec![text_part("stdout", 36_000), text_part("stderr", 36_000)],
         1,
     )
     .unwrap();
     let protected = incoming.attachments[0].metadata.clone();
     let mut other = metadata("other", ContentKind::Text, "");
-    other.size_bytes = MAX_SESSION_BYTES - 20_000;
+    other.size_bytes = MAX_SESSION_BYTES - 36_000;
     other.last_accessed_at_unix_ms = 100;
     let plan = batch::plan_batch(&[protected, other], &incoming.attachments).unwrap();
     assert_eq!(plan.insert_indices, vec![1]);
@@ -417,7 +415,7 @@ fn batch_quota_protects_already_present_parts_from_its_own_eviction() {
 
 #[test]
 fn goal_dependencies_are_not_lru_victims() {
-    let incoming = delivery(vec![text_part("stdout", 20_000)], 1).unwrap();
+    let incoming = delivery(vec![text_part("stdout", 36_000)], 1).unwrap();
     let mut checkpoint = metadata("checkpoint", ContentKind::Text, "");
     checkpoint.size_bytes = MAX_SESSION_BYTES / 2;
     checkpoint.last_accessed_at_unix_ms = 1;

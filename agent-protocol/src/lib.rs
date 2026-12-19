@@ -1451,6 +1451,7 @@ mod tests {
                     query: None,
                     element_only: false,
                     scope: Default::default(),
+                    focused_only: false,
                     root: None,
                     max_depth: 8,
                     max_nodes: 256,

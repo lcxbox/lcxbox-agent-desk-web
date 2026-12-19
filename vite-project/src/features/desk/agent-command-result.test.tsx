@@ -80,4 +80,18 @@ describe('command receipt presentation', () => {
         expect(screen.queryByText('pages.aiAgent.commandReceipt.truncated')).toBeNull();
         expect(screen.queryByText('pages.aiAgent.commandReceipt.redactions')).toBeNull();
     });
+
+    it('preserves raw receipt parsing while toggling between modelOutput and raw text', () => {
+        const raw = wire({ ...receipt, streams: { type: 'split', stdout: 'raw-secret-line', stderr: '', stdout_truncated: false, stderr_truncated: false } });
+        const modelView = wire({ ...receipt, streams: { type: 'split', stdout: 'model-view-line', stderr: '', stdout_truncated: false, stderr_truncated: false } });
+        const { container } = render(<AgentCommandResult text={raw} modelOutput={modelView} />);
+        const details = container.querySelector('[data-slot="disclosure"]')!;
+        fireEvent.click(details.querySelector('button[aria-expanded]')!);
+        expect(screen.getByText('1', { selector: 'dd' })).toBeTruthy();
+        expect(screen.getAllByText(/model-view-line/).length).toBeGreaterThan(0);
+        expect(screen.queryByText(/raw-secret-line/)).toBeNull();
+        fireEvent.click(screen.getByRole('button', { name: 'pages.aiAgent.toolCall.rawView' }));
+        expect(screen.getAllByText(/raw-secret-line/).length).toBeGreaterThan(0);
+        expect(screen.getByRole('button', { name: 'pages.aiAgent.toolCall.modelView' })).toBeTruthy();
+    });
 });

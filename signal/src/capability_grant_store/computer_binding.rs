@@ -125,6 +125,29 @@ pub(crate) async fn original_on<C: sea_orm::ConnectionTrait + crate::config::Con
     Ok(Box::new((outbox, work, payload)))
 }
 
+fn validate_execution_contract(
+    execution: &ComputerExecutionContract,
+    is_side_effecting: bool,
+    timeout_ms: u32,
+) -> Result<(), DbErr> {
+    execution
+        .policy
+        .validate(timeout_ms)
+        .map_err(|_| invalid())?;
+    if execution.effect.is_side_effecting() != is_side_effecting
+        || execution.foreground_budget_ms == 0
+        || execution.foreground_budget_ms > 15_000
+        || execution.chain_id.len() > 256
+        || execution.chain_id.chars().any(char::is_control)
+        || matches!(execution.policy, ExecutionPolicy::InlineOnly)
+        || matches!(execution.policy, ExecutionPolicy::Adaptive { foreground_budget_ms }
+            if foreground_budget_ms != execution.foreground_budget_ms)
+    {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
 pub(super) fn validate_binding(
     binding: &ComputerBinding,
     outbox: &agent_capability_dispatch_outbox::Model,
@@ -139,21 +162,7 @@ pub(super) fn validate_binding(
         export.validate()?;
     }
     if let Some(execution) = &binding.execution {
-        execution
-            .policy
-            .validate(plan.timeout_ms)
-            .map_err(|_| invalid())?;
-        if execution.effect.is_side_effecting() != work.is_side_effecting
-            || execution.foreground_budget_ms == 0
-            || execution.foreground_budget_ms > 8_000
-            || execution.chain_id.len() > 256
-            || execution.chain_id.chars().any(char::is_control)
-            || matches!(execution.policy, ExecutionPolicy::InlineOnly)
-            || matches!(execution.policy, ExecutionPolicy::Adaptive { foreground_budget_ms }
-                if foreground_budget_ms != execution.foreground_budget_ms)
-        {
-            return Err(invalid());
-        }
+        validate_execution_contract(execution, work.is_side_effecting, plan.timeout_ms)?;
     }
     if binding.schema_version != 1
         || binding.connection_id.trim().is_empty()
@@ -543,5 +552,32 @@ impl SignalCapabilityGrantStore {
                 Err(error)
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn execution_contract_accepts_15s_desktop_foreground_budget_and_rejects_excess() {
+        let within_limit = ComputerExecutionContract {
+            effect: CapabilityEffect::MutateApplication,
+            policy: ExecutionPolicy::Adaptive {
+                foreground_budget_ms: 15_000,
+            },
+            foreground_budget_ms: 15_000,
+            chain_id: "chain-1".into(),
+        };
+        assert!(validate_execution_contract(&within_limit, true, 30_000).is_ok());
+
+        let over_limit = ComputerExecutionContract {
+            policy: ExecutionPolicy::Adaptive {
+                foreground_budget_ms: 15_001,
+            },
+            foreground_budget_ms: 15_001,
+            ..within_limit
+        };
+        assert!(validate_execution_contract(&over_limit, true, 30_000).is_err());
     }
 }

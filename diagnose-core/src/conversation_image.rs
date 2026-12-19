@@ -101,14 +101,22 @@ impl ImageAttachment {
                 vec![message],
                 crate::prompt::ResponseFormatSpec::None,
             );
-            policy
+            let authorized = policy
                 .authorize_request_with_history(request, &session.conversation)
-                .map_err(|e| e.agent_error())?
+                .map_err(|e| e.agent_error())?;
+            let envelope = authorized
+                .input_envelopes
+                .into_iter()
+                .next()
+                .ok_or_else(|| error("Screenshot is not authorized for the current model"))?;
+            let mut message = authorized
                 .request
                 .messages
                 .into_iter()
                 .next()
-                .ok_or_else(|| error("Screenshot is not authorized for the current model"))?
+                .ok_or_else(|| error("Screenshot is not authorized for the current model"))?;
+            message.set_label(Some(envelope));
+            message
         } else {
             message
         };
@@ -376,5 +384,102 @@ mod tests {
         };
         assert!(authorize_read(&message, Some(&policy)).is_err());
         assert!(authorize_read(&message, None).is_err());
+    }
+
+    #[test]
+    fn prepared_screenshot_preserves_exported_gateway_authority() {
+        use crate::{
+            chat::ChatMessage, image_input::validate_image_data_url, session::AgentSessionSurface,
+        };
+        use desk_agent_protocol::{AgentScope, data_lineage::*};
+        let scope = AgentScope {
+            granted: vec![],
+            expires_at: None,
+            policy_name: None,
+        };
+        let mut session =
+            PersistedAgentSession::new("conversation", "owner", "device", 1, scope.clone(), "now");
+        session.adopt_client_metadata(Some("client"), AgentSessionSurface::AiAgent);
+        session.input_revision = 1;
+        session.latest_input_seq = 1;
+        session.begin_focus_epoch(1, vec![]).unwrap();
+        session
+            .begin_turn("turn", Some("request".into()), None, 1, scope, "now")
+            .unwrap();
+        let url = "data:image/png;base64,AQID";
+        let mut message =
+            ChatMessage::tool_result("result", "call", "screen captured").with_image(url);
+        let payload = crate::model_egress::message_content_bytes(&message).unwrap();
+        message.data_envelope = Some(DataEnvelope {
+            schema_version: DATA_ENVELOPE_SCHEMA_VERSION,
+            envelope_id: "tool-result-raw".into(),
+            content: ContentRef::EphemeralObservation {
+                observation_id: "observation".into(),
+                size_bytes: payload.len() as u64,
+                expires_at_unix_ms: 600_000,
+            },
+            provenance: DataProvenance {
+                source_provider_id: "screen.current".into(),
+                source_tool_name: crate::tool_names::READ_CURRENT_SCREEN.into(),
+                source_object_id: None,
+                source_envelope_ids: vec![],
+            },
+            sensitivity: Sensitivity::Sensitive,
+            allowed_destinations: vec![],
+            retention: RetentionBoundary {
+                expires_at_unix_ms: None,
+                delete_with_run: true,
+            },
+        });
+        session.conversation.push(message);
+        let frame = crate::visual_evidence::record_live_observation(
+            &mut session,
+            "call",
+            url,
+            &validate_image_data_url(url).unwrap(),
+            300_000,
+        )
+        .unwrap();
+        let policy = ModelEgressPolicy {
+            destination: DestinationIdentity::Model {
+                connection_id: "model-gateway".into(),
+                connection_revision: 1,
+                model_id: "visual".into(),
+                profile_revision: 1,
+            },
+            selected_source_tools: [crate::tool_names::READ_CURRENT_SCREEN.to_owned()]
+                .into_iter()
+                .collect(),
+            export_authorization_id: "export-1".into(),
+            now_unix_ms: 300_000,
+            byte_cap: 1024 * 1024,
+            permission_resume: false,
+        };
+        let (attachment, pixels) =
+            ImageAttachment::prepare(&session, &frame, Some(&policy)).unwrap();
+        let restored = attachment.restore(&pixels).unwrap();
+        authorize_read(&restored, Some(&policy)).unwrap();
+
+        let same_gateway_other_model = ModelEgressPolicy {
+            destination: DestinationIdentity::Model {
+                connection_id: "model-gateway".into(),
+                connection_revision: 2,
+                model_id: "other-vision-model".into(),
+                profile_revision: 2,
+            },
+            ..policy.clone()
+        };
+        authorize_read(&restored, Some(&same_gateway_other_model)).unwrap();
+
+        let other_gateway = ModelEgressPolicy {
+            destination: DestinationIdentity::Model {
+                connection_id: "other-gateway".into(),
+                connection_revision: 1,
+                model_id: "visual".into(),
+                profile_revision: 1,
+            },
+            ..policy
+        };
+        assert!(authorize_read(&restored, Some(&other_gateway)).is_err());
     }
 }

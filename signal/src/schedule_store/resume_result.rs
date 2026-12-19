@@ -218,8 +218,7 @@ mod tests {
             "state":"pending", "created_at":"2026-09-06T00:00:00Z", "items":[{
                 "item_id":"read", "provider_id":"desktop.session", "tool_name":"inspect_desktop_session",
                 "expected_effect":"read_device", "resource_scope":["target:current_device"],
-                "operation_scope":["observe"], "suggested_ttl_seconds":120,
-                "suggested_max_uses":1, "reason":"Inspect current device"
+                "operation_scope":["observe"], "suggested_max_uses":1, "reason":"Inspect current device"
             }]
         })).unwrap());
         session.permission_requests[0].validate().unwrap();

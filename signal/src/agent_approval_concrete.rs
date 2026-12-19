@@ -267,9 +267,7 @@ async fn prepare_on_inner(
         "risk_tier": risk,
     })
     .to_string();
-    let expiry = expires_at
-        .unwrap_or_else(|| now_unix_ms.saturating_add(5 * 60 * 1_000))
-        .min(grant.expires_at_unix_ms);
+    let expiry = expires_at.unwrap_or_else(|| now_unix_ms.saturating_add(5 * 60 * 1_000));
     if expiry <= now_unix_ms {
         return Err(invalid());
     }

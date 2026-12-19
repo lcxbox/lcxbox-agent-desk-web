@@ -423,7 +423,7 @@ impl Store {
             >(&item.issued_payload_json)
                 && matches!(issued.issued_by,desk_agent_protocol::capability_grant::CapabilityGrantIssuer::AiApproval(ref p) if p.candidate_id==row.candidate_id)
             {
-                let status = if item.status == "active" && issued.expires_at_unix_ms <= now as u64 {
+                let status = if item.status == "active" && row.expires_at <= now {
                     "expired".into()
                 } else {
                     item.status

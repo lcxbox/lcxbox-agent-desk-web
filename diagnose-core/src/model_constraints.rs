@@ -12,19 +12,34 @@ pub(crate) fn project(tool: &mut ToolSpec) {
         }
         crate::tool_names::INSPECT_FILES => {
             schema["allOf"] = json!([
-                {"if":{"required":["file_name"]},"then":{"properties":{"paginate":{"const":false}},"not":{"required":["cursor"]}}},
+                {"if":{"required":["file_name"]},"then":{"properties":{"paginate":{"const":false},"max_depth":{"const":1}},"not":{"required":["cursor"]}}},
                 {"if":{"required":["cursor"]},"then":{"required":["paginate"],"properties":{"paginate":{"const":true}}}},
-                {"if":{"required":["paginate"],"properties":{"paginate":{"const":true}}},"then":{"properties":{"max_entries":{"minimum":2}}}}
+                {"if":{"required":["paginate"],"properties":{"paginate":{"const":true}}},"then":{"properties":{"max_entries":{"minimum":2},"max_depth":{"const":1}},"not":{"anyOf":[{"required":["relative_path"]},{"required":["file_name"]}]}}}
             ])
+        }
+        crate::tool_names::READ_TEXT_FILE => {
+            schema["anyOf"] = json!([
+                {"required":["file"]},
+                {"required":["directory","relative_path"]}
+            ]);
+            schema["allOf"] = json!([
+                {"if":{"required":["file"]},"then":{"not":{"anyOf":[{"required":["directory"]},{"required":["relative_path"]}]}}}
+            ]);
         }
         crate::tool_names::INSPECT_DESKTOP_UI => {
             schema["anyOf"] = json!([
                 {"required":["queries"],"properties":{"queries":{"minItems":1}}},
+                {"required":["roles"],"properties":{"roles":{"minItems":1}}},
                 {"required":["element_id"]},
+                {"required":["focused_only"],"properties":{"focused_only":{"const":true}}},
+                {"required":["root_id"],"not":{"required":["overview"],"properties":{"overview":{"const":false}}}},
                 {"required":["root_id","element_only"],"properties":{"element_only":{"const":true}}},
                 {"required":["allow_unfiltered"],"properties":{"allow_unfiltered":{"const":true}}}
             ]);
-            schema["allOf"] = json!([{"if":{"required":["element_only"],"properties":{"element_only":{"const":true}}},"then":{"properties":{"queries":{"maxItems":0}}}}]);
+            schema["allOf"] = json!([
+                {"if":{"required":["element_only"],"properties":{"element_only":{"const":true}}},"then":{"properties":{"queries":{"maxItems":0}}}},
+                {"if":{"required":["focused_only"],"properties":{"focused_only":{"const":true}}},"then":{"properties":{"element_only":{"const":false},"allow_unfiltered":{"const":false},"scope":{"const":"content"},"queries":{"maxItems":0},"roles":{"maxItems":0}},"not":{"anyOf":[{"required":["element_id"]},{"required":["wait"]}]}}}
+            ]);
         }
         "list_applications" | "read_process_list" => {
             schema["anyOf"] = json!([
@@ -40,6 +55,12 @@ pub(crate) fn project(tool: &mut ToolSpec) {
             schema["properties"]["conversion"]["allOf"] = json!([
                 {"if":{"required":["kind"],"properties":{"kind":{"enum":["markdown_to_pdf","text_to_pdf","typst_to_pdf"]}}},"then":{"not":{"anyOf":[{"required":["pages"]},{"required":["page_markers"]}]}}}
             ])
+        }
+        crate::task_status_tools::UPDATE_TASK_STATUS_TOOL_NAME => {
+            schema["allOf"] = json!([{
+                "if": {"not": {"required": ["merge"], "properties": {"merge": {"const": true}}}},
+                "then": {"properties": {"items": {"items": {"required": ["item_id", "description", "status"]}}}}
+            }]);
         }
         "launch_application" => {
             schema["allOf"] = json!([{

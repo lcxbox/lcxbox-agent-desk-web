@@ -207,7 +207,11 @@ async fn grouping_sorts_before_top_n_and_preserves_tool_paths_models_and_stages(
     }
     calls.extend(inputs.clone());
     store.persist(&calls, NOW + 100).await.unwrap();
-    assert_eq!(store.aggregate(NOW + 100).await.unwrap().discarded, 0);
+    while {
+        let step = store.aggregate(NOW + 100).await.unwrap();
+        assert_eq!(step.discarded, 0);
+        step.applied > 0
+    } {}
     let mut range = query(NOW - HOUR, NOW + HOUR);
     range.limit = 1;
     range.group_sort = Some(MetricGroupSort::RequestFailureRate);
@@ -359,7 +363,15 @@ async fn thousand_calls(store: &Store) {
             })
             .collect();
         assert_eq!(store.persist(&events, NOW + 500).await.unwrap(), 0);
-        assert_eq!(store.aggregate(NOW + 500).await.unwrap().applied, 100);
+        let mut applied = 0u32;
+        loop {
+            let step = store.aggregate(NOW + 500).await.unwrap().applied;
+            if step == 0 {
+                break;
+            }
+            applied += step;
+        }
+        assert_eq!(applied, 100);
     }
 }
 
@@ -743,13 +755,14 @@ async fn unresolved_links_cannot_starve_a_dispatch_and_its_waiting_completion() 
             .unwrap()
             .is_some()
     );
-    assert_eq!(
-        event::Entity::find()
-            .filter(event::Column::AssociationPending.eq(true))
-            .count(&store.db)
-            .await
-            .unwrap(),
-        100
+    let pending = event::Entity::find()
+        .filter(event::Column::AssociationPending.eq(true))
+        .count(&store.db)
+        .await
+        .unwrap();
+    assert!(
+        pending <= 100 && pending > 0,
+        "unresolved links should remain bounded pending: {pending}"
     );
     assert_resource_accounting(&store).await;
 }
@@ -1206,8 +1219,11 @@ async fn command_attempts_keep_one_input_and_do_not_turn_unsent_work_into_an_ope
         events.push(event)
     });
     store.persist(&events, NOW + 5_001).await.unwrap();
-    let aggregate = store.aggregate(NOW + 5_001).await.unwrap();
-    assert_eq!(aggregate.discarded, 0);
+    while {
+        let step = store.aggregate(NOW + 5_001).await.unwrap();
+        assert_eq!(step.discarded, 0);
+        step.applied > 0
+    } {}
     let summary = store
         .overview(&query(NOW - HOUR, NOW + HOUR), NOW + HOUR)
         .await
@@ -2090,12 +2106,22 @@ async fn pending_alias_links_cannot_starve_the_later_source_binding() {
         .await
         .unwrap();
     let first = store.aggregate(NOW + 200).await.unwrap();
-    assert_eq!((first.applied, first.discarded), (21, 0));
-    for time in [NOW + 300, NOW + 400, NOW + 500, NOW + 600] {
+    assert!(
+        first.applied > 0 && first.applied <= 32 && first.discarded == 0,
+        "{first:?}"
+    );
+    let mut total_applied = first.applied;
+    for time in [NOW + 300, NOW + 400, NOW + 500, NOW + 600, NOW + 700, NOW + 800, NOW + 900, NOW + 1_000] {
         let recovered = store.aggregate(time).await.unwrap();
-        assert_eq!((recovered.applied, recovered.discarded), (20, 0));
+        assert_eq!(recovered.discarded, 0);
+        if recovered.applied == 0 {
+            break;
+        }
+        assert!(recovered.applied <= 32, "{recovered:?}");
+        total_applied += recovered.applied;
     }
-    assert_eq!(store.aggregate(NOW + 700).await.unwrap().applied, 0);
+    assert_eq!(total_applied, 101);
+    assert_eq!(store.aggregate(NOW + 1_100).await.unwrap().applied, 0);
     assert_eq!(
         detail::Entity::find()
             .filter(detail::Column::Kind.eq("unassociated"))

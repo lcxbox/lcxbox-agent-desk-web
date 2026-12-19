@@ -567,7 +567,7 @@ pub(crate) fn project_arguments(
         let Some(tail) = value.get("remaining_steps").and_then(Value::as_array) else {
             return;
         };
-        if tail.len() >= crate::application_batch::MAX_STEPS
+        if tail.len() >= crate::application_batch::max_steps_for_tool(tool)
             || !value.get("application").is_some_and(Value::is_object)
             || tail
                 .iter()
@@ -590,12 +590,21 @@ pub(crate) fn project_arguments(
         if tool == "send_background_input" {
             result["window_id"] = all[0]["window_id"].clone();
         }
-        for item in &mut all {
+        let mut steps = Vec::with_capacity(all.len());
+        for mut item in all {
             let obj = item.as_object_mut().unwrap();
             obj.remove("application_id");
             obj.remove("window_id");
+            if tool == "send_background_input" {
+                let Some(action) = obj.remove("action") else {
+                    return;
+                };
+                steps.push(action);
+            } else {
+                steps.push(item);
+            }
         }
-        result["steps"] = json!(all);
+        result["steps"] = Value::Array(steps);
         *value = result;
         return;
     }
@@ -788,6 +797,7 @@ pub(crate) fn project_tool_message(
             }
             body["node_defaults"] = json!({"enabled":true,"is_protected":false});
         }
+        crate::ui_model_output::compact_model_windows(&mut value);
         message.replace_identifiers(value.to_string());
     }
 }
@@ -795,7 +805,7 @@ pub(crate) fn project_tool_message(
 /// Append only fixed host facts after egress filtering and redaction. Do not
 /// interpret status-like words in opaque device content or tool errors.
 pub(crate) fn project_call_facts(message: &mut ChatMessage) {
-    use desk_agent_protocol::agent_event::ToolStatus;
+    use desk_agent_protocol::agent_event::{ToolAuthority, ToolAuthorization, ToolStatus};
     if !matches!(message.role, ChatRole::Tool | ChatRole::UntrustedOutput)
         || message.data_envelope.is_none()
     {
@@ -827,6 +837,26 @@ pub(crate) fn project_call_facts(message: &mut ChatMessage) {
         ToolStatus::Unknown => "Reconcile the original operation. Do not retry.",
         ToolStatus::Completed | ToolStatus::Failed => "",
     };
+    let omit_host_call = status == ToolStatus::Completed
+        && message.tool_ok != Some(false)
+        && guidance.is_empty()
+        && matches!(
+            message.authorization,
+            None | Some(ToolAuthorization {
+                authority: ToolAuthority::PolicyAuto | ToolAuthority::DirectoryScope,
+                concrete_call_reviewed: false,
+            })
+        );
+    if omit_host_call {
+        if let Ok(Value::Object(mut object)) = serde_json::from_str(&message.text) {
+            if object.remove("host_call").is_some() {
+                message.replace_identifiers(Value::Object(object).to_string());
+            }
+        } else if message.text.starts_with("[host_call=") {
+            message.replace_identifiers(format!("[tool_output]\n{}", message.text));
+        }
+        return;
+    }
     let mut facts = json!({"status":status});
     if let Some(authorization) = message.authorization {
         facts["authorization"] = json!(authorization);
@@ -884,6 +914,7 @@ pub fn project_request(request: &crate::seam::ModelRequest) -> crate::seam::Mode
     };
     request.result_locators = locators.clone();
     for message in &mut request.messages {
+        message.sent_model_output = None;
         project_model_message(
             message,
             request.ui_references.as_ref(),
@@ -941,6 +972,111 @@ pub fn project_request(request: &crate::seam::ModelRequest) -> crate::seam::Mode
     project_terminal_inputs(&mut request.messages);
     project_outbound_tools(&mut request.tools, &custom);
     request
+}
+
+/// Project and fully redact a single tool result message immediately after
+/// recording it and registering `ui_references`, reusing the exact 4-step
+/// pipeline of `project_request`:
+/// 1. `project_model_message`
+/// 2. `attach_input_notice` (when present)
+/// 3. `redact_message(custom_redaction, known_secrets)`
+/// 4. `project_call_facts` + `label_evidence`
+///
+/// Safety gate: callers must supply the complete `custom_redaction` and
+/// `known_secrets` context; skips `attachment_read.is_some()` and non-tool
+/// messages so unredacted previews are never persisted or emitted.
+#[inline(never)]
+pub(crate) fn project_single_tool_message_for_model(
+    message: &mut ChatMessage,
+    ui_references: Option<&crate::ui_references::UiReferenceState>,
+    result_locators: &[crate::result_model_ids::ResultLocator],
+    normalized_input_notice: Option<&str>,
+    custom_redaction: &crate::redaction::CustomRules,
+    known_secrets: &crate::redaction::KnownSecrets,
+) -> Option<crate::chat::SentModelOutput> {
+    if !matches!(message.role, ChatRole::Tool | ChatRole::UntrustedOutput)
+        || message.attachment_read.is_some()
+        || message.sent_model_output.is_some()
+    {
+        return None;
+    }
+    let mut projected = message.clone();
+    projected.sent_model_output = None;
+    project_model_message(
+        &mut projected,
+        ui_references,
+        result_locators,
+        crate::model_profile::ModelUseCase::Agent,
+    );
+    if projected.role == ChatRole::Tool
+        && let Some(notice) = normalized_input_notice
+    {
+        attach_input_notice(&mut projected, notice);
+    }
+    redact_message(
+        &mut projected,
+        crate::model_profile::ModelUseCase::Agent,
+        custom_redaction,
+        known_secrets,
+    );
+    project_call_facts(&mut projected);
+    if let Some(references) = ui_references {
+        references.label_evidence(&mut projected);
+    }
+    let preview = if projected.text == message.text {
+        crate::chat::SentModelOutput::PreviewIdentical
+    } else {
+        crate::chat::SentModelOutput::PreviewProjected(projected.text)
+    };
+    message.sent_model_output = Some(preview.clone());
+    Some(preview)
+}
+
+/// Capture protocol-neutral model-facing tool outputs the first time a persisted
+/// tool result is sent in an authorized normal Agent model request
+/// (`#[inline(never)]` to keep async turn-phase stack frames unchanged).
+/// Messages currently in `None` or `Preview*` are promoted to frozen
+/// `Identical | Projected`; already-frozen messages are skipped.
+#[inline(never)]
+pub(crate) fn extract_first_sent_tool_outputs(
+    request: &crate::seam::ModelRequest,
+    sent_message_ids: &std::collections::HashSet<String>,
+    conversation: &[ChatMessage],
+) -> Vec<(String, crate::chat::SentModelOutput)> {
+    let mut targets: Vec<(&str, &str)> = Vec::new();
+    for message in conversation {
+        if sent_message_ids.contains(&message.message_id)
+            && matches!(message.role, ChatRole::Tool | ChatRole::UntrustedOutput)
+            && !message
+                .sent_model_output
+                .as_ref()
+                .is_some_and(crate::chat::SentModelOutput::is_frozen)
+            && message.attachment_read.is_none()
+        {
+            targets.push((message.message_id.as_str(), message.text.as_str()));
+        }
+    }
+    if targets.is_empty() {
+        return Vec::new();
+    }
+    let projected = project_request(request);
+    let mut extracted = Vec::with_capacity(targets.len());
+    for (message_id, raw_text) in targets {
+        let Some(model_message) = projected
+            .messages
+            .iter()
+            .find(|message| message.message_id == message_id)
+        else {
+            continue;
+        };
+        let frozen = if model_message.text == raw_text {
+            crate::chat::SentModelOutput::Identical
+        } else {
+            crate::chat::SentModelOutput::Projected(model_message.text.clone())
+        };
+        extracted.push((message_id.to_owned(), frozen));
+    }
+    extracted
 }
 
 /// The host's durable approval step is not a model tool exchange. Only
@@ -1361,8 +1497,8 @@ pub fn project_tool(tool: &mut crate::chat::ToolSpec) {
         schema["properties"]["action"]["required"] = json!(["step"]);
     }
     match tool.name.as_str() {
-        crate::tool_names::INSPECT_DESKTOP_UI => tool.description = "Read UI using optional root_id (desktop session, application, window or control). For macOS app tasks, first search running apps using the session root and localized/English queries, then use the returned application ID as root_id to read controls or discover windows with queries=[窗口, window]. The application catalog does not inspect windows; missing window entries do not mean capture is unavailable. Use owner_selectable_windows[].object_ref.id as the screenshot window_id. If a complete app search has no match, launch through an authorized tool and search again; increasing UI depth cannot find a non-running app. Application entries expose application_state=foreground/background/hidden when known and omit matched_queries. Without root_id, observe the foreground application. Supply queries or element_id. Queries are substring OR matches. First locate the target window and, when available, its dialog/popover/editor; search inside that observed root using task-specific localized/English labels or native_id (e.g. 标题, title-field, 完成, Done). Group needed controls together. If no separate container exists, use the window root. Only after targeted misses add control types such as AXTextField/input. Broad text/date/time queries are fallbacks: text can match every AXStaticText date and weekday. Use element_only=true only for a known result control itself, without queries; it never searches descendants. To find descendants use root_id for the smallest relevant observed region with targeted queries. When truncated=true, narrow the root first when possible; increase depth/node/byte bounds only as needed to complete that search. Only explicitly use allow_unfiltered=true when targeted searches are insufficient. Use scope=menus for menus only; scope=all reads content and menus. overview=true (default) folds collection descendants: collapsed_children marks omitted descendants, not missing UI; expand a returned collection with overview=false, or use queries/element_only, which override overview. Keep max_depth at least 12 for display text. Missing name/value/parent means null; missing supported_actions means empty. enabled=null means unknown, so inspect again before acting. Only typed toggle_state reports switch state. Returned object_ref contains only id and kind. Control location.status is available, hidden, outside_visible_area or unavailable. Available location.bounds gives visible x/y/width/height in original window screenshot pixels relative to the top-left (0,0) of location.window.id (the same pixel space as background input, not percentages or normalized coordinates). Non-available locations omit bounds and do not imply that semantic ID-based actions are unsupported. Match the name, role and position to the intended region; AXScrollArea alone does not identify the main content. If ambiguous, inspect a current window screenshot and target coordinates in the intended region. Re-read after input; if unchanged, reconsider the target instead of repeating larger scrolls or claiming success. The server validates IDs and reports invalidated objects; element_id can locate a known control. Reads require permission and never grant actions.".into(),
-        "send_raw_input" => tool.description = "Last-resort Windows-only beta: execute one bounded click/key/type/scroll step using the observed foreground application_id, only after semantic providers cannot express the step. Use the exact display/width/height/DPI from the latest current-screen observation under an R3 one-shot exact-input InputFallback grant, then inspect again: SendInput success is never semantic verification. Modifier chords, arbitrary key codes, scripts and action batches are not accepted, and any human/browser input or cancel preempts it. The server resolves the reference and checks native object lifetime and authorization. Do not provide reference metadata.".into(),
+        crate::tool_names::INSPECT_DESKTOP_UI => tool.description = "Read UI using optional root_id (desktop session, application, window or control). For macOS app or dialog tasks, first search running apps and visible accessory dialogs using the session root and localized/English queries, then use the returned application ID as root_id to read controls or discover windows with queries=[窗口, window]. Each non-Regular macOS dialog entry binds a single visible window. The application catalog does not inspect windows; missing window entries do not mean capture is unavailable. Use owner_selectable_windows[].object_ref.id as the screenshot window_id. If a complete app search has no match, launch through an authorized tool and search again; increasing UI depth cannot find a non-running app. Application entries expose application_state=foreground/background/hidden when known and omit matched_queries. Without root_id, observe the foreground application. Supply queries, roles, focused_only=true, element_id, or overview=true on a window/control root. queries are substring OR matches; roles filter native roles (OR within roles, AND with queries/root, incompatible with wait). focused_only=true returns the current keyboard-focused element within scope=content and up to 4 non-sensitive ancestor_path labels (cannot combine with queries/roles/element_id/wait or desktop/element roots). First locate the target window and, when available, its dialog/popover/editor; search inside that observed root using task-specific localized/English labels or native_id (e.g. 标题, title-field, 完成, Done). Group needed controls together. If no separate container exists, use the window root. Only after targeted misses add control types such as AXTextField/input. Broad text/date/time queries are fallbacks: text can match every AXStaticText date and weekday. Use element_only=true only for a known result control itself, without queries; it never searches descendants. To find descendants use root_id for the smallest relevant observed region with targeted queries. When truncated=true, narrow the root first when possible; increase depth/node/byte bounds only as needed to complete that search. Only explicitly use allow_unfiltered=true when targeted searches are insufficient. Use scope=menus for menus only; scope=all reads content and menus. overview=true (default) folds collection descendants: collapsed_children marks omitted descendants, not missing UI; expand a returned collection with overview=false, or use queries/element_only, which override overview. Keep max_depth at least 12 (up to 16) for display text. Missing name/value/parent means null; missing supported_actions means empty. enabled=null means unknown, so inspect again before acting. Only typed toggle_state reports switch state. Returned object_ref contains only id and kind. Window-homogeneous multi-node results lift shared window to window_defaults. Control location.status is available, hidden, outside_visible_area or unavailable. Available location.bounds gives visible x/y/width/height in original window screenshot pixels relative to the top-left (0,0) of location.window.id or window_defaults.id (the same pixel space as background input, not percentages or normalized coordinates). Non-available locations omit bounds and do not imply that semantic ID-based actions are unsupported. Match the name, role and position to the intended region; AXScrollArea alone does not identify the main content. If ambiguous, inspect a current window screenshot and target coordinates in the intended region. Re-read after input; if unchanged, reconsider the target instead of repeating larger scrolls or claiming success. The server validates IDs and reports invalidated objects; element_id can locate a known control. Reads require permission and never grant actions.".into(),
+        "send_raw_input" => tool.description = "Last-resort desktop input beta: execute one bounded click/key/type/scroll step using an observed foreground application_id (or visible single-window dialog application_id on macOS, Click only), only after semantic providers cannot express the step. Use the exact display/width/height/DPI and observation_id (required on macOS) from a fresh current-screen observation under an R3 one-shot exact-input InputFallback grant, then inspect again: raw input dispatch is never semantic verification. Modifier chords, arbitrary key codes, scripts and action batches are not accepted, and any human/browser input or cancel preempts it. The server resolves the reference and checks native object lifetime and authorization. Do not provide reference metadata.".into(),
         crate::tool_names::READ_CURRENT_SCREEN => tool.description = "Capture one whole display, or use window_id for an independent Windows/macOS window. For full-display capture display is optional: the server automatically selects the only currently attached display. If multiple displays are attached, inspect_desktop_session and choose the one matching the task before the actual call. When choosing explicitly, copy its opaque displays[].display ID into this call; never construct a native display name or escape the ID yourself. If no display was specified, execution only auto-selects when exactly one display is currently attached; multiple displays return a selection-required error. Do not use saved remote-desktop settings as the choice. Window capture needs no display discovery; never combine window_id and display. To obtain window_id: inspect_desktop_session -> inspect_desktop_ui(root_id=session ID, queries=[localized app name, English app name]) -> inspect_desktop_ui(root_id=returned application ID, queries=[窗口, window]) -> read_current_screen(window_id=owner_selectable_windows[].object_ref.id). The application catalog does not query windows; never infer capture is unsupported from missing window entries there. Do not pass an application ID as window_id. Requires screen capture authorization. The server resolves the window reference and checks native object lifetime. Minimized windows require restoration before capture. Returned width/height are original image pixel dimensions. For window screenshots, background position and UI bounds use these pixel coordinates with top-left origin (0,0); do not convert to percentages.".into(),
         "execute_wayland_output_input" => tool.description = "Perform one explicitly approved input step on the entire observed Wayland output. Use output_id from a read_current_screen observation and action.step. The server supplies the original frame and geometry; latest_observed is accepted only as best-effort evidence, with an unexpired original device receipt at submission. Never claim the frame is new or unchanged. Expired evidence requires a new observation and exact grant. Coordinates use the returned original image width/height, not a resized preview. Whole-screen authority is separate from application permission. Never replay an unknown outcome.".into(),
         _ => {}
@@ -1760,11 +1896,16 @@ mod tests {
             && input.get("action").is_some()
             && input.get("application_id").is_some()
         {
-            let mut step =
-                json!({"action":input.as_object_mut().unwrap().remove("action").unwrap()});
-            if let Some(element) = input.as_object_mut().unwrap().remove("element_id") {
-                step["element_id"] = element;
-            }
+            let action = input.as_object_mut().unwrap().remove("action").unwrap();
+            let step = if tool == "send_background_input" {
+                action
+            } else {
+                let mut step = json!({"action": action});
+                if let Some(element) = input.as_object_mut().unwrap().remove("element_id") {
+                    step["element_id"] = element;
+                }
+                step
+            };
             input["steps"] = json!([step]);
         }
         ToolCall {
@@ -2257,5 +2398,48 @@ mod tests {
         ] {
             project_arguments("execute_ui_actions", &mut value, &[]);
         }
+    }
+
+    #[test]
+    fn sent_model_output_transitions_and_single_message_preview_redaction() {
+        use crate::chat::SentModelOutput;
+        let p_id = SentModelOutput::PreviewIdentical;
+        let p_proj = SentModelOutput::PreviewProjected("p".into());
+        let f_id = SentModelOutput::Identical;
+        let f_proj = SentModelOutput::Projected("f".into());
+        assert!(SentModelOutput::allows_transition(None, Some(&p_id)));
+        assert!(SentModelOutput::allows_transition(None, Some(&p_proj)));
+        assert!(SentModelOutput::allows_transition(None, Some(&f_id)));
+        assert!(SentModelOutput::allows_transition(
+            Some(&p_proj),
+            Some(&f_id)
+        ));
+        assert!(SentModelOutput::allows_transition(
+            Some(&p_id),
+            Some(&f_proj)
+        ));
+        assert!(!SentModelOutput::allows_transition(
+            Some(&f_id),
+            Some(&p_proj)
+        ));
+        assert!(!SentModelOutput::allows_transition(Some(&f_proj), None));
+
+        let secret = "sk-super-secret-value-123456";
+        let mut msg = ChatMessage::tool_result("c1", "exec_command", format!("token={secret}"));
+        let known = crate::redaction::KnownSecrets::new([(
+            "abcdefghijklmnop".to_owned(),
+            secret.to_owned(),
+        )]);
+        let rules = crate::redaction::CustomRules::compile(0, &[]).unwrap();
+        let preview =
+            project_single_tool_message_for_model(&mut msg, None, &[], None, &rules, &known)
+                .expect("tool message should preview");
+        assert!(preview.is_preview());
+        let rendered = preview.projected_text().expect("secret must be redacted");
+        assert!(!rendered.contains(secret));
+        assert!(
+            rendered.contains(&crate::redaction::secret_placeholder("abcdefghijklmnop")),
+            "unexpected redacted output: {rendered}"
+        );
     }
 }

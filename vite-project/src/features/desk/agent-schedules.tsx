@@ -11,7 +11,7 @@ export function AgentSchedules({ open, onOpenChange, deviceId, sessionId }: {
 }) {
     // Schedule sources use the server session ID, not the client conversation UUID.
     const { t } = useTranslation();
-    const { isConnected, subscribe, sendTracked, cancelQueued } = useDeskSignaling();
+    const { isConnected, subscribe, sendTracked, cancelQueued } = useDeskSignaling({ enabled: open });
     const client = useMemo(() => new ScheduleClient(sendTracked, cancelQueued), [sendTracked, cancelQueued]);
     const [tasks, setTasks] = useState<ScheduleView[]>([]);
     const [error, setError] = useState(false);

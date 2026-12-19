@@ -18,7 +18,7 @@ const capabilities: ReadonlyArray<{ flag: Flag; platforms?: readonly string[] }>
     { flag: 'office_semantic', platforms: ['windows', 'macos', 'linux'] },
     { flag: 'iwork_semantic', platforms: ['macos'] },
     { flag: 'generic_semantic_ui' },
-    { flag: 'raw_input_fallback', platforms: ['windows'] },
+    { flag: 'raw_input_fallback', platforms: ['windows', 'macos'] },
 ];
 
 export function ComputerUseSwitchesSettings() {

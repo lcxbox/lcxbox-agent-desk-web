@@ -12,7 +12,7 @@ const review: WaylandOutputConfirmationDto = {
 const item = (overrides: Partial<GrantRequestItemDto> = {}): GrantRequestItemDto => ({
     itemId: 'step', providerId: 'desktop.output.input', toolName: 'execute_wayland_output_input',
     expectedEffect: 'input_fallback', resourceScope: [`wayland_output:${'a'.repeat(64)}`],
-    operationScope: ['wayland_output_input:exact_step'], exportDestinations: [], suggestedTtlSeconds: 60,
+    operationScope: ['wayland_output_input:exact_step'], exportDestinations: [],
     suggestedMaxUses: 1, reason: 'test', waylandOutputConfirmation: review, ...overrides,
 });
 const request = (entry: GrantRequestItemDto): PermissionRequestDto => ({

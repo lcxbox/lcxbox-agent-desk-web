@@ -762,13 +762,6 @@ pub fn project_permission_authority(
                         // expiry or revocation must not relabel a completed grant.
                         let status = if grant.remaining_uses == 0 {
                             ApprovalAuthorityStatus::Exhausted
-                        } else if grant
-                            .revoked_at_unix_ms
-                            .is_some_and(|revoked_at| revoked_at < grant.expires_at_unix_ms)
-                        {
-                            ApprovalAuthorityStatus::Withdrawn
-                        } else if grant.expires_at_unix_ms <= now_unix_ms {
-                            ApprovalAuthorityStatus::Expired
                         } else if grant.revoked_at_unix_ms.is_some() {
                             ApprovalAuthorityStatus::Withdrawn
                         } else if grant.readiness_revision != current_readiness_revision {
@@ -1955,7 +1948,6 @@ pub fn permission_item_action_json(
             "operation_scope": &item.operation_scope,
             "export_destinations": &item.export_destinations,
             "canonical_scope_input": &item.canonical_input_json,
-            "suggested_ttl_seconds": item.suggested_ttl_seconds,
             "suggested_max_uses": item.suggested_max_uses,
             });
             if let Some(target) = &item.selected_device_target {
@@ -2220,7 +2212,6 @@ pub fn permission_decision_from_reviews(
                 resource_scope: item.resource_scope.clone(),
                 operation_scope: item.operation_scope.clone(),
                 export_destinations: item.export_destinations.clone(),
-                ttl_seconds: item.suggested_ttl_seconds,
                 max_uses: item.suggested_max_uses,
             },
             ApprovalVerdict::Deny => PermissionItemDecision::Deny,
@@ -2319,6 +2310,42 @@ pub fn system_review_reason(
             "A trustworthy approval decision could not be recorded.",
         ),
     }
+}
+
+/// Whether a reviewer failure means the AI reviewer could not produce a verdict
+/// and a manually-approvable permission request should be handed to the owner.
+pub fn hands_off_to_owner(reason: crate::approval_observation::ReviewReason) -> bool {
+    use crate::approval_observation::ReviewReason;
+    matches!(
+        reason,
+        ReviewReason::Configuration
+            | ReviewReason::Provider
+            | ReviewReason::Transport
+            | ReviewReason::Stream
+            | ReviewReason::Timeout
+            | ReviewReason::LeaseExpired
+            | ReviewReason::OutputTruncated
+            | ReviewReason::InvalidDecision
+            | ReviewReason::Budget
+            | ReviewReason::Processing
+            | ReviewReason::Unknown
+    )
+}
+
+pub fn unavailable_review_reason(
+    statistics_json: Option<&str>,
+) -> crate::approval_observation::ReviewReason {
+    statistics_json
+        .and_then(|json| {
+            serde_json::from_str::<crate::approval_observation::ReviewTracking>(json).ok()
+        })
+        .and_then(|tracking| tracking.snapshot.reason)
+        .unwrap_or(crate::approval_observation::ReviewReason::Processing)
+}
+
+pub fn review_hands_off_to_owner(status: &str, statistics_json: Option<&str>) -> bool {
+    status == APPROVAL_REVIEW_STATUS_UNAVAILABLE
+        && hands_off_to_owner(unavailable_review_reason(statistics_json))
 }
 
 pub fn system_review_reason_from_code(code: &str) -> crate::approval_observation::ReviewReason {
@@ -2777,7 +2804,6 @@ pub(crate) mod tests {
                 selected_device_target: None,
                 launch_confirmation: None,
                 skill_materialize_confirmation: None,
-                suggested_ttl_seconds: 60,
                 suggested_max_uses: 1,
                 reason: "Format the project".into(),
             };
@@ -3114,7 +3140,6 @@ pub(crate) mod tests {
                     selected_device_target: None,
                     launch_confirmation: None,
                     skill_materialize_confirmation: None,
-                    suggested_ttl_seconds: 300,
                     suggested_max_uses: 1,
                     reason: "Requested operation".into(),
                 })
@@ -3177,7 +3202,6 @@ pub(crate) mod tests {
             canonical_input_digest_sha256: None,
             issued_by: CapabilityGrantIssuer::UserDecision,
             issued_at_unix_ms: 1,
-            expires_at_unix_ms: 1_000,
             remaining_uses: 1,
             limits: CapabilityGrantLimits {
                 max_bytes_per_call: 1,
@@ -3476,7 +3500,6 @@ pub(crate) mod tests {
                 "item_id": "item_1",
                 "tool_name": "fetch_public_web_page",
                 "exact_input": {"url": "https://example.com/releases"},
-                "suggested_ttl_seconds": 300,
                 "suggested_max_uses": 1,
                 "reason": "Read the release notes",
             }]})
@@ -4929,7 +4952,6 @@ pub(crate) mod tests {
                     resource_scope: vec!["directory:chosen".into()],
                     operation_scope: vec!["create_file".into()],
                     export_destinations: vec![],
-                    ttl_seconds: 300,
                     max_uses: 1,
                 },
             },
@@ -4991,7 +5013,6 @@ pub(crate) mod tests {
                     resource_scope: item.resource_scope.clone(),
                     operation_scope: item.operation_scope.clone(),
                     export_destinations: vec![],
-                    ttl_seconds: 300,
                     max_uses: 1,
                 },
             })
@@ -5051,7 +5072,6 @@ pub(crate) mod tests {
                         resource_scope: item.resource_scope.clone(),
                         operation_scope: item.operation_scope.clone(),
                         export_destinations: vec![],
-                        ttl_seconds: 300,
                         max_uses: 1,
                     }
                 } else {
@@ -5091,15 +5111,15 @@ pub(crate) mod tests {
         assert_eq!(project(&grant, 2_000, 2), exhausted);
 
         let mut grant = grant_for(&request, &request.items[0]);
-        let expired = project(&grant, 1_000, 1);
-        assert_eq!(expired[0].status, ApprovalAuthorityStatus::Expired);
-        assert!(expired[0].active_grant_ids.is_empty());
-        assert_eq!(project(&grant, 2_000, 2), expired);
-        grant.revoked_at_unix_ms = Some(1_001);
-        grant.revoked_reason = Some("Owner revoked the expired grant".into());
-        assert_eq!(project(&grant, 2_000, 2), expired);
+        // Under Option A, grants remain ActiveGrant across elapsed time until exhausted or revoked.
+        for now in [1_000, 2_000] {
+            let active = project(&grant, now, 1);
+            assert_eq!(active[0].status, ApprovalAuthorityStatus::ActiveGrant);
+            assert!(!active[0].active_grant_ids.is_empty());
+        }
 
         grant.revoked_at_unix_ms = Some(500);
+        grant.revoked_reason = Some("Owner revoked the grant".into());
         let withdrawn = project(&grant, 999, 1);
         assert_eq!(withdrawn[0].status, ApprovalAuthorityStatus::Withdrawn);
         assert_eq!(project(&grant, 2_000, 2), withdrawn);
@@ -5118,7 +5138,6 @@ pub(crate) mod tests {
                         resource_scope: item.resource_scope.clone(),
                         operation_scope: item.operation_scope.clone(),
                         export_destinations: vec![],
-                        ttl_seconds: 300,
                         max_uses: 1,
                     }
                 } else {
@@ -5460,6 +5479,42 @@ pub(crate) mod tests {
             assert!(
                 APPROVAL_REVIEW_SYSTEM_PROMPT.contains(needle),
                 "missing guidance for {needle}"
+            );
+        }
+    }
+
+    #[test]
+    fn hands_off_to_owner_only_when_reviewer_is_unavailable_not_blocked() {
+        use crate::approval_observation::ReviewReason;
+        for reason in [
+            ReviewReason::Configuration,
+            ReviewReason::Provider,
+            ReviewReason::Transport,
+            ReviewReason::Stream,
+            ReviewReason::Timeout,
+            ReviewReason::LeaseExpired,
+            ReviewReason::OutputTruncated,
+            ReviewReason::InvalidDecision,
+            ReviewReason::Budget,
+            ReviewReason::Processing,
+            ReviewReason::Unknown,
+        ] {
+            assert!(
+                hands_off_to_owner(reason),
+                "{reason:?} should hand off to owner"
+            );
+        }
+        for reason in [
+            ReviewReason::SourceExpired,
+            ReviewReason::TaskExpired,
+            ReviewReason::Policy,
+            ReviewReason::Revoked,
+            ReviewReason::SourceChanged,
+            ReviewReason::CandidateExpired,
+        ] {
+            assert!(
+                !hands_off_to_owner(reason),
+                "{reason:?} must remain fail-closed"
             );
         }
     }

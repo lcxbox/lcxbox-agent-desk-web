@@ -107,7 +107,7 @@ async fn approve_held_command(policy_changed: bool) {
             arguments_json: serde_json::json!({ "items": [{
                 "item_id": HELD_CALL, "tool_name": TOOL,
                 "exact_input": serde_json::from_str::<serde_json::Value>(&arguments).unwrap(),
-                "suggested_ttl_seconds": 120, "suggested_max_uses": 1,
+                "suggested_max_uses": 1,
                 "reason": "This scheduled operation needs approval before it runs."
             }] })
             .to_string(),
@@ -226,7 +226,6 @@ async fn approve_held_command(policy_changed: bool) {
                     resource_scope: item.resource_scope.clone(),
                     operation_scope: item.operation_scope.clone(),
                     export_destinations: item.export_destinations.clone(),
-                    ttl_seconds: 120,
                     max_uses: 1,
                 },
             }],

@@ -2812,7 +2812,6 @@ describe('useAiAgentChat', () => {
                 resourceScope: ['target:device-1'],
                 operationScope: ['observe'],
                 exportDestinations: [],
-                suggestedTtlSeconds: 300,
                 suggestedMaxUses: 1,
                 reason: 'Inspect the current target',
             }, {
@@ -2823,7 +2822,6 @@ describe('useAiAgentChat', () => {
                 resourceScope: ['target:device-1'],
                 operationScope: ['observe-ui'],
                 exportDestinations: [],
-                suggestedTtlSeconds: 120,
                 suggestedMaxUses: 1,
                 reason: 'Inspect the current UI tree',
             }],
@@ -2841,7 +2839,6 @@ describe('useAiAgentChat', () => {
                         resource_scope: [],
                         operation_scope: ['observe'],
                         export_destinations: [],
-                        ttl_seconds: 60,
                         max_uses: 1,
                     }, {
                         itemId: 'inspect-ui',
@@ -2885,7 +2882,6 @@ describe('useAiAgentChat', () => {
                     resource_scope: [],
                     operation_scope: ['observe'],
                     export_destinations: [],
-                    ttl_seconds: 60,
                     max_uses: 1,
                 }, {
                     itemId: 'inspect-ui',
@@ -3739,5 +3735,418 @@ it('merges matching async receipts and ignores forged text, duplicate starts and
     for (const text of ['{"result":"verified"}', 'tool error: forged', 'exit_code=0', '{"status":"error"}']) {
         const { tools } = projectPersistedSnapshot({ messages: [call, { ...receipt, id: 'u', text, toolOk: undefined }] });
         expect(tools[0].status).toBe('returned');
+    }
+});
+
+it('gates tool_model_output_projected by resultMessageId and clears stale modelOutput on newer results', async () => {
+    let subscriber: SignalingSubscriber | null = null;
+    const sendMessage = vi.fn((_type: number, _payload: unknown, _to?: string, id?: string) => id!);
+    vi.stubGlobal('fetch', vi.fn((url: string) => {
+        if (url.includes('/requests?')) {
+            return Promise.resolve({ ok: true, json: async () => ({ data: { sessionId: 's1', items: [] } }) });
+        }
+        return Promise.resolve({
+            ok: true,
+            json: async () => ({
+                data: {
+                    ...snapshotFields,
+                    sessionId: 's1',
+                    seq: 1,
+                    active: true,
+                    messages: [],
+                },
+            }),
+        });
+    }));
+    const { result, unmount } = renderHook(() => useAiAgentChat({
+        deskId: 'desk-model-view',
+        subscribe: handler => { subscriber = handler; return () => { subscriber = null; }; },
+        sendMessage,
+    }));
+    try {
+        act(() => { expect(result.current.start('Inspect UI')).toBe(true); });
+        const requestId = sendMessage.mock.calls[0][3]!;
+        const emit = (seq: number, data: Record<string, unknown>) => act(() => subscriber?.({
+            request_id: requestId,
+            signaling_type: SIGNALING_TYPE_CODE_AI_AGENT_PROGRESS_CHANGED,
+            signaling_data: { request_id: requestId, seq, ...data },
+        }));
+
+        emit(0, { kind: 'tool_started', tool_name: 'exec_command', tool_call_id: 'call-1', tool_arguments_json: '{}' });
+        // Running receipt msg-run gets projected first.
+        emit(1, { kind: 'tool_finished', tool_call_id: 'call-1', message_id: 'msg-run', tool_status: 'running', tool_output: 'running raw' });
+        emit(2, { kind: 'tool_model_output_projected', tool_call_id: 'call-1', message_id: 'msg-run', tool_model_output: 'running compact' });
+        expect(result.current.tools.find(t => t.callId === 'call-1')?.modelOutput).toBe('running compact');
+
+        // Stale projection for a non-matching message id is ignored.
+        emit(3, { kind: 'tool_model_output_projected', tool_call_id: 'call-1', message_id: 'msg-wrong', tool_model_output: 'stale compact' });
+        expect(result.current.tools.find(t => t.callId === 'call-1')?.modelOutput).toBe('running compact');
+
+        // Newer final tool_finished replaces output/resultMessageId and clears old modelOutput until matching projection arrives.
+        emit(4, { kind: 'tool_finished', tool_call_id: 'call-1', message_id: 'msg-final', tool_status: 'completed', tool_ok: true, tool_output: 'final raw' });
+        const afterFinish = result.current.tools.find(t => t.callId === 'call-1')!;
+        expect(afterFinish.resultMessageId).toBe('msg-final');
+        expect(afterFinish.output).toBe('final raw');
+        expect(afterFinish.modelOutput).toBeNull();
+
+        // Projection for stale msg-run must NOT touch msg-final.
+        emit(5, { kind: 'tool_model_output_projected', tool_call_id: 'call-1', message_id: 'msg-run', tool_model_output: 'late running compact' });
+        expect(result.current.tools.find(t => t.callId === 'call-1')?.modelOutput).toBeNull();
+
+        // Projection matching msg-final applies cleanly.
+        emit(6, { kind: 'tool_model_output_projected', tool_call_id: 'call-1', message_id: 'msg-final', tool_model_output: 'final compact' });
+        expect(result.current.tools.find(t => t.callId === 'call-1')?.modelOutput).toBe('final compact');
+    } finally {
+        unmount();
+    }
+});
+
+it('locks done during delayed title generation, breaks lock on new requestId, and recovers tool_call tail with finalAnswer', async () => {
+    let subscriber: SignalingSubscriber | null = null;
+    const sendMessage = vi.fn((_type: number, _payload: unknown, _to?: string, id?: string) => id!);
+    let snapshotBody: Record<string, unknown> = {
+        ...snapshotFields,
+        sessionId: 's-final',
+        seq: 1,
+        active: false,
+        messages: [],
+    };
+    vi.stubGlobal('fetch', vi.fn((url: string) => {
+        if (url.includes('/requests?')) {
+            return Promise.resolve({ ok: true, json: async () => ({ data: { sessionId: 's-final', items: [] } }) });
+        }
+        return Promise.resolve({ ok: true, json: async () => ({ data: snapshotBody }) });
+    }));
+    const { result, unmount } = renderHook(() => useAiAgentChat({
+        deskId: 'desk-final',
+        subscribe: handler => { subscriber = handler; return () => { subscriber = null; }; },
+        sendMessage,
+    }));
+    try {
+        await waitFor(() => expect(result.current.status).toBe('idle'));
+        act(() => { expect(result.current.start('Do task')).toBe(true); });
+        const req1 = sendMessage.mock.calls[0][3]!;
+        const emit = (requestId: string, seq: number, data: Record<string, unknown>) => act(() => subscriber?.({
+            request_id: requestId,
+            signaling_type: SIGNALING_TYPE_CODE_AI_AGENT_PROGRESS_CHANGED,
+            signaling_data: { request_id: requestId, seq, ...data },
+        }));
+
+        emit(req1, 0, { kind: 'turn_started', turn_id: 'turn-1' });
+        snapshotBody = {
+            ...snapshotFields,
+            sessionId: 's-final',
+            requestId: req1,
+            seq: 2,
+            active: true,
+            messages: [
+                { id: 'u1', turnId: 'turn-1', role: 'user', text: 'Do task' },
+                {
+                    id: 'a1',
+                    turnId: 'turn-1',
+                    role: 'assistant',
+                    text: 'All set',
+                    finalAnswer: true,
+                    toolCalls: [{ id: 'tc-fin', name: 'update_task_status', argumentsJson: '{}' }],
+                },
+            ],
+        };
+        emit(req1, 1, { kind: 'answer', turn_id: 'turn-1', answer: 'All set' });
+        await waitFor(() => expect(result.current.status).toBe('done'));
+        expect(result.current.canStop).toBe(false);
+        expect(result.current.turnRunning).toBe(false);
+
+        // Even when a newer snapshot arrives with active: true for the SAME requestId
+        // (e.g. during title::generate), status remains done and canStop remains false.
+        snapshotBody = { ...snapshotBody, seq: 3, active: true };
+        await act(async () => { await result.current.refreshSnapshot(); });
+        expect(result.current.status).toBe('done');
+        expect(result.current.canStop).toBe(false);
+
+        // A new requestId breaks the lock even while turn-1's finalAnswer message remains in history.
+        snapshotBody = {
+            ...snapshotBody,
+            seq: 4,
+            active: true,
+            requestId: 'req-2-new',
+        };
+        await act(async () => { await result.current.refreshSnapshot(); });
+        expect(result.current.status).toBe('modeling');
+        expect(result.current.canStop).toBe(true);
+
+        // When a non-active snapshot ends in a tool_call whose same-turn latest assistant
+        // message carries finalAnswer: true, status recovers as done.
+        snapshotBody = { ...snapshotBody, seq: 5, active: false, requestId: req1 };
+        await act(async () => { await result.current.refreshSnapshot(); });
+        expect(result.current.status).toBe('done');
+    } finally {
+        unmount();
+    }
+});
+
+it('does not deduplicate identical consecutive answers or missing-turn answers against history', async () => {
+    let subscriber: SignalingSubscriber | null = null;
+    const sendMessage = vi.fn((_type: number, _payload: unknown, _to?: string, id?: string) => id!);
+    const snapshotBody: Record<string, unknown> = {
+        ...snapshotFields,
+        sessionId: 's-dup',
+        seq: 2,
+        active: false,
+        messages: [
+            { id: 'u1', turnId: 'turn-1', role: 'user', text: 'Check' },
+            { id: 'a1', turnId: 'turn-1', role: 'assistant', text: 'OK', finalAnswer: true },
+            { id: 'u2', turnId: 'turn-2', role: 'user', text: 'Check again' },
+        ],
+    };
+    let delaySnapshots = false;
+    vi.stubGlobal('fetch', vi.fn((url: string) => {
+        if (url.includes('/requests?')) {
+            return Promise.resolve({ ok: true, json: async () => ({ data: { sessionId: 's-dup', items: [] } }) });
+        }
+        if (delaySnapshots) {
+            return new Promise(() => undefined);
+        }
+        return Promise.resolve({ ok: true, json: async () => ({ data: snapshotBody }) });
+    }));
+    const { result, unmount } = renderHook(() => useAiAgentChat({
+        deskId: 'desk-dup',
+        initialConversationId: 'conv-dup',
+        subscribe: handler => { subscriber = handler; return () => { subscriber = null; }; },
+        sendMessage,
+    }));
+    try {
+        await waitFor(() => expect(result.current.messages).toHaveLength(3));
+        delaySnapshots = true;
+        act(() => { expect(result.current.start('Check again')).toBe(true); });
+        const req2 = sendMessage.mock.calls[0][3]!;
+        // Missing turn_id must NOT fall back to text matching against turn-1's "OK".
+        act(() => subscriber?.({
+            request_id: req2,
+            signaling_type: SIGNALING_TYPE_CODE_AI_AGENT_PROGRESS_CHANGED,
+            signaling_data: { request_id: req2, seq: 0, kind: 'answer', answer: 'OK' },
+        }));
+        expect(result.current.partial).toBe('OK');
+    } finally {
+        unmount();
+    }
+});
+
+it('promotes tool model output preview to final, blocks late preview, and clears on null revert', async () => {
+    let subscriber: SignalingSubscriber | null = null;
+    const sendMessage = vi.fn((_type: number, _payload: unknown, _to?: string, id?: string) => id!);
+    vi.stubGlobal('fetch', vi.fn((url: string) => {
+        if (url.includes('/requests?')) {
+            return Promise.resolve({ ok: true, json: async () => ({ data: { sessionId: 's-stage', items: [] } }) });
+        }
+        return Promise.resolve({
+            ok: true,
+            json: async () => ({
+                data: {
+                    ...snapshotFields,
+                    sessionId: 's-stage',
+                    seq: 1,
+                    active: true,
+                    messages: [],
+                },
+            }),
+        });
+    }));
+    const { result, unmount } = renderHook(() => useAiAgentChat({
+        deskId: 'desk-stage',
+        subscribe: handler => { subscriber = handler; return () => { subscriber = null; }; },
+        sendMessage,
+    }));
+    try {
+        act(() => { expect(result.current.start('Read file')).toBe(true); });
+        const requestId = sendMessage.mock.calls[0][3]!;
+        const emit = (seq: number, data: Record<string, unknown>) => act(() => subscriber?.({
+            request_id: requestId,
+            signaling_type: SIGNALING_TYPE_CODE_AI_AGENT_PROGRESS_CHANGED,
+            signaling_data: { request_id: requestId, seq, ...data },
+        }));
+
+        emit(0, { kind: 'tool_started', tool_name: 'read_text_file', tool_call_id: 'call-stage', tool_arguments_json: '{}' });
+        emit(1, {
+            kind: 'tool_finished',
+            tool_call_id: 'call-stage',
+            message_id: 'msg-stage',
+            tool_status: 'completed',
+            tool_ok: true,
+            tool_output: 'raw text',
+            tool_model_output: 'preview text',
+            tool_model_output_stage: 'preview',
+        });
+        expect(result.current.tools.find(t => t.callId === 'call-stage')).toMatchObject({
+            output: 'raw text',
+            modelOutput: 'preview text',
+            modelOutputStage: 'preview',
+        });
+
+        // Final projection with null clears preview back to raw output.
+        emit(2, {
+            kind: 'tool_model_output_projected',
+            tool_call_id: 'call-stage',
+            message_id: 'msg-stage',
+            tool_model_output: null,
+            tool_model_output_stage: 'final',
+        });
+        expect(result.current.tools.find(t => t.callId === 'call-stage')).toMatchObject({
+            output: 'raw text',
+            modelOutput: null,
+            modelOutputStage: 'final',
+        });
+
+        // Late preview must never overwrite final.
+        emit(3, {
+            kind: 'tool_model_output_projected',
+            tool_call_id: 'call-stage',
+            message_id: 'msg-stage',
+            tool_model_output: 'late preview',
+            tool_model_output_stage: 'preview',
+        });
+        expect(result.current.tools.find(t => t.callId === 'call-stage')).toMatchObject({
+            modelOutput: null,
+            modelOutputStage: 'final',
+        });
+    } finally {
+        unmount();
+    }
+});
+
+it('suppresses stale terminalError across sending, queued, and activated awaiting claim, and clears on failed receipt', async () => {
+    localStorage.setItem('ai-agent-conversation:desk-p2a', 'conv-p2a');
+    let snapshotBody: Record<string, unknown> = {
+        ...snapshotFields,
+        sessionId: 'conv-p2a',
+        requestId: 'req-old',
+        seq: 1,
+        active: false,
+        inputRevision: 1,
+        latestInputSeq: 1,
+        handledInputSeq: 1,
+        mainRequests: [],
+        terminalError: {
+            message: 'tool call limit reached',
+            error_code: deskErrorCodeEnum.AGENT_SAME_TOOL_REPEAT_LIMIT,
+        },
+        messages: [{ id: 'u1', role: 'user', text: 'first' }],
+    };
+    const sendMessage = vi.fn((_type: number, _payload: unknown, _to?: string, id?: string) => id!);
+    vi.stubGlobal('fetch', vi.fn((url: string) => {
+        if (url.includes('/requests?')) {
+            return Promise.resolve({
+                ok: true,
+                json: async () => ({ data: { sessionId: 'conv-p2a', items: snapshotBody.mainRequests } }),
+            });
+        }
+        return Promise.resolve({ ok: true, json: async () => ({ data: snapshotBody }) });
+    }));
+    const { result, unmount } = renderHook(() => useAiAgentChat({
+        deskId: 'desk-p2a',
+        subscribe: () => () => undefined,
+        sendMessage,
+    }));
+    try {
+        await waitFor(() => {
+            expect(result.current.status).toBe('error');
+            expect(result.current.hydrating).toBe(false);
+        });
+        expect(result.current.error).not.toBeNull();
+
+        // Stage 1: sending suppresses stale terminal error.
+        act(() => { expect(result.current.start('继续')).toBe(true); });
+        const payload = sendMessage.mock.calls[0][1] as { client_message_id: string };
+        expect(result.current.error).toBeNull();
+        expect(result.current.status).not.toBe('error');
+
+        // Stage 2: queued receipt keeps stale terminal error suppressed.
+        snapshotBody = {
+            ...snapshotBody,
+            seq: 2,
+            mainRequests: [{
+                requestId: 'mr-2',
+                clientMessageId: payload.client_message_id,
+                state: 'queued',
+                inputRevision: 1,
+                acceptedAtMs: 2,
+            }],
+        };
+        await act(async () => { await result.current.refreshSnapshot(); });
+        expect(result.current.error).toBeNull();
+
+        // Stage 3: activated awaiting claim (even after inputRevision advances) stays suppressed.
+        snapshotBody = {
+            ...snapshotBody,
+            seq: 3,
+            inputRevision: 2,
+            latestInputSeq: 2,
+            mainRequests: [{
+                requestId: 'mr-2',
+                clientMessageId: payload.client_message_id,
+                state: 'activated',
+                inputRevision: 2,
+                acceptedAtMs: 2,
+            }],
+        };
+        await act(async () => { await result.current.refreshSnapshot(); });
+        expect(result.current.error).toBeNull();
+
+        // Stage 4: unclaimed failure clears suppression and re-surfaces the real error.
+        snapshotBody = {
+            ...snapshotBody,
+            seq: 4,
+            mainRequests: [{
+                requestId: 'mr-2',
+                clientMessageId: payload.client_message_id,
+                state: 'failed',
+                inputRevision: 2,
+                acceptedAtMs: 2,
+            }],
+        };
+        await act(async () => { await result.current.refreshSnapshot(); });
+        await waitFor(() => {
+            expect(result.current.status).toBe('error');
+            expect(result.current.hydrating).toBe(false);
+        });
+        expect(result.current.error).not.toBeNull();
+    } finally {
+        unmount();
+    }
+});
+
+it('keeps conversationKey stable when ensureConversation materializes a new conversation', () => {
+    const { result, unmount } = renderHook(() => useAiAgentChat({
+        deskId: 'new-conversation-key',
+        conversationStorageScope: 'new-conversation-key',
+        subscribe: () => () => {},
+        sendMessage: () => 'req-1',
+    }));
+    try {
+        expect(result.current.conversationId).toBeNull();
+        const initialKey = result.current.conversationKey;
+        expect(initialKey).toMatch(/^new:\d+$/);
+
+        let createdId = '';
+        act(() => {
+            createdId = result.current.ensureConversation();
+        });
+        expect(createdId).not.toBe('');
+        expect(result.current.conversationKey).toBe(initialKey);
+
+        act(() => {
+            result.current.selectConversation('existing-conversation');
+        });
+        expect(result.current.conversationKey).toBe('existing-conversation');
+        expect(result.current.conversationKey).not.toBe(initialKey);
+
+        act(() => {
+            result.current.reset();
+        });
+        expect(result.current.conversationId).toBeNull();
+        expect(result.current.conversationKey).toMatch(/^new:\d+$/);
+        expect(result.current.conversationKey).not.toBe(initialKey);
+        expect(result.current.conversationKey).not.toBe('existing-conversation');
+    } finally {
+        unmount();
     }
 });

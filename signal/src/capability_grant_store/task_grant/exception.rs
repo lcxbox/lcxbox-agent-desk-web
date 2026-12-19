@@ -24,11 +24,36 @@ pub(super) async fn consume(
     checked.now_unix_ms = u64::try_from(now).map_err(|_| invalid())?;
     for row in rows {
         let mut grant = crate::capability_grant_store::decode_grant(&row)?;
+        let (current_approval, ai_valid_until) = if grant.issued_by.ai_approval().is_some() {
+            match crate::agent_approval_store::current_grant_parent_with_deadline_on(
+                txn,
+                session,
+                &grant,
+                checked.now_unix_ms,
+            )
+            .await
+            {
+                Ok((prov, deadline)) => (Some(prov), Some(deadline)),
+                Err(error) if !matches!(error, DbErr::Custom(_)) => return Err(error),
+                Err(_) => continue,
+            }
+        } else {
+            (None, None)
+        };
         if !desk_diagnose_core::schedule::run_approval::matches_one_call_approval(
-            session, &grant, &checked,
+            session,
+            &grant,
+            &checked,
+            current_approval.as_ref(),
         ) {
             continue;
         }
+        let CapabilityGrantIssuer::ScheduledRunException(exc_prov) = &grant.issued_by else {
+            continue;
+        };
+        let exception_valid_until = ai_valid_until.map_or(exc_prov.valid_until_unix_ms, |ai| {
+            exc_prov.valid_until_unix_ms.min(ai)
+        });
         grant.remaining_uses = 0;
         grant.validate().map_err(|_| invalid())?;
         let timestamp =
@@ -50,7 +75,7 @@ pub(super) async fn consume(
         if changed.rows_affected != 1 {
             return Err(invalid());
         }
-        return Ok(Some((grant.grant_id, grant.expires_at_unix_ms)));
+        return Ok(Some((grant.grant_id, exception_valid_until)));
     }
     Ok(None)
 }

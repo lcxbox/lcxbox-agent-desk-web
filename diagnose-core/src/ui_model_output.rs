@@ -55,8 +55,52 @@ pub fn serialize(output: &OperationOutput) -> Result<String, serde_json::Error> 
                 !redundant
             });
         }
+        compact_model_windows(&mut value);
     }
     serde_json::to_string(&value)
+}
+
+/// Lift shared non-null `location.window` into `window_defaults` only when every node
+/// (at least 2) shares the exact same window reference; otherwise keep per-node fields intact.
+pub(crate) fn compact_model_windows(value: &mut Value) {
+    let Some(body) = value
+        .pointer_mut("/ReadContext/DesktopUiInspect")
+        .and_then(Value::as_object_mut)
+    else {
+        return;
+    };
+    if body.contains_key("window_defaults") {
+        return;
+    }
+    let Some(nodes) = body.get("nodes").and_then(Value::as_array) else {
+        return;
+    };
+    if nodes.len() < 2 {
+        return;
+    }
+    let Some(shared_window) = nodes[0]
+        .get("location")
+        .and_then(|loc| loc.get("window"))
+        .filter(|window| !window.is_null())
+        .cloned()
+    else {
+        return;
+    };
+    if !nodes.iter().all(|node| {
+        node.get("location")
+            .and_then(|loc| loc.get("window"))
+            .is_some_and(|window| window == &shared_window)
+    }) {
+        return;
+    }
+    if let Some(nodes) = body.get_mut("nodes").and_then(Value::as_array_mut) {
+        for node in nodes {
+            if let Some(loc) = node.get_mut("location").and_then(Value::as_object_mut) {
+                loc.remove("window");
+            }
+        }
+    }
+    body.insert("window_defaults".into(), shared_window);
 }
 
 /// Apply after reference expansion, before projecting IDs for the model.
@@ -107,6 +151,17 @@ pub(crate) fn expand_references(value: &mut Value) {
         .and_then(Value::as_object_mut)
     {
         let stable_token = body.remove("element_id_is_reference_token") == Some(json!(true));
+        if let Some(window_default) = body.remove("window_defaults")
+            && let Some(nodes) = body.get_mut("nodes").and_then(Value::as_array_mut)
+        {
+            for node in nodes {
+                if let Some(location) = node.get_mut("location").and_then(Value::as_object_mut) {
+                    location
+                        .entry("window")
+                        .or_insert_with(|| window_default.clone());
+                }
+            }
+        }
         if let Some(defaults) = body.remove("reference_defaults") {
             body.remove("node_defaults");
             if let Some(nodes) = body.get_mut("nodes").and_then(Value::as_array_mut) {
@@ -187,6 +242,7 @@ mod tests {
                         element_id: None,
                         matched_queries: vec![],
                         collapsed_children: 0,
+                        ancestor_path: vec![],
                         native_id: None,
                         object_ref: ObjectRef {
                             token: "app".into(),
@@ -262,6 +318,7 @@ mod tests {
                 element_id: (i % 2 == 0).then(|| format!("opaque-token-{i}")),
                 matched_queries: Vec::new(),
                 collapsed_children: 0,
+                ancestor_path: vec![],
                 native_id: None,
                 object_ref: ObjectRef {
                     token: format!("opaque-token-{i}"),
@@ -369,6 +426,7 @@ mod tests {
                     element_id: None,
                     matched_queries: vec![],
                     collapsed_children: 0,
+                    ancestor_path: vec![],
                     native_id: None,
                     object_ref: ObjectRef {
                         token: "app-token".into(),
@@ -417,5 +475,94 @@ mod tests {
                 .get("window_discovery_hint")
                 .is_none()
         );
+    }
+
+    #[test]
+    fn window_defaults_is_strictly_lossless_across_single_mixed_and_missing_windows() {
+        let win = |token: &str| ObjectRef {
+            token: token.into(),
+            snapshot_id: "snap".into(),
+            object_kind: ObjectKind::Window,
+            expires_at: String::new(),
+        };
+        let make_node = |index: usize, window: Option<ObjectRef>| UiNodeProjection {
+            location: UiNodeLocation {
+                status: if window.is_some() {
+                    UiLocationStatus::Available
+                } else {
+                    UiLocationStatus::Unavailable
+                },
+                window,
+                bounds: None,
+            },
+            application_state: None,
+            element_id: Some(format!("el-{index}")),
+            matched_queries: vec![],
+            collapsed_children: 0,
+            ancestor_path: vec![],
+            native_id: None,
+            object_ref: ObjectRef {
+                token: format!("el-{index}"),
+                snapshot_id: "snap".into(),
+                object_kind: ObjectKind::UiElement,
+                expires_at: String::new(),
+            },
+            parent_index: (index > 0).then_some(0),
+            role: "AXButton".into(),
+            name: Some(format!("B{index}")),
+            value: None,
+            is_protected: false,
+            enabled: Some(true),
+            toggle_state: None,
+            supported_actions: vec![],
+        };
+        let wrap = |nodes: Vec<UiNodeProjection>| {
+            OperationOutput::ReadContext(ReadContextOutput::DesktopUiInspect(UiInspectOutput {
+                application_token: None,
+                wait: None,
+                snapshot_id: "snap".into(),
+                adapter: ComputerUseAdapterRef {
+                    kind: ComputerUseAdapterKind::MacosAccessibility,
+                    version: "test".into(),
+                },
+                nodes,
+                owner_selectable_windows: vec![],
+                truncated: false,
+            }))
+        };
+
+        // Homogeneous window across >= 2 nodes extracts window_defaults losslessly.
+        let single_win = wrap(vec![
+            make_node(0, Some(win("w1"))),
+            make_node(1, Some(win("w1"))),
+        ]);
+        let single_encoded = serialize(&single_win).unwrap();
+        let single_json: Value = serde_json::from_str(&single_encoded).unwrap();
+        assert_eq!(
+            single_json["ReadContext"]["DesktopUiInspect"]["window_defaults"]["token"],
+            "w1"
+        );
+        assert!(
+            single_json["ReadContext"]["DesktopUiInspect"]["nodes"][0]["location"]
+                .get("window")
+                .is_none()
+        );
+        assert_eq!(deserialize(&single_encoded).unwrap(), single_win);
+
+        // Mixed windows or any node with window=None forbid extracting window_defaults.
+        for nodes in [
+            vec![make_node(0, Some(win("w1"))), make_node(1, Some(win("w2")))],
+            vec![make_node(0, Some(win("w1"))), make_node(1, None)],
+        ] {
+            let output = wrap(nodes);
+            let encoded = serialize(&output).unwrap();
+            let parsed: Value = serde_json::from_str(&encoded).unwrap();
+            assert!(
+                parsed["ReadContext"]["DesktopUiInspect"]
+                    .get("window_defaults")
+                    .is_none()
+            );
+            assert_eq!(deserialize(&encoded).unwrap(), output);
+        }
     }
 }

@@ -527,17 +527,32 @@ pub async fn get_ai_agent_session(
                 .map_err(|error| {
                     DeskSignalError::new_custom_error(DeskErrorCode::SYSTEM_ERROR, &error.message)
                 })?;
+            let handed_off_permissions =
+                crate::agent_approval_store::handed_off_permission_request_ids_on(
+                    crate::db::get_db(),
+                    &session_id,
+                    &actor_id,
+                    &target_audience,
+                    &snapshot.permission_requests,
+                )
+                .await
+                .unwrap_or_default();
             let permission_requests = snapshot
                 .permission_requests
                 .into_iter()
                 .map(|request| {
                     let decision = decisions.get(&request.request_id);
+                    let awaiting_owner = request.state
+                        == desk_diagnose_core::dynamic_run::PermissionRequestState::Pending
+                        && (desk_diagnose_core::approval_review::requires_owner_decision(&request)
+                            || handed_off_permissions.contains(&request.request_id));
                     PermissionRequestDto::with_file_evidence(
                         request,
                         &session_id,
                         &snapshot.messages,
                     )
                     .with_decision(decision)
+                    .with_awaiting_owner(awaiting_owner)
                 })
                 .collect();
             let visual_evidence = desk_diagnose_core::visual_evidence::durable_projection(

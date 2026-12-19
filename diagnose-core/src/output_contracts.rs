@@ -84,31 +84,11 @@ catalog!(
         "TaskWaitReceipt + original typed result",
         InlineOrAttachment
     ),
-    (
-        "read_system_info",
-        "ReadContext.SystemInfo",
-        InlineOrAttachment
-    ),
-    (
-        "read_process_list",
-        "ReadContext.ProcessList",
-        InlineOrAttachment
-    ),
-    (
-        "read_network_ports",
-        "ReadContext.NetworkPorts",
-        InlineOrAttachment
-    ),
-    (
-        "read_service_status",
-        "ReadContext.ServiceStatus",
-        InlineOrAttachment
-    ),
-    (
-        "read_container_list",
-        "ReadContext.ContainerList",
-        InlineOrAttachment
-    ),
+    ("read_system_info", "ReadContext.SystemInfo", Inline),
+    ("read_process_list", "ReadContext.ProcessList", Inline),
+    ("read_network_ports", "ReadContext.NetworkPorts", Inline),
+    ("read_service_status", "ReadContext.ServiceStatus", Inline),
+    ("read_container_list", "ReadContext.ContainerList", Inline),
     (
         "exec_command",
         "ExecOutput / CommandReceipt",
@@ -119,11 +99,7 @@ catalog!(
         "ReadContext.TerminalOutputInspect",
         InlineOrAttachment
     ),
-    (
-        "list_applications",
-        "ApplicationCatalogPage",
-        InlineOrAttachment
-    ),
+    ("list_applications", "ApplicationCatalogPage", Inline),
     (
         "launch_application",
         "ComputerActionCompleted<LaunchApplicationResult>",
@@ -132,13 +108,9 @@ catalog!(
     (
         "inspect_desktop_session",
         "ReadContext.DesktopSessionInspect",
-        InlineOrAttachment
+        Inline
     ),
-    (
-        "inspect_desktop_ui",
-        "ReadContext.DesktopUiInspect",
-        InlineOrAttachment
-    ),
+    ("inspect_desktop_ui", "ReadContext.DesktopUiInspect", Inline),
     (
         "read_current_screen",
         "ReadContext.ScreenCaptureCurrent",
@@ -164,11 +136,7 @@ catalog!(
         "ComputerActionCompleted",
         InlineBackgroundOrAttachment
     ),
-    (
-        "preview_computer_action",
-        "ComputerActionDraft",
-        InlineOrAttachment
-    ),
+    ("preview_computer_action", "ComputerActionDraft", Inline),
     (
         "browser_open_page",
         "BrowserActionResult / ComputerActionCompleted<BrowserActionResult>",
@@ -204,21 +172,9 @@ catalog!(
         "BrowserActionResult / ComputerActionCompleted<BrowserActionResult>",
         InlineBackgroundOrAttachment
     ),
-    (
-        "inspect_files",
-        "ReadContext.FileMetadataInspect",
-        InlineOrAttachment
-    ),
-    (
-        "search_text_files",
-        "ReadContext.FileContentSearch",
-        InlineOrAttachment
-    ),
-    (
-        "read_text_file",
-        "ReadContext.FileContentRead",
-        InlineOrAttachment
-    ),
+    ("inspect_files", "ReadContext.FileMetadataInspect", Inline),
+    ("search_text_files", "ReadContext.FileContentSearch", Inline),
+    ("read_text_file", "ReadContext.FileContentRead", Inline),
     (
         "create_work_directory",
         "ComputerActionCompleted<FileDirectoryResolveOutput>",
@@ -247,12 +203,12 @@ catalog!(
     (
         "inspect_spreadsheets",
         "ReadContext.SpreadsheetFileInspect",
-        InlineOrAttachment
+        Inline
     ),
     (
         "preview_spreadsheet_merge",
         "ReadContext.SpreadsheetMergePreview",
-        InlineOrAttachment
+        Inline
     ),
     (
         "create_workbook",
@@ -282,17 +238,17 @@ catalog!(
     (
         "inspect_live_spreadsheet",
         "ReadContext.SpreadsheetLiveInspect",
-        InlineOrAttachment
+        Inline
     ),
     (
         "inspect_live_document",
         "ReadContext.DocumentLiveInspect",
-        InlineOrAttachment
+        Inline
     ),
     (
         "inspect_live_presentation",
         "ReadContext.PresentationLiveInspect",
-        InlineOrAttachment
+        Inline
     ),
     (
         "patch_live_spreadsheet_cell",
@@ -312,17 +268,17 @@ catalog!(
     (
         "inspect_spreadsheet_cell",
         "ReadContext.SpreadsheetCopyInspect",
-        InlineOrAttachment
+        Inline
     ),
     (
         "inspect_document_file",
         "ReadContext.DocumentCopyInspect",
-        InlineOrAttachment
+        Inline
     ),
     (
         "inspect_presentation_file",
         "ReadContext.PresentationCopyInspect",
-        InlineOrAttachment
+        Inline
     ),
     (
         "patch_spreadsheet_copy",

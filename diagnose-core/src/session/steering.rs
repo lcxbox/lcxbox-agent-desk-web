@@ -74,11 +74,7 @@ impl PersistedAgentSession {
                 return None;
             }
             let turn_id = self.current_turn_id.as_ref()?;
-            if self.conversation.last().is_some_and(|m| {
-                m.turn_id.as_ref() == Some(turn_id)
-                    && m.role == ChatRole::Assistant
-                    && m.tool_calls.is_empty()
-            }) {
+            if self.has_committed_final_answer_in_turn(turn_id) {
                 return None;
             }
             if let Some(round) = &self.steering

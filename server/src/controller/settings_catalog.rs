@@ -242,6 +242,9 @@ fn build_catalog(s: &Settings) -> SettingsCatalog {
         "computer_use.allowed_application_paths",
         optional(!s.computer_use.allowed_application_paths.is_empty()),
     );
+    if cfg!(any(windows, target_os = "macos")) {
+        fields!(HOST, "ai-policy", computer_use, raw_input_fallback);
+    }
     if cfg!(target_os = "macos") {
         fields!(HOST, "ai-policy", computer_use, iwork_semantic);
     }
@@ -252,7 +255,6 @@ fn build_catalog(s: &Settings) -> SettingsCatalog {
             ai_policy,
             windows_sandbox_label_idle_minutes
         );
-        fields!(HOST, "ai-policy", computer_use, raw_input_fallback);
         fields!(
             DAEMON,
             "virtual",
@@ -417,7 +419,7 @@ mod tests {
             assert_eq!(e.origin, visible.then_some(SettingOrigin::Overridden));
             assert_eq!(
                 keys.contains("computer_use.raw_input_fallback"),
-                cfg!(windows)
+                cfg!(any(windows, target_os = "macos"))
             );
             assert_eq!(
                 keys.contains("computer_use.iwork_semantic"),

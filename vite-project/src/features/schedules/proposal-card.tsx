@@ -12,11 +12,11 @@ import { ProposalReview } from './proposal-review';
  */
 export function ScheduleProposalCards({ tools, awaitingOwnerId, onPendingCountChange }: { tools: AiAgentToolActivity[]; awaitingOwnerId?: string | null; running?: boolean; deviceId?: string; connectionId?: string; onPendingCountChange?: (count: number) => void }) {
     const { t } = useTranslation();
-    const { isConnected, subscribe, sendTracked, cancelQueued } = useDeskSignaling();
-    const client = useMemo(() => new ScheduleClient(sendTracked, cancelQueued), [sendTracked, cancelQueued]);
     const [decisions, setDecisions] = useState<Record<string, string>>({});
     const [ids, setIds] = useState<string[]>([]);
     const seen = useRef(new Set<string>());
+    const { isConnected, subscribe, sendTracked, cancelQueued } = useDeskSignaling({ enabled: ids.length > 0 });
+    const client = useMemo(() => new ScheduleClient(sendTracked, cancelQueued), [sendTracked, cancelQueued]);
     useEffect(() => {
         const unsubscribe = subscribe(client.receive);
         return () => { unsubscribe(); client.close(); };

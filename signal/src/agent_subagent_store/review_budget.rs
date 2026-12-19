@@ -811,7 +811,6 @@ async fn validate_review_subject_on(
                 || grant.run_id != authority.conversation_id
                 || grant.target_device_id != authority.review_device_id
                 || grant.revoked_at_unix_ms.is_some()
-                || grant.expires_at_unix_ms <= now_ms as u64
             {
                 return Err(invalid());
             }

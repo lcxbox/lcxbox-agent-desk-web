@@ -43,7 +43,7 @@ const item: GrantRequestItemDto = {
     itemId: 'command', providerId: 'system.command', toolName: 'exec_command',
     reason: 'Check the terminal', expectedEffect: 'execute_command',
     resourceScope: ['command_input:sha256:x'], operationScope: ['exec_command'],
-    exportDestinations: [], suggestedMaxUses: 1, suggestedTtlSeconds: 60,
+    exportDestinations: [], suggestedMaxUses: 1,
     commandConfirmation: {
         command: 'echo start; sleep 1; echo end', shell: 'bash', cwd: null, targetDeviceId: 'd',
         targetSessionId: 'host:1', timeoutMs: 15000, maxStdoutBytes: 1, maxStderrBytes: 1,

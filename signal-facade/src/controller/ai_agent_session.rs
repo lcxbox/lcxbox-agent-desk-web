@@ -391,8 +391,6 @@ pub enum PermissionItemDecisionBody {
         operation_scope: Vec<String>,
         #[serde(default, alias = "exportDestinations")]
         export_destinations: Vec<desk_agent_protocol::data_lineage::DestinationIdentity>,
-        #[serde(alias = "ttlSeconds")]
-        ttl_seconds: u32,
         #[serde(alias = "maxUses")]
         max_uses: u32,
     },
@@ -409,13 +407,11 @@ impl From<PermissionDecisionItemBody> for desk_diagnose_core::dynamic_run::Permi
                     resource_scope,
                     operation_scope,
                     export_destinations,
-                    ttl_seconds,
                     max_uses,
                 } => PermissionItemDecision::Approve {
                     resource_scope,
                     operation_scope,
                     export_destinations,
-                    ttl_seconds,
                     max_uses,
                 },
                 PermissionItemDecisionBody::Deny => PermissionItemDecision::Deny,
@@ -493,6 +489,16 @@ pub struct SnapshotMessageDto {
     /// the task originally returned by `exec_command`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub background_task_id: Option<String>,
+    /// Model-facing tool output for `message_id` when it differs from raw `text`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_output: Option<String>,
+    /// Stage of `model_output` (`preview` before first normal Agent egress, `final` once frozen).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_output_stage: Option<desk_agent_protocol::agent_event::ModelOutputStage>,
+    /// True when this assistant message was committed as the explicit final answer for its turn.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[schema(required = false)]
+    pub final_answer: bool,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -848,6 +854,16 @@ impl From<ChatMessage> for SnapshotMessageDto {
             tool_status: message.tool_status,
             authorization: message.authorization,
             background_task_id: message.background_task_id,
+            model_output: message
+                .sent_model_output
+                .as_ref()
+                .and_then(desk_diagnose_core::chat::SentModelOutput::projected_text)
+                .map(str::to_owned),
+            model_output_stage: message
+                .sent_model_output
+                .as_ref()
+                .map(desk_diagnose_core::chat::SentModelOutput::stage),
+            final_answer: message.final_answer,
         }
     }
 }
@@ -1523,12 +1539,26 @@ const SNAPSHOT_SECTIONS: [(&str, &[&str]); 5] = [
     ("skillProposals", &["skillProposals"]),
 ];
 
+struct DigestWriter<'a>(&'a mut Sha256);
+
+impl std::io::Write for DigestWriter<'_> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.update(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 /// Serialize a complete snapshot, leaving out each section whose digest the
 /// caller already holds. Every section's digest is included either way.
 pub fn sectioned_snapshot(
     snapshot: &AiAgentSessionSnapshotDto,
     known_sections: Option<&str>,
 ) -> Result<serde_json::Value, serde_json::Error> {
+    static NULL_VALUE: serde_json::Value = serde_json::Value::Null;
     let known: BTreeMap<&str, &str> = known_sections
         .unwrap_or_default()
         .split(',')
@@ -1541,14 +1571,15 @@ pub fn sectioned_snapshot(
     let mut digests = serde_json::Map::new();
     let mut omitted = Vec::new();
     for (name, fields) in SNAPSHOT_SECTIONS {
-        let section: serde_json::Map<String, serde_json::Value> = fields
-            .iter()
-            .map(|field| {
-                let content = object.get(*field).cloned().unwrap_or_default();
-                ((*field).to_owned(), content)
-            })
-            .collect();
-        let digest = format!("{:x}", Sha256::digest(serde_json::to_vec(&section)?));
+        let mut hasher = Sha256::new();
+        {
+            let section: BTreeMap<&str, &serde_json::Value> = fields
+                .iter()
+                .map(|field| (*field, object.get(*field).unwrap_or(&NULL_VALUE)))
+                .collect();
+            serde_json::to_writer(DigestWriter(&mut hasher), &section)?;
+        }
+        let digest = format!("{:x}", hasher.finalize());
         if known.get(name) == Some(&digest.as_str()) {
             for field in fields {
                 object.remove(*field);
@@ -1783,7 +1814,6 @@ pub struct CapabilityGrantDto {
     pub resource_scope: Vec<String>,
     pub operation_scope: Vec<String>,
     pub remaining_uses: u32,
-    pub expires_at_unix_ms: u64,
     pub revoked_at_unix_ms: Option<u64>,
     pub revoked_reason: Option<String>,
 }
@@ -1800,7 +1830,6 @@ impl From<desk_agent_protocol::capability_grant::CapabilityGrant> for Capability
             resource_scope: grant.resource_scope,
             operation_scope: grant.operation_scope,
             remaining_uses: grant.remaining_uses,
-            expires_at_unix_ms: grant.expires_at_unix_ms,
             revoked_at_unix_ms: grant.revoked_at_unix_ms,
             revoked_reason: grant.revoked_reason,
         }
@@ -2129,7 +2158,6 @@ pub struct GrantRequestItemDto {
     pub resource_scope: Vec<String>,
     pub operation_scope: Vec<String>,
     pub export_destinations: Vec<desk_agent_protocol::data_lineage::DestinationIdentity>,
-    pub suggested_ttl_seconds: u32,
     pub suggested_max_uses: u32,
     pub reason: String,
     pub selected_read_device_ref: Option<String>,
@@ -2164,6 +2192,11 @@ mod restore_changes_confirmation;
 pub use restore_changes_confirmation::{RestoreChangeFileDto, RestoreChangesConfirmationDto};
 
 impl PermissionRequestDto {
+    pub fn with_awaiting_owner(mut self, awaiting_owner: bool) -> Self {
+        self.awaiting_owner = awaiting_owner;
+        self
+    }
+
     pub fn with_decision(
         mut self,
         event: Option<&desk_diagnose_core::dynamic_run::PermissionDecidedEvent>,
@@ -2406,6 +2439,10 @@ pub struct PermissionRequestDto {
     pub items: Vec<GrantRequestItemDto>,
     pub created_at: String,
     pub decision: Option<PermissionDecisionSummaryDto>,
+    /// Whether the owner must decide this pending request now (e.g. interactive
+    /// command or AI approval review ended unavailable). Computed by the host.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub awaiting_owner: bool,
     /// The approval group of one model step this request belongs to; the
     /// step continues once every request of the group is decided.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2596,7 +2633,6 @@ impl PermissionRequestDto {
                         resource_scope: item.resource_scope,
                         operation_scope: item.operation_scope,
                         export_destinations: item.export_destinations,
-                        suggested_ttl_seconds: item.suggested_ttl_seconds,
                         suggested_max_uses: item.suggested_max_uses,
                         selected_read_device_ref: item
                             .selected_device_target
@@ -2621,6 +2657,7 @@ impl PermissionRequestDto {
                 .collect(),
             created_at: request.created_at,
             decision: None,
+            awaiting_owner: false,
             group: request.group.map(|group| PermissionRequestGroupDto {
                 group_id: group.group_id,
                 order: group.order,
@@ -3210,7 +3247,6 @@ mod tests {
                 launch_confirmation: None,
                 skill_materialize_confirmation: None,
                 selected_device_target: None,
-                suggested_ttl_seconds: 300,
                 suggested_max_uses: 1,
                 reason: "Confirm browser action".into(),
             }
@@ -4122,7 +4158,6 @@ mod command_snapshot_card_tests {
             selected_device_target: None,
             launch_confirmation: None,
             skill_materialize_confirmation: None,
-            suggested_ttl_seconds: 60,
             suggested_max_uses: 1,
             reason: "requested".into(),
         }
@@ -4643,5 +4678,59 @@ mod snapshot_section_tests {
         assert_eq!(tight.messages.len(), 1);
         assert_eq!(tight.messages[0].id, "m2");
         assert!(tight.page.has_more);
+    }
+
+    #[test]
+    fn snapshot_model_output_projects_only_divergent_text_and_affects_page_and_digests() {
+        use desk_diagnose_core::chat::SentModelOutput;
+
+        let mut projected = ChatMessage::tool_result("m-proj", "c-proj", "raw full payload");
+        projected.sent_model_output = Some(SentModelOutput::Projected("compact model view".into()));
+        let mut identical = ChatMessage::tool_result("m-ident", "c-ident", "same payload");
+        identical.sent_model_output = Some(SentModelOutput::Identical);
+        let unset = ChatMessage::tool_result("m-unset", "c-unset", "unsent payload");
+
+        let proj_json = serde_json::to_value(SnapshotMessageDto::from(projected.clone())).unwrap();
+        assert_eq!(proj_json["modelOutput"], "compact model view");
+        assert_eq!(proj_json["text"], "raw full payload");
+
+        let ident_json = serde_json::to_value(SnapshotMessageDto::from(identical.clone())).unwrap();
+        assert!(ident_json.get("modelOutput").is_none());
+
+        let unset_json = serde_json::to_value(SnapshotMessageDto::from(unset.clone())).unwrap();
+        assert!(unset_json.get("modelOutput").is_none());
+
+        let page_full = project_snapshot_message_page_with_devices(
+            vec![unset.clone(), projected.clone()],
+            None,
+            None,
+            8192,
+            SnapshotDeviceDisplay::default(),
+        )
+        .unwrap();
+        assert_eq!(page_full.messages.len(), 2);
+        let single_budget = serde_json::to_vec(&page_full.messages[1..2]).unwrap().len() + 2;
+        let page_tight = project_snapshot_message_page_with_devices(
+            vec![unset, projected.clone()],
+            None,
+            None,
+            single_budget,
+            SnapshotDeviceDisplay::default(),
+        )
+        .unwrap();
+        assert_eq!(page_tight.messages.len(), 1);
+        assert_eq!(page_tight.messages[0].id, "m-proj");
+        assert!(page_tight.page.has_more);
+
+        let mut snap_a = snapshot(false);
+        snap_a.messages = vec![SnapshotMessageDto::from(identical)];
+        let mut snap_b = snapshot(false);
+        snap_b.messages = vec![SnapshotMessageDto::from(projected)];
+        let digests_a = sectioned_snapshot(&snap_a, None).unwrap();
+        let digests_b = sectioned_snapshot(&snap_b, None).unwrap();
+        assert_ne!(
+            digests_a["sectionDigests"]["messages"],
+            digests_b["sectionDigests"]["messages"]
+        );
     }
 }

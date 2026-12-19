@@ -58,11 +58,13 @@ pub(crate) fn selected_application(
             process_id,
             image_path,
             fingerprint,
+            ..
         })
         | Some(ResolvedObject::UiElement {
             process_id,
             image_path,
             fingerprint,
+            ..
         }) => native::application_for_element(*process_id, image_path, fingerprint)?,
         _ => return Ok(None),
     };
@@ -83,6 +85,8 @@ pub(crate) fn validate_lifetime(application: &ObservedApplication) -> Result<(),
 fn project(app: native::WindowsForegroundApplication) -> ObservedApplication {
     ObservedApplication {
         window_handle: app.window_handle,
+        scoped_window_id: None,
+        window_title: None,
         process_id: app.process_id,
         image_path: app.image_path,
         process_started_at: Some(app.process_started_at),
@@ -92,7 +96,17 @@ fn project(app: native::WindowsForegroundApplication) -> ObservedApplication {
 pub(crate) fn window_capture_target(
     pid: u32,
     path: &str,
+    _scoped_window_id: Option<u32>,
     fingerprint: &str,
 ) -> Result<crate::worker::agent::collectors::screen_capture::WindowCaptureTarget, AgentError> {
     native::resolve_window_capture_target(pid, path, fingerprint)
+}
+
+pub(crate) fn window_capture_target_post_capture(
+    pid: u32,
+    path: &str,
+    scoped_window_id: Option<u32>,
+    fingerprint: &str,
+) -> Result<crate::worker::agent::collectors::screen_capture::WindowCaptureTarget, AgentError> {
+    window_capture_target(pid, path, scoped_window_id, fingerprint)
 }

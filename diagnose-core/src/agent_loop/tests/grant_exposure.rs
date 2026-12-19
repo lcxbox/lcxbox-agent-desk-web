@@ -379,7 +379,6 @@ async fn permission_resume_keeps_scoped_prerequisites_and_validates_exact_grants
                 export_destinations: vec![],
                 canonical_input_json: Some(exact.into()),
                 canonical_input_digest_sha256: Some(digest),
-                suggested_ttl_seconds: 300,
                 suggested_max_uses: 1,
                 reason: "open app".into(),
             }],
@@ -392,7 +391,8 @@ async fn permission_resume_keeps_scoped_prerequisites_and_validates_exact_grants
             vec![descriptor.required_capability]
         };
         if blocked == "expired" {
-            snapshot.grants[0].expires_at_unix_ms = 400;
+            snapshot.grants[0].revoked_at_unix_ms = Some(400);
+            snapshot.grants[0].revoked_reason = Some("expired_fixture".into());
         }
         if blocked == "missing_grant" {
             snapshot.grants.clear();
@@ -638,7 +638,6 @@ async fn workbench_coordinator_uses_reads_and_rejects_forged_writes_and_permissi
                 "origin": {"kind":"https","host_ascii":"app.slack.com","port":443},
                 "url": "https://app.slack.com/"
             }},
-            "suggested_ttl_seconds": 300,
             "suggested_max_uses": 1,
             "reason": "Open the page"
         }]})
@@ -2681,7 +2680,6 @@ async fn a_call_whose_card_does_not_fit_gets_a_result_and_the_step_continues() {
                     arguments_json: serde_json::json!({"items":[{
                         "item_id": "info",
                         "tool_name": "read_system_info",
-                        "suggested_ttl_seconds": 300,
                         "suggested_max_uses": 1,
                         "reason": "filler"
                     }]})

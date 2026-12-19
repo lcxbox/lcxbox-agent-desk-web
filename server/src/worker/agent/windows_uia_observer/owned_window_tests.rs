@@ -137,6 +137,8 @@ fn owned_window_semantic_scroll_moves_only_the_selected_control() {
     let native = application_by_process(std::process::id()).unwrap();
     let selected = super::super::computer_use_broker::ObservedApplication {
         window_handle: native.window_handle,
+        scoped_window_id: None,
+        window_title: None,
         process_id: native.process_id,
         image_path: native.image_path.clone(),
         process_started_at: Some(native.process_started_at),
@@ -148,6 +150,7 @@ fn owned_window_semantic_scroll_moves_only_the_selected_control() {
         allow_unfiltered: true,
         query: None,
         overview: false,
+        focused_only: false,
         element_only: false,
         max_depth: 16,
         max_nodes: 300,
@@ -242,6 +245,7 @@ fn broker_capture(password: bool) {
         allow_unfiltered: true,
         query: None,
         overview: false,
+        focused_only: false,
         element_only: false,
         max_depth: 16,
         max_nodes: 300,
@@ -317,6 +321,8 @@ fn exercise_owned_windows(capture: bool) {
     let native = application_by_process(std::process::id()).unwrap();
     let application = super::super::computer_use_broker::ObservedApplication {
         window_handle: 0,
+        scoped_window_id: None,
+        window_title: None,
         process_id: native.process_id,
         image_path: native.image_path.clone(),
         process_started_at: Some(native.process_started_at),
@@ -328,6 +334,7 @@ fn exercise_owned_windows(capture: bool) {
         allow_unfiltered: true,
         query: None,
         overview: false,
+        focused_only: false,
         element_only: false,
         max_depth: 8,
         max_nodes: 128,
@@ -357,6 +364,8 @@ fn exercise_owned_windows(capture: bool) {
     let target = application_for_element(native.process_id, &native.image_path, &beta_id).unwrap();
     let selected = super::super::computer_use_broker::ObservedApplication {
         window_handle: target.window_handle,
+        scoped_window_id: None,
+        window_title: None,
         process_id: target.process_id,
         image_path: target.image_path,
         process_started_at: Some(target.process_started_at),

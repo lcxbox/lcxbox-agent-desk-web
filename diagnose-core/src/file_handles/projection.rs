@@ -52,6 +52,7 @@ impl UiReferenceState {
             .and_then(Value::as_object_mut)
         {
             list.remove("snapshot_id");
+            list.remove("entries");
             if list.get("truncated").and_then(Value::as_bool) == Some(false) {
                 list.remove("truncated");
             }
@@ -109,7 +110,35 @@ impl UiReferenceState {
                     }
                 }
             }
-            list.insert("entries".into(), Value::Array(entries));
+            let mut directories = Vec::new();
+            let mut files = Vec::new();
+            for item in entries {
+                let is_dir = item
+                    .get("is_directory")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                if let Some(o) = item.as_object()
+                    && is_dir
+                    && !o.contains_key("directory")
+                    && !o.contains_key("modified_at")
+                    && !o.contains_key("notice")
+                    && let Some(path) = o.get("relative_path").and_then(Value::as_str)
+                {
+                    directories.push(Value::String(path.to_owned()));
+                    continue;
+                }
+                let mut item = item;
+                if let Some(o) = item.as_object_mut() {
+                    o.remove("is_directory");
+                }
+                if is_dir {
+                    directories.push(item);
+                } else {
+                    files.push(item);
+                }
+            }
+            list.insert("directories".into(), Value::Array(directories));
+            list.insert("files".into(), Value::Array(files));
             crate::result_model_ids::omit_null_fields(
                 list,
                 &["pagination_id", "pagination_consistency", "next_cursor"],

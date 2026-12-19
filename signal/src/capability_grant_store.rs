@@ -318,7 +318,7 @@ impl SignalCapabilityGrantStore {
     }
 
     /// The first of `grants` that admits this call. A text read repeating an
-    /// earlier unreleased use of a grant takes no use, so that grant stays a
+    /// earlier unexpired use of a grant takes no use, so that grant stays a
     /// candidate after its uses are spent; Prepare decides again under its
     /// write transaction.
     pub async fn find_candidate<'a>(
@@ -327,23 +327,117 @@ impl SignalCapabilityGrantStore {
         call: &CapabilityGrantCall<'_>,
     ) -> Result<Option<&'a CapabilityGrant>, DbErr> {
         for grant in grants {
-            let earlier = live_reservations_on(&self.db, grant, None).await?;
+            let earlier = reusable_read_origins_on(&self.db, grant, call.now_unix_ms).await?;
             let consumes_use = desk_diagnose_core::capability_grant::reservation_consumes_use(
                 grant,
                 call.canonical_input_digest_sha256,
-                earlier
-                    .iter()
-                    .map(|reservation| reservation.canonical_input_digest_sha256.as_str()),
+                earlier.iter().map(|(digest, _, _)| digest.as_str()),
             );
-            if desk_diagnose_core::capability_grant::is_capability_grant_candidate_for_use(
+            if !desk_diagnose_core::capability_grant::is_capability_grant_candidate_for_use(
                 grant,
                 call,
                 consumes_use,
             ) {
-                return Ok(Some(grant));
+                continue;
             }
+            if grant.issued_by.ai_approval().is_some() {
+                let txn = self.db.begin_named().await?;
+                let session_row = agent_session::Entity::find()
+                    .filter(agent_session::Column::ConversationId.eq(call.run_id))
+                    .one(&txn)
+                    .await?;
+                let valid = if let Some(row) = session_row {
+                    let session = PersistedAgentSession::decode_json(&row.state_json)
+                        .map_err(|e| DbErr::Custom(format!("invalid session: {e}")))?;
+                    match crate::agent_approval_store::current_grant_parent_with_deadline_on(
+                        &txn,
+                        &session,
+                        grant,
+                        call.now_unix_ms,
+                    )
+                    .await
+                    {
+                        Ok(_) => true,
+                        Err(DbErr::Custom(_)) => false,
+                        Err(err) => {
+                            txn.rollback().await.ok();
+                            return Err(err);
+                        }
+                    }
+                } else {
+                    false
+                };
+                txn.rollback().await.ok();
+                if !valid {
+                    continue;
+                }
+            }
+            return Ok(Some(grant));
         }
         Ok(None)
+    }
+
+    pub async fn reusable_read_grant_ids(
+        &self,
+        run_id: &str,
+        now_unix_ms: u64,
+    ) -> Result<std::collections::BTreeSet<String>, DbErr> {
+        let now = timestamp(now_unix_ms)?;
+        let rows = agent_grant_reservation::Entity::find()
+            .filter(agent_grant_reservation::Column::RunId.eq(run_id))
+            .filter(agent_grant_reservation::Column::State.ne(RESERVATION_STATUS_RELEASED))
+            .filter(agent_grant_reservation::Column::ReuseValidUntilAt.gt(now))
+            .all(&self.db)
+            .await?;
+        Ok(rows.into_iter().map(|row| row.grant_id).collect())
+    }
+
+    pub async fn filter_live_ai_parents(
+        &self,
+        run_id: &str,
+        grants: Vec<CapabilityGrant>,
+        now_unix_ms: u64,
+    ) -> Result<Vec<CapabilityGrant>, DbErr> {
+        if !grants.iter().any(|g| g.issued_by.ai_approval().is_some()) {
+            return Ok(grants);
+        }
+        let txn = self.db.begin_named().await?;
+        let session_row = agent_session::Entity::find()
+            .filter(agent_session::Column::ConversationId.eq(run_id))
+            .one(&txn)
+            .await?;
+        let session = session_row
+            .as_ref()
+            .map(|row| PersistedAgentSession::decode_json(&row.state_json))
+            .transpose()
+            .map_err(|e| DbErr::Custom(format!("invalid session: {e}")))?;
+        let mut live = Vec::with_capacity(grants.len());
+        for grant in grants {
+            if grant.issued_by.ai_approval().is_some() {
+                let Some(session) = session.as_ref() else {
+                    continue;
+                };
+                match crate::agent_approval_store::current_grant_parent_with_deadline_on(
+                    &txn,
+                    session,
+                    &grant,
+                    now_unix_ms,
+                )
+                .await
+                {
+                    Ok(_) => live.push(grant),
+                    Err(DbErr::Custom(_)) => continue,
+                    Err(err) => {
+                        txn.rollback().await.ok();
+                        return Err(err);
+                    }
+                }
+            } else {
+                live.push(grant);
+            }
+        }
+        txn.rollback().await.ok();
+        Ok(live)
     }
 
     /// Return the grant already frozen into a Prepared-or-later call. This lets
@@ -663,19 +757,25 @@ impl SignalCapabilityGrantStore {
         }
         let mut grant = decode_grant(&grant_row)?;
         let earlier = desk_diagnose_core::future::boxed(|| async {
-            live_reservations_on(&txn, &grant, None).await
+            reusable_read_origins_on(&txn, &grant, request.call.now_unix_ms).await
         })
         .await?;
         let consumes_use = desk_diagnose_core::capability_grant::reservation_consumes_use(
             &grant,
             request.call.canonical_input_digest_sha256,
+            earlier.iter().map(|(digest, _, _)| digest.as_str()),
+        );
+        let matched_origin = if !consumes_use && grant.use_policy.consumes_uses() {
             earlier
                 .iter()
-                .map(|reservation| reservation.canonical_input_digest_sha256.as_str()),
-        );
-        // A call repeating an earlier unreleased use of this grant is matched
+                .find(|(digest, _, _)| digest == request.call.canonical_input_digest_sha256)
+                .map(|(_, origin_id, origin_until)| (origin_id.clone(), *origin_until))
+        } else {
+            None
+        };
+        // A call repeating an earlier unexpired use of this grant is matched
         // like that use's own reservation: it needs no remaining use.
-        desk_diagnose_core::future::boxed(|| async {
+        let authority_valid_until = desk_diagnose_core::future::boxed(|| async {
             task_authority::match_current_on(&txn, &grant, &request.call, !consumes_use).await
         })
         .await
@@ -743,9 +843,27 @@ impl SignalCapabilityGrantStore {
             .await
         })
         .await?;
+        let (origin_reservation_id, reuse_valid_until_at) =
+            if desk_diagnose_core::capability_grant::shares_use_per_input(&grant.tool_name) {
+                let candidate_until_ms = request
+                    .call
+                    .now_unix_ms
+                    .saturating_add(120_000)
+                    .min(authority_valid_until.unwrap_or(u64::MAX));
+                let candidate_until = timestamp(candidate_until_ms)?;
+                match matched_origin {
+                    Some((origin_id, origin_until)) => {
+                        (origin_id, Some(origin_until.min(candidate_until)))
+                    }
+                    None => (reservation_id.clone(), Some(candidate_until)),
+                }
+            } else {
+                (reservation_id.clone(), None)
+            };
         desk_diagnose_core::future::boxed(|| async {
             agent_grant_reservation::ActiveModel {
                 reservation_id: Set(reservation_id.clone()),
+                origin_reservation_id: Set(origin_reservation_id),
                 grant_id: Set(request.grant_id.to_string()),
                 run_id: Set(request.call.run_id.to_string()),
                 call_id: Set(request.call_id.to_string()),
@@ -757,6 +875,7 @@ impl SignalCapabilityGrantStore {
                 state: Set(RESERVATION_STATUS_RESERVED.into()),
                 generation: Set(i64::try_from(request.generation)
                     .map_err(|_| DbErr::Custom("generation exceeds SQLite range".into()))?),
+                reuse_valid_until_at: Set(reuse_valid_until_at),
                 created_at: Set(now),
                 updated_at: Set(now),
                 ..Default::default()
@@ -1464,6 +1583,17 @@ impl SignalCapabilityGrantStore {
         request: PrepareCapabilityCall<'_>,
         selected: Option<&desk_diagnose_core::action_turn_fence::AgentTurnFence>,
     ) -> Result<CapabilityGrant, DbErr> {
+        self.validate_claimed_dispatch_for_target_with_deadline(dispatch_id, request, selected)
+            .await
+            .map(|(grant, _)| grant)
+    }
+
+    pub(crate) async fn validate_claimed_dispatch_for_target_with_deadline(
+        &self,
+        dispatch_id: &str,
+        request: PrepareCapabilityCall<'_>,
+        selected: Option<&desk_diagnose_core::action_turn_fence::AgentTurnFence>,
+    ) -> Result<(CapabilityGrant, Option<u64>), DbErr> {
         validate_prepare(&request)?;
         // The scheduled-session fence below writes even though this check
         // ultimately rolls back. Reserve the WAL writer before reading the
@@ -1557,12 +1687,13 @@ impl SignalCapabilityGrantStore {
                 return Err(DbErr::Custom("claimed dispatch grant is revoked".into()));
             }
             let grant = decode_grant(&row)?;
-            task_authority::match_current_on(&txn, &grant, &request.call, true)
-                .await
-                .map_err(|reason| {
-                    DbErr::Custom(format!("claimed dispatch grant changed: {reason:?}"))
-                })?;
-            Ok(grant)
+            let authority_valid_until =
+                task_authority::match_current_on(&txn, &grant, &request.call, true)
+                    .await
+                    .map_err(|reason| {
+                        DbErr::Custom(format!("claimed dispatch grant changed: {reason:?}"))
+                    })?;
+            Ok((grant, authority_valid_until))
         }
         .await;
         txn.rollback().await.ok();
@@ -2074,20 +2205,21 @@ async fn release_before_intent<C: sea_orm::ConnectionTrait + crate::config::Conf
         .await?
         .ok_or_else(|| DbErr::Custom("reserved capability grant was not found".into()))?;
     let mut grant = decode_grant(&grant_row)?;
-    let others = live_reservations_on(db, &grant, Some(reservation.id)).await?;
-    if desk_diagnose_core::capability_grant::reservation_consumes_use(
-        &grant,
-        &reservation.canonical_input_digest_sha256,
-        others
-            .iter()
-            .map(|other| other.canonical_input_digest_sha256.as_str()),
-    ) {
-        if grant.remaining_uses >= grant.limits.max_calls {
-            return Err(DbErr::Custom(
-                "released grant use would exceed its issued limit".into(),
-            ));
+    // UntilRevoked never consumes or restores uses. For计次 grants, refund only
+    // when the last unreleased reservation in this exact consumption group is
+    // released (never filtering by reuse expiry, never mixing independent groups).
+    if grant.use_policy.consumes_uses() {
+        let others =
+            live_reservations_for_refund_on(db, &reservation.origin_reservation_id, reservation.id)
+                .await?;
+        if others.is_empty() {
+            if grant.remaining_uses >= grant.limits.max_calls {
+                return Err(DbErr::Custom(
+                    "released grant use would exceed its issued limit".into(),
+                ));
+            }
+            grant.remaining_uses += 1;
         }
-        grant.remaining_uses += 1;
     }
     let now = timestamp(now_unix_ms)?;
     let released = agent_grant_reservation::Entity::update_many()
@@ -2140,25 +2272,62 @@ async fn release_before_intent<C: sea_orm::ConnectionTrait + crate::config::Conf
     Ok(())
 }
 
-/// Unreleased reservations of a grant whose calls share one use per canonical
-/// input; empty for every other tool, whose reservations each take a use.
-/// Prepare and release read them inside the write transaction that reserves
-/// or releases.
-async fn live_reservations_on<C: sea_orm::ConnectionTrait + crate::config::ConfigConnection>(
+/// Unexpired same-source read consumption origins for a grant whose calls
+/// share one use per canonical input. Uses the origin row's immutable
+/// `reuse_valid_until_at` so derived calls can never extend the window.
+async fn reusable_read_origins_on<C: sea_orm::ConnectionTrait + crate::config::ConfigConnection>(
     db: &C,
     grant: &CapabilityGrant,
-    excluding: Option<i64>,
-) -> Result<Vec<agent_grant_reservation::Model>, DbErr> {
+    now_unix_ms: u64,
+) -> Result<Vec<(String, String, sea_orm::prelude::DateTimeUtc)>, DbErr> {
     if !desk_diagnose_core::capability_grant::shares_use_per_input(&grant.tool_name) {
         return Ok(Vec::new());
     }
-    let mut query = agent_grant_reservation::Entity::find()
+    let now = timestamp(now_unix_ms)?;
+    let rows = agent_grant_reservation::Entity::find()
         .filter(agent_grant_reservation::Column::GrantId.eq(&grant.grant_id))
-        .filter(agent_grant_reservation::Column::State.ne(RESERVATION_STATUS_RELEASED));
-    if let Some(id) = excluding {
-        query = query.filter(agent_grant_reservation::Column::Id.ne(id));
+        .filter(agent_grant_reservation::Column::State.ne(RESERVATION_STATUS_RELEASED))
+        .filter(agent_grant_reservation::Column::ReuseValidUntilAt.gt(now))
+        .all(db)
+        .await?;
+    let mut origins: std::collections::BTreeMap<String, (String, sea_orm::prelude::DateTimeUtc)> =
+        std::collections::BTreeMap::new();
+    for row in rows {
+        let Some(until) = row.reuse_valid_until_at else {
+            continue;
+        };
+        origins
+            .entry(row.canonical_input_digest_sha256)
+            .and_modify(|entry| {
+                if until > entry.1 {
+                    *entry = (row.origin_reservation_id.clone(), until);
+                }
+            })
+            .or_insert((row.origin_reservation_id, until));
     }
-    query.all(db).await
+    Ok(origins
+        .into_iter()
+        .map(|(digest, (origin_id, until))| (digest, origin_id, until))
+        .collect())
+}
+
+/// Other unreleased reservations belonging to the exact same actual consumption
+/// group (`origin_reservation_id`). Never filters by `reuse_valid_until_at` so an
+/// expired committed consumption still blocks refunding its own group while
+/// independent later consumptions of the same file refund cleanly.
+async fn live_reservations_for_refund_on<
+    C: sea_orm::ConnectionTrait + crate::config::ConfigConnection,
+>(
+    db: &C,
+    origin_reservation_id: &str,
+    excluding: i64,
+) -> Result<Vec<agent_grant_reservation::Model>, DbErr> {
+    agent_grant_reservation::Entity::find()
+        .filter(agent_grant_reservation::Column::OriginReservationId.eq(origin_reservation_id))
+        .filter(agent_grant_reservation::Column::State.ne(RESERVATION_STATUS_RELEASED))
+        .filter(agent_grant_reservation::Column::Id.ne(excluding))
+        .all(db)
+        .await
 }
 
 pub(crate) fn decode_prepared_payload(
@@ -2391,7 +2560,6 @@ mod tests {
             canonical_input_digest_sha256: None,
             issued_by: CapabilityGrantIssuer::UserDecision,
             issued_at_unix_ms: 100,
-            expires_at_unix_ms: 10_000,
             remaining_uses: max_uses,
             limits: CapabilityGrantLimits {
                 max_bytes_per_call: 1024,
@@ -3413,7 +3581,7 @@ mod tests {
         issued.risk_tier = CapabilityRiskTier::R1;
         issued.resource_scope = vec!["external_web_host:example.com".into()];
         issued.operation_scope = vec!["fetch_public_web".into()];
-        issued.use_policy = CapabilityGrantUsePolicy::UntilExpiry;
+        issued.use_policy = CapabilityGrantUsePolicy::UntilRevoked;
         store.issue(&issued).await.unwrap();
         for index in 0..3 {
             let call_id = format!("web-call-{index}");
@@ -4604,13 +4772,16 @@ mod tests {
         let store = SignalCapabilityGrantStore::new(db.clone());
         let mut task = grant(1);
         task.schema_version = CAPABILITY_GRANT_SCHEMA_VERSION;
-        task.issued_by = CapabilityGrantIssuer::ScheduledRun(TaskGrantProvenance {
-            schedule_id: "schedule-1".into(),
-            scheduled_run_id: "scheduled-run-1".into(),
-            task_revision: 1,
-            policy_revision: 3,
-            recovery_epoch: 4,
-        });
+        task.issued_by = CapabilityGrantIssuer::ScheduledRun {
+            task: TaskGrantProvenance {
+                schedule_id: "schedule-1".into(),
+                scheduled_run_id: "scheduled-run-1".into(),
+                task_revision: 1,
+                policy_revision: 3,
+                recovery_epoch: 4,
+            },
+            exception: None,
+        };
         let row = store.issue(&task).await.unwrap();
         assert_eq!(
             row.payload_schema_version,
@@ -4624,7 +4795,8 @@ mod tests {
             vec![task.clone()]
         );
         let mut substituted = task.clone();
-        if let CapabilityGrantIssuer::ScheduledRun(parent) = &mut substituted.issued_by {
+        if let CapabilityGrantIssuer::ScheduledRun { task: parent, .. } = &mut substituted.issued_by
+        {
             parent.policy_revision += 1;
         }
         assert!(store.issue(&substituted).await.is_err());

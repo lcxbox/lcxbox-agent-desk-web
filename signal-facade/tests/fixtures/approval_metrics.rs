@@ -63,7 +63,10 @@ async fn approval_rates_cohort_dedup_and_private_facts() {
     };
     let peer = super::Store::new(store.db.clone(), store.manager, "second-node".into());
     assert_eq!(peer.persist(&events, NOW + 20_000).await.unwrap(), 0);
-    peer.aggregate(NOW + 20_000).await.unwrap();
+    while {
+        let step = peer.aggregate(NOW + 20_000).await.unwrap();
+        step.applied > 0 || step.discarded > 0
+    } {}
     let stats = peer
         .approval_overview(&filters, NOW + 21_000)
         .await

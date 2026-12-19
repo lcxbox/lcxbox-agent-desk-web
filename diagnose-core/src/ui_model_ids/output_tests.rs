@@ -577,7 +577,7 @@ fn attachment_pages_share_inline_projection_and_keep_original_proof_on_small_sta
             let raw=json!({"conversation_id":"a".repeat(64),"messages":[{"source_id":"src_compact","message_id":"long-message","revision":3,"role":"assistant","content":"零".repeat(6000),"recorded_at_unix_ms":42,"statement_timezone":"Asia/Shanghai","source_device":{"device_ref":"dev_compact","recorded_name":null,"current_name":"Laptop","historical":true}}],"related_results":[],"previous_cursor":null,"next_cursor":null,"source_observed_through_unix_ms":42,"actual_bytes":6000,"has_more":false,"partial":false,"reasons":[]});
             let history=history("read_conversation",raw.clone());
             let result=history.last().unwrap();
-            let mut delivery=prepare_delivery(&DeliveryIdentity {conversation_id:"run",actor_id:"owner",device_id:"device",message_id:"result",tool_call_id:"call"},vec![OutputPart {name:"result".into(),content:PartContent::Json(result.text.clone()),source_truncated:false}],1).unwrap();
+            let mut delivery=prepare_delivery_with_forced(&DeliveryIdentity {conversation_id:"run",actor_id:"owner",device_id:"device",message_id:"result",tool_call_id:"call"},vec![OutputPart {name:"result".into(),content:PartContent::Json(result.text.clone()),source_truncated:false}],&[true],1).unwrap();
             let mut part=delivery.attachments.remove(0);part.metadata.source_envelope=result.data_envelope.clone();
             let original=part.clone();
             let mut refs=crate::ui_references::UiReferenceState::default();refs.observe_attachment(&part).unwrap();
@@ -778,6 +778,7 @@ fn desktop_ui_inspect_final_result_view_keeps_hints_negative_facts_and_short_ids
                 element_id: None,
                 matched_queries: vec![],
                 collapsed_children: 0,
+                ancestor_path: vec![],
                 native_id: None,
                 object_ref: ObjectRef {
                     token: "opaque-application-token-secret".into(),
@@ -892,4 +893,129 @@ fn inspect_desktop_ui_projection_does_not_induce_wait_and_preserves_negative_fac
     ] {
         assert!(without_wait.description.contains(fact), "missing {fact}");
     }
+}
+
+#[test]
+fn sent_model_output_freezes_first_send_skips_attachments_and_respects_mutators() {
+    use crate::chat::SentModelOutput;
+    use crate::conversation_attachment::model_read::{Input as AttachmentReadInput, ReadReceipt};
+    use crate::model_content::{Labelling, ModelContent, Unverified};
+
+    let raw = r#"{"schema_version":1,"configuration_revision":9,"web_search_call_id":"long-call","query_sha256":"query-hash","response_sha256":"response-hash","response_bytes":200,"untrusted_external_content":true,"connector":{"connector_id":"test","display_name":"Search","requires_api_key":true,"experimental":false},"searched_at":42,"results":[{"title":"Business","url":"https://example.test/a","snippet":"ok"}]}"#;
+    let msgs = history("search_public_web", serde_json::from_str(raw).unwrap());
+    let result_id = msgs.last().unwrap().message_id.clone();
+
+    let mut attach_msg = ChatMessage::tool_result("attach-result", "call-attach", "ephemeral body");
+    attach_msg.attachment_read = Some(Box::new(ReadReceipt {
+        input: AttachmentReadInput {
+            attachment_id: "att-1".into(),
+            cursor: None,
+            queries: None,
+            start_line: Some(1),
+            end_line: Some(2),
+            ignore_case: false,
+            before_context: 0,
+            after_context: 0,
+            max_bytes: None,
+        },
+        projection_version: 1,
+        body_bytes: 14,
+        original_envelope: None,
+        consumed: false,
+        released: false,
+    }));
+
+    let mut identical_msg = ChatMessage::tool_result("identical-result", "call-id", "plain text");
+
+    let mut conversation = msgs;
+    conversation.push(attach_msg);
+    conversation.push(identical_msg.clone());
+
+    let sent_ids: std::collections::HashSet<String> = conversation
+        .iter()
+        .map(|message| message.message_id.clone())
+        .collect();
+    let request = ModelRequest::text_only(conversation.clone(), ResponseFormatSpec::None);
+
+    let extracted = extract_first_sent_tool_outputs(&request, &sent_ids, &conversation);
+    assert_eq!(extracted.len(), 2);
+    assert!(
+        !extracted.iter().any(|(id, _)| id == "attach-result"),
+        "ephemeral attachment_read bodies must not freeze sent_model_output"
+    );
+    let projected = extracted
+        .iter()
+        .find(|(id, _)| id == &result_id)
+        .unwrap()
+        .1
+        .clone();
+    assert!(
+        matches!(projected, SentModelOutput::Projected(ref text) if !text.contains("response_sha256"))
+    );
+    let identical = extracted
+        .iter()
+        .find(|(id, _)| id == "identical-result")
+        .unwrap()
+        .1
+        .clone();
+    assert_eq!(identical, SentModelOutput::Identical);
+
+    // Already-frozen messages are not extracted a second time.
+    conversation[2].sent_model_output = Some(projected.clone());
+    let second = extract_first_sent_tool_outputs(&request, &sent_ids, &conversation);
+    assert!(!second.iter().any(|(id, _)| id == &result_id));
+
+    // Model egress strips sent_model_output so wire payloads stay unchanged.
+    assert!(
+        project_request(&ModelRequest::text_only(
+            conversation.clone(),
+            ResponseFormatSpec::None
+        ))
+        .messages
+        .iter()
+        .all(|m| m.sent_model_output.is_none())
+    );
+
+    // image_input strip preserves Projected and promotes Identical -> Projected(pre-placeholder).
+    let mut projected_msg = conversation[2].clone();
+    projected_msg.replace_content_for_image_strip("stripped".into(), None);
+    assert_eq!(projected_msg.sent_model_output, Some(projected.clone()));
+
+    identical_msg.sent_model_output = Some(SentModelOutput::Identical);
+    identical_msg.replace_content_for_image_strip(
+        format!(
+            "plain text\n{}",
+            crate::image_input::IMAGE_NOT_RETAINED_PLACEHOLDER
+        ),
+        None,
+    );
+    assert_eq!(
+        identical_msg.sent_model_output,
+        Some(SentModelOutput::Projected("plain text".into()))
+    );
+
+    // Business content mutators clear sent_model_output.
+    let mut cleared = projected_msg.clone();
+    cleared.replace_content("replaced".into(), None);
+    assert!(cleared.sent_model_output.is_none());
+
+    let content = ModelContent::builder()
+        .unverified(&Unverified::new("new body"))
+        .build();
+    let cleared = projected_msg
+        .clone()
+        .with_content(
+            &content,
+            Labelling {
+                issuing: None,
+                call_id: "call",
+                source: crate::model_message_labels::ServerResultSource::DirectoryPauseToolCall,
+                request_only: true,
+            },
+        )
+        .unwrap();
+    assert!(cleared.sent_model_output.is_none());
+
+    let cleared = projected_msg.with_host_label(&content, None);
+    assert!(cleared.sent_model_output.is_none());
 }

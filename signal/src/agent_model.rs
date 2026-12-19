@@ -159,14 +159,16 @@ impl ModelSeam for MeteredModel {
         issue: desk_diagnose_core::model_context::SummaryFormatIssue,
         output_bytes: usize,
         had_code_fence: bool,
+        detail: &str,
     ) {
         log::warn!(
-            "[ai-agent] context compression format issue: generation={}, attempt={}, issue={}, output_bytes={}, had_code_fence={}",
+            "[ai-agent] context compression format issue: generation={}, attempt={}, issue={}, output_bytes={}, had_code_fence={}, detail={}",
             generation,
             attempt,
             issue.as_str(),
             output_bytes,
-            had_code_fence
+            had_code_fence,
+            detail
         );
     }
 

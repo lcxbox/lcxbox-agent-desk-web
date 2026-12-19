@@ -117,10 +117,16 @@ pub async fn claim_scheduled_permission(
             || grant.target_device_id != session.device_id
             || grant.policy_revision != session.policy_revision
             || grant.readiness_revision != readiness.revision
-            || grant.revoked_at_unix_ms.is_some()
-            || grant.expires_at_unix_ms <= now
-            || grant.issued_at_unix_ms > now
-            || grant.remaining_uses == 0
+            || grant.revoked_at_unix_ms.is_some() || match &grant.issued_by {
+            desk_agent_protocol::capability_grant::CapabilityGrantIssuer::ScheduledRunException(
+                exc,
+            ) => exc.valid_until_unix_ms <= now,
+            desk_agent_protocol::capability_grant::CapabilityGrantIssuer::ScheduledRun {
+                exception: Some(binding),
+                ..
+            } => binding.valid_until_unix_ms <= now,
+            _ => false,
+        } || grant.issued_at_unix_ms > now || grant.remaining_uses == 0
             || grant.provider_id != provider.wire.provider_id
             || grant.capability_id != capability.wire.capability_id
             || grant.effect != capability.wire.effect

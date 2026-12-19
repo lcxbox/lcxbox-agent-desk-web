@@ -21,10 +21,11 @@ function highlight(text: string, renderText: (value: string, index?: number) => 
 
 const plainText = (value: string) => value;
 
-export function CodeBlock({ text, label, format = 'auto', testId, renderText = plainText, expanded = false, showCopy = true }: {
+export function CodeBlock({ text, label, format = 'auto', testId, renderText = plainText, expanded = false, showCopy = true, headerActions }: {
     renderText?: (value: string, index?: number) => ReactNode;
     expanded?: boolean;
     showCopy?: boolean;
+    headerActions?: ReactNode;
     text: string;
     label?: string;
     format?: 'auto' | 'text';
@@ -49,6 +50,7 @@ export function CodeBlock({ text, label, format = 'auto', testId, renderText = p
                 <span className="font-mono text-[10px] uppercase tracking-wide text-muted-foreground">{json !== null ? 'JSON' : t('pages.aiAgent.codeBlock.text')}</span>
             </div>
             <div className="flex shrink-0 items-center gap-1">
+                {headerActions}
                 <Button type="button" variant="ghost" size="icon" className="agent-detail-icon size-7" aria-label={wrapLabel} title={wrapLabel} aria-pressed={wrap} onClick={() => setWrap(!wrap)}><WrapText className="size-3.5" /></Button>
                 {showCopy && <Button type="button" variant="ghost" size="icon" className="agent-detail-icon size-7" aria-label={copyLabel} title={copyLabel} onClick={async () => {
                     try { await navigator.clipboard.writeText(text); setCopyState('copied'); }

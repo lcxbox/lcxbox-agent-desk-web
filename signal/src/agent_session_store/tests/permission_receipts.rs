@@ -47,7 +47,6 @@ async fn seed(db: DatabaseConnection) -> (SignalAgentSessionStore, Vec<Permissio
                 export_destinations: vec![],
                 canonical_input_json: None,
                 canonical_input_digest_sha256: None,
-                suggested_ttl_seconds: 300,
                 suggested_max_uses: 2,
                 reason: "Inspect selected target".into(),
             })
@@ -89,7 +88,6 @@ async fn seed(db: DatabaseConnection) -> (SignalAgentSessionStore, Vec<Permissio
                 resource_scope: vec!["target:device-1".into()],
                 operation_scope: vec!["observe".into()],
                 export_destinations: vec![],
-                ttl_seconds: 120,
                 max_uses: 1,
             },
         },
@@ -421,15 +419,7 @@ async fn changed_or_incomplete_decisions_and_foreign_subjects_cannot_replay() {
     .await;
     decide(&store, &decisions, true).await.unwrap();
     let saved = state(&store).await;
-    for change in [
-        "deny",
-        "scope",
-        "operation",
-        "ttl",
-        "uses",
-        "duplicate",
-        "missing",
-    ] {
+    for change in ["deny", "scope", "operation", "uses", "duplicate", "missing"] {
         let mut changed = decisions.clone();
         if change == "deny" {
             changed[0].decision = PermissionItemDecision::Deny;
@@ -440,7 +430,6 @@ async fn changed_or_incomplete_decisions_and_foreign_subjects_cannot_replay() {
         } else if let PermissionItemDecision::Approve {
             resource_scope,
             operation_scope,
-            ttl_seconds,
             max_uses,
             ..
         } = &mut changed[0].decision
@@ -448,7 +437,6 @@ async fn changed_or_incomplete_decisions_and_foreign_subjects_cannot_replay() {
             match change {
                 "scope" => resource_scope.clear(),
                 "operation" => operation_scope.clear(),
-                "ttl" => *ttl_seconds = 60,
                 "uses" => *max_uses = 2,
                 _ => unreachable!(),
             }
@@ -675,8 +663,8 @@ async fn conflicting_first_decisions_from_independent_pools_keep_only_the_winner
             .unwrap(),
     );
     let mut different = decisions.clone();
-    if let PermissionItemDecision::Approve { ttl_seconds, .. } = &mut different[0].decision {
-        *ttl_seconds = 60;
+    if let PermissionItemDecision::Approve { max_uses, .. } = &mut different[0].decision {
+        *max_uses = 2;
     }
     let (left, right) = tokio::join!(
         decide(&first, &decisions, true),
@@ -745,7 +733,6 @@ async fn batch_permission_decision_events_for_snapshot_match_single_reads_and_en
             export_destinations: vec![],
             canonical_input_json: None,
             canonical_input_digest_sha256: None,
-            suggested_ttl_seconds: 300,
             suggested_max_uses: 2,
             reason: "Second request".into(),
         }],

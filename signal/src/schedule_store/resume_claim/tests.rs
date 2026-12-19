@@ -615,7 +615,7 @@ async fn a_first_claim_yields_to_owner_triggers_waits_bindings_and_awaited_work(
                         "item_id": "read", "provider_id": "desktop.session",
                         "tool_name": "inspect_desktop_session", "expected_effect": "read_device",
                         "resource_scope": ["target:current_device"], "operation_scope": ["observe"],
-                        "suggested_ttl_seconds": 120, "suggested_max_uses": 1,
+                        "suggested_max_uses": 1,
                         "reason": "Inspect current device"
                     }]
                 }))

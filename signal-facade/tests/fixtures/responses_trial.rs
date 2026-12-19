@@ -87,7 +87,7 @@ fn redundant(input: &Input<'_>, message: &ChatMessage) -> Option<Redundancy> {
     let projected: Value = serde_json::from_str(&message.text).ok()?;
     if !loaded.windows(2).all(|w| w[0] < w[1])
         || raw != json!({"loaded":loaded})
-        || projected != json!({"loaded":loaded,"host_call":{"status":ToolStatus::Completed}})
+        || projected != json!({"loaded":loaded})
     {
         return None;
     }

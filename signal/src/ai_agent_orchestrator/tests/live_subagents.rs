@@ -529,7 +529,7 @@ async fn personal_worker_web_request_scenario() {
             arguments_json: json!({"items":[{
                 "item_id": "web", "tool_name": "fetch_public_web_page",
                 "exact_input": {"url": "https://example.com/releases"},
-                "suggested_ttl_seconds": 300, "suggested_max_uses": 1,
+                "suggested_max_uses": 1,
                 "reason": "Read the release notes",
             }]})
             .to_string(),

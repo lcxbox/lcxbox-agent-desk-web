@@ -818,7 +818,6 @@ async fn a_template_command_after_a_free_one_runs_exempt_after_the_decision() {
                     resource_scope: item.resource_scope.clone(),
                     operation_scope: item.operation_scope.clone(),
                     export_destinations: vec![],
-                    ttl_seconds: 60,
                     max_uses: 1,
                 },
             }],

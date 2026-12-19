@@ -1,6 +1,13 @@
 //! Provider compression and checkpoint acceptance under the host's
 //! conditional session save.
 use super::*;
+use crate::chat::TokenUsage;
+
+fn flush_auxiliary_usage(session: &mut PersistedAgentSession, pending: &mut Vec<TokenUsage>) {
+    for usage in pending.drain(..) {
+        session.record_auxiliary_usage(usage);
+    }
+}
 
 fn build_compression_request(
     deps: &LoopDeps<'_>,
@@ -79,6 +86,8 @@ pub(super) async fn apply_checkpoint(
     // reserving budget; if actual wire encoding exceeds the limit, drop the
     // oldest remaining group and retry until it fits or the required batch fails.
     let model_conversation = session.model_conversation();
+    plan.project_with_ui_references(&model_conversation, &session.ui_references)
+        .map_err(model_context_error)?;
     let (authorized_input, request) = loop {
         let authorized_input = match deps.model.model_egress_policy()? {
             Some(policy) => match crate::model_context::authorize_compression_input(
@@ -165,29 +174,50 @@ pub(super) async fn apply_checkpoint(
     let mut attempt: u32 = 0;
     let mut current_request = request;
     let mut current_identity = compression_identity.clone();
+    // Defer mutating `session.focus_epoch` until the retry loop exits so
+    // `agent_data::prepare_request` on `format-retry-1` still matches the
+    // persisted session snapshot.
+    let mut pending_usage = Vec::<TokenUsage>::new();
     let (turn, mut validated, compression_usage, compression_observation) = loop {
         let _observation_preflight = crate::model_observability::PreflightObservation::new(
             current_request.observation.clone(),
         );
         current_request.compression_identity = Some(current_identity.clone());
-        crate::future::boxed(|| agent_data::prepare_request(deps, session, &mut current_request))
-            .await?;
-        let budget = call_budget::reserve_model(
+        if let Err(error) = crate::future::boxed(|| {
+            agent_data::prepare_request(deps, session, &mut current_request)
+        })
+        .await
+        {
+            flush_auxiliary_usage(session, &mut pending_usage);
+            return Err(error);
+        }
+        let budget = match call_budget::reserve_model(
             deps,
             session,
             &mut current_request,
             &current_identity,
             crate::subagent::reservation::DelegationCallKind::ContextSummary,
         )
-        .await?;
+        .await
+        {
+            Ok(budget) => budget,
+            Err(error) => {
+                flush_auxiliary_usage(session, &mut pending_usage);
+                return Err(error);
+            }
+        };
         let mut compression_sink = crate::seam::NullTurnSink;
         let compression_observation = current_request.observation.clone();
         let dial_result =
             phases::dial_request(deps.model, current_request, &mut compression_sink).await;
-        call_budget::settle_model(deps, session, budget, &dial_result).await?;
+        if let Err(error) = call_budget::settle_model(deps, session, budget, &dial_result).await {
+            flush_auxiliary_usage(session, &mut pending_usage);
+            return Err(error);
+        }
         let turn = match dial_result {
             Ok(turn) => turn,
             Err(error) => {
+                flush_auxiliary_usage(session, &mut pending_usage);
                 let kind = compression_failure_for_provider_error(&error);
                 return Err(report_context_compression_failure(
                     deps.model,
@@ -202,10 +232,11 @@ pub(super) async fn apply_checkpoint(
             tokens: turn.usage,
             reasoning_tokens: turn.provider_meta.reasoning_tokens,
         };
-        session.record_auxiliary_usage(turn.usage);
+        pending_usage.push(turn.usage);
         let disposition = match classify_model_turn(&turn) {
             Ok(disposition) => disposition,
             Err(_) => {
+                flush_auxiliary_usage(session, &mut pending_usage);
                 if let Some(context) = &compression_observation {
                     context.output(
                         crate::model_observability::OutputOutcome::InvalidProtocol,
@@ -230,6 +261,7 @@ pub(super) async fn apply_checkpoint(
             }
         };
         if let Some(kind) = disposition_failure {
+            flush_auxiliary_usage(session, &mut pending_usage);
             if let Some(context) = &compression_observation {
                 context.output(
                     match disposition {
@@ -253,9 +285,16 @@ pub(super) async fn apply_checkpoint(
             .await);
         }
         let created_at = (deps.clock)();
-        let provenance = deps
+        let provenance = match deps
             .model
-            .context_compression_provenance(turn_id, &created_at)?;
+            .context_compression_provenance(turn_id, &created_at)
+        {
+            Ok(provenance) => provenance,
+            Err(error) => {
+                flush_auxiliary_usage(session, &mut pending_usage);
+                return Err(error);
+            }
+        };
         match crate::model_context::parse_validated_context_summary_diagnosed(
             &turn.text, &plan, provenance,
         ) {
@@ -275,9 +314,11 @@ pub(super) async fn apply_checkpoint(
                     parse_err.issue,
                     turn.text.len(),
                     parse_err.had_code_fence,
+                    &parse_err.detail,
                 );
                 if attempt == 0 {
                     if !lease_is_current(deps).await {
+                        flush_auxiliary_usage(session, &mut pending_usage);
                         return Err(report_context_compression_failure(
                             deps.model,
                             FailureKind::StaleContext,
@@ -318,6 +359,7 @@ pub(super) async fn apply_checkpoint(
                         continue;
                     }
                 }
+                flush_auxiliary_usage(session, &mut pending_usage);
                 let kind = compression_failure_for_context_error(&parse_err.error);
                 return Err(report_context_compression_failure(
                     deps.model,
@@ -329,6 +371,7 @@ pub(super) async fn apply_checkpoint(
             }
         }
     };
+    flush_auxiliary_usage(session, &mut pending_usage);
     if let Some(input) = &authorized_input {
         let policy = deps.model.model_egress_policy()?;
         if policy.as_ref().is_none_or(|policy| {

@@ -189,11 +189,8 @@ pub async fn capture_rounds(
 pub fn check(body: &Value, child: bool) {
     let text = body.to_string();
     assert!(text.contains("120 GB free"), "{text}");
-    assert!(
-        text.contains("host_call") && text.contains("completed"),
-        "{text}"
-    );
-    assert_eq!(text.contains("policy_auto"), child, "{text}");
+    assert!(!text.contains("host_call"), "{text}");
+    assert!(!text.contains("policy_auto"), "{text}");
     assert!(
         !text.contains("private-child-result")
             && !text.contains("evidence_refs")

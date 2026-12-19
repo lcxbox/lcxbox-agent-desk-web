@@ -136,7 +136,7 @@ async fn controller_replays_before_readiness_and_rejects_changed_target_without_
         assert_eq!(state(&store).await, saved);
     }
     let mut changed = payload.clone();
-    changed["items"][1]["ttl_seconds"] = serde_json::json!(60);
+    changed["items"][1]["max_uses"] = serde_json::json!(2);
     let response: serde_json::Value = actix_web::test::call_and_read_body_json(
         &app,
         actix_web::test::TestRequest::post()

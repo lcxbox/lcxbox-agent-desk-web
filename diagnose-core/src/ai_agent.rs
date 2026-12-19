@@ -236,6 +236,7 @@ pub const WINDOWS_UIA_ADAPTER_ID: &str = "windows.uia";
 pub const MACOS_ACCESSIBILITY_ADAPTER_ID: &str = "macos.accessibility";
 pub const LINUX_ATSPI_ADAPTER_ID: &str = "linux.atspi";
 pub const WINDOWS_RAW_INPUT_ADAPTER_ID: &str = "windows.raw_input";
+pub const MACOS_RAW_INPUT_ADAPTER_ID: &str = "macos.raw_input";
 pub const IWORK_NUMBERS_ADAPTER_ID: &str = "iwork.numbers.scripting_bridge";
 pub const IWORK_PAGES_ADAPTER_ID: &str = "iwork.pages.scripting_bridge";
 pub const IWORK_KEYNOTE_ADAPTER_ID: &str = "iwork.keynote.scripting_bridge";
@@ -253,7 +254,10 @@ pub const WINDOWS_UIA_ADAPTER_VERSION: &str = "a4-windows-uia-read/v1";
 pub const MACOS_BACKGROUND_INPUT_ADAPTER_VERSION: &str = "macos-background-input/v1";
 pub const MACOS_ACCESSIBILITY_ADAPTER_VERSION: &str = "macos-accessibility-read/v1";
 pub const LINUX_ATSPI_ADAPTER_VERSION: &str = "linux-atspi/v1";
-pub const WINDOWS_RAW_INPUT_ADAPTER_VERSION: &str = "windows-sendinput-single-step/v1";
+pub const WINDOWS_RAW_INPUT_ADAPTER_VERSION: &str =
+    desk_agent_protocol::computer_use::WINDOWS_RAW_INPUT_ADAPTER_VERSION;
+pub const MACOS_RAW_INPUT_ADAPTER_VERSION: &str =
+    desk_agent_protocol::computer_use::MACOS_RAW_INPUT_ADAPTER_VERSION;
 pub const IWORK_ADAPTER_VERSION: &str = "iwork-scripting-bridge/1";
 pub const BROWSER_EXTENSION_ADAPTER_VERSION: &str = "lcxbox-browser-extension/1";
 pub const OUTLOOK_NEW_MAILTO_ADAPTER_VERSION: &str = "outlook-new-mailto-handoff/v1";
@@ -285,6 +289,36 @@ pub fn valid_ui_adapter(
         _ => return false,
     };
     adapter.version == version
+}
+
+pub fn valid_raw_input_adapter(
+    adapter: &desk_agent_protocol::computer_use::ComputerUseAdapterRef,
+) -> bool {
+    use desk_agent_protocol::computer_use::ComputerUseAdapterKind;
+    let version = match adapter.kind {
+        ComputerUseAdapterKind::WindowsRawInput => WINDOWS_RAW_INPUT_ADAPTER_VERSION,
+        ComputerUseAdapterKind::MacosRawInput => MACOS_RAW_INPUT_ADAPTER_VERSION,
+        _ => return false,
+    };
+    adapter.version == version
+}
+
+pub fn valid_raw_input_adapter_for_platform(
+    os: &str,
+    adapter: &desk_agent_protocol::computer_use::ComputerUseAdapterRef,
+) -> bool {
+    use desk_agent_protocol::computer_use::ComputerUseAdapterKind;
+    match os {
+        "windows" => {
+            adapter.kind == ComputerUseAdapterKind::WindowsRawInput
+                && adapter.version == WINDOWS_RAW_INPUT_ADAPTER_VERSION
+        }
+        "macos" => {
+            adapter.kind == ComputerUseAdapterKind::MacosRawInput
+                && adapter.version == MACOS_RAW_INPUT_ADAPTER_VERSION
+        }
+        _ => false,
+    }
 }
 
 /// Whether a capability can be explicitly selected as read context by a
@@ -682,7 +716,12 @@ pub fn provider_readiness_reports(
             Capability::DesktopInputFallbackConfirmed => (
                 DESKTOP_RAW_INPUT_PROVIDER_ID,
                 DESKTOP_RAW_INPUT_CAPABILITY_ID,
-                WINDOWS_RAW_INPUT_ADAPTER_ID,
+                match entry.adapter.kind {
+                    desk_agent_protocol::computer_use::ComputerUseAdapterKind::MacosRawInput => {
+                        MACOS_RAW_INPUT_ADAPTER_ID
+                    }
+                    _ => WINDOWS_RAW_INPUT_ADAPTER_ID,
+                },
             ),
             Capability::SpreadsheetLiveInspect => (
                 SPREADSHEET_LIVE_PROVIDER_ID,
@@ -1256,7 +1295,7 @@ fn send_raw_input_tool() -> RegisteredTool {
     RegisteredTool {
         spec: ToolSpec {
             name: EXECUTE_CONFIRMED_RAW_INPUT_TOOL.into(),
-            description: "Execute exactly one last-resort typed mouse/keyboard step against the fresh foreground application returned by inspect_desktop_session. Confirm the exact window, focused control and owner-selected display geometry/DPI first. Stop if ambiguous. Human input or cancellation may interrupt a step. Never resend after partial or unknown delivery. Success is never treated as semantic verification, so inspect again before deciding the request is complete.".into(),
+            description: "Execute exactly one last-resort typed mouse/keyboard step against the fresh foreground application or visible single-window dialog target returned by inspect_desktop_session/inspect_desktop_ui. Confirm the exact window, focused control and owner-selected display geometry/DPI first, and include action.observation_id from read_current_screen on macOS. Stop if ambiguous. Human input or cancellation may interrupt a step. Never resend after partial or unknown delivery. Success is never treated as semantic verification, so inspect again before deciding the request is complete.".into(),
             parameters_schema: json!({
                 "type": "object",
                 "properties": {
@@ -1266,7 +1305,7 @@ fn send_raw_input_tool() -> RegisteredTool {
                             "token": {"type": "string", "minLength": 1},
                             "snapshot_id": {"type": "string", "minLength": 1},
                             "object_kind": {"type": "string", "const": "application"},
-                            "expires_at": {"type": "string", "minLength": 1}
+                            "expires_at": {"type": "string"}
                         },
                         "required": ["token", "snapshot_id", "object_kind", "expires_at"],
                         "additionalProperties": false
@@ -1286,6 +1325,7 @@ fn send_raw_input_tool() -> RegisteredTool {
                                 "required": ["display", "width", "height", "dpi_x", "dpi_y"],
                                 "additionalProperties": false
                             },
+                            "observation_id": {"type": "string", "minLength": 1, "maxLength": 128},
                             "step": {
                                 "oneOf": [
                                     {
@@ -2243,6 +2283,20 @@ fn configure_browser_wait_execution(descriptor: &mut ProviderDescriptor) {
     configure(&mut descriptor.capabilities[0].wire);
 }
 
+const DESKTOP_ACTION_FOREGROUND_BUDGET_MS: u32 = 15_000;
+
+fn configure_desktop_action_execution(descriptor: &mut ProviderDescriptor) {
+    let configure = |wire: &mut CapabilityWireDescriptor| {
+        wire.execution_policy = ExecutionPolicy::Adaptive {
+            foreground_budget_ms: DESKTOP_ACTION_FOREGROUND_BUDGET_MS,
+        };
+        wire.limits.hard_timeout_ms = 30_000;
+        wire.supports_cancel = true;
+    };
+    configure(&mut descriptor.wire.capabilities[0]);
+    configure(&mut descriptor.capabilities[0].wire);
+}
+
 fn configure_macos_only(descriptor: &mut ProviderDescriptor) {
     for wire in &mut descriptor.wire.capabilities {
         wire.prerequisites.platforms = vec![CapabilityPlatform::Macos];
@@ -2485,7 +2539,7 @@ fn build_ai_agent_provider_registry() -> ProviderRegistry {
             .remove(crate::tool_names::INSPECT_DESKTOP_UI)
             .expect("static desktop UI tool exists"),
     );
-    let ui_action = provider_for_tool(
+    let mut ui_action = provider_for_tool(
         TargetBinding::RequestDevice,
         crate::tool_exposure::ExposureRequirement::NoAttachment,
         DESKTOP_UI_ACTION_PROVIDER_ID,
@@ -2504,6 +2558,7 @@ fn build_ai_agent_provider_registry() -> ProviderRegistry {
         vec![AuthorizationResourceKind::FreshObjectReference],
         execute_ui_actions_tool(),
     );
+    configure_desktop_action_execution(&mut ui_action);
     let mut background_input = provider_for_tool(
         TargetBinding::RequestDevice,
         crate::tool_exposure::ExposureRequirement::NoAttachment,
@@ -2526,13 +2581,17 @@ fn build_ai_agent_provider_registry() -> ProviderRegistry {
         .wire
         .prerequisites
         .platforms = vec![CapabilityPlatform::Macos];
+    configure_desktop_action_execution(&mut background_input);
     let mut raw_input = provider_for_tool(
         TargetBinding::RequestDevice,
         crate::tool_exposure::ExposureRequirement::NoAttachment,
         DESKTOP_RAW_INPUT_PROVIDER_ID,
         DESKTOP_RAW_INPUT_CAPABILITY_ID,
         "agent.capability.desktopRawInputConfirmed",
-        vec![WINDOWS_RAW_INPUT_ADAPTER_ID.into()],
+        vec![
+            WINDOWS_RAW_INPUT_ADAPTER_ID.into(),
+            MACOS_RAW_INPUT_ADAPTER_ID.into(),
+        ],
         ExecutionLocality::Edge,
         CapabilityEffect::InputFallback,
         1,
@@ -2544,8 +2603,10 @@ fn build_ai_agent_provider_registry() -> ProviderRegistry {
         vec![AuthorizationResourceKind::FreshObjectReference],
         send_raw_input_tool(),
     );
-    raw_input.wire.capabilities[0].prerequisites.platforms = vec![CapabilityPlatform::Windows];
-    raw_input.capabilities[0].wire.prerequisites.platforms = vec![CapabilityPlatform::Windows];
+    raw_input.wire.capabilities[0].prerequisites.platforms =
+        vec![CapabilityPlatform::Windows, CapabilityPlatform::Macos];
+    raw_input.capabilities[0].wire.prerequisites.platforms =
+        vec![CapabilityPlatform::Windows, CapabilityPlatform::Macos];
     let mut spreadsheet_live = merge_provider_capabilities(
         provider_for_tool(
             TargetBinding::RequestDevice,
@@ -3488,6 +3549,11 @@ pub fn ai_agent_edge_adapter_registry() -> EdgeAdapterRegistry {
             DESKTOP_RAW_INPUT_CAPABILITY_ID,
         ))
         .register(adapter(
+            MACOS_RAW_INPUT_ADAPTER_ID,
+            MACOS_RAW_INPUT_ADAPTER_VERSION,
+            DESKTOP_RAW_INPUT_CAPABILITY_ID,
+        ))
+        .register(adapter(
             OUTLOOK_NEW_MAILTO_ADAPTER_ID,
             OUTLOOK_NEW_MAILTO_ADAPTER_VERSION,
             OUTLOOK_NEW_HANDOFF_CAPABILITY_ID,
@@ -3745,7 +3811,7 @@ const PROMPT_FRAGMENTS: &[(Option<&[&str]>, &str)] = &[
     ),
     (
         None,
-        "\n\nSeveral consecutive user messages can be one durable batch of follow-ups. Read the entire batch before planning: later messages add to or correct earlier messages, and the newest message wins whenever they conflict. Do not continue a plan that a later message stopped or replaced. Continue authorized work without asking the owner to reconfirm an already explicit request.\n\nFor a request with multiple meaningful steps, call update_task_status before or during the work and again only after your assessment materially changes. Keep stable item_id values. After a successful update, continue the actual task or answer; never call update_task_status repeatedly just to rephrase an equivalent projection. For one simple command, the dispatch/result already records progress; a separate plan update is unnecessary. Before returning a final answer, reconcile your latest projection with your own assessment: if an item is still todo or in_progress and an applicable tool is callable, continue the work; otherwise mark it done, skipped, or blocked with a concrete reason. Do not announce overall completion while your own latest projection still contains todo or in_progress items. This projection is advisory and the completion judgment remains yours; it never grants permission, proves execution, or overrides durable tool outcomes. Follow tool descriptions for goals, schedules, delegation, artifacts and conversation history; those controls never expand device authority.\n\nKeep progress explanations brief: at most one or two sentences before a tool call. Give concise Markdown answers grounded in the observed evidence, verify the requested result, and state concrete remaining work or blockers. Never reveal opaque reference tokens or `devN` aliases in prose, and do not repeat object tokens, approved arguments, or complete action batches; the owner can review tool details and permission cards. Claim a change only when the observed evidence supports it. Do not invent results or actions.",
+        "\n\nSeveral consecutive user messages can be one durable batch of follow-ups. Read the entire batch before planning: later messages add to or correct earlier messages, and the newest message wins whenever they conflict. Do not continue a plan that a later message stopped or replaced. Continue authorized work without asking the owner to reconfirm an already explicit request.\n\nWhen update_task_status is callable and a request has multiple meaningful steps, keep 3-8 concise items with stable item_id values. Skip the checklist for simple 1-2 step requests. After creating the checklist, prefer merge=true to update only changed items (use note=null to clear a note) and submit the update in the same response as work tools when tool batching rules allow. Never call update_task_status repeatedly just to rephrase an equivalent projection. When finishing a normal interactive turn, you may emit the final answer text together with a single update_task_status(..., finalize=true) call that marks all remaining items done, skipped, or blocked (never pass an empty items array with finalize=true). Before returning a final answer, reconcile your latest projection with your own assessment: if an item is still todo or in_progress and an applicable tool is callable, continue the work; otherwise mark it done, skipped, or blocked with a concrete reason. Do not announce overall completion while your own latest projection still contains todo or in_progress items. This projection is advisory and the completion judgment remains yours; it never grants permission, proves execution, or overrides durable tool outcomes. Follow tool descriptions for goals, schedules, delegation, artifacts and conversation history; those controls never expand device authority.\n\nKeep progress explanations brief: at most one or two sentences before a tool call. Give concise Markdown answers grounded in the observed evidence, verify the requested result, and state concrete remaining work or blockers. Never reveal opaque reference tokens or `devN` aliases in prose, and do not repeat object tokens, approved arguments, or complete action batches; the owner can review tool details and permission cards. Claim a change only when the observed evidence supports it. Do not invent results or actions.",
     ),
     (
         None,
@@ -3753,7 +3819,7 @@ const PROMPT_FRAGMENTS: &[(Option<&[&str]>, &str)] = &[
     ),
     (
         Some(FILE_OPS),
-        "\n\nUse current approved directories for file operations; they do not depend on the device Computer Use switch. Authorized original inputs remain usable within their scope. Missing inspect_files, search_text_files or read_text_file definitions do not imply missing approval. Check the device prerequisites and load callable_when_loaded_now entries as needed. Text mutations require a current direct parent directory.",
+        "\n\nUse current approved directories for file operations; they do not depend on the device Computer Use switch. Authorized original inputs remain usable within their scope. Missing inspect_files, search_text_files or read_text_file definitions do not imply missing approval. Check the device prerequisites and load callable_when_loaded_now entries as needed. Text mutations require a current direct parent directory. Prefer search_text_files to locate lines before read_text_file with start_line/max_lines; read_text_file defaults to 16 KiB (max_bytes up to 32 KiB). When a context summary checkpoint exists, do not re-inspect or re-read files confirmed complete unless they may have changed; if only a partial window was read or truncated, read only the unread range.",
     ),
     (
         Some(&[crate::work_directory::TOOL]),
@@ -3764,7 +3830,7 @@ const PROMPT_FRAGMENTS: &[(Option<&[&str]>, &str)] = &[
             crate::tool_names::READ_TEXT_FILE,
             crate::tool_names::SEARCH_TEXT_FILES,
         ]),
-        "\n\nUse UTF-8 search or read non-credential files up to 16 MiB in 64 KiB windows by line range, byte continuation or search.",
+        "\n\nUse UTF-8 search or read non-credential files up to 16 MiB in 32 KiB windows by line range, byte continuation or search.",
     ),
     (
         Some(&[crate::tool_names::CREATE_TEXT_FILE]),
@@ -4262,7 +4328,6 @@ mod tests {
                 selected_device_target: None,
                 launch_confirmation: None,
                 skill_materialize_confirmation: None,
-                suggested_ttl_seconds: 300,
                 suggested_max_uses: 1,
                 reason: "Search for the owner's query".into(),
             };
@@ -4682,7 +4747,7 @@ mod tests {
             ("execute_ui_actions", "secure/password fields"),
             ("execute_ui_actions", "RFC3339"),
             ("send_background_input", "pixels, not percentages"),
-            ("send_raw_input", "Windows-only"),
+            ("send_raw_input", "observation_id"),
             ("read_process_list", "include_details=true"),
             (
                 "exec_command",
@@ -4792,7 +4857,7 @@ mod tests {
     fn prompt_prioritizes_newest_followup_and_bars_projection_loops() {
         let prompt = build_ai_agent_system_message(None).text;
         assert!(prompt.contains("newest message wins"));
-        assert!(prompt.contains("never call update_task_status repeatedly"));
+        assert!(prompt.contains("Never call update_task_status repeatedly"));
         assert!(prompt.contains("completion judgment remains yours"));
         assert!(prompt.contains("still contains todo or in_progress items"));
         assert!(prompt.contains("CURRENT REUSABLE PROVIDER RESULTS is the newer"));
@@ -5109,6 +5174,23 @@ mod tests {
             .expect("browser snapshot capability");
         assert_eq!(snapshot.wire.execution_policy, ExecutionPolicy::InlineOnly);
         assert!(!snapshot.wire.supports_cancel);
+
+        for capability_id in [
+            DESKTOP_UI_ACTION_CAPABILITY_ID,
+            "desktop.input.background.confirmed",
+        ] {
+            let cap = providers
+                .capability(capability_id)
+                .expect("desktop action capability");
+            assert_eq!(
+                cap.wire.execution_policy,
+                ExecutionPolicy::Adaptive {
+                    foreground_budget_ms: 15_000,
+                }
+            );
+            assert_eq!(cap.wire.limits.hard_timeout_ms, 30_000);
+            assert!(cap.wire.supports_cancel);
+        }
     }
 
     #[test]
@@ -5126,7 +5208,7 @@ mod tests {
             .expect("raw input capability");
         assert_eq!(
             raw_input.wire.prerequisites.platforms,
-            vec![CapabilityPlatform::Windows]
+            vec![CapabilityPlatform::Windows, CapabilityPlatform::Macos]
         );
         let current_screen = providers
             .capability(CURRENT_SCREEN_CAPABILITY_ID)
@@ -5140,6 +5222,7 @@ mod tests {
             DESKTOP_SESSION_CAPABILITY_ID,
             DESKTOP_UI_CAPABILITY_ID,
             DESKTOP_UI_ACTION_CAPABILITY_ID,
+            DESKTOP_RAW_INPUT_CAPABILITY_ID,
             FILE_METADATA_CAPABILITY_ID,
             SPREADSHEET_FILE_CAPABILITY_ID,
             BROWSER_UPLOAD_CAPABILITY_ID,

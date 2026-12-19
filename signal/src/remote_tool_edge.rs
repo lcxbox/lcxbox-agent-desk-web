@@ -1166,13 +1166,37 @@ impl ToolSeam for SignalAiAgentTools {
         &self,
     ) -> Result<Option<desk_diagnose_core::grant_disclosure::GrantDisclosureSnapshot>, AgentError>
     {
-        let grants = SignalCapabilityGrantStore::new(self.db.clone())
+        let grant_store = SignalCapabilityGrantStore::new(self.db.clone());
+        let now_ms = u64::try_from(jiff::Timestamp::now().as_millisecond()).unwrap_or(0);
+        let grants = grant_store
             .list_for_subject(&self.run_id, &self.actor_id, &self.target_device_id)
             .await
             .map_err(|e| {
                 error(
                     AgentErrorKind::Internal,
                     format!("failed to refresh Provider grants: {e}"),
+                    true,
+                    false,
+                )
+            })?;
+        let grants = grant_store
+            .filter_live_ai_parents(&self.run_id, grants, now_ms)
+            .await
+            .map_err(|e| {
+                error(
+                    AgentErrorKind::Internal,
+                    format!("failed to validate AI approval parents: {e}"),
+                    true,
+                    false,
+                )
+            })?;
+        let reusable_read_grant_ids = grant_store
+            .reusable_read_grant_ids(&self.run_id, now_ms)
+            .await
+            .map_err(|e| {
+                error(
+                    AgentErrorKind::Internal,
+                    format!("failed to read reusable read grant ids: {e}"),
                     true,
                     false,
                 )
@@ -1203,6 +1227,7 @@ impl ToolSeam for SignalAiAgentTools {
                 } else {
                     Vec::new()
                 },
+                reusable_read_grant_ids,
             },
         ))
     }
@@ -1491,21 +1516,47 @@ impl ToolSeam for SignalAiAgentTools {
         action_request_id: &str,
         execution_id: &str,
     ) -> Result<WaitOutcome, AgentError> {
-        if let Some(outcome) = desk_diagnose_core::future::boxed(|| async {
-            SignalCapabilityGrantStore::new(self.db.clone())
-                .wait_computer_result(
-                    action_request_id,
-                    execution_id,
-                    &self.run_id,
-                    &self.actor_id,
-                    &self.target_device_id,
-                )
-                .await
-        })
-        .await
-        .map_err(|_| completion::invalid())?
-        {
-            return Ok(outcome);
+        let store = SignalCapabilityGrantStore::new(self.db.clone());
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+        'computer_wait: loop {
+            if desk_agent_data_store::main_request::steering::superseded().await {
+                return Ok(WaitOutcome::Adjusted);
+            }
+            let notify = global_computer_action_pending().subscribe(execution_id);
+            let outcome = desk_diagnose_core::future::boxed(|| async {
+                store
+                    .wait_computer_result(
+                        action_request_id,
+                        execution_id,
+                        &self.run_id,
+                        &self.actor_id,
+                        &self.target_device_id,
+                    )
+                    .await
+            })
+            .await
+            .map_err(|_| completion::invalid())?;
+            match outcome {
+                Some(WaitOutcome::StillRunning) => {
+                    if tokio::time::Instant::now() >= deadline {
+                        return Ok(WaitOutcome::StillRunning);
+                    }
+                    let _ =
+                        desk_diagnose_core::future::boxed(|| self.authoritative_session()).await?;
+                    let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+                    let step = Duration::from_millis(250).min(remaining);
+                    tokio::select! {
+                        _ = notify.notified() => {},
+                        _ = desk_agent_data_store::main_request::steering::wait_for_adjustment() => {
+                            return Ok(WaitOutcome::Adjusted);
+                        }
+                        _ = tokio::time::sleep(step) => {},
+                    }
+                    continue 'computer_wait;
+                }
+                Some(outcome) => return Ok(outcome),
+                None => break 'computer_wait,
+            }
         }
         let original = crate::agent_exec_store::SignalAgentExecStore::new(self.db.clone())
             .find(action_request_id, execution_id)

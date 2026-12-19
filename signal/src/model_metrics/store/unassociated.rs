@@ -27,6 +27,7 @@ impl Store {
         &self,
         db: &impl sea_orm::ConnectionTrait,
         now: i64,
+        limit: u64,
     ) -> Result<Vec<event::Model>, DbErr> {
         let aliases = compact::Entity::find()
             .select_only()
@@ -50,7 +51,7 @@ impl Store {
             )
             .order_by_asc(event::Column::NextAssociationAtMs)
             .order_by_asc(event::Column::Id)
-            .limit(20)
+            .limit(limit)
             .all(db)
             .await
     }

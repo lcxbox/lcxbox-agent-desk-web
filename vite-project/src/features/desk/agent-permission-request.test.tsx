@@ -8,7 +8,7 @@ vi.mock('react-i18next', () => ({ useTranslation: () => ({
 const item = (overrides: Partial<GrantRequestItemDto> = {}): GrantRequestItemDto => ({
     itemId: 'read', providerId: 'desktop.session', toolName: 'inspect_desktop_session',
     reason: 'Inspect selected device', expectedEffect: 'read_device', resourceScope: ['target:a', 'target:b'],
-    operationScope: ['observe'], exportDestinations: [], suggestedMaxUses: 2, suggestedTtlSeconds: 300,
+    operationScope: ['observe'], exportDestinations: [], suggestedMaxUses: 2,
     ...overrides,
 });
 const request = (items = [item()]): PermissionRequestDto => ({
@@ -57,9 +57,9 @@ describe('shared permission review', () => {
         render(<AgentPermissionRequest request={value} canDecide onDecide={onDecide} />);
         expect(screen.getByText('pages.aiAgent.webHostReusableUntilExpiry')).toBeInTheDocument();
         expect(screen.queryByText('pages.aiAgent.permissionMaxUses')).not.toBeInTheDocument();
-        expect(screen.getAllByRole('spinbutton')).toHaveLength(1);
+        expect(screen.queryAllByRole('spinbutton')).toHaveLength(0);
         fireEvent.click(submit());
-        expect(onDecide.mock.calls[0][1][0]).toMatchObject({ resource_scope: ['external_web_host:example.com'], ttl_seconds: 300 });
+        expect(onDecide.mock.calls[0][1][0]).toMatchObject({ resource_scope: ['external_web_host:example.com'] });
     });
     it('shows a pending state only once in the review card', () => {
         render(<AgentPermissionRequest request={request()} canDecide onDecide={vi.fn()} />);
@@ -168,7 +168,7 @@ describe('shared permission review', () => {
         fireEvent.click(screen.getByRole('checkbox', { name: 'target:b' }));
         fireEvent.click(submit());
         expect(onDecide).toHaveBeenCalledWith(value, [
-            { itemId: 'read', decision: 'approve', resource_scope: ['target:a'], operation_scope: ['observe'], export_destinations: [], ttl_seconds: 300, max_uses: 2 },
+            { itemId: 'read', decision: 'approve', resource_scope: ['target:a'], operation_scope: ['observe'], export_destinations: [], max_uses: 2 },
             { itemId: 'command', decision: 'deny' }, { itemId: 'file', decision: 'deny' }, { itemId: 'output', decision: 'deny' },
         ]);
     });

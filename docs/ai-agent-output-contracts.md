@@ -44,23 +44,23 @@ Model results retain business text, outcomes, times, coverage and usable referen
 | `search_conversations` | `ConversationSearchResult` | 1 | inline |
 | `read_conversation` | `ConversationReadResult` | 1 | inline |
 | `wait_for_task` | `TaskWaitReceipt + original typed result` | 1 | inline | externalized_attachment |
-| `read_system_info` | `ReadContext.SystemInfo` | 1 | inline | externalized_attachment |
-| `read_process_list` | `ReadContext.ProcessList` | 1 | inline | externalized_attachment |
-| `read_network_ports` | `ReadContext.NetworkPorts` | 1 | inline | externalized_attachment |
-| `read_service_status` | `ReadContext.ServiceStatus` | 1 | inline | externalized_attachment |
-| `read_container_list` | `ReadContext.ContainerList` | 1 | inline | externalized_attachment |
+| `read_system_info` | `ReadContext.SystemInfo` | 1 | inline |
+| `read_process_list` | `ReadContext.ProcessList` | 1 | inline |
+| `read_network_ports` | `ReadContext.NetworkPorts` | 1 | inline |
+| `read_service_status` | `ReadContext.ServiceStatus` | 1 | inline |
+| `read_container_list` | `ReadContext.ContainerList` | 1 | inline |
 | `exec_command` | `ExecOutput / CommandReceipt` | 1 | inline | background_completion | externalized_attachment |
 | `read_terminal_output` | `ReadContext.TerminalOutputInspect` | 1 | inline | externalized_attachment |
-| `list_applications` | `ApplicationCatalogPage` | 1 | inline | externalized_attachment |
+| `list_applications` | `ApplicationCatalogPage` | 1 | inline |
 | `launch_application` | `ComputerActionCompleted<LaunchApplicationResult>` | 1 | inline | background_completion | externalized_attachment |
-| `inspect_desktop_session` | `ReadContext.DesktopSessionInspect` | 1 | inline | externalized_attachment |
-| `inspect_desktop_ui` | `ReadContext.DesktopUiInspect` | 1 | inline | externalized_attachment |
+| `inspect_desktop_session` | `ReadContext.DesktopSessionInspect` | 1 | inline |
+| `inspect_desktop_ui` | `ReadContext.DesktopUiInspect` | 1 | inline |
 | `read_current_screen` | `ReadContext.ScreenCaptureCurrent` | 1 | inline | externalized_attachment |
 | `execute_ui_actions` | `ApplicationBatchDispatchReceipt` | 1 | inline | background_completion | externalized_attachment |
 | `send_background_input` | `ApplicationBatchDispatchReceipt` | 1 | inline | background_completion | externalized_attachment |
 | `send_raw_input` | `ComputerActionCompleted` | 1 | inline | background_completion | externalized_attachment |
 | `execute_wayland_output_input` | `ComputerActionCompleted` | 1 | inline | background_completion | externalized_attachment |
-| `preview_computer_action` | `ComputerActionDraft` | 1 | inline | externalized_attachment |
+| `preview_computer_action` | `ComputerActionDraft` | 1 | inline |
 | `browser_open_page` | `BrowserActionResult / ComputerActionCompleted<BrowserActionResult>` | 1 | inline | background_completion | externalized_attachment |
 | `browser_navigate_page` | `BrowserActionResult / ComputerActionCompleted<BrowserActionResult>` | 1 | inline | background_completion | externalized_attachment |
 | `browser_take_snapshot` | `BrowserActionResult / ComputerActionCompleted<BrowserActionResult>` | 1 | inline | background_completion | externalized_attachment |
@@ -68,30 +68,30 @@ Model results retain business text, outcomes, times, coverage and usable referen
 | `browser_fill_form` | `BrowserActionResult / ComputerActionCompleted<BrowserActionResult>` | 1 | inline | background_completion | externalized_attachment |
 | `browser_upload_file` | `BrowserActionResult / ComputerActionCompleted<BrowserActionResult>` | 1 | inline | background_completion | externalized_attachment |
 | `browser_activate_element` | `BrowserActionResult / ComputerActionCompleted<BrowserActionResult>` | 1 | inline | background_completion | externalized_attachment |
-| `inspect_files` | `ReadContext.FileMetadataInspect` | 1 | inline | externalized_attachment |
-| `search_text_files` | `ReadContext.FileContentSearch` | 1 | inline | externalized_attachment |
-| `read_text_file` | `ReadContext.FileContentRead` | 1 | inline | externalized_attachment |
+| `inspect_files` | `ReadContext.FileMetadataInspect` | 1 | inline |
+| `search_text_files` | `ReadContext.FileContentSearch` | 1 | inline |
+| `read_text_file` | `ReadContext.FileContentRead` | 1 | inline |
 | `create_work_directory` | `ComputerActionCompleted<FileDirectoryResolveOutput>` | 1 | inline | background_completion | externalized_attachment |
 | `create_text_file` | `ComputerActionCompleted<TextCreateOutput>` | 1 | inline | background_completion | externalized_attachment |
 | `update_text_file` | `ComputerActionCompleted<TextFileMutationOutput>` | 1 | inline | background_completion | externalized_attachment |
 | `delete_text_file` | `ComputerActionCompleted<TextFileMutationOutput>` | 1 | inline | background_completion | externalized_attachment |
 | `restore_changes` | `ComputerActionCompleted<RestoreChangesOutput>` | 1 | inline | background_completion | externalized_attachment |
-| `inspect_spreadsheets` | `ReadContext.SpreadsheetFileInspect` | 1 | inline | externalized_attachment |
-| `preview_spreadsheet_merge` | `ReadContext.SpreadsheetMergePreview` | 1 | inline | externalized_attachment |
+| `inspect_spreadsheets` | `ReadContext.SpreadsheetFileInspect` | 1 | inline |
+| `preview_spreadsheet_merge` | `ReadContext.SpreadsheetMergePreview` | 1 | inline |
 | `create_workbook` | `ComputerActionCompleted<CreatedFileArtifactOutput>` | 1 | inline | background_completion | externalized_attachment |
 | `create_formula_workbook` | `ComputerActionCompleted<CreatedFileArtifactOutput>` | 1 | inline | background_completion | externalized_attachment |
 | `create_word_report` | `ComputerActionCompleted<CreatedFileArtifactOutput>` | 1 | inline | background_completion | externalized_attachment |
 | `preview_document` | `ReadContext.DocumentPreview` | 1 | inline | externalized_attachment |
 | `convert_document` | `ComputerActionCompleted<DocumentArtifactOutput>` | 1 | inline | background_completion | externalized_attachment |
-| `inspect_live_spreadsheet` | `ReadContext.SpreadsheetLiveInspect` | 1 | inline | externalized_attachment |
-| `inspect_live_document` | `ReadContext.DocumentLiveInspect` | 1 | inline | externalized_attachment |
-| `inspect_live_presentation` | `ReadContext.PresentationLiveInspect` | 1 | inline | externalized_attachment |
+| `inspect_live_spreadsheet` | `ReadContext.SpreadsheetLiveInspect` | 1 | inline |
+| `inspect_live_document` | `ReadContext.DocumentLiveInspect` | 1 | inline |
+| `inspect_live_presentation` | `ReadContext.PresentationLiveInspect` | 1 | inline |
 | `patch_live_spreadsheet_cell` | `ComputerActionCompleted` | 1 | inline | background_completion | externalized_attachment |
 | `replace_live_document_body` | `ComputerActionCompleted` | 1 | inline | background_completion | externalized_attachment |
 | `patch_live_presentation_slide` | `ComputerActionCompleted` | 1 | inline | background_completion | externalized_attachment |
-| `inspect_spreadsheet_cell` | `ReadContext.SpreadsheetCopyInspect` | 1 | inline | externalized_attachment |
-| `inspect_document_file` | `ReadContext.DocumentCopyInspect` | 1 | inline | externalized_attachment |
-| `inspect_presentation_file` | `ReadContext.PresentationCopyInspect` | 1 | inline | externalized_attachment |
+| `inspect_spreadsheet_cell` | `ReadContext.SpreadsheetCopyInspect` | 1 | inline |
+| `inspect_document_file` | `ReadContext.DocumentCopyInspect` | 1 | inline |
+| `inspect_presentation_file` | `ReadContext.PresentationCopyInspect` | 1 | inline |
 | `patch_spreadsheet_copy` | `ComputerActionCompleted<CreatedFileArtifactOutput>` | 1 | inline | background_completion | externalized_attachment |
 | `replace_document_copy_body` | `ComputerActionCompleted<CreatedFileArtifactOutput>` | 1 | inline | background_completion | externalized_attachment |
 | `patch_presentation_copy` | `ComputerActionCompleted<CreatedFileArtifactOutput>` | 1 | inline | background_completion | externalized_attachment |

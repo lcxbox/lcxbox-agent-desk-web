@@ -355,7 +355,7 @@ pub fn committed_input_outcome(
         .find(|message| {
             message.role == ChatRole::Assistant
                 && message.turn_id.as_ref() == Some(turn_id)
-                && message.tool_calls.is_empty()
+                && message.is_committed_final_answer()
         })
         .map(|message| LoopOutcome::Answered(message.text.clone()))
 }
@@ -810,8 +810,11 @@ async fn drive_claimed_inner(
     } else {
         run_inner(deps, &mut session, &turn_id, sink, &mut pending_wait_ends).await
     };
-    if let Some(outcome) =
-        settle_if_superseded(deps, &session, sink, &mut pending_wait_ends).await?
+    let explicit_final_answer_committed = matches!(&result, Ok(LoopOutcome::Answered(_)))
+        && session.has_explicit_final_answer_in_turn(&turn_id);
+    if !explicit_final_answer_committed
+        && let Some(outcome) =
+            settle_if_superseded(deps, &session, sink, &mut pending_wait_ends).await?
     {
         return Ok(outcome);
     }
@@ -1035,11 +1038,23 @@ async fn drive_claimed_inner(
     if save.is_ok() {
         flush_pending_wait_ends(deps, &session, &mut pending_wait_ends);
     }
-    if save.is_err()
-        && let Some(outcome) =
-            settle_if_superseded(deps, &session, sink, &mut pending_wait_ends).await?
-    {
-        return Ok(outcome);
+    if save.is_err() {
+        if explicit_final_answer_committed
+            && input_revision_advanced(deps, &session).await?.is_some()
+            && deps
+                .session_seam
+                .settle_committed_answer(&session, &settled_at)
+                .await?
+        {
+            flush_pending_wait_ends(deps, &session, &mut pending_wait_ends);
+            return result;
+        }
+        if !explicit_final_answer_committed
+            && let Some(outcome) =
+                settle_if_superseded(deps, &session, sink, &mut pending_wait_ends).await?
+        {
+            return Ok(outcome);
+        }
     }
     match (result, save) {
         (Ok(outcome), Ok(())) => Ok(outcome),
@@ -3306,6 +3321,43 @@ fn finish_tool(
     notify_tool_completion(session, call_id, ok, sink);
 }
 
+/// Compute and store an immediate, fully redacted model-facing preview on the
+/// just-recorded tool result message when the full redaction context is available.
+#[inline(never)]
+pub(crate) fn preview_tool_completion(
+    session: &mut crate::session::PersistedAgentSession,
+    call_id: &str,
+    custom_redaction: &crate::redaction::CustomRules,
+    known_secrets: &crate::redaction::KnownSecrets,
+) {
+    let notice = session
+        .conversation
+        .iter()
+        .rev()
+        .find_map(|message| message.normalized_inputs.get(call_id))
+        .map(|input| input.notice.clone());
+    let locators = crate::result_model_ids::locators(&session.conversation);
+    let Some(index) = session
+        .conversation
+        .iter()
+        .rposition(|message| message.tool_call_id.as_deref() == Some(call_id))
+    else {
+        return;
+    };
+    let mut message = session.conversation[index].clone();
+    let preview = crate::ui_model_ids::project_single_tool_message_for_model(
+        &mut message,
+        Some(&session.ui_references),
+        &locators,
+        notice.as_deref(),
+        custom_redaction,
+        known_secrets,
+    );
+    if preview.is_some() {
+        session.conversation[index].sent_model_output = message.sent_model_output;
+    }
+}
+
 fn notify_tool_completion(
     session: &crate::session::PersistedAgentSession,
     call_id: &str,
@@ -3321,6 +3373,10 @@ fn notify_tool_completion(
         .map(|message| message.text.as_str())
         .unwrap_or_default();
     let background_task_id = result.and_then(|message| message.background_task_id.as_deref());
+    let model_output_preview = result
+        .and_then(|message| message.sent_model_output.as_ref())
+        .filter(|output| output.is_preview())
+        .map(|output| output.projected_text());
     if let Some(evidence) = session
         .visual_evidence
         .iter()
@@ -3329,10 +3385,12 @@ fn notify_tool_completion(
     {
         sink.on_visual_evidence(evidence);
     }
-    sink.on_tool_outcome(
+    sink.on_tool_outcome_with_preview(
+        result.map(|m| m.message_id.as_str()),
         call_id,
         ok,
         output,
+        model_output_preview,
         background_task_id,
         result.and_then(|m| m.tool_status),
         result.and_then(|m| m.authorization),
@@ -5013,6 +5071,13 @@ mod step_calls;
 mod task_control;
 mod task_permission;
 
+pub(crate) const IMAGE_ATTACHMENT_METADATA_BUDGET_ERROR: &str = "Image attachment metadata exceeds the remaining shared framed byte budget; report the unexpanded scope as partial";
+
+pub(crate) struct AttachmentReadOutcome {
+    pub message: ChatMessage,
+    pub image_payload_accounted_separately: bool,
+}
+
 async fn read_conversation_attachment(
     deps: &LoopDeps<'_>,
     session: &mut crate::session::PersistedAgentSession,
@@ -5021,7 +5086,7 @@ async fn read_conversation_attachment(
     remaining_budget: &mut usize,
     maximum_response_bytes: Option<u32>,
     observation: &crate::model_observability::tool::ToolObservation,
-) -> Result<ChatMessage, AgentError> {
+) -> Result<AttachmentReadOutcome, AgentError> {
     use crate::conversation_attachment::{ContentKind, invalid, model_read};
     use crate::model_observability::{InputIssue, PermissionOutcome, Stage, StageOutcome};
     let input: model_read::Input = serde_json::from_str(&call.arguments_json).map_err(|_| {
@@ -5115,21 +5180,31 @@ async fn read_conversation_attachment(
             ))
             .await?;
     }
+    message.tool_call_id = Some(call.id.clone());
     let cost = crate::trim::model_context_cost(&message);
     if cost > *remaining_budget {
         return Err(invalid("Insufficient model context for attachment reading"));
     }
+    let image_payload_accounted_separately = part.metadata.kind == ContentKind::Image;
     if let Some(maximum) = maximum_response_bytes {
+        // Verified image payloads are bounded independently by `image_input` and
+        // `retain_latest_session_image`, so only their text/metadata framing is
+        // checked against the shared text retrieval response budget.
+        let image_payload = (!image_payload_accounted_separately)
+            .then_some(message.image_data_url.as_deref())
+            .flatten();
         let framed = crate::ai_agent::history::serialized_tool_response_bytes(
             &call.id,
             &message.text,
-            message.image_data_url.as_deref(),
+            image_payload,
         )
         .map_err(invalid)?;
         if framed > maximum {
-            return Err(invalid(
-                "Attachment response exceeds the shared framed byte budget; request a smaller text page",
-            ));
+            return Err(invalid(if image_payload_accounted_separately {
+                IMAGE_ATTACHMENT_METADATA_BUDGET_ERROR
+            } else {
+                "Attachment response exceeds the shared framed byte budget; request a smaller text page"
+            }));
         }
     }
     session
@@ -5140,8 +5215,10 @@ async fn read_conversation_attachment(
         .read_attachment(session, &input.attachment_id, true)
         .await?;
     *remaining_budget -= cost;
-    message.tool_call_id = Some(call.id.clone());
-    Ok(message)
+    Ok(AttachmentReadOutcome {
+        message,
+        image_payload_accounted_separately,
+    })
 }
 
 #[inline(never)]

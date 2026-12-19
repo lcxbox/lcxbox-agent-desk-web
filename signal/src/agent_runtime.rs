@@ -300,6 +300,7 @@ impl ModelSeam for CompletionModel {
         issue: desk_diagnose_core::model_context::SummaryFormatIssue,
         output_bytes: usize,
         had_code_fence: bool,
+        detail: &str,
     ) {
         self.inner.on_context_compression_format_issue(
             generation,
@@ -307,6 +308,7 @@ impl ModelSeam for CompletionModel {
             issue,
             output_bytes,
             had_code_fence,
+            detail,
         );
     }
 

@@ -223,4 +223,31 @@ describe('tool call transcript', () => {
             expect(screen.queryByText(/awaiting_decision/)).toBeNull();
         });
     });
+
+    it('defaults to modelOutput when different from output, toggles to raw, and hides toggle otherwise', () => {
+        const { unmount } = render(<AgentToolCall running={false} initialOpen tool={{
+            ...tool,
+            output: '{"raw":"secret-full-token"}',
+            modelOutput: '{"compact":"a1"}',
+        }} />);
+        expect(screen.getByText(/compact/)).toBeTruthy();
+        expect(screen.queryByText(/secret-full-token/)).toBeNull();
+        const toggle = screen.getByRole('button', { name: 'pages.aiAgent.toolCall.rawView' });
+        expect(toggle.getAttribute('aria-pressed')).toBe('false');
+        fireEvent.click(toggle);
+        expect(screen.getByText(/secret-full-token/)).toBeTruthy();
+        expect(screen.getByRole('button', { name: 'pages.aiAgent.toolCall.modelView' }).getAttribute('aria-pressed')).toBe('true');
+        unmount();
+
+        for (const modelOutput of [null, '{"raw":"only"}'] as const) {
+            const view = render(<AgentToolCall running={false} initialOpen tool={{
+                ...tool,
+                output: '{"raw":"only"}',
+                modelOutput,
+            }} />);
+            expect(screen.queryByRole('button', { name: 'pages.aiAgent.toolCall.rawView' })).toBeNull();
+            expect(screen.queryByRole('button', { name: 'pages.aiAgent.toolCall.modelView' })).toBeNull();
+            view.unmount();
+        }
+    });
 });

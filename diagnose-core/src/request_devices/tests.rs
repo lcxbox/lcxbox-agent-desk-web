@@ -86,7 +86,7 @@ fn proposal(name: &str, reference: &str, input: Value) -> ToolCall {
             "items": [{
                 "item_id": "item", "tool_name": name, "exact_input": input,
                 "reason": "Read the selected device for the owner's task",
-                "suggested_ttl_seconds": 120, "suggested_max_uses": 1
+                "suggested_max_uses": 1
             }]
         }),
     )
@@ -1181,7 +1181,6 @@ async fn selected_ui_scope_bundles_observation_and_keeps_each_grant_on_the_same_
                     resource_scope: item.resource_scope.clone(),
                     operation_scope: item.operation_scope.clone(),
                     export_destinations: vec![],
-                    ttl_seconds: 60,
                     max_uses: 1,
                 },
             })
@@ -1326,7 +1325,6 @@ fn approved_command_visibility_uses_live_device_authority_across_continuations()
             resource_scope: request.items[0].resource_scope.clone(),
             operation_scope: request.items[0].operation_scope.clone(),
             export_destinations: vec![],
-            ttl_seconds: 60,
             max_uses: 1,
         },
     }];

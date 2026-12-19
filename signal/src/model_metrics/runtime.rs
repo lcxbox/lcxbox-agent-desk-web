@@ -105,9 +105,9 @@ async fn open_current_store(
         "sqlite://{}?mode=rwc",
         path.to_string_lossy().replace('\\', "/")
     );
-    let mut options = ConnectOptions::new(url);
+    let mut options = ConnectOptions::new(url.clone());
     options
-        .max_connections(2)
+        .max_connections(1)
         .min_connections(0)
         .connect_timeout(Duration::from_secs(2))
         .acquire_timeout(Duration::from_secs(2))
@@ -121,15 +121,30 @@ async fn open_current_store(
             .pragma("wal_autocheckpoint", "256")
             .pragma("journal_size_limit", "1048576")
     });
-    let db = DatabaseConnection::new(
-        Database::connect(options).await.map_err(|_| ())?,
-        configuration,
-    );
-    // Retry only a file this process began creating. Existing components
-    // are never upgraded, rebuilt or read through an older-format adapter.
+    let write_db = Database::connect(options).await.map_err(|_| ())?;
     if creating_current_schema.load(Ordering::Relaxed) {
-        create_schema(&db).await.map_err(|_| ())?;
+        let init_db = DatabaseConnection::new(write_db.clone(), configuration.clone());
+        create_schema(&init_db).await.map_err(|_| ())?;
     }
+    let read_url = format!(
+        "sqlite://{}?mode=ro",
+        path.to_string_lossy().replace('\\', "/")
+    );
+    let mut read_options = ConnectOptions::new(read_url);
+    read_options
+        .max_connections(2)
+        .min_connections(0)
+        .connect_timeout(Duration::from_secs(2))
+        .acquire_timeout(Duration::from_secs(2))
+        .sqlx_logging(false);
+    read_options.map_sqlx_sqlite_opts(|options| {
+        options
+            .read_only(true)
+            .busy_timeout(Duration::from_millis(500))
+            .pragma("cache_size", "-2048")
+    });
+    let read_db = Database::connect(read_options).await.map_err(|_| ())?;
+    let db = DatabaseConnection::with_read_pool(write_db, Some(read_db), configuration);
     let store = Store::new(db, false, "local".into());
     store
         .initialize_settings(jiff::Timestamp::now().as_millisecond())

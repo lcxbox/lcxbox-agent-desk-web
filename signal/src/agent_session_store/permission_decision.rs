@@ -360,11 +360,6 @@ impl SignalAgentSessionStore {
                     return Err(error);
                 }
             };
-            if let Some(review) = task_expiry {
-                review
-                    .constrain(&session, &requested, &mut grants)
-                    .map_err(|_| internal("approval exceeds the scheduled task ceiling"))?;
-            }
             let resulting_state = session.permission_requests[request_index]
                 .apply_user_decision(&decision_items)
                 .map_err(|error| internal(format!("invalid permission decision: {error}")))?;
@@ -415,6 +410,11 @@ impl SignalAgentSessionStore {
                     grant_context.now_unix_ms,
                     &mut grants,
                 )?;
+            }
+            if let Some(review) = task_expiry {
+                review
+                    .constrain(&session, &requested, &mut grants)
+                    .map_err(|_| internal("approval exceeds the scheduled task ceiling"))?;
             }
 
             if let Some(preference) = &no_review_preference {

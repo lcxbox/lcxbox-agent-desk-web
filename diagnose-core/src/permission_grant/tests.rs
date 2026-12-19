@@ -60,7 +60,6 @@ fn decision_fixture() -> (
             export_destinations: vec![],
             canonical_input_json: None,
             canonical_input_digest_sha256: None,
-            suggested_ttl_seconds: 120,
             suggested_max_uses: 2,
             reason: "Inspect the current device".into(),
         }],
@@ -73,7 +72,6 @@ fn decision_fixture() -> (
             resource_scope: request.items[0].resource_scope.clone(),
             operation_scope: request.items[0].operation_scope.clone(),
             export_destinations: vec![],
-            ttl_seconds: 60,
             max_uses: 1,
         },
     }];
@@ -133,7 +131,7 @@ fn web_host_grants_reuse_urls_until_expiry_on_both_surfaces() {
     let request = fixture_request(
         &crate::chat::ToolCall {
             id: "permission".into(), name: crate::permission_tools::REQUEST_CAPABILITY_GRANTS_TOOL_NAME.into(),
-            arguments_json: serde_json::json!({"items":[{"item_id":"web", "tool_name":"fetch_public_web_page", "exact_input":{"url":"https://EXAMPLE.com./docs"}, "reason":"Read official documentation", "suggested_ttl_seconds":300}]}).to_string(),
+            arguments_json: serde_json::json!({"items":[{"item_id":"web", "tool_name":"fetch_public_web_page", "exact_input":{"url":"https://EXAMPLE.com./docs"}, "reason":"Read official documentation"}]}).to_string(),
         }, &registry, "permission-web".into(), 1, "2026-10-11T00:00:00Z".into(),
     ).unwrap();
     let item = &request.items[0];
@@ -143,7 +141,6 @@ fn web_host_grants_reuse_urls_until_expiry_on_both_surfaces() {
             resource_scope: item.resource_scope.clone(),
             operation_scope: item.operation_scope.clone(),
             export_destinations: vec![],
-            ttl_seconds: 60,
             max_uses: 1,
         },
     }];
@@ -194,7 +191,7 @@ fn web_host_grants_reuse_urls_until_expiry_on_both_surfaces() {
         let grant = build_permission_grants(&session, &request, &decisions, &context, None)
             .unwrap()
             .remove(0);
-        assert_eq!(grant.use_policy, CapabilityGrantUsePolicy::UntilExpiry);
+        assert_eq!(grant.use_policy, CapabilityGrantUsePolicy::UntilRevoked);
         assert!(!grant.use_policy.consumes_uses());
         assert_eq!(grant.canonical_input_digest_sha256, None);
         assert_eq!(grant.resource_scope, ["external_web_host:example.com"]);
@@ -370,9 +367,10 @@ fn web_host_grants_reuse_urls_until_expiry_on_both_surfaces() {
                 assert!(
                     crate::capability_grant::match_capability_grant(&revoked, &authority).is_err()
                 );
-                authority.now_unix_ms = grant.expires_at_unix_ms;
+                // Grants without revocation remain valid regardless of elapsed time.
+                authority.now_unix_ms = grant.issued_at_unix_ms.saturating_add(86_400_000);
                 assert!(
-                    crate::capability_grant::match_capability_grant(&grant, &authority).is_err()
+                    crate::capability_grant::match_capability_grant(&grant, &authority).is_ok()
                 );
             }
         }
@@ -422,7 +420,6 @@ fn check_ai_permission_grant(child: bool) {
     };
     let mut grants =
         build_permission_grants(&session, &request, &decisions, &context, None).unwrap();
-    let original_expiry = grants[0].expires_at_unix_ms;
     let delegation = crate::approval_delegation::ApprovalDelegation::new(
         "delegation-1".into(),
         root_conversation_id,
@@ -479,7 +476,6 @@ fn check_ai_permission_grant(child: bool) {
     if child {
         assert_ne!(grants[0].run_id, delegation.conversation_id);
     }
-    assert_eq!(grants[0].expires_at_unix_ms, original_expiry.min(6_000));
     assert!(matches!(
         grants[0].issued_by,
         CapabilityGrantIssuer::AiApproval(_)
@@ -506,7 +502,7 @@ fn desktop_action_bundle_issues_only_owner_selected_bounded_reads_on_both_surfac
         name: crate::permission_tools::REQUEST_CAPABILITY_GRANTS_TOOL_NAME.into(),
         arguments_json: serde_json::json!({"items":[{
             "item_id":"click", "provider_id":"desktop.ui.action", "tool_name":"execute_ui_actions",
-            "expected_effect":"mutate_application", "suggested_ttl_seconds":300, "suggested_max_uses":1,
+            "expected_effect":"mutate_application", "suggested_max_uses":1,
             "reason":"Click in the selected application", "application_scope":{
                 "application":{"token":"app-token","snapshot_id":"snapshot","object_kind":"application","expires_at":"2026-09-10T00:00:00Z"},
                 "actions":["invoke"]
@@ -550,7 +546,6 @@ fn desktop_action_bundle_issues_only_owner_selected_bounded_reads_on_both_surfac
                 resource_scope: item.resource_scope.clone(),
                 operation_scope: item.operation_scope.clone(),
                 export_destinations: item.export_destinations.clone(),
-                ttl_seconds: 120,
                 max_uses: item.suggested_max_uses,
             },
         })
@@ -573,7 +568,6 @@ fn desktop_action_bundle_issues_only_owner_selected_bounded_reads_on_both_surfac
         assert_eq!(grants[0].remaining_uses, 1);
         for grant in &grants[1..] {
             assert_eq!(grant.remaining_uses, 16);
-            assert_eq!(grant.expires_at_unix_ms, 121000);
             assert_eq!(grant.target_device_id, session.device_id);
             assert_eq!(grant.run_id, session.conversation_id);
             assert_eq!(grant.input_revision, session.input_revision);
@@ -650,7 +644,6 @@ fn owner_freeform_approval_is_exact_one_shot_and_rechecks_the_frozen_policy() {
         resource_scope: item.resource_scope.clone(),
         operation_scope: item.operation_scope.clone(),
         export_destinations: vec![],
-        ttl_seconds: 60,
         max_uses: 1,
     };
     let inventory = vec![CapabilityAvailability {
@@ -848,7 +841,6 @@ fn assert_ui_read_binding(input: serde_json::Value) {
             resource_scope: item.resource_scope.clone(),
             operation_scope: item.operation_scope.clone(),
             export_destinations: vec![],
-            ttl_seconds: 60,
             max_uses: 1,
         },
     }];
@@ -995,7 +987,7 @@ fn oss_and_manager_compile_identical_narrowed_authority_except_surface() {
     assert_eq!(manager[0].actor_id, "owner-1");
     assert_eq!(manager[0].target_device_id, "device-1");
     assert_eq!(manager[0].remaining_uses, 1);
-    assert_eq!(manager[0].expires_at_unix_ms, 61_000);
+    assert!(manager[0].revoked_at_unix_ms.is_none());
     assert_eq!(
         session.encode_json_for_storage().unwrap(),
         original.encode_json_for_storage().unwrap()
@@ -1126,7 +1118,6 @@ fn exact_external_grant_never_restores_removed_scopes_or_destinations() {
         resource_scope: Vec::new(),
         operation_scope: Vec::new(),
         export_destinations: Vec::new(),
-        ttl_seconds: 30,
         max_uses: 1,
     };
     let registry = crate::ai_agent::ai_agent_provider_registry();
@@ -1208,7 +1199,7 @@ fn renewal_requires_exhausted_or_expired_original_non_revoked_grants() {
             &session, &request, &grants, 2000
         ));
         grants[0].remaining_uses = 1;
-        assert!(permission_request_can_renew(
+        assert!(!permission_request_can_renew(
             &session, &request, &grants, 61000
         ));
         grants[0].revoked_at_unix_ms = Some(3000);
@@ -1267,7 +1258,7 @@ fn application_scope_is_reusable_but_cannot_cross_actions_apps_or_expiry() {
     let (session, _, _) = decision_fixture();
     let registry = crate::ai_agent::ai_agent_provider_registry();
     let app = serde_json::json!({"token":"calendar","snapshot_id":"apps","object_kind":"application","expires_at":"2026-09-11T03:10:00Z"});
-    let planning = crate::chat::ToolCall { id:"request".into(), name:crate::permission_tools::REQUEST_CAPABILITY_GRANTS_TOOL_NAME.into(), arguments_json:serde_json::json!({"items":[{"item_id":"calendar", "tool_name":"execute_ui_actions", "application_scope":{"application":app,"actions":["invoke","set_value"]}, "suggested_ttl_seconds":900,"suggested_max_uses":12,"reason":"Create the meeting"}]}).to_string() };
+    let planning = crate::chat::ToolCall { id:"request".into(), name:crate::permission_tools::REQUEST_CAPABILITY_GRANTS_TOOL_NAME.into(), arguments_json:serde_json::json!({"items":[{"item_id":"calendar", "tool_name":"execute_ui_actions", "application_scope":{"application":app,"actions":["invoke","set_value"]}, "suggested_max_uses":12,"reason":"Create the meeting"}]}).to_string() };
     let request = fixture_request(
         &planning,
         &registry,
@@ -1299,7 +1290,6 @@ fn application_scope_is_reusable_but_cannot_cross_actions_apps_or_expiry() {
             resource_scope: item.resource_scope.clone(),
             operation_scope: vec!["ui:set_value".into()],
             export_destinations: vec![],
-            ttl_seconds: 120,
             max_uses: 8,
         },
     }];
@@ -1323,7 +1313,7 @@ fn application_scope_is_reusable_but_cannot_cross_actions_apps_or_expiry() {
             .remove(0);
         assert_eq!(grant.use_policy, CapabilityGrantUsePolicy::Reusable);
         assert_eq!(grant.remaining_uses, 8);
-        assert_eq!(grant.expires_at_unix_ms, now + 120_000);
+        assert!(grant.revoked_at_unix_ms.is_none());
         assert!(grant.canonical_input_digest_sha256.is_none());
         // A persisted exact UI grant cannot be re-advertised by a later turn.
         let mut old_grant = grant.clone();
@@ -1382,8 +1372,11 @@ fn application_scope_is_reusable_but_cannot_cross_actions_apps_or_expiry() {
             now_unix_ms: now + 120_000,
             ..still_authorized
         };
+        assert!(match_capability_grant(&grant, &later.grant_call(&expired_grant).unwrap()).is_ok());
+        let mut revoked = grant.clone();
+        revoked.revoked_at_unix_ms = Some(now + 120_000);
         assert!(
-            match_capability_grant(&grant, &later.grant_call(&expired_grant).unwrap()).is_err()
+            match_capability_grant(&revoked, &later.grant_call(&expired_grant).unwrap()).is_err()
         );
     }
 }
@@ -1403,7 +1396,7 @@ fn scroll_approval_keeps_semantic_and_background_authority_separate() {
         ProductSurface::ManagerPersonalOwner,
     ] {
         for tool in ["execute_ui_actions", "send_background_input"] {
-            let planning = crate::chat::ToolCall {id:"request".into(),name:crate::permission_tools::REQUEST_CAPABILITY_GRANTS_TOOL_NAME.into(),arguments_json:serde_json::json!({"items":[{"item_id":"scroll","tool_name":tool,"application_scope":{"application":app,"actions":["scroll"]},"suggested_ttl_seconds":60,"suggested_max_uses":2,"reason":"Scroll requested content"}]}).to_string()};
+            let planning = crate::chat::ToolCall {id:"request".into(),name:crate::permission_tools::REQUEST_CAPABILITY_GRANTS_TOOL_NAME.into(),arguments_json:serde_json::json!({"items":[{"item_id":"scroll","tool_name":tool,"application_scope":{"application":app,"actions":["scroll"]},"suggested_max_uses":2,"reason":"Scroll requested content"}]}).to_string()};
             let request = fixture_request(
                 &planning,
                 &registry,
@@ -1440,7 +1433,6 @@ fn scroll_approval_keeps_semantic_and_background_authority_separate() {
                     resource_scope: item.resource_scope.clone(),
                     operation_scope: item.operation_scope.clone(),
                     export_destinations: vec![],
-                    ttl_seconds: 60,
                     max_uses: 2,
                 },
             }];
@@ -1494,7 +1486,7 @@ fn background_scope_is_reusable_but_cannot_cross_actions_apps_or_expiry() {
     let (session, _, _) = decision_fixture();
     let registry = crate::ai_agent::ai_agent_provider_registry();
     let app = serde_json::json!({"token":"calendar","snapshot_id":"apps","object_kind":"application","expires_at":"2026-09-11T03:10:00Z"});
-    let planning = crate::chat::ToolCall { id:"request".into(), name:crate::permission_tools::REQUEST_CAPABILITY_GRANTS_TOOL_NAME.into(), arguments_json:serde_json::json!({"items":[{"item_id":"calendar", "tool_name":"send_background_input", "application_scope":{"application":app,"actions":["key_press","type_text"]}, "suggested_ttl_seconds":900,"suggested_max_uses":12,"reason":"Create the meeting"}]}).to_string() };
+    let planning = crate::chat::ToolCall { id:"request".into(), name:crate::permission_tools::REQUEST_CAPABILITY_GRANTS_TOOL_NAME.into(), arguments_json:serde_json::json!({"items":[{"item_id":"calendar", "tool_name":"send_background_input", "application_scope":{"application":app,"actions":["key_press","type_text"]}, "suggested_max_uses":12,"reason":"Create the meeting"}]}).to_string() };
     let request = fixture_request(
         &planning,
         &registry,
@@ -1526,7 +1518,6 @@ fn background_scope_is_reusable_but_cannot_cross_actions_apps_or_expiry() {
             resource_scope: item.resource_scope.clone(),
             operation_scope: vec!["background_input:type_text".into()],
             export_destinations: vec![],
-            ttl_seconds: 120,
             max_uses: 8,
         },
     }];
@@ -1550,7 +1541,7 @@ fn background_scope_is_reusable_but_cannot_cross_actions_apps_or_expiry() {
             .remove(0);
         assert_eq!(grant.use_policy, CapabilityGrantUsePolicy::Reusable);
         assert_eq!(grant.remaining_uses, 8);
-        assert_eq!(grant.expires_at_unix_ms, now + 120_000);
+        assert!(grant.revoked_at_unix_ms.is_none());
         assert!(grant.canonical_input_digest_sha256.is_none());
         // A persisted exact UI grant cannot be re-advertised by a later turn.
         let mut old_grant = grant.clone();
@@ -1617,8 +1608,11 @@ fn background_scope_is_reusable_but_cannot_cross_actions_apps_or_expiry() {
             now_unix_ms: now + 120_000,
             ..still_authorized
         };
+        assert!(match_capability_grant(&grant, &later.grant_call(&expired_grant).unwrap()).is_ok());
+        let mut revoked = grant.clone();
+        revoked.revoked_at_unix_ms = Some(now + 120_000);
         assert!(
-            match_capability_grant(&grant, &later.grant_call(&expired_grant).unwrap()).is_err()
+            match_capability_grant(&revoked, &later.grant_call(&expired_grant).unwrap()).is_err()
         );
     }
 }
@@ -1771,7 +1765,7 @@ fn conversion_permission_freezes_source_and_directory_for_manual_and_ai_on_both_
             arguments_json: arguments.to_string(),
         };
         let planning = ToolCall { id: "permission-call".into(), name: crate::permission_tools::REQUEST_CAPABILITY_GRANTS_TOOL_NAME.into(),
-            arguments_json: serde_json::json!({"items":[{"item_id":"convert", "tool_name":"convert_document", "exact_input":arguments, "reason":"Convert the requested file", "suggested_ttl_seconds":60, "suggested_max_uses":1}]}).to_string() };
+            arguments_json: serde_json::json!({"items":[{"item_id":"convert", "tool_name":"convert_document", "exact_input":arguments, "reason":"Convert the requested file", "suggested_max_uses":1}]}).to_string() };
         let mut request = fixture_request(
             &planning,
             &registry,
@@ -1797,7 +1791,6 @@ fn conversion_permission_freezes_source_and_directory_for_manual_and_ai_on_both_
                 resource_scope: item.resource_scope.clone(),
                 operation_scope: item.operation_scope.clone(),
                 export_destinations: vec![],
-                ttl_seconds: 60,
                 max_uses: 1,
             },
         }];
@@ -1822,7 +1815,7 @@ fn conversion_permission_freezes_source_and_directory_for_manual_and_ai_on_both_
         };
         let mut grants =
             build_permission_grants(&session, &request, &decisions, &context, None).unwrap();
-        assert_eq!(grants[0].expires_at_unix_ms, NOW + 30000);
+        assert!(grants[0].revoked_at_unix_ms.is_none());
         let preflight =
             ArtifactCallPreflight::from_session(&registry, surface, &session, &operation, NOW)
                 .unwrap();
@@ -1893,7 +1886,6 @@ fn conversion_permission_freezes_source_and_directory_for_manual_and_ai_on_both_
             panic!("review provenance is required")
         };
         crate::capability_grant::match_ai_capability_grant(&grants[0], &authority, parent).unwrap();
-        assert_eq!(grants[0].expires_at_unix_ms, NOW + 25000);
         let mut changed = session.clone();
         changed.conversation.last_mut().unwrap().text.push(' ');
         assert!(

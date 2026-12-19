@@ -48,19 +48,24 @@ use desk_agent_protocol::computer_use::{
     LiveDocumentProjection,
 };
 use desk_agent_protocol::exec::{ExecIdentity, ExecSandboxSupport};
-use desk_agent_protocol::{AgentError, AgentErrorKind, Capability, ScreenCaptureParams};
+use desk_agent_protocol::{
+    AgentError, AgentErrorKind, Capability, OperationOutput, ReadContextOutput, ScreenCaptureParams,
+};
 #[cfg(target_os = "linux")]
 use desk_diagnose_core::ai_agent::LINUX_ATSPI_ADAPTER_ID;
-#[cfg(target_os = "macos")]
-use desk_diagnose_core::ai_agent::MACOS_ACCESSIBILITY_ADAPTER_ID;
+#[cfg(not(target_os = "macos"))]
+use desk_diagnose_core::ai_agent::WINDOWS_RAW_INPUT_ADAPTER_ID;
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
 use desk_diagnose_core::ai_agent::WINDOWS_UIA_ADAPTER_ID;
 use desk_diagnose_core::ai_agent::{
     CURRENT_SCREEN_ADAPTER_ID, DESKTOP_SESSION_ADAPTER_ID, FILE_ARTIFACT_ADAPTER_ID,
     FILE_WORKSPACE_ADAPTER_ID, IWORK_ADAPTER_VERSION, OUTLOOK_NEW_MAILTO_ADAPTER_VERSION,
     SPREADSHEET_FILE_ADAPTER_ID, SYSTEM_COMMAND_ADAPTER_ID, SYSTEM_DIAGNOSTICS_ADAPTER_ID,
-    TERMINAL_OUTPUT_ADAPTER_ID, WINDOWS_RAW_INPUT_ADAPTER_ID, ai_agent_edge_adapter_registry,
+    TERMINAL_OUTPUT_ADAPTER_ID, ai_agent_edge_adapter_registry,
+    valid_raw_input_adapter_for_platform,
 };
+#[cfg(target_os = "macos")]
+use desk_diagnose_core::ai_agent::{MACOS_ACCESSIBILITY_ADAPTER_ID, MACOS_RAW_INPUT_ADAPTER_ID};
 
 use crate::model::settings::ComputerUseSettings;
 
@@ -76,6 +81,7 @@ const OBJECT_REF_TTL_SECS: i64 = 300;
 const READINESS_VALIDITY_SECS: i64 = 60;
 const MAX_UI_INSPECT_DEPTH: u16 = 16;
 const MAX_OBJECT_REFS: usize = 8_192;
+const MAX_RAW_INPUT_OBSERVATIONS: usize = 64;
 const SCREEN_CAPTURE_MIN_INTERVAL: StdDuration = StdDuration::from_secs(2);
 
 #[cfg(any(test, not(target_os = "linux")))]
@@ -152,17 +158,20 @@ pub(crate) enum ResolvedObject {
     },
     Application {
         window_handle: isize,
+        scoped_window_id: Option<u32>,
         process_id: u32,
         image_path: String,
         process_started_at: Option<u64>,
     },
     UiElement {
         process_id: u32,
+        scoped_window_id: Option<u32>,
         image_path: String,
         fingerprint: String,
     },
     Window {
         process_id: u32,
+        scoped_window_id: Option<u32>,
         image_path: String,
         fingerprint: String,
     },
@@ -266,6 +275,18 @@ struct ScreenCaptureGateState {
     last_started: Option<StdInstant>,
 }
 
+#[derive(Clone)]
+struct RecordedRawInputObservation {
+    display_ref: String,
+    width: u32,
+    height: u32,
+    dpi_x: u32,
+    dpi_y: u32,
+    interactive_session_incarnation: String,
+    input_epoch: u64,
+    expires_at: jiff::Timestamp,
+}
+
 pub struct ComputerUseBroker {
     #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     document_slot: Arc<tokio::sync::Semaphore>,
@@ -302,6 +323,7 @@ pub struct ComputerUseBroker {
     #[cfg(any(windows, target_os = "linux"))]
     file_recovery_ready: AtomicBool,
     objects: Mutex<HashMap<String, StoredObject>>,
+    raw_input_observations: Mutex<HashMap<String, RecordedRawInputObservation>>,
     ui_identities: Mutex<HashMap<String, ResolvedObject>>,
     ui_identity_session: Mutex<Option<String>>,
     ui_identity_generation: AtomicU64,
@@ -375,6 +397,7 @@ impl ComputerUseBroker {
             #[cfg(any(windows, target_os = "linux"))]
             file_recovery_ready: AtomicBool::new(false),
             objects: Mutex::new(HashMap::new()),
+            raw_input_observations: Mutex::new(HashMap::new()),
             ui_identities: Mutex::new(HashMap::new()),
             ui_identity_session: Mutex::new(None),
             ui_identity_generation: AtomicU64::new(0),
@@ -512,7 +535,7 @@ impl ComputerUseBroker {
     ) -> Result<ScreenCapturePermit, AgentError> {
         validate_screen_selection(params, selected_display)?;
         #[cfg(not(target_os = "linux"))]
-        check_capture_foreground(params, ensure_screen_capture_safe)?;
+        check_capture_foreground(params, || ensure_screen_capture_safe_checked(true))?;
         #[cfg(target_os = "linux")]
         if params.window.is_some() || self.linux_desktop_identity().is_none() {
             return Err(error(
@@ -531,6 +554,7 @@ impl ComputerUseBroker {
             }
             let ResolvedObject::Window {
                 process_id,
+                scoped_window_id,
                 image_path,
                 fingerprint,
             } = self.resolve_ref(window)?
@@ -551,6 +575,7 @@ impl ComputerUseBroker {
             Some(ui_platform::window_capture_target(
                 process_id,
                 &image_path,
+                scoped_window_id,
                 &fingerprint,
             )?)
         } else {
@@ -684,13 +709,15 @@ impl ComputerUseBroker {
         )
     }
 
-    pub(crate) fn require_ui_application(
+    fn require_ui_application_verified(
         &self,
         target: &ObjectRef,
         application: &ObjectRef,
+        preflight_cache: Option<&mut BatchPreflightCache>,
     ) -> Result<(), AgentError> {
         let ResolvedObject::Application {
             process_id: app_pid,
+            scoped_window_id: app_scoped_window_id,
             image_path: app_path,
             process_started_at,
             ..
@@ -704,6 +731,7 @@ impl ComputerUseBroker {
         };
         let ResolvedObject::UiElement {
             process_id,
+            scoped_window_id: target_scoped_window_id,
             image_path,
             ..
         } = self.resolve_ref(target)?
@@ -714,20 +742,37 @@ impl ComputerUseBroker {
                 false,
             ));
         };
-        if process_id != app_pid || image_path != app_path {
+        if process_id != app_pid
+            || target_scoped_window_id != app_scoped_window_id
+            || image_path != app_path
+        {
             return Err(error(
                 AgentErrorKind::PermissionDenied,
                 "target control does not belong to the approved application",
                 false,
             ));
         }
-        #[cfg(target_os = "macos")]
-        let current_start =
-            super::macos_accessibility_observer::application_by_pid(app_pid)?.process_started_at;
-        #[cfg(windows)]
-        let current_start = super::windows_uia_observer::process_start(app_pid);
-        #[cfg(not(any(windows, target_os = "macos")))]
-        let current_start: Option<u64> = None;
+        let cache_key = (app_pid, app_scoped_window_id, app_path.clone());
+        let current_start = if let Some(ref cache) = preflight_cache
+            && let Some(cached) = cache.app_starts.get(&cache_key)
+        {
+            *cached
+        } else {
+            #[cfg(target_os = "macos")]
+            let start = super::macos_accessibility_observer::application_by_pid_scoped(
+                app_pid,
+                app_scoped_window_id,
+            )?
+            .process_started_at;
+            #[cfg(windows)]
+            let start = super::windows_uia_observer::process_start(app_pid);
+            #[cfg(not(any(windows, target_os = "macos")))]
+            let start: Option<u64> = None;
+            if let Some(cache) = preflight_cache {
+                cache.app_starts.insert(cache_key, start);
+            }
+            start
+        };
         if process_started_at.is_none() || current_start != process_started_at {
             return Err(error(
                 AgentErrorKind::PermissionDenied,
@@ -738,28 +783,43 @@ impl ComputerUseBroker {
         Ok(())
     }
 
-    pub(crate) fn preflight_application_step(
+    pub(crate) fn require_ui_application(
+        &self,
+        target: &ObjectRef,
+        application: &ObjectRef,
+    ) -> Result<(), AgentError> {
+        self.require_ui_application_verified(target, application, None)
+    }
+
+    fn preflight_application_step_cached(
         &self,
         step: &desk_agent_protocol::computer_use::ComputerActionStep,
         ceiling: &ComputerUseSettings,
+        mut cache: Option<&mut BatchPreflightCache>,
     ) -> Result<(), AgentError> {
         match &step.action {
             desk_agent_protocol::computer_use::ComputerActionKind::UiInApplication {
                 application,
                 action,
-            } => self
-                .require_ui_application(&step.target, application)
-                .and_then(|_| self.preflight_ui_action(&step.target, action, ceiling)),
+            } => {
+                self.require_ui_application_verified(
+                    &step.target,
+                    application,
+                    cache.as_deref_mut(),
+                )?;
+                self.preflight_ui_action(&step.target, action, ceiling)
+            }
             desk_agent_protocol::computer_use::ComputerActionKind::BackgroundInput {
                 application,
                 input,
                 geometry,
-            } => self.preflight_background_input(
+            } => self.preflight_background_input_cached(
                 &step.target,
                 application,
                 input,
                 geometry.as_ref(),
                 ceiling,
+                cache,
             ),
             _ => unreachable!("application batch checked by caller"),
         }
@@ -769,19 +829,29 @@ impl ComputerUseBroker {
         steps: &[desk_agent_protocol::computer_use::ComputerActionStep],
         ceiling: &ComputerUseSettings,
     ) -> Result<(), String> {
+        if steps.is_empty() {
+            return Err(super::application_batch::rejected(
+                1,
+                &error(
+                    AgentErrorKind::InvalidInput,
+                    "desktop action batch cannot be empty",
+                    false,
+                ),
+            ));
+        }
+        let mut cache = BatchPreflightCache::default();
         for (index, step) in steps.iter().enumerate() {
-            self.preflight_application_step(step, ceiling)
+            self.preflight_application_step_cached(step, ceiling, Some(&mut cache))
                 .map_err(|error| super::application_batch::rejected(index + 1, &error))?;
         }
         Ok(())
     }
 
-    pub(crate) fn preflight_ui_action(
+    fn resolve_ui_action_target(
         &self,
         target: &ObjectRef,
-        action: &UiSemanticAction,
         ceiling: &ComputerUseSettings,
-    ) -> Result<(), AgentError> {
+    ) -> Result<(u32, Option<u32>, String, String), AgentError> {
         if !ceiling.enabled || !ceiling.generic_semantic_ui {
             return Err(error(
                 AgentErrorKind::PermissionDenied,
@@ -791,6 +861,7 @@ impl ComputerUseBroker {
         }
         let ResolvedObject::UiElement {
             process_id,
+            scoped_window_id,
             image_path,
             fingerprint,
         } = self.resolve_ref(target)?
@@ -815,27 +886,45 @@ impl ComputerUseBroker {
                 true,
             ));
         }
+        Ok((process_id, scoped_window_id, image_path, fingerprint))
+    }
+
+    pub(crate) fn preflight_ui_action(
+        &self,
+        target: &ObjectRef,
+        action: &UiSemanticAction,
+        ceiling: &ComputerUseSettings,
+    ) -> Result<(), AgentError> {
+        let (process_id, scoped_window_id, image_path, fingerprint) =
+            self.resolve_ui_action_target(target, ceiling)?;
         #[cfg(target_os = "macos")]
-        return super::macos_accessibility_observer::preflight_action(
+        return super::macos_accessibility_observer::preflight_action_scoped(
             process_id,
             &image_path,
+            scoped_window_id,
             &fingerprint,
             action,
         );
         #[cfg(windows)]
-        return super::windows_uia_observer::preflight_action(
-            process_id,
-            &image_path,
-            &fingerprint,
-            action,
-        );
+        {
+            let _ = scoped_window_id;
+            return super::windows_uia_observer::preflight_action(
+                process_id,
+                &image_path,
+                &fingerprint,
+                action,
+            );
+        }
         #[cfg(target_os = "linux")]
-        return super::linux_desktop::atspi::preflight_action(
-            process_id,
-            &image_path,
-            &fingerprint,
-            action,
-        );
+        {
+            let _ = scoped_window_id;
+            return super::linux_desktop::atspi::preflight_action(
+                process_id,
+                &image_path,
+                &fingerprint,
+                action,
+            );
+        }
         #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
         Err(error(
             AgentErrorKind::UnsupportedCapability,
@@ -844,26 +933,21 @@ impl ComputerUseBroker {
         ))
     }
 
-    pub(crate) fn execute_ui_action(
+    pub(crate) fn execute_ui_action_with_effect(
         &self,
         target: &ObjectRef,
         action: &UiSemanticAction,
         ceiling: &ComputerUseSettings,
-    ) -> Result<SemanticActionResult, AgentError> {
-        self.preflight_ui_action(target, action, ceiling)?;
-        let ResolvedObject::UiElement {
-            process_id,
-            image_path,
-            fingerprint,
-        } = self.resolve_ref(target)?
-        else {
-            unreachable!("preflight accepted only a UI element reference")
-        };
+    ) -> Result<SemanticActionResult, (AgentError, bool)> {
+        let (process_id, scoped_window_id, image_path, fingerprint) = self
+            .resolve_ui_action_target(target, ceiling)
+            .map_err(|error| (error, false))?;
         #[cfg(target_os = "macos")]
         {
-            let result = super::macos_accessibility_observer::apply_action(
+            let result = super::macos_accessibility_observer::apply_action_scoped_with_effect(
                 process_id,
                 &image_path,
+                scoped_window_id,
                 &fingerprint,
                 action,
             )?;
@@ -876,12 +960,21 @@ impl ComputerUseBroker {
         }
         #[cfg(windows)]
         {
+            let _ = scoped_window_id;
+            super::windows_uia_observer::preflight_action(
+                process_id,
+                &image_path,
+                &fingerprint,
+                action,
+            )
+            .map_err(|error| (error, false))?;
             let result = super::windows_uia_observer::apply_action(
                 process_id,
                 &image_path,
                 &fingerprint,
                 action,
-            )?;
+            )
+            .map_err(|error| (error, true))?;
             return Ok(SemanticActionResult {
                 changed: result.changed,
                 verified: result.verified,
@@ -891,12 +984,21 @@ impl ComputerUseBroker {
         }
         #[cfg(target_os = "linux")]
         {
+            let _ = scoped_window_id;
+            super::linux_desktop::atspi::preflight_action(
+                process_id,
+                &image_path,
+                &fingerprint,
+                action,
+            )
+            .map_err(|error| (error, false))?;
             let result = super::linux_desktop::atspi::apply_action(
                 process_id,
                 &image_path,
                 &fingerprint,
                 action,
-            )?;
+            )
+            .map_err(|error| (error, true))?;
             Ok(SemanticActionResult {
                 changed: result.changed,
                 verified: result.verified,
@@ -905,9 +1007,12 @@ impl ComputerUseBroker {
             })
         }
         #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
-        Err(error(
-            AgentErrorKind::UnsupportedCapability,
-            "semantic desktop UI actions are not enabled for this platform adapter",
+        Err((
+            error(
+                AgentErrorKind::UnsupportedCapability,
+                "semantic desktop UI actions are not enabled for this platform adapter",
+                false,
+            ),
             false,
         ))
     }
@@ -919,6 +1024,7 @@ impl ComputerUseBroker {
         application: &ObjectRef,
         input: &desk_agent_protocol::background_input::BackgroundInputAction,
         ceiling: &ComputerUseSettings,
+        preflight_cache: Option<&mut BatchPreflightCache>,
     ) -> Result<super::macos_background_input::Target, AgentError> {
         if !ceiling.enabled || !ceiling.generic_semantic_ui {
             return Err(error(
@@ -929,6 +1035,7 @@ impl ComputerUseBroker {
         }
         let ResolvedObject::Application {
             process_id,
+            scoped_window_id: app_scoped_window_id,
             image_path,
             process_started_at,
             ..
@@ -940,9 +1047,39 @@ impl ComputerUseBroker {
                 false,
             ));
         };
-        let current = super::macos_accessibility_observer::application_by_pid(process_id)?;
+        if app_scoped_window_id.is_some() {
+            return Err(error(
+                AgentErrorKind::UnsupportedCapability,
+                "Background input is unavailable for non-Regular scoped macOS windows",
+                false,
+            ));
+        }
+        let cache_key = (process_id, None, image_path.clone());
+        let (current_start, cached_windows) = if let Some(cache) = preflight_cache {
+            let started = if let Some(cached) = cache.app_starts.get(&cache_key) {
+                *cached
+            } else {
+                let s = super::macos_accessibility_observer::application_by_pid_scoped(
+                    process_id, None,
+                )?
+                .process_started_at;
+                cache.app_starts.insert(cache_key, s);
+                s
+            };
+            if cache.cg_windows.is_none() && input.locator().is_some() {
+                cache.cg_windows =
+                    Some(super::macos_accessibility_observer::onscreen_window_list()?);
+            }
+            (started, cache.cg_windows.as_deref())
+        } else {
+            (
+                super::macos_accessibility_observer::application_by_pid_scoped(process_id, None)?
+                    .process_started_at,
+                None,
+            )
+        };
         if process_started_at.is_none()
-            || current.process_started_at != process_started_at
+            || current_start != process_started_at
             || !ceiling.application_allowed(&image_path)
         {
             return Err(error(
@@ -953,6 +1090,7 @@ impl ComputerUseBroker {
         }
         let ResolvedObject::Window {
             process_id: wp,
+            scoped_window_id: win_scoped_window_id,
             image_path: wi,
             fingerprint,
         } = self.resolve_ref(window)?
@@ -963,6 +1101,13 @@ impl ComputerUseBroker {
                 false,
             ));
         };
+        if win_scoped_window_id.is_some() {
+            return Err(error(
+                AgentErrorKind::UnsupportedCapability,
+                "Background input is unavailable for non-Regular scoped macOS windows",
+                false,
+            ));
+        }
         if wp != process_id || wi != image_path {
             return Err(error(
                 AgentErrorKind::InvalidInput,
@@ -973,6 +1118,7 @@ impl ComputerUseBroker {
         let element = if let Some((_, Some(element))) = input.locator() {
             let ResolvedObject::UiElement {
                 process_id: ep,
+                scoped_window_id: elem_scoped_window_id,
                 image_path: ei,
                 fingerprint,
             } = self.resolve_ref(element)?
@@ -983,6 +1129,13 @@ impl ComputerUseBroker {
                     false,
                 ));
             };
+            if elem_scoped_window_id.is_some() {
+                return Err(error(
+                    AgentErrorKind::UnsupportedCapability,
+                    "Background input is unavailable for non-Regular scoped macOS windows",
+                    false,
+                ));
+            }
             if ep != process_id || ei != image_path {
                 return Err(error(
                     AgentErrorKind::InvalidInput,
@@ -994,12 +1147,14 @@ impl ComputerUseBroker {
         } else {
             None
         };
-        super::macos_accessibility_observer::background_target(
+        super::macos_accessibility_observer::background_target_with_windows(
             process_id,
             image_path,
+            process_started_at.expect("checked non-none"),
             fingerprint,
             element,
             input.locator().is_none(),
+            cached_windows,
         )
     }
 
@@ -1011,15 +1166,35 @@ impl ComputerUseBroker {
         geometry: Option<&desk_agent_protocol::background_input::WindowInputGeometry>,
         ceiling: &ComputerUseSettings,
     ) -> Result<(), AgentError> {
+        self.preflight_background_input_cached(window, application, input, geometry, ceiling, None)
+    }
+
+    fn preflight_background_input_cached(
+        &self,
+        window: &ObjectRef,
+        application: &ObjectRef,
+        input: &desk_agent_protocol::background_input::BackgroundInputAction,
+        geometry: Option<&desk_agent_protocol::background_input::WindowInputGeometry>,
+        ceiling: &ComputerUseSettings,
+        preflight_cache: Option<&mut BatchPreflightCache>,
+    ) -> Result<(), AgentError> {
         #[cfg(target_os = "macos")]
         {
-            let target = self.background_target(window, application, input, ceiling)?;
+            let target =
+                self.background_target(window, application, input, ceiling, preflight_cache)?;
             super::macos_background_input::validate(&target, input, geometry)?;
             Ok(())
         }
         #[cfg(not(target_os = "macos"))]
         {
-            let _ = (window, application, input, geometry, ceiling);
+            let _ = (
+                window,
+                application,
+                input,
+                geometry,
+                ceiling,
+                preflight_cache,
+            );
             Err(error(
                 AgentErrorKind::UnsupportedCapability,
                 "Background input is available only on macOS",
@@ -1027,7 +1202,8 @@ impl ComputerUseBroker {
             ))
         }
     }
-    pub(crate) fn execute_background_input(
+
+    pub(crate) fn execute_background_input_with_effect(
         &self,
         window: &ObjectRef,
         application: &ObjectRef,
@@ -1035,12 +1211,14 @@ impl ComputerUseBroker {
         geometry: Option<&desk_agent_protocol::background_input::WindowInputGeometry>,
         ceiling: &ComputerUseSettings,
         generation: &str,
-    ) -> Result<Option<serde_json::Value>, AgentError> {
+    ) -> Result<Option<serde_json::Value>, (AgentError, bool)> {
         #[cfg(target_os = "macos")]
         {
-            let target = self.background_target(window, application, input, ceiling)?;
+            let target = self
+                .background_target(window, application, input, ceiling, None)
+                .map_err(|e| (e, false))?;
             let (_count, last_scroll) =
-                super::macos_background_input::apply(&target, input, geometry, || {
+                super::macos_background_input::apply_with_effect(&target, input, geometry, || {
                     self.require_writer_lease(generation).map(|_| ())
                 })?;
             Ok(last_scroll)
@@ -1048,9 +1226,12 @@ impl ComputerUseBroker {
         #[cfg(not(target_os = "macos"))]
         {
             let _ = (window, application, input, geometry, ceiling, generation);
-            Err(error(
-                AgentErrorKind::UnsupportedCapability,
-                "Background input is available only on macOS",
+            Err((
+                error(
+                    AgentErrorKind::UnsupportedCapability,
+                    "Background input is available only on macOS",
+                    false,
+                ),
                 false,
             ))
         }
@@ -1060,9 +1241,17 @@ impl ComputerUseBroker {
         &self,
         target: &ObjectRef,
         action: &RawInputAction,
+        adapter: &ComputerUseAdapterRef,
         ceiling: &ComputerUseSettings,
         selected_display: &str,
     ) -> Result<(), AgentError> {
+        if !valid_raw_input_adapter_for_platform(std::env::consts::OS, adapter) {
+            return Err(error(
+                AgentErrorKind::UnsupportedCapability,
+                "raw input adapter kind or version does not match this platform",
+                false,
+            ));
+        }
         if !self.input_ownership_is_ready() {
             return Err(error(
                 AgentErrorKind::SessionUnavailable,
@@ -1079,6 +1268,7 @@ impl ComputerUseBroker {
         }
         let ResolvedObject::Application {
             window_handle,
+            scoped_window_id,
             process_id,
             image_path,
             process_started_at,
@@ -1097,8 +1287,16 @@ impl ComputerUseBroker {
                 false,
             ));
         }
+        if screen_capture_application_blocked(&image_path) {
+            return Err(error(
+                AgentErrorKind::PermissionDenied,
+                "the selected application is blocked for raw input",
+                false,
+            ));
+        }
         #[cfg(windows)]
         {
+            let _ = scoped_window_id;
             let process_started_at = process_started_at.ok_or_else(|| {
                 error(
                     AgentErrorKind::InvalidInput,
@@ -1115,13 +1313,52 @@ impl ComputerUseBroker {
             )?;
             return Ok(());
         }
-        #[cfg(not(windows))]
+        #[cfg(target_os = "macos")]
+        {
+            let _ = (window_handle, process_id);
+            if process_started_at.is_none() {
+                return Err(error(
+                    AgentErrorKind::InvalidInput,
+                    "raw input requires a process-incarnation-bound application reference",
+                    false,
+                ));
+            }
+            if selected_display.trim().is_empty()
+                || super::collectors::screen_capture::display::reference(selected_display)
+                    != action.screen.display
+            {
+                return Err(error(
+                    AgentErrorKind::PermissionDenied,
+                    "raw input requires the exact current owner-selected display",
+                    false,
+                ));
+            }
+            if !crate::macos_permissions::accessibility_granted() {
+                return Err(error(
+                    AgentErrorKind::PermissionDenied,
+                    "macOS Accessibility permission is required for raw input fallback",
+                    false,
+                ));
+            }
+            let observation_id = action.observation_id.as_deref().ok_or_else(|| {
+                error(
+                    AgentErrorKind::InvalidInput,
+                    "macOS raw input requires a fresh full-display observation_id",
+                    false,
+                )
+            })?;
+            self.verify_raw_input_observation(observation_id, &action.screen)?;
+            super::macos_raw_input::check_branch_supported_step(scoped_window_id, &action.step)?;
+            Ok(())
+        }
+        #[cfg(not(any(windows, target_os = "macos")))]
         {
             let _ = (
                 process_id,
                 selected_display,
                 action,
                 window_handle,
+                scoped_window_id,
                 process_started_at,
             );
             Err(error(
@@ -1133,24 +1370,28 @@ impl ComputerUseBroker {
     }
 
     pub(crate) fn execute_raw_input(
-        &self,
+        self: &Arc<Self>,
         target: &ObjectRef,
         action: &RawInputAction,
+        adapter: &ComputerUseAdapterRef,
         ceiling: &ComputerUseSettings,
         selected_display: &str,
+        generation: &str,
     ) -> Result<SemanticActionResult, AgentError> {
-        self.preflight_raw_input(target, action, ceiling, selected_display)?;
+        self.preflight_raw_input(target, action, adapter, ceiling, selected_display)?;
         let ResolvedObject::Application {
             window_handle,
+            scoped_window_id,
             process_id,
+            image_path,
             process_started_at,
-            ..
         } = self.resolve_ref(target)?
         else {
             unreachable!("preflight accepted only an application reference")
         };
         #[cfg(windows)]
         {
+            let _ = (scoped_window_id, image_path, generation);
             let process_started_at = process_started_at.expect("preflight required process start");
             let summary = super::windows_raw_input::apply(
                 window_handle,
@@ -1159,21 +1400,45 @@ impl ComputerUseBroker {
                 selected_display,
                 action,
             )?;
-            return Ok(SemanticActionResult {
+            Ok(SemanticActionResult {
                 changed: true,
                 verified: false,
                 summary,
                 output: None,
-            });
+            })
         }
-        #[cfg(not(windows))]
+        #[cfg(target_os = "macos")]
+        {
+            let _ = window_handle;
+            let process_started_at = process_started_at.expect("preflight required process start");
+            let lease_broker = Arc::clone(self);
+            let lease_gen = generation.to_owned();
+            let summary = super::macos_raw_input::apply(
+                process_id,
+                &image_path,
+                process_started_at,
+                scoped_window_id,
+                action,
+                move || lease_broker.require_writer_lease(&lease_gen).map(|_| ()),
+            )?;
+            Ok(SemanticActionResult {
+                changed: true,
+                verified: false,
+                summary,
+                output: None,
+            })
+        }
+        #[cfg(not(any(windows, target_os = "macos")))]
         {
             let _ = (
                 process_id,
                 selected_display,
                 action,
                 window_handle,
+                scoped_window_id,
+                image_path,
                 process_started_at,
+                generation,
             );
             Err(error(
                 AgentErrorKind::UnsupportedCapability,
@@ -1255,6 +1520,7 @@ impl ComputerUseBroker {
                         ObjectKind::Application,
                         ResolvedObject::Application {
                             window_handle: application.window_handle,
+                            scoped_window_id: application.scoped_window_id,
                             process_id: application.process_id,
                             image_path: application.image_path,
                             process_started_at: application.process_started_at,
@@ -1403,9 +1669,17 @@ impl ComputerUseBroker {
             .expect("compiled current screen adapter is registered")
             .adapter_version
             .clone();
+        #[cfg(target_os = "macos")]
+        let raw_input_adapter_kind = ComputerUseAdapterKind::MacosRawInput;
+        #[cfg(not(target_os = "macos"))]
+        let raw_input_adapter_kind = ComputerUseAdapterKind::WindowsRawInput;
+        #[cfg(target_os = "macos")]
+        let raw_input_adapter_id = MACOS_RAW_INPUT_ADAPTER_ID;
+        #[cfg(not(target_os = "macos"))]
+        let raw_input_adapter_id = WINDOWS_RAW_INPUT_ADAPTER_ID;
         let raw_input_adapter_version = edge_registry
-            .adapter(WINDOWS_RAW_INPUT_ADAPTER_ID)
-            .expect("compiled Windows raw-input adapter is registered")
+            .adapter(raw_input_adapter_id)
+            .expect("compiled raw-input adapter is registered")
             .adapter_version
             .clone();
         let system_diagnostics_adapter_version = edge_registry
@@ -1486,7 +1760,11 @@ impl ComputerUseBroker {
             self.wayland_output_ready(ceiling, allow_screen) && display_selected;
         #[cfg(not(target_os = "linux"))]
         let wayland_output_ready = false;
-        let raw_input_supported = cfg!(windows);
+        let raw_input_supported = cfg!(any(windows, target_os = "macos"));
+        #[cfg(target_os = "macos")]
+        let macos_active_display_ready = super::macos_raw_input::has_active_display("");
+        #[cfg(not(target_os = "macos"))]
+        let macos_active_display_ready = true;
         #[cfg(target_os = "macos")]
         let macos_permissions = crate::macos_permissions::probe();
         #[cfg(not(target_os = "macos"))]
@@ -1650,6 +1928,7 @@ impl ComputerUseBroker {
                 ObjectKind::Application,
                 ResolvedObject::Application {
                     window_handle: 0,
+                    scoped_window_id: None,
                     process_id: 0,
                     image_path: handler.executable_path.clone(),
                     process_started_at: None,
@@ -1912,30 +2191,38 @@ impl ComputerUseBroker {
                 ComputerUseCapabilityReadiness {
                     capability: Capability::DesktopInputFallbackConfirmed,
                     adapter: ComputerUseAdapterRef {
-                        kind: ComputerUseAdapterKind::WindowsRawInput,
+                        kind: raw_input_adapter_kind,
                         version: raw_input_adapter_version,
                     },
                     supported: raw_input_supported,
                     ready: raw_input_supported
                         && session_ready
                         && application_reason.is_none()
+                        && macos_accessibility_ready
                         && input_ownership_ready
                         && display_selected
+                        && macos_active_display_ready
                         && ceiling.enabled
                         && ceiling.raw_input_fallback,
                     reason: (!(raw_input_supported
                         && session_ready
                         && application_reason.is_none()
+                        && macos_accessibility_ready
                         && input_ownership_ready
                         && display_selected
+                        && macos_active_display_ready
                         && ceiling.enabled
                         && ceiling.raw_input_fallback))
                         .then_some(if !raw_input_supported {
                             ComputerUseReadinessReason::UnsupportedPlatform
                         } else if !ceiling.enabled || !ceiling.raw_input_fallback {
                             ComputerUseReadinessReason::DisabledByLocalCeiling
-                        } else if !display_selected {
+                        } else if !display_selected || !macos_active_display_ready {
                             ComputerUseReadinessReason::NoDisplaySelected
+                        } else if !macos_accessibility_ready
+                            || (cfg!(target_os = "macos") && !macos_input_permission_ready)
+                        {
+                            ComputerUseReadinessReason::PermissionMissing
                         } else if !input_ownership_ready {
                             ComputerUseReadinessReason::AdapterUnavailable
                         } else {
@@ -2850,23 +3137,28 @@ impl ComputerUseBroker {
                 if session_id == observed.session_id => {}
             Some(ResolvedObject::Application {
                 window_handle,
+                scoped_window_id,
                 process_id,
                 image_path,
                 process_started_at,
             }) if window_handle == application.window_handle
+                && scoped_window_id == application.scoped_window_id
                 && process_id == application.process_id
                 && path_eq(&image_path, &application.image_path)
                 && process_started_at == application.process_started_at => {}
             Some(ResolvedObject::Window {
                 process_id,
+                scoped_window_id,
                 image_path,
                 ..
             })
             | Some(ResolvedObject::UiElement {
                 process_id,
+                scoped_window_id,
                 image_path,
                 ..
             }) if process_id == application.process_id
+                && scoped_window_id == application.scoped_window_id
                 && path_eq(&image_path, &application.image_path) => {}
             None => {}
             Some(_) => {
@@ -2902,7 +3194,10 @@ impl ComputerUseBroker {
                 return Ok(ReadContextOutput::DesktopUiWaitUnmatched(usage.clone()));
             }
         }
-        let collapsed = if params.overview && params.query.is_none() && !params.element_only {
+        let collapsed = if params.overview
+            && params.query.as_ref().is_none_or(|q| !q.has_filters())
+            && !params.element_only
+        {
             fold_ui_collections(&mut collected)
         } else {
             std::collections::HashMap::new()
@@ -2917,9 +3212,12 @@ impl ComputerUseBroker {
         );
         let mut nodes = Vec::with_capacity(collected.nodes.len());
         let mut owner_selectable_windows = Vec::new();
-        // Reserve a conservative envelope budget for snapshot/adapter JSON;
-        // each projection is measured exactly before insertion.
-        let mut encoded_bytes = 512usize;
+        let effective_max_bytes = (params.max_bytes as usize)
+            .min(desk_diagnose_core::conversation_attachment::MAX_JSON_BYTES);
+        // Reserve envelope budget for compact serialization headers
+        // (reference_defaults, node_defaults, window_defaults, truncation_hint);
+        // the exact compact serialized length is enforced before returning.
+        let mut budget = CompactUiBudgetEstimator::new(effective_max_bytes);
         let mut truncated = collected.truncated;
         for mut node in collected.nodes {
             let window_projection = if ui_platform::is_window(&node) {
@@ -2929,6 +3227,7 @@ impl ComputerUseBroker {
                     ObjectKind::Window,
                     ResolvedObject::Window {
                         process_id: application.process_id,
+                        scoped_window_id: application.scoped_window_id,
                         image_path: application.image_path.clone(),
                         fingerprint: node.fingerprint.clone(),
                     },
@@ -2947,14 +3246,18 @@ impl ComputerUseBroker {
                     ObjectKind::Window,
                     ResolvedObject::Window {
                         process_id: application.process_id,
+                        scoped_window_id: application.scoped_window_id,
                         image_path: application.image_path.clone(),
                         fingerprint,
                     },
                 )?);
             }
-            let collapsed_children = collapsed.get(&node.fingerprint).copied().unwrap_or(0);
+            let collapsed_children = node
+                .collapsed_children
+                .saturating_add(collapsed.get(&node.fingerprint).copied().unwrap_or(0));
             let element_id = self.register_ui_identity(ResolvedObject::UiElement {
                 process_id: application.process_id,
+                scoped_window_id: application.scoped_window_id,
                 image_path: application.image_path.clone(),
                 fingerprint: node.fingerprint.clone(),
             })?;
@@ -2964,6 +3267,7 @@ impl ComputerUseBroker {
                 ObjectKind::UiElement,
                 ResolvedObject::UiElement {
                     process_id: application.process_id,
+                    scoped_window_id: application.scoped_window_id,
                     image_path: application.image_path.clone(),
                     fingerprint: node.fingerprint,
                 },
@@ -2985,6 +3289,7 @@ impl ComputerUseBroker {
                     })
                     .unwrap_or_default(),
                 collapsed_children,
+                ancestor_path: node.ancestor_path,
                 native_id: node.native_id,
                 object_ref,
                 parent_index: node.parent_index,
@@ -2996,33 +3301,16 @@ impl ComputerUseBroker {
                 toggle_state: node.toggle_state,
                 supported_actions: node.supported_actions,
             };
-            let projection_bytes = serde_json::to_vec(&projection).map_err(|_| {
-                error(
-                    AgentErrorKind::Internal,
-                    &format!("cannot encode a {adapter_name} projection"),
-                    true,
-                )
-            })?;
-            let window_bytes = window_projection
-                .as_ref()
-                .map(serde_json::to_vec)
-                .transpose()
-                .map_err(|_| {
-                    error(
-                        AgentErrorKind::Internal,
-                        &format!("cannot encode a {adapter_name} window projection"),
-                        true,
-                    )
-                })?
-                .map_or(0, |bytes| {
-                    bytes.len() + usize::from(!owner_selectable_windows.is_empty())
-                });
-            let additional = projection_bytes.len() + usize::from(!nodes.is_empty()) + window_bytes;
-            if encoded_bytes.saturating_add(additional) > params.max_bytes as usize {
+            if !budget.try_push(
+                &projection,
+                window_projection.as_ref(),
+                nodes.len(),
+                owner_selectable_windows.len(),
+                adapter_name,
+            )? {
                 truncated = true;
                 break;
             }
-            encoded_bytes += additional;
             nodes.push(projection);
             if let Some(window) = window_projection {
                 owner_selectable_windows.push(window);
@@ -3034,6 +3322,7 @@ impl ComputerUseBroker {
             ObjectKind::Application,
             ResolvedObject::Application {
                 window_handle: application.window_handle,
+                scoped_window_id: application.scoped_window_id,
                 process_id: application.process_id,
                 image_path: application.image_path,
                 process_started_at: application.process_started_at,
@@ -3052,24 +3341,16 @@ impl ComputerUseBroker {
             truncated,
         };
         loop {
-            let encoded_len = serde_json::to_vec(&output)
-                .map_err(|_| {
-                    error(
-                        AgentErrorKind::Internal,
-                        &format!("cannot encode the {adapter_name} result"),
-                        true,
-                    )
-                })?
-                .len();
+            let encoded_len = inspect_output_serialized_len(&output)?;
             if let Some(mut wait) = output.wait.clone()
                 && (output.truncated
-                    || encoded_len > params.max_bytes as usize
+                    || encoded_len > effective_max_bytes
                     || output.nodes.is_empty())
             {
                 wait.status = UiWaitStatus::Indeterminate;
                 return Ok(ReadContextOutput::DesktopUiWaitUnmatched(wait));
             }
-            if encoded_len <= params.max_bytes as usize {
+            if encoded_len <= effective_max_bytes {
                 return Ok(ReadContextOutput::DesktopUiInspect(output));
             }
             if output.nodes.pop().is_none() && output.owner_selectable_windows.pop().is_none() {
@@ -3307,6 +3588,9 @@ impl ComputerUseBroker {
         if let Ok(mut objects) = self.objects.lock() {
             objects.retain(|_, object| object.is_file_observation());
         }
+        if let Ok(mut obs) = self.raw_input_observations.lock() {
+            obs.clear();
+        }
     }
 
     /// Advance the worker incarnation while preserving the shared broker handle
@@ -3330,34 +3614,167 @@ impl ComputerUseBroker {
         if let Ok(mut objects) = self.objects.lock() {
             objects.clear();
         }
+        if let Ok(mut obs) = self.raw_input_observations.lock() {
+            obs.clear();
+        }
     }
 
-    #[cfg(any(test, target_os = "linux"))]
+    #[cfg(any(test, target_os = "linux", target_os = "macos"))]
     #[must_use]
     pub(crate) fn human_input_epoch(&self) -> u64 {
         self.human_input_epoch.load(Ordering::SeqCst)
     }
 
+    #[cfg(any(test, target_os = "macos"))]
+    pub(crate) fn record_raw_input_observation(
+        &self,
+        start_epoch: u64,
+        output: &mut desk_agent_protocol::ScreenCaptureOutput,
+    ) {
+        if self.human_input_epoch() != start_epoch {
+            return;
+        }
+        let Ok(active_guard) = self.active_session_incarnation.lock() else {
+            return;
+        };
+        let Some(incarnation) = active_guard.clone() else {
+            return;
+        };
+        drop(active_guard);
+        let Ok(mut store) = self.raw_input_observations.lock() else {
+            return;
+        };
+        let now = jiff::Timestamp::now();
+        store.retain(|_, entry| entry.expires_at > now);
+        while store.len() >= MAX_RAW_INPUT_OBSERVATIONS {
+            let Some(oldest_key) = store
+                .iter()
+                .min_by_key(|(_, entry)| entry.expires_at)
+                .map(|(key, _)| key.clone())
+            else {
+                break;
+            };
+            store.remove(&oldest_key);
+        }
+        let observation_id = format!("obs-{}", uuid::Uuid::new_v4());
+        let received_at_unix_ms = u64::try_from(now.as_millisecond()).unwrap_or(0);
+        let expires_at = now + jiff::SignedDuration::from_secs(OBJECT_REF_TTL_SECS);
+        store.insert(
+            observation_id.clone(),
+            RecordedRawInputObservation {
+                display_ref: output.display.clone(),
+                width: output.width,
+                height: output.height,
+                dpi_x: output.dpi_x,
+                dpi_y: output.dpi_y,
+                interactive_session_incarnation: incarnation,
+                input_epoch: start_epoch,
+                expires_at,
+            },
+        );
+        output.frame_observation = Some(desk_agent_protocol::ScreenFrameObservation {
+            observation_id,
+            stream_generation: 0,
+            received_at_unix_ms,
+            receipt_age_ms: 0,
+            source_timestamp_ns: None,
+            freshness: desk_agent_protocol::ScreenFrameFreshness::Fresh,
+            output_reference: None,
+        });
+    }
+
+    #[cfg(any(test, target_os = "macos"))]
+    pub(crate) fn verify_raw_input_observation(
+        &self,
+        observation_id: &str,
+        screen: &desk_agent_protocol::computer_use::RawInputScreenContext,
+    ) -> Result<(), AgentError> {
+        let current_epoch = self.human_input_epoch();
+        let active_incarnation = self
+            .active_session_incarnation
+            .lock()
+            .map_err(|_| {
+                error(
+                    AgentErrorKind::Internal,
+                    "Computer Use active session state is unavailable",
+                    true,
+                )
+            })?
+            .clone();
+        let mut store = self.raw_input_observations.lock().map_err(|_| {
+            error(
+                AgentErrorKind::Internal,
+                "Computer Use screen observation store is unavailable",
+                true,
+            )
+        })?;
+        let now = jiff::Timestamp::now();
+        store.retain(|_, entry| entry.expires_at > now);
+        let recorded = store.get(observation_id).ok_or_else(|| {
+            error(
+                AgentErrorKind::SessionUnavailable,
+                "macOS raw input screen observation_id is missing or expired; capture a fresh screenshot",
+                true,
+            )
+        })?;
+        if recorded.input_epoch != current_epoch {
+            return Err(error(
+                AgentErrorKind::SessionUnavailable,
+                "human input or session reset invalidated the macOS screen observation; capture a fresh screenshot",
+                true,
+            ));
+        }
+        if active_incarnation.as_deref() != Some(recorded.interactive_session_incarnation.as_str())
+        {
+            return Err(error(
+                AgentErrorKind::SessionUnavailable,
+                "interactive session incarnation changed after the screen observation",
+                true,
+            ));
+        }
+        if recorded.display_ref != screen.display
+            || recorded.width != screen.width
+            || recorded.height != screen.height
+            || recorded.dpi_x != screen.dpi_x
+            || recorded.dpi_y != screen.dpi_y
+        {
+            return Err(error(
+                AgentErrorKind::InvalidInput,
+                "raw input screen geometry or display does not match the recorded observation_id",
+                false,
+            ));
+        }
+        Ok(())
+    }
+
     fn register_ui_identity(&self, resolved: ResolvedObject) -> Result<String, AgentError> {
         use sha2::{Digest, Sha256};
-        let ResolvedObject::UiElement { fingerprint, .. } = &resolved else {
+        let ResolvedObject::UiElement {
+            fingerprint,
+            scoped_window_id,
+            ..
+        } = &resolved
+        else {
             return Err(error(
                 AgentErrorKind::InvalidInput,
                 "native UI identity required",
                 false,
             ));
         };
-        let id = format!(
-            "ui-{:x}",
-            Sha256::digest(
-                format!(
-                    "{}:{}:{fingerprint}",
-                    self.current_incarnation_nonce(),
-                    self.ui_identity_generation.load(Ordering::SeqCst)
-                )
-                .as_bytes()
+        let identity_seed = if let Some(wid) = scoped_window_id {
+            format!(
+                "{}:{}:{fingerprint}:win:{wid}",
+                self.current_incarnation_nonce(),
+                self.ui_identity_generation.load(Ordering::SeqCst)
             )
-        );
+        } else {
+            format!(
+                "{}:{}:{fingerprint}",
+                self.current_incarnation_nonce(),
+                self.ui_identity_generation.load(Ordering::SeqCst)
+            )
+        };
+        let id = format!("ui-{:x}", Sha256::digest(identity_seed.as_bytes()));
         let mut identities = self.ui_identities.lock().map_err(|_| {
             error(
                 AgentErrorKind::Internal,
@@ -3391,6 +3808,36 @@ impl ComputerUseBroker {
         }
         identities.insert(id.clone(), resolved);
         Ok(id)
+    }
+
+    pub(super) fn prune_disappeared_scoped_windows(
+        &self,
+        live_scoped_windows: &std::collections::HashSet<(u32, u32)>,
+    ) {
+        let keep = |resolved: &ResolvedObject| match resolved {
+            ResolvedObject::Application {
+                process_id,
+                scoped_window_id: Some(wid),
+                ..
+            }
+            | ResolvedObject::Window {
+                process_id,
+                scoped_window_id: Some(wid),
+                ..
+            }
+            | ResolvedObject::UiElement {
+                process_id,
+                scoped_window_id: Some(wid),
+                ..
+            } => live_scoped_windows.contains(&(*process_id, *wid)),
+            _ => true,
+        };
+        if let Ok(mut objects) = self.objects.lock() {
+            objects.retain(|_, object| keep(&object.resolved));
+        }
+        if let Ok(mut identities) = self.ui_identities.lock() {
+            identities.retain(|_, resolved| keep(resolved));
+        }
     }
 
     fn resolve_ui_identity(&self, id: &str) -> Result<ResolvedObject, AgentError> {
@@ -3509,10 +3956,19 @@ impl ComputerUseBroker {
                 let identity = match &resolved {
                     ResolvedObject::Application {
                         process_id,
+                        scoped_window_id,
                         process_started_at,
                         image_path,
                         ..
-                    } => format!("app:{process_id}:{process_started_at:?}:{image_path}"),
+                    } => {
+                        if let Some(wid) = scoped_window_id {
+                            format!(
+                                "app:{process_id}:{process_started_at:?}:{image_path}:win:{wid}"
+                            )
+                        } else {
+                            format!("app:{process_id}:{process_started_at:?}:{image_path}")
+                        }
+                    }
                     _ => format!("{resolved:?}"),
                 };
                 format!(
@@ -3708,6 +4164,7 @@ impl ScreenCapturePermit {
         if let Some(reference) = &self.window_ref {
             let ResolvedObject::Window {
                 process_id,
+                scoped_window_id,
                 image_path,
                 fingerprint,
             } = self.broker.resolve_ref(reference)?
@@ -3718,9 +4175,10 @@ impl ScreenCapturePermit {
                     false,
                 ));
             };
-            if Some(ui_platform::window_capture_target(
+            if Some(ui_platform::window_capture_target_post_capture(
                 process_id,
                 &image_path,
+                scoped_window_id,
                 &fingerprint,
             )?) != self.window_target
             {
@@ -3730,6 +4188,9 @@ impl ScreenCapturePermit {
                     true,
                 ));
             }
+        } else {
+            #[cfg(target_os = "macos")]
+            ensure_screen_capture_safe_checked(false)?;
         }
         Ok(())
     }
@@ -3827,8 +4288,21 @@ fn check_capture_foreground(
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(all(any(windows, target_os = "macos"), test))]
 fn ensure_screen_capture_safe() -> Result<(), AgentError> {
+    ensure_screen_capture_safe_checked(true)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn ensure_screen_capture_safe_checked(retry_invalid_element: bool) -> Result<(), AgentError> {
+    #[cfg(target_os = "macos")]
+    if super::macos_accessibility_observer::has_visible_blocked_credential_window()? {
+        return Err(error(
+            AgentErrorKind::PermissionDenied,
+            "a blocked credential or lock window is visible on the macOS screen",
+            false,
+        ));
+    }
     let observed = observe_interactive_desktop()?;
     let Some(application) = observed.foreground_application else {
         return Err(error(
@@ -3845,22 +4319,26 @@ fn ensure_screen_capture_safe() -> Result<(), AgentError> {
         ));
     }
     #[cfg(windows)]
-    // Incomplete UIA scans remain blocked, but must not be reported as confirmed
-    // sensitive content. Only a complete negative scan permits capture.
-    if super::windows_uia_observer::foreground_contains_protected_control(
-        application.process_id,
-        &application.image_path,
-    )? {
-        return Err(error(
-            AgentErrorKind::PermissionDenied,
-            "the foreground application contains a protected UI control",
-            false,
-        ));
+    {
+        let _ = retry_invalid_element;
+        // Incomplete UIA scans remain blocked, but must not be reported as confirmed
+        // sensitive content. Only a complete negative scan permits capture.
+        if super::windows_uia_observer::foreground_contains_protected_control(
+            application.process_id,
+            &application.image_path,
+        )? {
+            return Err(error(
+                AgentErrorKind::PermissionDenied,
+                "the foreground application contains a protected UI control",
+                false,
+            ));
+        }
     }
     #[cfg(target_os = "macos")]
-    if super::macos_accessibility_observer::foreground_contains_protected_control(
+    if super::macos_accessibility_observer::foreground_contains_protected_control_with_retry(
         application.process_id,
         &application.image_path,
+        retry_invalid_element,
     )? {
         return Err(error(
             AgentErrorKind::PermissionDenied,
@@ -3871,7 +4349,7 @@ fn ensure_screen_capture_safe() -> Result<(), AgentError> {
     Ok(())
 }
 
-fn screen_capture_application_blocked(image_path: &str) -> bool {
+pub(super) fn screen_capture_application_blocked(image_path: &str) -> bool {
     let Some(name) = image_path
         .rsplit(['/', '\\'])
         .next()
@@ -3892,6 +4370,9 @@ fn screen_capture_application_blocked(image_path: &str) -> bool {
         "keepassxc.exe",
         "keepassxc",
         "loginwindow",
+        "securityagent",
+        "screensaverengine",
+        "coreautha",
     ]
     .iter()
     .any(|blocked| name.eq_ignore_ascii_case(blocked))
@@ -4003,8 +4484,253 @@ pub(super) struct ObservedDesktop {
     pub(super) foreground_application: Option<ObservedApplication>,
 }
 
+#[derive(Default)]
+struct BatchPreflightCache {
+    app_starts: HashMap<(u32, Option<u32>, String), Option<u64>>,
+    #[cfg(target_os = "macos")]
+    cg_windows: Option<Vec<super::macos_accessibility_observer::OnscreenWindowInfo>>,
+}
+
+pub(super) fn inspect_output_serialized_len(output: &UiInspectOutput) -> Result<usize, AgentError> {
+    let wrapped = OperationOutput::ReadContext(ReadContextOutput::DesktopUiInspect(output.clone()));
+    desk_diagnose_core::ui_model_output::serialize(&wrapped)
+        .map(|encoded| encoded.len())
+        .map_err(|_| {
+            error(
+                AgentErrorKind::Internal,
+                "failed to encode UI inspection output",
+                true,
+            )
+        })
+}
+
+/// Estimates compact model-facing UI inspection size matching `ui_model_output::serialize`
+/// so node collection uses the compacted budget instead of raw uncompacted projection lengths.
+pub(super) struct CompactUiBudgetEstimator {
+    max_bytes: usize,
+    encoded_bytes: usize,
+    ref_defaults: Option<(String, ObjectKind, String)>,
+    shared_window: Option<ObjectRef>,
+    uniform_window: bool,
+    skipped_window_bytes: usize,
+}
+
+impl CompactUiBudgetEstimator {
+    pub(super) fn new(max_bytes: usize) -> Self {
+        Self {
+            max_bytes,
+            // Reserve outer wrapper, reference_defaults, node_defaults, and truncation_hint overhead.
+            encoded_bytes: 768,
+            ref_defaults: None,
+            shared_window: None,
+            uniform_window: true,
+            skipped_window_bytes: 0,
+        }
+    }
+
+    pub(super) fn try_push(
+        &mut self,
+        projection: &UiNodeProjection,
+        window_projection: Option<&UiWindowProjection>,
+        existing_nodes: usize,
+        existing_windows: usize,
+        adapter_name: &str,
+    ) -> Result<bool, AgentError> {
+        let mut extra_headers = 0usize;
+        if self.ref_defaults.is_none() {
+            #[derive(serde::Serialize)]
+            struct RefDefaults<'a> {
+                snapshot_id: &'a str,
+                object_kind: ObjectKind,
+                expires_at: &'a str,
+            }
+            let defaults = RefDefaults {
+                snapshot_id: &projection.object_ref.snapshot_id,
+                object_kind: projection.object_ref.object_kind,
+                expires_at: &projection.object_ref.expires_at,
+            };
+            extra_headers += serde_json::to_vec(&defaults).map_or(128, |bytes| bytes.len() + 32);
+            self.ref_defaults = Some((
+                projection.object_ref.snapshot_id.clone(),
+                projection.object_ref.object_kind,
+                projection.object_ref.expires_at.clone(),
+            ));
+        }
+
+        let (include_window, window_unlift_refund) = if existing_nodes == 0 {
+            self.shared_window = projection.location.window.clone();
+            self.uniform_window = self.shared_window.is_some();
+            (self.shared_window.is_some(), 0usize)
+        } else if self.uniform_window {
+            if projection.location.window.as_ref() == self.shared_window.as_ref() {
+                (false, 0usize)
+            } else {
+                // Lifting location.window into window_defaults requires every node (2+) to match;
+                // once a mismatch occurs, restore skipped bytes from prior nodes 1..n-1.
+                self.uniform_window = false;
+                (
+                    projection.location.window.is_some(),
+                    std::mem::take(&mut self.skipped_window_bytes),
+                )
+            }
+        } else {
+            (projection.location.window.is_some(), 0usize)
+        };
+
+        let compact_bytes = self.compact_node_len(projection, include_window, adapter_name)?;
+        if existing_nodes > 0 && self.uniform_window {
+            let with_window_bytes = self.compact_node_len(projection, true, adapter_name)?;
+            self.skipped_window_bytes += with_window_bytes.saturating_sub(compact_bytes);
+        }
+
+        let window_bytes = window_projection
+            .map(serde_json::to_vec)
+            .transpose()
+            .map_err(|_| {
+                error(
+                    AgentErrorKind::Internal,
+                    &format!("cannot encode a {adapter_name} window projection"),
+                    true,
+                )
+            })?
+            .map_or(0, |bytes| bytes.len() + usize::from(existing_windows > 0));
+
+        let additional = compact_bytes
+            + usize::from(existing_nodes > 0)
+            + window_bytes
+            + extra_headers
+            + window_unlift_refund;
+        if self.encoded_bytes.saturating_add(additional) > self.max_bytes {
+            return Ok(false);
+        }
+        self.encoded_bytes += additional;
+        Ok(true)
+    }
+
+    fn compact_node_len(
+        &self,
+        projection: &UiNodeProjection,
+        include_window: bool,
+        adapter_name: &str,
+    ) -> Result<usize, AgentError> {
+        #[derive(serde::Serialize)]
+        struct CompactLocation<'a> {
+            status: &'a desk_agent_protocol::computer_use::UiLocationStatus,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            window: Option<&'a ObjectRef>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            bounds: Option<&'a desk_agent_protocol::computer_use::UiNodeBounds>,
+        }
+        #[derive(serde::Serialize)]
+        struct CompactObjectRef<'a> {
+            #[serde(skip_serializing_if = "Option::is_none")]
+            token: Option<&'a str>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            snapshot_id: Option<&'a str>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            object_kind: Option<ObjectKind>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            expires_at: Option<&'a str>,
+        }
+        #[derive(serde::Serialize)]
+        struct CompactNode<'a> {
+            location: CompactLocation<'a>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            application_state: Option<&'a desk_agent_protocol::computer_use::ApplicationState>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            element_id: Option<&'a str>,
+            #[serde(skip_serializing_if = "Vec::is_empty")]
+            matched_queries: &'a Vec<u32>,
+            #[serde(skip_serializing_if = "is_zero_u32")]
+            collapsed_children: u32,
+            #[serde(skip_serializing_if = "Vec::is_empty")]
+            ancestor_path: &'a Vec<String>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            native_id: Option<&'a str>,
+            object_ref: CompactObjectRef<'a>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            parent_index: Option<u32>,
+            role: &'a str,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            name: Option<&'a str>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            value: Option<&'a str>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            is_protected: Option<bool>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            enabled: Option<Option<bool>>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            toggle_state: Option<bool>,
+            #[serde(skip_serializing_if = "Vec::is_empty")]
+            supported_actions: &'a Vec<desk_agent_protocol::computer_use::UiSemanticActionKind>,
+        }
+        fn is_zero_u32(v: &u32) -> bool {
+            *v == 0
+        }
+
+        let defaults = self.ref_defaults.as_ref();
+        let token = (projection.element_id.as_deref()
+            != Some(projection.object_ref.token.as_str()))
+        .then_some(projection.object_ref.token.as_str());
+        let snapshot_id = defaults
+            .is_none_or(|d| d.0 != projection.object_ref.snapshot_id)
+            .then_some(projection.object_ref.snapshot_id.as_str());
+        let object_kind = defaults
+            .is_none_or(|d| d.1 != projection.object_ref.object_kind)
+            .then_some(projection.object_ref.object_kind);
+        let expires_at = defaults
+            .is_none_or(|d| d.2 != projection.object_ref.expires_at)
+            .then_some(projection.object_ref.expires_at.as_str());
+
+        let node = CompactNode {
+            location: CompactLocation {
+                status: &projection.location.status,
+                window: include_window
+                    .then_some(projection.location.window.as_ref())
+                    .flatten(),
+                bounds: projection.location.bounds.as_ref(),
+            },
+            application_state: projection.application_state.as_ref(),
+            element_id: projection.element_id.as_deref(),
+            matched_queries: &projection.matched_queries,
+            collapsed_children: projection.collapsed_children,
+            ancestor_path: &projection.ancestor_path,
+            native_id: projection.native_id.as_deref(),
+            object_ref: CompactObjectRef {
+                token,
+                snapshot_id,
+                object_kind,
+                expires_at,
+            },
+            parent_index: projection.parent_index,
+            role: &projection.role,
+            name: projection.name.as_deref(),
+            value: projection.value.as_deref(),
+            is_protected: projection.is_protected.then_some(true),
+            enabled: if projection.enabled == Some(true) {
+                None
+            } else {
+                Some(projection.enabled)
+            },
+            toggle_state: projection.toggle_state,
+            supported_actions: &projection.supported_actions,
+        };
+        serde_json::to_vec(&node)
+            .map(|bytes| bytes.len())
+            .map_err(|_| {
+                error(
+                    AgentErrorKind::Internal,
+                    &format!("cannot encode a {adapter_name} projection"),
+                    true,
+                )
+            })
+    }
+}
+
 pub(super) struct ObservedApplication {
     pub(super) window_handle: isize,
+    pub(super) scoped_window_id: Option<u32>,
+    pub(super) window_title: Option<String>,
     pub(super) process_id: u32,
     pub(super) image_path: String,
     pub(super) process_started_at: Option<u64>,
@@ -4017,6 +4743,10 @@ pub(super) struct CollectedUiNode {
     pub window_fingerprint: Option<String>,
     #[serde(skip)]
     pub(super) is_collection: bool,
+    #[serde(skip)]
+    pub(super) collapsed_children: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) ancestor_path: Vec<String>,
     pub native_id: Option<String>,
     pub(super) parent_index: Option<u32>,
     pub(super) role: String,
@@ -4113,6 +4843,8 @@ fn observe_interactive_desktop() -> Result<ObservedDesktop, AgentError> {
         .ok()
         .map(|application| ObservedApplication {
             window_handle: application.window_handle,
+            scoped_window_id: None,
+            window_title: None,
             process_id: application.process_id,
             image_path: application.image_path,
             process_started_at: Some(application.process_started_at),
@@ -4167,59 +4899,91 @@ pub(super) fn ui_matching_terms(
     role: &str,
 ) -> Vec<u32> {
     let normalized = role.to_ascii_lowercase();
-    let aliases = if normalized.contains("datetime")
+    let mut aliases = if normalized.contains("datetime")
         || normalized.contains("datepicker")
         || normalized.contains("日期")
         || normalized.contains("时间")
     {
-        "日期 时间 日期选择器 时间选择器 date time datepicker timepicker"
+        "日期 时间 日期选择器 时间选择器 date time datepicker timepicker".to_string()
     } else if normalized.contains("popover")
         || normalized.contains("dialog")
         || normalized.contains("sheet")
         || normalized.contains("对话框")
         || normalized.contains("弹层")
     {
-        "弹层 弹窗 对话框 popover popup dialog sheet"
+        "弹层 弹窗 对话框 popover popup dialog sheet".to_string()
     } else if normalized.contains("textfield")
         || normalized.contains("textarea")
         || normalized == "edit"
         || normalized.contains("编辑")
         || normalized.contains("输入框")
     {
-        "文本 输入框 编辑框 text input field edit"
+        "文本 输入框 编辑框 text input field edit".to_string()
     } else if normalized.contains("button") || normalized.contains("按钮") {
-        "按钮 button"
+        "按钮 button".to_string()
     } else if normalized.contains("checkbox") || normalized.contains("复选框") {
-        "复选框 checkbox"
+        "复选框 checkbox".to_string()
     } else if normalized.contains("combobox") || normalized.contains("组合框") {
-        "下拉框 组合框 combobox dropdown"
+        "下拉框 组合框 combobox dropdown".to_string()
     } else {
-        ""
+        String::new()
     };
+    if normalized.contains("window") || normalized.contains("窗口") {
+        if !aliases.is_empty() {
+            aliases.push(' ');
+        }
+        aliases.push_str("窗口 window");
+    }
     desk_agent_protocol::matching_search_terms(
         terms,
-        &[name.unwrap_or(""), native_id.unwrap_or(""), role, aliases],
+        &[name.unwrap_or(""), native_id.unwrap_or(""), role, &aliases],
     )
 }
 
 #[cfg(any(not(target_os = "linux"), test))]
+pub(super) fn ui_role_matches(node_role: &str, filter: &str) -> bool {
+    let needle = filter.trim();
+    if needle.is_empty() {
+        return false;
+    }
+    node_role.eq_ignore_ascii_case(needle)
+        || node_role.split('/').any(|segment| {
+            segment.eq_ignore_ascii_case(needle)
+                || segment
+                    .strip_prefix("AX")
+                    .is_some_and(|stripped| stripped.eq_ignore_ascii_case(needle))
+        })
+}
+
+#[cfg(any(not(target_os = "linux"), test))]
+pub(super) fn ui_query_matches_fields(
+    query: Option<&desk_agent_protocol::computer_use::UiInspectQuery>,
+    role: &str,
+    name: Option<&str>,
+    native_id: Option<&str>,
+    fingerprint: Option<&str>,
+) -> bool {
+    query.is_none_or(|q| {
+        (q.queries.is_empty() || !ui_matching_terms(&q.queries, name, native_id, role).is_empty())
+            && (q.roles.is_empty() || q.roles.iter().any(|filter| ui_role_matches(role, filter)))
+            && q.element_id
+                .as_ref()
+                .is_none_or(|id| fingerprint == Some(id.as_str()))
+    })
+}
+
+#[cfg(any(windows, test))]
 pub(super) fn ui_query_matches(
     query: Option<&desk_agent_protocol::computer_use::UiInspectQuery>,
     node: &CollectedUiNode,
 ) -> bool {
-    query.is_none_or(|q| {
-        (q.queries.is_empty()
-            || !ui_matching_terms(
-                &q.queries,
-                node.name.as_deref(),
-                node.native_id.as_deref(),
-                &node.role,
-            )
-            .is_empty())
-            && q.element_id
-                .as_ref()
-                .is_none_or(|id| id == &node.fingerprint)
-    })
+    ui_query_matches_fields(
+        query,
+        &node.role,
+        node.name.as_deref(),
+        node.native_id.as_deref(),
+        Some(node.fingerprint.as_str()),
+    )
 }
 
 /// Collapse collection descendants while preserving stable native targets and
@@ -4234,7 +4998,7 @@ fn fold_ui_collections(tree: &mut CollectedUiTree) -> std::collections::HashMap<
             .parent_index
             .and_then(|p| folded_under.get(p as usize).cloned().flatten());
         if let Some(key) = ancestor {
-            *collapsed.entry(key.clone()).or_insert(0) += 1;
+            *collapsed.entry(key.clone()).or_insert(0) += 1 + node.collapsed_children;
             parents.push(None);
             folded_under.push(Some(key));
             continue;
@@ -4334,6 +5098,7 @@ mod tests {
             location: Default::default(),
             window_fingerprint: None,
             is_collection: role == "AXGrid",
+            collapsed_children: 0,
             native_id: None,
             parent_index: parent,
             role: role.into(),
@@ -4343,6 +5108,7 @@ mod tests {
             toggle_state: None,
             enabled: Some(true),
             supported_actions: vec![],
+            ancestor_path: vec![],
             fingerprint: id.into(),
         };
         let mut tree = CollectedUiTree {
@@ -4366,6 +5132,7 @@ mod tests {
         let q = desk_agent_protocol::computer_use::UiInspectQuery {
             element_id: None,
             queries: vec!["missing".into(), "button".into()],
+            ..Default::default()
         };
         assert!(ui_query_matches(Some(&q), &tree.nodes[2]));
         let q = desk_agent_protocol::computer_use::UiInspectQuery {
@@ -4386,6 +5153,7 @@ mod tests {
                 ObjectKind::Application,
                 ResolvedObject::Application {
                     window_handle: 0,
+                    scoped_window_id: None,
                     process_id: 10,
                     image_path: "Calendar".into(),
                     process_started_at: Some(1),
@@ -4399,6 +5167,7 @@ mod tests {
                 ObjectKind::UiElement,
                 ResolvedObject::UiElement {
                     process_id: 11,
+                    scoped_window_id: None,
                     image_path: "Calendar".into(),
                     fingerprint: "target".into(),
                 },
@@ -4436,6 +5205,7 @@ mod tests {
             location: Default::default(),
             window_fingerprint: None,
             is_collection: false,
+            collapsed_children: 0,
             native_id: Some("start-datepicker".into()),
             parent_index: None,
             role: "AXDateTimeArea".into(),
@@ -4445,6 +5215,7 @@ mod tests {
             toggle_state: None,
             enabled: Some(true),
             supported_actions: vec![],
+            ancestor_path: vec![],
             fingerprint: "date".into(),
         };
         let mut query = desk_agent_protocol::computer_use::UiInspectQuery {
@@ -4463,6 +5234,7 @@ mod tests {
             location: Default::default(),
             window_fingerprint: None,
             is_collection: false,
+            collapsed_children: 0,
             native_id: Some("result".into()),
             parent_index: None,
             role: "AXStaticText".into(),
@@ -4472,11 +5244,13 @@ mod tests {
             toggle_state: None,
             enabled: Some(true),
             supported_actions: vec![],
+            ancestor_path: vec![],
             fingerprint: "opaque".into(),
         };
         let mut query = UiInspectQuery {
             element_id: None,
             queries: vec!["missing".into(), "display".into()],
+            ..Default::default()
         };
         assert!(ui_query_matches(Some(&query), &node));
         query.queries = vec!["statictext".into()];
@@ -4535,6 +5309,7 @@ mod tests {
         broker.update_active_session_incarnation(Some("session-a".into()));
         let native = ResolvedObject::UiElement {
             process_id: 42,
+            scoped_window_id: None,
             image_path: "/app".into(),
             fingerprint: "native-a".into(),
         };
@@ -4584,6 +5359,7 @@ mod tests {
         assert!(broker.resolve_ref(&fresh).is_ok());
         let rebuilt = ResolvedObject::UiElement {
             process_id: 42,
+            scoped_window_id: None,
             image_path: "/app".into(),
             fingerprint: "native-b".into(),
         };
@@ -4608,6 +5384,7 @@ mod tests {
         let id = broker
             .register_ui_identity(ResolvedObject::UiElement {
                 process_id: 42,
+                scoped_window_id: None,
                 image_path: "/app".into(),
                 fingerprint: "native-a".into(),
             })
@@ -4616,6 +5393,7 @@ mod tests {
             wait: None,
             allow_unfiltered: false,
             overview: true,
+            focused_only: false,
             query: Some(desk_agent_protocol::computer_use::UiInspectQuery {
                 element_id: Some(id),
                 ..Default::default()
@@ -4648,6 +5426,7 @@ mod tests {
             wait: None,
             allow_unfiltered: false,
             overview: true,
+            focused_only: false,
             query: None,
             element_only: false,
             scope: Default::default(),
@@ -4689,6 +5468,7 @@ mod tests {
                     wait: None,
                     allow_unfiltered: true,
                     overview: false,
+                    focused_only: false,
                     query: None,
                     element_only: false,
                     scope: Default::default(),
@@ -4709,6 +5489,8 @@ mod tests {
         let error = ui_platform::collect(
             &ObservedApplication {
                 window_handle: 0,
+                scoped_window_id: None,
+                window_title: None,
                 process_id: 1,
                 image_path: "/usr/bin/example".into(),
                 process_started_at: Some(1),
@@ -4717,6 +5499,7 @@ mod tests {
                 wait: None,
                 allow_unfiltered: true,
                 overview: false,
+                focused_only: false,
                 query: None,
                 element_only: false,
                 scope: Default::default(),
@@ -4763,6 +5546,7 @@ mod tests {
                     ObjectKind::Application,
                     ResolvedObject::Application {
                         process_id: 42,
+                        scoped_window_id: None,
                         process_started_at: Some(started),
                         image_path: "/app".into(),
                         window_handle: window,
@@ -4875,6 +5659,7 @@ mod tests {
                 ObjectKind::Application,
                 ResolvedObject::Application {
                     window_handle: 2,
+                    scoped_window_id: None,
                     process_id: 7,
                     image_path: "app".into(),
                     process_started_at: None,
@@ -5031,6 +5816,7 @@ mod tests {
                 ObjectKind::Application,
                 ResolvedObject::Application {
                     window_handle: 2,
+                    scoped_window_id: None,
                     process_id: 7,
                     image_path: "app".into(),
                     process_started_at: None,
@@ -5120,6 +5906,7 @@ mod tests {
                 ObjectKind::UiElement,
                 ResolvedObject::UiElement {
                     process_id: 1,
+                    scoped_window_id: None,
                     image_path: "app".into(),
                     fingerprint: "snapshot".into(),
                 },
@@ -5142,6 +5929,7 @@ mod tests {
                 ObjectKind::UiElement,
                 ResolvedObject::UiElement {
                     process_id: 1,
+                    scoped_window_id: None,
                     image_path: "app".into(),
                     fingerprint: "identity".into(),
                 },
@@ -5170,6 +5958,7 @@ mod tests {
                 ObjectKind::UiElement,
                 ResolvedObject::UiElement {
                     process_id: 1,
+                    scoped_window_id: None,
                     image_path: "app".into(),
                     fingerprint: "identity".into(),
                 },
@@ -5190,6 +5979,7 @@ mod tests {
                 ObjectKind::Window,
                 ResolvedObject::Window {
                     process_id: 1,
+                    scoped_window_id: None,
                     image_path: "app".into(),
                     fingerprint: "window".into(),
                 },
@@ -5221,6 +6011,7 @@ mod tests {
                 ObjectKind::Application,
                 ResolvedObject::Application {
                     window_handle: 0,
+                    scoped_window_id: None,
                     process_id: 1,
                     image_path: "/Applications/Calculator.app/Contents/MacOS/Calculator".into(),
                     process_started_at: Some(7),
@@ -5712,6 +6503,7 @@ mod tests {
                 ObjectKind::UiElement,
                 ResolvedObject::UiElement {
                     process_id: 42,
+                    scoped_window_id: None,
                     image_path: path.clone(),
                     fingerprint: "opaque-node".into(),
                 },
@@ -5729,10 +6521,11 @@ mod tests {
                 allowed_application_paths: vec![format!("{path}-different")],
             })
             .unwrap();
-        let error = broker
-            .execute_ui_action(&target, &UiSemanticAction::Invoke, &settings)
+        let (error, effect) = broker
+            .execute_ui_action_with_effect(&target, &UiSemanticAction::Invoke, &settings)
             .err()
             .expect("the old reference must be rejected before native dispatch");
+        assert!(!effect);
         assert_eq!(error.kind, AgentErrorKind::PermissionDenied);
         assert!(error.message.contains("allowlist"));
     }
@@ -5978,6 +6771,7 @@ mod tests {
             wait: None,
             allow_unfiltered: true,
             overview: false,
+            focused_only: false,
             query: None,
             element_only: false,
             scope: Default::default(),
@@ -6150,6 +6944,7 @@ mod tests {
                     wait: None,
                     allow_unfiltered: true,
                     overview: false,
+                    focused_only: false,
                     query: None,
                     element_only: false,
                     scope: Default::default(),
@@ -6175,5 +6970,565 @@ mod tests {
             output.nodes.iter().any(|node| node.is_protected),
             "fixture must expose at least one protected control to prove redaction"
         );
+    }
+
+    #[test]
+    fn screen_capture_blocklist_covers_macos_credential_and_lock_agents() {
+        for path in [
+            "/System/Library/CoreServices/loginwindow.app/Contents/MacOS/loginwindow",
+            "/System/Library/Frameworks/SecurityInterface.framework/Versions/A/XPCServices/SecurityAgent.xpc/Contents/MacOS/SecurityAgent",
+            "/System/Library/CoreServices/ScreenSaverEngine.app/Contents/MacOS/ScreenSaverEngine",
+            "/System/Library/Frameworks/LocalAuthentication.framework/Support/coreautha.bundle/Contents/MacOS/coreautha",
+            "SecurityAgent",
+            "coreautha",
+        ] {
+            assert!(
+                screen_capture_application_blocked(path),
+                "expected {path} to be blocked"
+            );
+        }
+        assert!(!screen_capture_application_blocked(
+            "/System/Library/CoreServices/UserNotificationCenter.app/Contents/MacOS/UserNotificationCenter"
+        ));
+    }
+
+    #[test]
+    fn scoped_window_ids_isolate_refs_reject_cross_window_use_and_prune_on_disappearance() {
+        let broker = ComputerUseBroker::new();
+        let pid = std::process::id();
+        let exe = std::env::current_exe()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let incarnation = format!("1:{}", broker.current_incarnation_nonce());
+        let app_win1 = broker
+            .issue_ref(
+                &broker.next_snapshot_id(),
+                &incarnation,
+                ObjectKind::Application,
+                ResolvedObject::Application {
+                    window_handle: 0,
+                    scoped_window_id: Some(101),
+                    process_id: pid,
+                    image_path: exe.clone(),
+                    process_started_at: Some(1),
+                },
+            )
+            .unwrap();
+        let app_win2 = broker
+            .issue_ref(
+                &broker.next_snapshot_id(),
+                &incarnation,
+                ObjectKind::Application,
+                ResolvedObject::Application {
+                    window_handle: 0,
+                    scoped_window_id: Some(202),
+                    process_id: pid,
+                    image_path: exe.clone(),
+                    process_started_at: Some(1),
+                },
+            )
+            .unwrap();
+        let regular_app = broker
+            .issue_ref(
+                &broker.next_snapshot_id(),
+                &incarnation,
+                ObjectKind::Application,
+                ResolvedObject::Application {
+                    window_handle: 0,
+                    scoped_window_id: None,
+                    process_id: pid,
+                    image_path: exe.clone(),
+                    process_started_at: Some(1),
+                },
+            )
+            .unwrap();
+        assert_ne!(app_win1.token, app_win2.token);
+        assert_ne!(app_win1.token, regular_app.token);
+
+        let elem_win2 = broker
+            .issue_ref(
+                &broker.next_snapshot_id(),
+                &incarnation,
+                ObjectKind::UiElement,
+                ResolvedObject::UiElement {
+                    process_id: pid,
+                    scoped_window_id: Some(202),
+                    image_path: exe.clone(),
+                    fingerprint: "btn".into(),
+                },
+            )
+            .unwrap();
+        let err = broker
+            .require_ui_application(&elem_win2, &app_win1)
+            .unwrap_err();
+        assert_eq!(err.kind, AgentErrorKind::PermissionDenied);
+        assert!(err.message.contains("does not belong"));
+
+        // Prune disappeared window 101 while keeping window 202 and unscoped regular app.
+        let mut live = std::collections::HashSet::new();
+        live.insert((pid, 202));
+        broker.prune_disappeared_scoped_windows(&live);
+        assert!(broker.resolve_ref(&app_win1).is_err());
+        assert!(broker.resolve_ref(&app_win2).is_ok());
+        assert!(broker.resolve_ref(&elem_win2).is_ok());
+        assert!(broker.resolve_ref(&regular_app).is_ok());
+        assert!(broker.resolve_ui_identity(&elem_win2.token).is_ok());
+
+        live.clear();
+        broker.prune_disappeared_scoped_windows(&live);
+        assert!(broker.resolve_ref(&app_win2).is_err());
+        assert!(broker.resolve_ref(&elem_win2).is_err());
+        assert!(broker.resolve_ui_identity(&elem_win2.token).is_err());
+        assert!(broker.resolve_ref(&regular_app).is_ok());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn background_input_rejects_scoped_windows_for_same_pid() {
+        let broker = ComputerUseBroker::new();
+        let exe = std::env::current_exe()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let pid = std::process::id();
+        let incarnation = format!("1:{}", broker.current_incarnation_nonce());
+        let app = broker
+            .issue_ref(
+                &broker.next_snapshot_id(),
+                &incarnation,
+                ObjectKind::Application,
+                ResolvedObject::Application {
+                    window_handle: 0,
+                    scoped_window_id: Some(777),
+                    process_id: pid,
+                    image_path: exe.clone(),
+                    process_started_at: Some(1),
+                },
+            )
+            .unwrap();
+        let win = broker
+            .issue_ref(
+                &broker.next_snapshot_id(),
+                &incarnation,
+                ObjectKind::Window,
+                ResolvedObject::Window {
+                    process_id: pid,
+                    scoped_window_id: Some(777),
+                    image_path: exe,
+                    fingerprint: "win".into(),
+                },
+            )
+            .unwrap();
+        let ceiling = ComputerUseSettings {
+            enabled: true,
+            generic_semantic_ui: true,
+            ..Default::default()
+        };
+        let input = desk_agent_protocol::background_input::BackgroundInputAction::TypeText {
+            text: "hi".into(),
+        };
+        let err = broker
+            .preflight_background_input(&win, &app, &input, None, &ceiling)
+            .unwrap_err();
+        assert_eq!(err.kind, AgentErrorKind::UnsupportedCapability);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn raw_input_observation_mints_only_on_matching_epoch_evicts_at_cap_and_rejects_mismatch() {
+        use desk_agent_protocol::computer_use::{
+            RawInputMouseButton, RawInputScreenContext, RawInputStep,
+        };
+        use desk_diagnose_core::ai_agent::MACOS_RAW_INPUT_ADAPTER_VERSION;
+
+        let broker = ComputerUseBroker::new();
+        broker.update_active_session_incarnation(Some("501:nonce".into()));
+        let mut out = desk_agent_protocol::ScreenCaptureOutput {
+            frame_observation: None,
+            display: super::super::collectors::screen_capture::display::reference("1"),
+            format: desk_agent_protocol::ImageFormat::Png,
+            width: 1440,
+            height: 900,
+            dpi_x: 96,
+            dpi_y: 96,
+            window: None,
+            window_geometry: None,
+            image: vec![1, 2, 3],
+            truncated: false,
+        };
+
+        // Changed epoch mid-capture skips minting.
+        let stale_epoch = broker.human_input_epoch();
+        broker.note_external_input();
+        broker.record_raw_input_observation(stale_epoch, &mut out);
+        assert!(out.frame_observation.is_none());
+
+        // Matching epoch mints valid observation_id.
+        let valid_epoch = broker.human_input_epoch();
+        broker.record_raw_input_observation(valid_epoch, &mut out);
+        let obs_id = out
+            .frame_observation
+            .as_ref()
+            .expect("minted observation")
+            .observation_id
+            .clone();
+        let screen = RawInputScreenContext {
+            display: out.display.clone(),
+            width: 1440,
+            height: 900,
+            dpi_x: 96,
+            dpi_y: 96,
+        };
+        assert!(
+            broker
+                .verify_raw_input_observation(&obs_id, &screen)
+                .is_ok()
+        );
+
+        // Geometry mismatch fails closed.
+        let mut bad_screen = screen.clone();
+        bad_screen.width = 1280;
+        assert!(
+            broker
+                .verify_raw_input_observation(&obs_id, &bad_screen)
+                .is_err()
+        );
+
+        // Human input invalidates observation.
+        broker.note_browser_input();
+        assert!(
+            broker
+                .verify_raw_input_observation(&obs_id, &screen)
+                .is_err()
+        );
+
+        // Bounded at MAX_RAW_INPUT_OBSERVATIONS.
+        for _ in 0..(MAX_RAW_INPUT_OBSERVATIONS + 5) {
+            let mut next = out.clone();
+            next.frame_observation = None;
+            broker.record_raw_input_observation(broker.human_input_epoch(), &mut next);
+        }
+        assert_eq!(
+            broker.raw_input_observations.lock().unwrap().len(),
+            MAX_RAW_INPUT_OBSERVATIONS
+        );
+
+        // Preflight rejects mismatched adapter OS or version before monitor/AX checks.
+        let app = broker
+            .issue_ref(
+                &broker.next_snapshot_id(),
+                "501:nonce",
+                ObjectKind::Application,
+                ResolvedObject::Application {
+                    window_handle: 0,
+                    scoped_window_id: None,
+                    process_id: std::process::id(),
+                    image_path: std::env::current_exe()
+                        .unwrap()
+                        .to_string_lossy()
+                        .into_owned(),
+                    process_started_at: Some(1),
+                },
+            )
+            .unwrap();
+        let ceiling = ComputerUseSettings {
+            enabled: true,
+            observe: true,
+            raw_input_fallback: true,
+            ..Default::default()
+        };
+        let raw_action = RawInputAction {
+            screen: screen.clone(),
+            observation_id: Some("obs".into()),
+            step: RawInputStep::Click {
+                x: 10,
+                y: 20,
+                button: RawInputMouseButton::Primary,
+            },
+        };
+        let wrong_os_adapter = ComputerUseAdapterRef {
+            kind: ComputerUseAdapterKind::WindowsRawInput,
+            version: MACOS_RAW_INPUT_ADAPTER_VERSION.into(),
+        };
+        assert_eq!(
+            broker
+                .preflight_raw_input(&app, &raw_action, &wrong_os_adapter, &ceiling, "1")
+                .unwrap_err()
+                .kind,
+            AgentErrorKind::UnsupportedCapability
+        );
+        let wrong_ver_adapter = ComputerUseAdapterRef {
+            kind: ComputerUseAdapterKind::MacosRawInput,
+            version: "wrong-version".into(),
+        };
+        assert_eq!(
+            broker
+                .preflight_raw_input(&app, &raw_action, &wrong_ver_adapter, &ceiling, "1")
+                .unwrap_err()
+                .kind,
+            AgentErrorKind::UnsupportedCapability
+        );
+    }
+
+    #[test]
+    fn roles_query_matches_or_within_roles_and_requires_and_with_queries() {
+        use desk_agent_protocol::computer_use::UiInspectQuery;
+        assert!(ui_role_matches("AXButton", "Button"));
+        assert!(ui_role_matches("AXWindow/Sheet", "sheet"));
+        assert!(!ui_role_matches("AXStaticText", "Button"));
+        assert!(!ui_matching_terms(&["window".into()], None, None, "AXWindow").is_empty());
+        assert!(!ui_matching_terms(&["窗口".into()], None, None, "AXWindow").is_empty());
+
+        let node = CollectedUiNode {
+            location: Default::default(),
+            window_fingerprint: None,
+            is_collection: false,
+            collapsed_children: 0,
+            native_id: Some("save-btn".into()),
+            parent_index: None,
+            role: "AXButton".into(),
+            name: Some("Save".into()),
+            value: None,
+            is_protected: false,
+            toggle_state: None,
+            enabled: Some(true),
+            supported_actions: vec![],
+            ancestor_path: vec![],
+            fingerprint: "btn".into(),
+        };
+        let query = UiInspectQuery {
+            roles: vec!["MenuItem".into(), "Button".into()],
+            queries: vec!["Save".into()],
+            element_id: None,
+        };
+        assert!(ui_query_matches(Some(&query), &node));
+        let wrong_text = UiInspectQuery {
+            queries: vec!["Cancel".into()],
+            ..query
+        };
+        assert!(!ui_query_matches(Some(&wrong_text), &node));
+    }
+
+    #[test]
+    fn batch_preflight_rejects_empty_and_caches_epoch_checks() {
+        let broker = ComputerUseBroker::new();
+        let ceiling = ComputerUseSettings {
+            generic_semantic_ui: true,
+            ..enabled()
+        };
+        let empty_err = broker
+            .preflight_application_batch(&[], &ceiling)
+            .unwrap_err();
+        assert!(empty_err.contains("cannot be empty"));
+
+        let elem_ref = broker
+            .issue_ref(
+                &broker.next_snapshot_id(),
+                "1:nonce",
+                ObjectKind::UiElement,
+                ResolvedObject::UiElement {
+                    process_id: 100,
+                    scoped_window_id: Some(7),
+                    image_path: "/System/Applications/Numbers.app".into(),
+                    fingerprint: "elem-1".into(),
+                },
+            )
+            .unwrap();
+        let app_ref = broker
+            .issue_ref(
+                &broker.next_snapshot_id(),
+                "1:nonce",
+                ObjectKind::Application,
+                ResolvedObject::Application {
+                    window_handle: 7,
+                    scoped_window_id: Some(7),
+                    process_id: 100,
+                    image_path: "/System/Applications/Numbers.app".into(),
+                    process_started_at: Some(42),
+                },
+            )
+            .unwrap();
+        let mut cache = BatchPreflightCache::default();
+        cache.app_starts.insert(
+            (100, Some(7), "/System/Applications/Numbers.app".into()),
+            Some(42),
+        );
+        assert!(
+            broker
+                .require_ui_application_verified(&elem_ref, &app_ref, Some(&mut cache))
+                .is_ok()
+        );
+        cache.app_starts.insert(
+            (100, Some(7), "/System/Applications/Numbers.app".into()),
+            Some(99),
+        );
+        assert_eq!(
+            broker
+                .require_ui_application_verified(&elem_ref, &app_ref, Some(&mut cache))
+                .unwrap_err()
+                .kind,
+            AgentErrorKind::PermissionDenied
+        );
+    }
+
+    #[test]
+    fn fold_ui_collections_preserves_nested_and_observer_collapsed_counts() {
+        let mut tree = CollectedUiTree {
+            visited: 0,
+            read_bytes: 0,
+            nodes: vec![
+                CollectedUiNode {
+                    location: Default::default(),
+                    window_fingerprint: None,
+                    is_collection: false,
+                    collapsed_children: 0,
+                    native_id: None,
+                    parent_index: None,
+                    role: "AXWindow".into(),
+                    name: Some("Sheet".into()),
+                    value: None,
+                    is_protected: false,
+                    toggle_state: None,
+                    enabled: Some(true),
+                    supported_actions: vec![],
+                    ancestor_path: vec![],
+                    fingerprint: "win".into(),
+                },
+                CollectedUiNode {
+                    location: Default::default(),
+                    window_fingerprint: None,
+                    is_collection: true,
+                    collapsed_children: 5,
+                    native_id: None,
+                    parent_index: Some(0),
+                    role: "AXTable".into(),
+                    name: Some("Grid".into()),
+                    value: None,
+                    is_protected: false,
+                    toggle_state: None,
+                    enabled: Some(true),
+                    supported_actions: vec![],
+                    ancestor_path: vec![],
+                    fingerprint: "table".into(),
+                },
+                CollectedUiNode {
+                    location: Default::default(),
+                    window_fingerprint: None,
+                    is_collection: true,
+                    collapsed_children: 3,
+                    native_id: None,
+                    parent_index: Some(1),
+                    role: "AXOutline".into(),
+                    name: None,
+                    value: None,
+                    is_protected: false,
+                    toggle_state: None,
+                    enabled: Some(true),
+                    supported_actions: vec![],
+                    ancestor_path: vec![],
+                    fingerprint: "nested".into(),
+                },
+            ],
+            truncated: false,
+        };
+        let folded = fold_ui_collections(&mut tree);
+        assert_eq!(tree.nodes.len(), 2);
+        assert_eq!(folded.get("table"), Some(&4));
+        assert_eq!(
+            tree.nodes[1]
+                .collapsed_children
+                .saturating_add(folded["table"]),
+            9
+        );
+    }
+
+    #[test]
+    fn compact_ui_budget_fits_over_eighty_nodes_within_32k_and_bounds_wire_output() {
+        let shared_window = ObjectRef {
+            token: "window-token-long-opaque-identifier-0123456789abcdef".into(),
+            snapshot_id: "snapshot-long-identifier-0123456789abcdef".into(),
+            object_kind: ObjectKind::Window,
+            expires_at: "2026-12-31T00:00:00Z".into(),
+        };
+        let effective_max_bytes = 32 * 1024;
+        let mut budget = CompactUiBudgetEstimator::new(effective_max_bytes);
+        let mut nodes = Vec::new();
+        let mut raw_total = 0usize;
+        let mut truncated = false;
+
+        for idx in 0..160u32 {
+            let elem_token = format!("element-token-long-opaque-{idx:04}-0123456789abcdef");
+            let projection = UiNodeProjection {
+                location: desk_agent_protocol::computer_use::UiNodeLocation {
+                    status: desk_agent_protocol::computer_use::UiLocationStatus::Available,
+                    window: Some(shared_window.clone()),
+                    bounds: Some(desk_agent_protocol::computer_use::UiNodeBounds {
+                        x: (idx % 8) * 120,
+                        y: (idx / 8) * 28,
+                        width: 110,
+                        height: 24,
+                    }),
+                },
+                application_state: None,
+                element_id: Some(elem_token.clone()),
+                matched_queries: Vec::new(),
+                collapsed_children: 0,
+                ancestor_path: Vec::new(),
+                native_id: None,
+                object_ref: ObjectRef {
+                    token: elem_token,
+                    snapshot_id: "snapshot-long-identifier-0123456789abcdef".into(),
+                    object_kind: ObjectKind::UiElement,
+                    expires_at: "2026-12-31T00:00:00Z".into(),
+                },
+                parent_index: Some(0),
+                role: "AXButton".into(),
+                name: Some(format!("Action {idx}")),
+                value: None,
+                is_protected: false,
+                enabled: Some(true),
+                toggle_state: None,
+                supported_actions: Vec::new(),
+            };
+            raw_total += serde_json::to_vec(&projection).unwrap().len();
+            if !budget
+                .try_push(&projection, None, nodes.len(), 0, "macos")
+                .unwrap()
+            {
+                truncated = true;
+                break;
+            }
+            nodes.push(projection);
+        }
+
+        // Uncompacted serialization would have exceeded 32 KiB far earlier (~45 nodes),
+        // while compact estimation retains well over 80 nodes inside the same 32 KiB budget.
+        assert!(raw_total > effective_max_bytes);
+        assert!(truncated);
+        assert!(nodes.len() > 80, "kept only {} nodes", nodes.len());
+
+        let mut output = UiInspectOutput {
+            application_token: Some("app-token".into()),
+            wait: None,
+            snapshot_id: "snapshot-long-identifier-0123456789abcdef".into(),
+            adapter: ComputerUseAdapterRef {
+                kind: ComputerUseAdapterKind::MacosAccessibility,
+                version: "1".into(),
+            },
+            nodes,
+            owner_selectable_windows: Vec::new(),
+            truncated,
+        };
+        while inspect_output_serialized_len(&output).unwrap() > effective_max_bytes {
+            output.nodes.pop().unwrap();
+            output.truncated = true;
+        }
+        assert!(
+            output.nodes.len() > 80,
+            "final kept {} nodes",
+            output.nodes.len()
+        );
+        assert!(inspect_output_serialized_len(&output).unwrap() <= effective_max_bytes);
     }
 }

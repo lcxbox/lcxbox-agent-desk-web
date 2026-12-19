@@ -37,6 +37,7 @@ describe('local Computer Use switches', () => {
     it('shows only the switches that take effect on this platform', async () => {
         await open();
         expect(screen.getByRole('checkbox', { name: /Office and iWork files/ })).toBeInTheDocument();
+        expect(screen.getByRole('checkbox', { name: /Allow keyboard and mouse fallback/ })).toBeInTheDocument();
         expect(screen.queryByRole('checkbox', { name: /iWork documents/ })).not.toBeInTheDocument();
     });
     it.each(['macos', 'linux'])('separates file access from live document control on %s', async (platform) => {
@@ -44,6 +45,7 @@ describe('local Computer Use switches', () => {
         await open();
         expect(screen.getByRole('checkbox', { name: /Office and iWork files/ })).toBeInTheDocument();
         expect(Boolean(screen.queryByRole('checkbox', { name: /iWork documents/ }))).toBe(platform === 'macos');
+        expect(Boolean(screen.queryByRole('checkbox', { name: /Allow keyboard and mouse fallback/ }))).toBe(platform === 'macos');
     });
     it('disables the capabilities while the master switch is off', async () => {
         await open();

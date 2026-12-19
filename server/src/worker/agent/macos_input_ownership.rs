@@ -17,7 +17,9 @@ use core_foundation::runloop::{CFRunLoop, kCFRunLoopCommonModes};
 use core_graphics::event::{
     CGEvent, CGEventTap, CGEventTapLocation, CGEventTapOptions, CGEventTapPlacement, CGEventType,
 };
-use desk_input_injection::macos_event::{REMOTE_INPUT_MARKER_FIELD, is_remote_input_marker};
+use desk_input_injection::macos_event::{
+    REMOTE_INPUT_MARKER_FIELD, is_ai_input_marker, is_remote_input_marker,
+};
 
 use super::computer_use_broker::ComputerUseBroker;
 
@@ -145,7 +147,7 @@ fn note_if_external(
         return;
     }
     let marker = event.get_integer_value_field(REMOTE_INPUT_MARKER_FIELD);
-    if !is_remote_input_marker(marker)
+    if !(is_remote_input_marker(marker) || is_ai_input_marker(marker))
         && let Some(broker) = broker.upgrade()
     {
         broker.note_external_input();

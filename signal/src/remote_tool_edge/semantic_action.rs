@@ -421,11 +421,22 @@ impl SignalAiAgentTools {
         .await?;
         let shared_raw_input = desk_diagnose_core::future::phase(|| async {
             let shared_raw_input = if call.name == EXECUTE_CONFIRMED_RAW_INPUT_TOOL {
+                let current_readiness =
+                    crate::computer_use_readiness::global_computer_use_readiness_cache()
+                        .get_fresh(&self.target_connection_id, jiff::Timestamp::now())
+                        .filter(|record| record.readiness.revision == self.readiness_revision)
+                        .ok_or_else(desk_diagnose_core::directory_tools::unavailable)?;
+                let session = desk_diagnose_core::future::boxed(|| async {
+                    self.authoritative_session().await
+                })
+                .await?;
                 Some(
-                    desk_diagnose_core::provider_preflight::RawInputCallPreflight::build(
+                    desk_diagnose_core::provider_preflight::RawInputCallPreflight::from_history(
                         &self.provider_registry,
                         ProductSurface::OssPersonalOwner,
                         call,
+                        &session.conversation,
+                        &current_readiness.readiness.os,
                         now_unix_ms,
                     )
                     .inspect_err(|error| {
@@ -725,15 +736,44 @@ impl SignalAiAgentTools {
                 .await?
             }
             EXECUTE_CONFIRMED_RAW_INPUT_TOOL => {
-                desk_diagnose_core::future::boxed(|| async {
+                desk_diagnose_core::future::checked_boxed(|| async {
                     Ok::<_, AgentError>(Box::new({
                         let input = shared_raw_input.as_ref().expect("raw-input preflight");
+                        let current =
+                            crate::computer_use_readiness::global_computer_use_readiness_cache()
+                                .get_fresh(&self.target_connection_id, jiff::Timestamp::now())
+                                .filter(|record| {
+                                    record.readiness.revision == self.readiness_revision
+                                })
+                                .ok_or_else(desk_diagnose_core::directory_tools::unavailable)?;
+                        let raw_adapter = current
+                            .readiness
+                            .capabilities
+                            .iter()
+                            .find(|entry| {
+                                entry.capability
+                                    == desk_agent_protocol::Capability::DesktopInputFallbackConfirmed
+                                    && entry.supported
+                                    && entry.ready
+                            })
+                            .ok_or_else(desk_diagnose_core::directory_tools::unavailable)?;
+                        if !desk_diagnose_core::ai_agent::valid_raw_input_adapter_for_platform(
+                            &current.readiness.os,
+                            &raw_adapter.adapter,
+                        ) {
+                            return Err(desk_diagnose_core::directory_tools::unavailable());
+                        }
+                        if current.readiness.os == "macos"
+                            && input.action().observation_id.is_none()
+                        {
+                            return Err(desk_diagnose_core::directory_tools::unavailable());
+                        }
                         (
                             input.target().clone(),
                             vec![input.target().clone()],
                             ComputerActionKind::RawInput(input.action().clone()),
                             input.required_capability(),
-                            ComputerUseAdapterKind::WindowsRawInput,
+                            raw_adapter.adapter.kind,
                             "single raw-input fallback",
                         )
                     }))
@@ -963,6 +1003,7 @@ impl SignalAiAgentTools {
             let shared_ui = &shared.ui;
             let shared_background = &shared.background;
             let shared_output = &shared.output;
+            let shared_raw_input = &shared.raw_input;
 
             let session = Box::new(
                 desk_diagnose_core::future::boxed(|| async { self.authoritative_session().await })
@@ -1253,10 +1294,33 @@ impl SignalAiAgentTools {
                 )
             })
             .await?;
+            let dispatch_now_unix_ms = u64::try_from(jiff::Timestamp::now().as_millisecond())
+                .map_err(|_| {
+                    error(
+                        AgentErrorKind::SessionUnavailable,
+                        "unable to date the approved UI dispatch",
+                        false,
+                        false,
+                    )
+                })?;
+            let mut dispatch_call_authority = call_authority.clone();
+            dispatch_call_authority.now_unix_ms = dispatch_now_unix_ms;
+            let prepare_dispatch = || PrepareCapabilityCall {
+                grant_id: &grant_id,
+                call_id: &server_call_id,
+                turn_id: &self.turn_id,
+                input_revision: session.input_revision,
+                input_watermark: session.latest_input_seq,
+                generation: 1,
+                canonical_input_json: &canonical_input_json,
+                call: dispatch_call_authority.clone(),
+                exemption: None,
+                directory_scope: None,
+            };
             let dispatch_id = match desk_diagnose_core::future::boxed(|| async {
                 store
                     .record_dispatch_intent_for_target(
-                        prepare(),
+                        prepare_dispatch(),
                         self.selected_device_fence.as_ref(),
                     )
                     .await
@@ -1289,7 +1353,9 @@ impl SignalAiAgentTools {
                 }
             };
             let claimed = match desk_diagnose_core::future::boxed(|| async {
-                store.claim_dispatch(&dispatch_id, now_unix_ms).await
+                store
+                    .claim_dispatch(&dispatch_id, dispatch_now_unix_ms)
+                    .await
             })
             .await
             .map_err(|db_error| {
@@ -1316,10 +1382,11 @@ impl SignalAiAgentTools {
             let dispatch_material = async {
         let readiness = crate::computer_use_readiness::global_computer_use_readiness_cache()
             .get_fresh(&self.target_connection_id, jiff::Timestamp::now())
+            .filter(|record| record.readiness.revision == self.readiness_revision)
             .ok_or_else(|| {
                 error(
                     AgentErrorKind::TargetOffline,
-                    "semantic UI readiness expired before dispatch",
+                    "semantic UI readiness expired or changed before dispatch",
                     false,
                     true,
                 )
@@ -1341,6 +1408,12 @@ impl SignalAiAgentTools {
         if adapter.kind != adapter_kind
             || (shared_ui.is_some() && !desk_diagnose_core::ai_agent::valid_ui_adapter(&adapter))
             || (shared_output.is_some() && adapter.version != desk_diagnose_core::ai_agent::linux::OUTPUT_ADAPTER_VERSION)
+            || shared_raw_input.as_ref().is_some_and(|raw| {
+                !desk_diagnose_core::ai_agent::valid_raw_input_adapter_for_platform(
+                    &readiness.readiness.os,
+                    &adapter,
+                ) || (readiness.readiness.os == "macos" && raw.action().observation_id.is_none())
+            })
         {
             return Err(error(
                 AgentErrorKind::UnsupportedCapability,
@@ -1353,6 +1426,26 @@ impl SignalAiAgentTools {
         let background_input = required_capability == desk_agent_protocol::Capability::DesktopBackgroundInputConfirmed;
         let raw_input = required_capability
             == desk_agent_protocol::Capability::DesktopInputFallbackConfirmed;
+        let timeout_ms: u32 = 30_000;
+        let hard_deadline = dispatch_now_unix_ms.saturating_add(u64::from(timeout_ms));
+        let hard_expiry = sea_orm::prelude::DateTimeUtc::from_timestamp_millis(
+            i64::try_from(hard_deadline).map_err(|_| {
+                error(
+                    AgentErrorKind::Internal,
+                    "semantic UI hard deadline exceeds timestamp bounds",
+                    false,
+                    false,
+                )
+            })?,
+        )
+        .ok_or_else(|| {
+            error(
+                AgentErrorKind::Internal,
+                "semantic UI hard deadline is invalid",
+                false,
+                false,
+            )
+        })?;
         let mut plan = SealedComputerActionPlan {
             turn_scope,
             schema_version: COMPUTER_USE_SCHEMA_VERSION,
@@ -1367,8 +1460,8 @@ impl SignalAiAgentTools {
             approval_id: grant_id.clone(),
             approved_actor_id: self.actor_id.clone(),
             draft_hash: canonical_input_digest_sha256.clone(),
-            expires_at: desk_utils::datetime::rfc3339(jiff::Timestamp::now() + jiff::SignedDuration::from_secs(30)),
-            timeout_ms: 30_000,
+            expires_at: hard_expiry.to_rfc3339(),
+            timeout_ms,
             actions: vec![ComputerActionStep {
                 target: target_ref,
                 action: computer_action,
@@ -1384,7 +1477,7 @@ impl SignalAiAgentTools {
                 } else if background_input {
                     "Report event dispatch only; the agent must read the target UI or screenshot to verify application state".into()
                 } else if raw_input {
-                    "re-observe foreground application and display/DPI, then require a later semantic or screen observation before completion"
+                    "Re-verify live foreground application or dialog window, display/DPI and observation_id before single-step input dispatch; require a later observation"
                         .into()
                 } else {
                     "re-locate the exact object and independently read back semantic state"
@@ -1401,14 +1494,30 @@ impl SignalAiAgentTools {
         if let Some(input) = shared_ui.as_ref() { plan.actions = input.steps().to_vec(); }
         if let Some(input) = shared_background.as_ref() { plan.actions = input.steps().to_vec(); }
         if desk_diagnose_core::application_batch::supports(&call.name) {
-            let grant = desk_diagnose_core::future::boxed(|| async { store.list_for_subject(&self.run_id,&self.actor_id,&self.target_device_id).await }).await
-                .map_err(|_|error(AgentErrorKind::Internal,"failed to read batch grant expiry",false,false))?
-                .into_iter().find(|grant|grant.grant_id==grant_id)
-                .ok_or_else(||error(AgentErrorKind::PermissionDenied,"batch application grant is unavailable",false,true))?;
-            let now = jiff::Timestamp::now().as_millisecond();
-            let expiry = grant.expires_at_unix_ms.min((now+30_000) as u64);
-            if expiry <= now as u64 { return Err(error(AgentErrorKind::PermissionDenied,"batch application grant has expired; no steps executed",false,true)); }
-            plan.expires_at=sea_orm::prelude::DateTimeUtc::from_timestamp_millis(expiry as i64).expect("bounded expiry").to_rfc3339();
+            let now_ms = u64::try_from(jiff::Timestamp::now().as_millisecond())
+                .map_err(|_| error(AgentErrorKind::SessionUnavailable, "unable to check batch grant expiry", false, true))?;
+            let (_, authority_valid_until) = desk_diagnose_core::future::boxed(|| async {
+                let mut req = prepare_dispatch();
+                req.call.now_unix_ms = now_ms;
+                store
+                    .validate_claimed_dispatch_for_target_with_deadline(
+                        &dispatch_id,
+                        req,
+                        self.selected_device_fence.as_ref(),
+                    )
+                    .await
+            })
+            .await
+            .map_err(|_| error(AgentErrorKind::PermissionDenied, "batch application grant is unavailable", false, true))?;
+            let expiry = authority_valid_until
+                .unwrap_or(u64::MAX)
+                .min(hard_deadline);
+            if expiry <= now_ms {
+                return Err(error(AgentErrorKind::PermissionDenied, "batch application grant has expired; no steps executed", false, true));
+            }
+            plan.expires_at = sea_orm::prelude::DateTimeUtc::from_timestamp_millis(expiry as i64)
+                .expect("bounded expiry")
+                .to_rfc3339();
         }
 
         let target = {
@@ -1540,7 +1649,7 @@ impl SignalAiAgentTools {
             store
                 .validate_claimed_dispatch_for_target(
                     &dispatch_id,
-                    prepare(),
+                    prepare_dispatch(),
                     self.selected_device_fence.as_ref(),
                 )
                 .await
@@ -1564,7 +1673,7 @@ impl SignalAiAgentTools {
                             &store,
                             &dispatch_id,
                             &server_call_id,
-                            now_unix_ms,
+                            dispatch_now_unix_ms,
                             &dispatch_error,
                         )
                         .await
@@ -1590,7 +1699,7 @@ impl SignalAiAgentTools {
                         &store,
                         &dispatch_id,
                         &server_call_id,
-                        now_unix_ms,
+                        dispatch_now_unix_ms,
                         &dispatch_error,
                     )
                     .await

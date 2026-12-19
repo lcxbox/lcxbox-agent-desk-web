@@ -69,7 +69,10 @@ fn read_output_limits_count_wire_bytes_and_actual_projections() {
         display_name: "synthetic".into(),
         content_utf8: "中文".into(),
         byte_len: 6,
-        sha256: "a".repeat(64),
+        sha256: format!(
+            "{:x}",
+            <sha2::Sha256 as sha2::Digest>::digest("中文".as_bytes())
+        ),
         total_lines: 1,
         start_line: 1,
         end_line: 1,
@@ -147,6 +150,7 @@ fn desktop_ui_limits_narrow_request_and_count_returned_nodes() {
         element_id: None,
         matched_queries: Vec::new(),
         collapsed_children: 0,
+        ancestor_path: Vec::new(),
         native_id: None,
         object_ref: ObjectRef {
             object_kind: ObjectKind::UiElement,
