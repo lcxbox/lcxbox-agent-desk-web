@@ -34,7 +34,6 @@ const labels: Record<string, string | undefined> = {
     'approval_trace.max_trace_bytes': 'approval.singleSize',
     'approval_trace.storage_budget_bytes': 'approval.storage',
     'approval_runtime.format_retry_count': 'approval.formatRetryCount',
-    'context_management.strategy': 'pages.contextManagement.enabled',
     'context_management.summary_max_output_tokens': 'pages.contextManagement.outputTokens',
     'context_management.compression_history_target_percent': 'pages.contextManagement.historyTarget',
     'goal_budget_policy.device_unavailable_max_ms': 'pages.aiAgent.goalBudgetDeviceUnavailableHours',
@@ -189,12 +188,10 @@ function trace(api: PolicyClients): FlatSource {
 
 function context(api: PolicyClients): FlatSource {
     return { id: 'context', async load(signal) {
-        const { revision, strategy, summaryMaxOutputTokens, compressionHistoryTargetPercent } =
+        const { revision, summaryMaxOutputTokens, compressionHistoryTargetPercent } =
             unwrap(await api.getContextManagement({ signal }));
-        const base = { expectedRevision: revision, strategy, summaryMaxOutputTokens, compressionHistoryTargetPercent };
+        const base = { expectedRevision: revision, summaryMaxOutputTokens, compressionHistoryTargetPercent };
         return {
-            'context_management.strategy': { kind: 'select', value: strategy === 'checkpoint_summary',
-                save: v => api.updateContextManagement({ ...base, strategy: v ? 'checkpoint_summary' : 'window' }).then(unwrap) },
             'context_management.summary_max_output_tokens': numeric(summaryMaxOutputTokens, 1, 0xffff_ffff,
                 v => api.updateContextManagement({ ...base, summaryMaxOutputTokens: v }).then(unwrap)),
             'context_management.compression_history_target_percent': numeric(compressionHistoryTargetPercent, 1, 99,

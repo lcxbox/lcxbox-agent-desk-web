@@ -69,9 +69,9 @@ pub async fn measure_full_collection() -> Vec<Measurement> {
         ))
     }));
     rows.push(measure("process.list", || {
-        Ok(ReadContextOutput::ProcessList(
-            collectors::process_list::collect(&ProcessListParams::default()),
-        ))
+        collectors::process_list::collect(&ProcessListParams::default())
+            .map(ReadContextOutput::ProcessList)
+            .map_err(|e| format!("{:?}", e.kind))
     }));
     rows.push(measure("network.ports", || {
         collectors::network_ports::collect(&NetworkPortsParams::default())

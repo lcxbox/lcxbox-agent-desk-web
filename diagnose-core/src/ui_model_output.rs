@@ -132,7 +132,7 @@ pub(crate) fn add_window_discovery_hint(value: &mut Value) {
         });
     if applications_only {
         body.insert("window_discovery_hint".into(), json!(
-            "Application catalog only; windows have not been queried. Query windows via inspect_desktop_ui(root_id=application id, queries=[\"窗口\",\"window\"]), then pass owner_selectable_windows[].object_ref.id as window_id (not the application ID)."
+            "Application catalog only; windows have not been queried. Query windows via inspect_desktop_ui(root_id=application id, query=\"窗口|window\"), then pass owner_selectable_windows[].object_ref.id as window_id (not the application ID)."
         ));
     }
 }
@@ -240,7 +240,6 @@ mod tests {
                         location: Default::default(),
                         application_state: Some(state),
                         element_id: None,
-                        matched_queries: vec![],
                         collapsed_children: 0,
                         ancestor_path: vec![],
                         native_id: None,
@@ -266,6 +265,8 @@ mod tests {
             let encoded = serialize(&output).unwrap();
             assert!(!encoded.contains("matched_queries"));
             assert!(!encoded.contains("\"owner_selectable_windows\":"));
+            assert!(encoded.contains("query="));
+            assert!(!encoded.contains("queries="));
             let mut projected = serde_json::from_str(&encoded).unwrap();
             expand_value(&mut projected);
             add_window_discovery_hint(&mut projected);
@@ -316,7 +317,6 @@ mod tests {
                 location: Default::default(),
                 application_state: None,
                 element_id: (i % 2 == 0).then(|| format!("opaque-token-{i}")),
-                matched_queries: Vec::new(),
                 collapsed_children: 0,
                 ancestor_path: vec![],
                 native_id: None,
@@ -424,7 +424,6 @@ mod tests {
                     location: Default::default(),
                     application_state: Some(ApplicationState::Foreground),
                     element_id: None,
-                    matched_queries: vec![],
                     collapsed_children: 0,
                     ancestor_path: vec![],
                     native_id: None,
@@ -497,7 +496,6 @@ mod tests {
             },
             application_state: None,
             element_id: Some(format!("el-{index}")),
-            matched_queries: vec![],
             collapsed_children: 0,
             ancestor_path: vec![],
             native_id: None,

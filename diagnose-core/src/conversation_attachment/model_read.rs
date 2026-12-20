@@ -9,25 +9,34 @@ use serde::{Deserialize, Serialize};
 pub struct Input {
     pub attachment_id: String,
     pub cursor: Option<String>,
-    pub queries: Option<Vec<String>>,
+    pub query: Option<String>,
     pub start_line: Option<usize>,
     pub end_line: Option<usize>,
+    #[serde(default = "default_true")]
+    pub regex: bool,
+    #[serde(default = "default_true")]
+    pub case_sensitive: bool,
     #[serde(default)]
-    pub ignore_case: bool,
-    #[serde(default)]
-    pub before_context: usize,
-    #[serde(default)]
-    pub after_context: usize,
+    pub context_lines: usize,
     pub max_bytes: Option<usize>,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 impl Input {
     pub fn request(&self) -> Result<ReadRequest, AgentError> {
         if self.attachment_id.is_empty()
             || self.attachment_id.len() > 256
-            || (self.queries.is_some() && (self.start_line.is_some() || self.end_line.is_some()))
-            || (self.queries.is_none()
-                && (self.ignore_case || self.before_context != 0 || self.after_context != 0))
+            || self.context_lines > 10
+            || self
+                .query
+                .as_ref()
+                .is_some_and(|q| !crate::search_matcher::valid_query(q, 1024))
+            || (self.query.is_some() && (self.start_line.is_some() || self.end_line.is_some()))
+            || (self.query.is_none()
+                && (!self.case_sensitive || !self.regex || self.context_lines != 0))
         {
             return Err(invalid(
                 "Invalid attachment selection; search and line ranges cannot be combined",
@@ -35,12 +44,12 @@ impl Input {
         }
         Ok(ReadRequest {
             attachment_id: self.attachment_id.clone(),
-            selection: match &self.queries {
-                Some(queries) => ReadMode::Search {
-                    queries: queries.clone(),
-                    ignore_case: self.ignore_case,
-                    before_context: self.before_context,
-                    after_context: self.after_context,
+            selection: match &self.query {
+                Some(query) => ReadMode::Pattern {
+                    query: query.clone(),
+                    regex: self.regex,
+                    case_sensitive: self.case_sensitive,
+                    context_lines: self.context_lines,
                 },
                 None => ReadMode::Read {
                     start_line: self.start_line,
@@ -56,7 +65,7 @@ impl Input {
     pub fn validate_image(&self) -> Result<(), AgentError> {
         self.request()?;
         if self.cursor.is_some()
-            || self.queries.is_some()
+            || self.query.is_some()
             || self.start_line.is_some()
             || self.end_line.is_some()
         {
@@ -146,7 +155,7 @@ fn text_page_impl(
     if part.metadata.kind == ContentKind::Image {
         return Err(invalid("Use the image read path"));
     }
-    let mut request = input.request()?;
+    let request = input.request()?;
     super::read::verify_observed(&part.metadata, &part.content, observation)?;
     let mut projected = project_json_part(part, references.as_deref())?;
     // Credentials (owner secrets, built-in rules, and platform custom rules)
@@ -165,15 +174,15 @@ fn text_page_impl(
     }
     let page_part = projected.as_ref().unwrap_or(part);
     let mut upper = request.max_bytes;
+    let render = super::read::prepare_page(
+        &page_part.metadata,
+        &page_part.content,
+        &request,
+        observation,
+    )?;
     // Reduce only the new read; never discard an earlier read to make it fit.
     loop {
-        request.max_bytes = upper;
-        let mut page = super::read::read_verified_page(
-            &page_part.metadata,
-            &page_part.content,
-            &request,
-            observation,
-        )?;
+        let mut page = render(upper)?;
         let native_cursor = page.cursor.clone();
         if let Some(references) = references.as_deref() {
             if let Some(cursor) = native_cursor.as_deref() {
@@ -574,12 +583,12 @@ mod tests {
         let input = Input {
             attachment_id: part.metadata.attachment_id.clone(),
             cursor: None,
-            queries: None,
+            query: None,
             start_line: None,
             end_line: None,
-            ignore_case: false,
-            before_context: 0,
-            after_context: 0,
+            regex: true,
+            case_sensitive: true,
+            context_lines: 0,
             max_bytes: Some(32768),
         };
         let (content, receipt) = text_page(
@@ -751,12 +760,12 @@ mod tests {
         let input = Input {
             attachment_id: part.metadata.attachment_id.clone(),
             cursor: None,
-            queries: None,
+            query: None,
             start_line: None,
             end_line: None,
-            ignore_case: false,
-            before_context: 0,
-            after_context: 0,
+            regex: true,
+            case_sensitive: true,
+            context_lines: 0,
             max_bytes: None,
         };
         (part, input)
@@ -945,12 +954,12 @@ mod tests {
     #[test]
     fn incompatible_selectors_and_insufficient_budget_fail_without_an_empty_page() {
         let (part, mut input) = fixture();
-        input.queries = Some(vec!["x".into()]);
+        input.query = Some("x".into());
         input.start_line = Some(1);
         assert!(input.request().is_err());
         input.start_line = None;
         assert!(input.validate_image().is_err());
-        input.queries = None;
+        input.query = None;
         assert!(
             text_page(
                 &part,
@@ -984,12 +993,12 @@ mod tests {
         let input = Input {
             attachment_id: part.metadata.attachment_id.clone(),
             cursor: None,
-            queries: None,
+            query: None,
             start_line: None,
             end_line: None,
-            ignore_case: false,
-            before_context: 0,
-            after_context: 0,
+            regex: true,
+            case_sensitive: true,
+            context_lines: 0,
             max_bytes: None,
         };
         (part, input)
@@ -1071,7 +1080,7 @@ mod tests {
         }
         // Owner reads keep the original bytes.
         let mut owner = input.clone();
-        owner.queries = Some(vec!["hunter2".into()]);
+        owner.query = Some("hunter2".into());
         let owner = read_page(&part.metadata, &part.content, &owner.request().unwrap()).unwrap();
         assert_eq!(owner.lines[0].text, "password=hunter2\n");
     }
@@ -1089,10 +1098,10 @@ mod tests {
         );
         input.start_line = None;
         input.end_line = None;
-        input.queries = Some(vec!["hunter2".into()]);
+        input.query = Some("hunter2".into());
         let pages = all_pages(&part, &input, &[32768]);
         assert!(pages.iter().all(|page| page.lines.is_empty()));
-        input.queries = Some(vec!["password=hunter2".into(), "password".into()]);
+        input.query = Some("password=hunter2|password".into());
         let (content, _) = text_page(
             &part,
             &input,
@@ -1104,7 +1113,7 @@ mod tests {
         let page: ReadPage = serde_json::from_str(&content).unwrap();
         assert_eq!(page.lines.len(), 1);
         assert_eq!(page.lines[0].text, "password=<redacted:password>\n");
-        // The echoed query is hidden when the page is projected for the model.
+        // Neither the query nor synthetic keyword indices may be exposed.
         let projected =
             crate::ui_model_ids::project_request(&crate::seam::ModelRequest::text_only(
                 vec![ChatMessage::tool_result("page", "search", &content)],
@@ -1112,7 +1121,8 @@ mod tests {
             ));
         assert!(!projected.messages[0].text.contains("hunter2"));
         let echoed: ReadPage = serde_json::from_str(&projected.messages[0].text).unwrap();
-        assert_eq!(echoed.queries[0], "password=<redacted:password>");
+        assert!(echoed.queries.is_empty());
+        assert!(echoed.lines[0].matched_queries.is_empty());
     }
 
     #[test]
@@ -1175,12 +1185,12 @@ mod tests {
         let mut input = Input {
             attachment_id: part.metadata.attachment_id.clone(),
             cursor: None,
-            queries: None,
+            query: None,
             start_line: None,
             end_line: None,
-            ignore_case: false,
-            before_context: 0,
-            after_context: 0,
+            regex: true,
+            case_sensitive: true,
+            context_lines: 0,
             max_bytes: Some(28),
         };
         let custom = crate::redaction::CustomRules::compile(
@@ -1301,12 +1311,12 @@ mod tests {
         let page_input = Input {
             attachment_id: part.metadata.attachment_id.clone(),
             cursor: None,
-            queries: None,
+            query: None,
             start_line: Some(1),
             end_line: None,
-            ignore_case: false,
-            before_context: 0,
-            after_context: 0,
+            regex: true,
+            case_sensitive: true,
+            context_lines: 0,
             max_bytes: None,
         };
         let (page_wire, _) = text_page_with_references(
@@ -1324,7 +1334,7 @@ mod tests {
         assert!(!page_wire.is_empty());
 
         let search_input = Input {
-            queries: Some(vec!["needle_match".into()]),
+            query: Some("needle_match".into()),
             start_line: None,
             ..page_input
         };

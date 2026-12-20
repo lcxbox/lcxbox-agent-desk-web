@@ -207,6 +207,17 @@ impl UiReferenceState {
             {
                 read.remove("display_name");
             }
+            if locator.is_some_and(|l| l.literal_pipe)
+                && read
+                    .get("matches")
+                    .and_then(Value::as_array)
+                    .is_some_and(Vec::is_empty)
+            {
+                read.insert(
+                    "hint".into(),
+                    json!("Use regex=true for alternatives separated by |."),
+                );
+            }
             project_text_window(read, locator.and_then(|l| l.text_read));
             if read.get("truncated").and_then(Value::as_bool) == Some(false) {
                 read.remove("truncated");
@@ -263,6 +274,37 @@ impl UiReferenceState {
 }
 
 fn project_text_window(read: &mut serde_json::Map<String, Value>, mode: Option<ReadMode>) {
+    if let Some(segments) = read.get_mut("segments").and_then(Value::as_array_mut) {
+        for segment in segments {
+            let Some(obj) = segment.as_object_mut() else {
+                continue;
+            };
+            if let Some(actual) = obj.remove("returned").filter(|a| !a.is_null()) {
+                obj.insert(
+                    "lines".into(),
+                    json!([actual["start_line"], actual["end_line"]]),
+                );
+            }
+            if obj["reason"] == "complete" {
+                obj.remove("requested");
+                obj.remove("reason");
+            }
+            if obj["next_start_byte"].is_null() {
+                obj.remove("next_start_byte");
+            }
+        }
+        for field in [
+            "byte_len",
+            "content_utf8",
+            "start_line",
+            "end_line",
+            "matches",
+            "next_start_byte",
+        ] {
+            read.remove(field);
+        }
+        return;
+    }
     let byte_len = read.remove("byte_len").and_then(|n| n.as_u64());
     let truncated = read.get("truncated") == Some(&Value::Bool(true));
     let body = read.get("content_utf8").and_then(Value::as_str);

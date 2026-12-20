@@ -171,7 +171,7 @@ async fn run_desktop_history_case(
         tool_reply_with_id(
             "call-proposal",
             read_name,
-            if read_name == "inspect_desktop_ui" { serde_json::json!({"queries":["Calendar"]}) } else { serde_json::json!({}) },
+            if read_name == "inspect_desktop_ui" { serde_json::json!({"query":"Calendar"}) } else { serde_json::json!({}) },
         ),
         "data: {\"choices\":[{\"delta\":{\"content\":\"object-read-complete\"}}]}\n\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n".into(),
     ];
@@ -185,7 +185,7 @@ async fn run_desktop_history_case(
             tool_reply(
                 read_name,
                 if read_name == "inspect_desktop_ui" {
-                    serde_json::json!({"queries":["Calendar"]})
+                    serde_json::json!({"query":"Calendar"})
                 } else {
                     serde_json::json!({})
                 },
@@ -1552,7 +1552,6 @@ fn concrete_ui_nodes() -> Vec<UiNodeProjection> {
             location: Default::default(),
             application_state: None,
             element_id: Some(token.into()),
-            matched_queries: vec![],
             collapsed_children: 0,
             native_id: None,
             object_ref: ObjectRef {

@@ -292,7 +292,7 @@ async fn every_request_device_read_projects_parses_and_keeps_its_exact_target() 
             "read_process_list" | "read_service_status" | "list_applications" => {
                 json!({"allow_unfiltered":true})
             }
-            "inspect_desktop_ui" => json!({"queries":["Calendar"]}),
+            "inspect_desktop_ui" => json!({"query":"Calendar"}),
             _ => panic!("{name}: provide a native call fixture for the new selected tool"),
         };
         assert!(selected_read_descriptor(descriptor), "{name}");

@@ -3037,7 +3037,7 @@ async fn run_selected_device_reads(scenario: SelectedReadScenario) {
                     json!({"source":{"file":listed_files[&(target.into(), "notes.txt".into())]}})
                 }
                 (true, "read_current_screen") => json!({"window_id":"w1"}),
-                (true, "inspect_desktop_ui") => json!({"queries":["Calendar"]}),
+                (true, "inspect_desktop_ui") => json!({"query":"Calendar"}),
                 _ => json!({}),
             };
             if name == "inspect_spreadsheets" {
@@ -5476,37 +5476,64 @@ async fn selected_native_flow(automatic: bool, artifact: bool, fixed: bool, rest
             approve("restore_changes").await;
         }
 
-        let frame = match tokio::time::timeout(
-            MODEL_IO_TIMEOUT,
-            receive_device_frame_from(&mut edge),
-        )
-        .await
-        {
-            Ok(frame) => frame,
-            Err(error) => {
-                let state = store
-                    .read_snapshot_for_subject(&run, &actor, storage)
+        macro_rules! receive {
+            () => {
+                match tokio::time::timeout(MODEL_IO_TIMEOUT, receive_device_frame_from(&mut edge))
+                    .await
+                {
+                    Ok(frame) => frame,
+                    Err(error) => {
+                        let state = store
+                            .read_snapshot_for_subject(&run, &actor, storage)
+                            .await
+                            .unwrap()
+                            .unwrap();
+                        panic!(
+                            "selected native dispatch: {error}; terminal={:?}; messages={:?}",
+                            state.terminal_error,
+                            state
+                                .messages
+                                .iter()
+                                .rev()
+                                .take(5)
+                                .map(|message| (&message.role, &message.text))
+                                .collect::<Vec<_>>()
+                        );
+                    }
+                }
+            };
+        }
+        let frame = receive!();
+        let frame = if artifact {
+            if restore {
+                let row = crate::entity::agent_session::Entity::find()
+                    .filter(crate::entity::agent_session::Column::ConversationId.eq(&run))
+                    .one(&db)
                     .await
                     .unwrap()
                     .unwrap();
-                panic!(
-                    "selected native dispatch: {error}; terminal={:?}; messages={:?}",
-                    state.terminal_error,
-                    state
-                        .messages
-                        .iter()
-                        .rev()
-                        .take(5)
-                        .map(|message| (&message.role, &message.text))
-                        .collect::<Vec<_>>()
+                let live = desk_diagnose_core::session::PersistedAgentSession::decode_boxed_json(
+                    &row.state_json,
+                )
+                .unwrap();
+                let interval = desk_agent_data_store::snapshot_input::latest(&db, &run)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(
+                    (
+                        interval.state.as_str(),
+                        interval.lease_token,
+                        interval.input_revision
+                    ),
+                    ("open", live.lease_token as i64, live.input_revision as i64),
+                    "snapshot for {:?} via {}",
+                    live.trigger_origin,
+                    interval.trigger_kind
                 );
             }
-        };
-        let frame = if artifact {
             confirm_file_recovery_registration(&frame, &source, &run).await;
-            tokio::time::timeout(MODEL_IO_TIMEOUT, receive_device_frame_from(&mut edge))
-                .await
-                .expect("registered device received file action")
+            receive!()
         } else {
             frame
         };

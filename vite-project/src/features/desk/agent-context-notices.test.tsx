@@ -14,7 +14,6 @@ describe('agent context timeline notices', () => {
     it.each(['refreshed', 'restricted', 'automation_limit', 'resume_stopped'] as const)('distinguishes %s from capacity trimming', kind => {
         const { unmount } = render(<AgentContextNotices notices={[{ id: kind, turnId: 'turn', kind }]} />);
         expect(screen.getByTestId('agent-context-notice').textContent).toContain(`contextNotice.${kind}`);
-        expect(screen.getByTestId('agent-context-notice').textContent).not.toContain('contextNotice.trimmed');
         unmount();
     });
     it('keeps its original message boundary when later turns arrive', () => {
@@ -31,11 +30,11 @@ describe('agent context timeline notices', () => {
         const { container, rerender } = render(<AgentContextNotices notices={[notice]} />);
         expect(container.querySelector('time')?.dateTime).toBe(notice.createdAt);
         expect(screen.getByTestId('agent-context-notice').textContent).toContain('contextNotice.compacted');
-        rerender(<AgentContextNotices historical notices={[{ id: 'b', turnId: 'old', kind: 'trimmed' }]} />);
+        rerender(<AgentContextNotices historical notices={[{ id: 'b', turnId: 'old', kind: 'restricted' }]} />);
         expect(container.querySelector('time')).toBeNull();
         expect(container.querySelector('[data-slot="disclosure"]')?.getAttribute('data-state') === 'open').toBe(false);
         expect(screen.getByTestId('agent-context-notice').textContent).toContain('unknownTime');
-        expect(screen.getByTestId('agent-context-notice').textContent).toContain('contextNotice.trimmed');
+        expect(screen.getByTestId('agent-context-notice').textContent).toContain('contextNotice.restricted');
         rerender(<AgentContextNotices notices={[]} />);
         expect(screen.queryByTestId('agent-context-notice')).toBeNull();
     });

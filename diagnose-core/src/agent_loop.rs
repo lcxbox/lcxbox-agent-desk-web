@@ -26,6 +26,7 @@
 
 mod compression;
 mod phases;
+mod pressure;
 mod repeat;
 mod terminal_input;
 mod title;
@@ -1759,9 +1760,18 @@ fn assemble_context_request(
         .any(|message| message.role == ChatRole::ContextSummary);
     let checkpoint_for_state = adopted_checkpoint.then_some(active_checkpoint).flatten();
     let ws_id = format!("runtime-work-state-{}", session.input_revision);
+    let mut references = ui_references.clone();
+    references.register_message_ids(view.tools.aliases())?;
+    request.ui_references = Some(references.clone());
+    for locator in &mut request.result_locators {
+        if let Some(d) = view.tools.active.get(&locator.message_id) {
+            locator.replay = d.replay.clone();
+        }
+    }
     let built_ws = crate::work_state::build(
+        &view.tools,
         session,
-        ui_references,
+        &references,
         checkpoint_for_state,
         &anchors.omitted_ids,
         unavailable_attachment_ids,
@@ -1852,6 +1862,7 @@ async fn prepare_model_context(
     pinned_context: &mut crate::model_context::PinnedContextPolicy,
     compression_attempted: &mut HashSet<String>,
     pressure_release_step: &mut Option<u32>,
+    history_calls: u32,
     template: &ModelRequest,
     unavailable_attachment_ids: &std::collections::BTreeSet<String>,
     sink: &mut dyn TurnSink,
@@ -1874,7 +1885,8 @@ async fn prepare_model_context(
         // This is an ephemeral exact-result view, not a replacement history
         // checkpoint. The assembled request below still enforces the byte cap.
         return Ok(Some(crate::model_context::ModelContextView {
-            notice_kind: crate::model_context::ContextNoticeKind::Trimmed,
+            tools: Default::default(),
+            notice_kind: None,
             messages: projected.messages,
             policy_key: pinned_context.key(),
             floor_group_head_message_id: None,
@@ -1984,17 +1996,38 @@ async fn prepare_model_context(
                 )
             })
             .transpose();
+        let mut measured = false;
         let planned = match eligibility {
             Ok(Some(Some(plan))) => {
                 Ok(crate::model_context::ContextBuildPlan::NeedsFloorReconciliation(plan))
             }
-            Ok(_) => crate::model_context::plan_model_context_with_options(
-                &session.model_conversation(),
+            Ok(_) => match pressure::try_fit(
+                deps,
+                session,
                 &compatible_state,
                 &planning_policy,
-                session.version,
-                options,
-            ),
+                template,
+                &protection,
+                unavailable_attachment_ids,
+                if configuration_changed {
+                    0
+                } else {
+                    history_calls
+                },
+            )? {
+                Some(plan) => {
+                    measured = true;
+                    Ok(plan)
+                }
+                None => crate::model_context::plan_for_request(
+                    &session.model_conversation(),
+                    &compatible_state,
+                    &planning_policy,
+                    session.version,
+                    options,
+                    Some(template),
+                ),
+            },
             Err(error) => Err(error),
         };
         let plan = match planned {
@@ -2015,12 +2048,10 @@ async fn prepare_model_context(
                 return Err(model_context_error(error));
             }
             Err(error)
-                if planning_policy.strategy
-                    == crate::model_context::ContextManagementStrategy::CheckpointSummary
-                    && !matches!(
-                        error,
-                        crate::model_context::ModelContextError::ContextItemTooLarge { .. }
-                    ) =>
+                if !matches!(
+                    error,
+                    crate::model_context::ModelContextError::ContextItemTooLarge { .. }
+                ) =>
             {
                 let kind = compression_failure_for_context_error(&error);
                 return Err(report_context_compression_failure(deps.model, kind, None, None).await);
@@ -2030,69 +2061,69 @@ async fn prepare_model_context(
 
         match plan {
             crate::model_context::ContextBuildPlan::Ready(ready) => {
-                let active_cp = ready.next_state.checkpoint_for_key(&ready.view.policy_key);
-                let now_ms = if session.surface == crate::session::AgentSessionSurface::AiAgent {
-                    current_unix_ms(deps.clock)?
-                } else {
-                    0
-                };
-                let candidate = assemble_context_request(
-                    template,
-                    &ready.view,
-                    session,
-                    active_cp,
-                    &session.ui_references,
-                    unavailable_attachment_ids,
-                    now_ms,
-                    planning_policy.history_context_bytes(),
-                )?
-                .request;
-                if let Some(prepared) = deps.model.prepare_request(&candidate)?
-                    && prepared.context_bytes > prepared.maximum_context_bytes
-                {
-                    let excess = prepared.context_bytes - prepared.maximum_context_bytes;
-                    let retained_cost = ready
-                        .view
-                        .messages
-                        .iter()
-                        .map(crate::trim::model_context_cost)
-                        .sum::<usize>();
-                    let next_overhead = planning_policy
-                        .request_overhead_bytes
-                        .checked_add(excess)
-                        .ok_or_else(|| {
-                            model_context_error(
-                                crate::model_context::ModelContextError::ContextCostOverflow,
-                            )
-                        })?
-                        .max(
-                            planning_policy
-                                .max_context_bytes
-                                .saturating_sub(retained_cost)
-                                .saturating_add(1),
-                        );
-                    if next_overhead >= planning_policy.max_context_bytes {
-                        prepared.require_fit()?;
+                // Pressure planning has already measured this exact projection.
+                if !measured {
+                    let active_cp = ready.next_state.checkpoint_for_key(&ready.view.policy_key);
+                    let now_ms = if session.surface == crate::session::AgentSessionSurface::AiAgent
+                    {
+                        current_unix_ms(deps.clock)?
+                    } else {
+                        0
+                    };
+                    let candidate = assemble_context_request(
+                        template,
+                        &ready.view,
+                        session,
+                        active_cp,
+                        &session.ui_references,
+                        unavailable_attachment_ids,
+                        now_ms,
+                        planning_policy.history_context_bytes(),
+                    )?
+                    .request;
+                    if let Some(prepared) = deps.model.prepare_request(&candidate)?
+                        && prepared.context_bytes > prepared.maximum_context_bytes
+                    {
+                        let excess = prepared.context_bytes - prepared.maximum_context_bytes;
+                        let retained_cost = ready
+                            .view
+                            .messages
+                            .iter()
+                            .map(crate::trim::model_context_cost)
+                            .sum::<usize>();
+                        let next_overhead = planning_policy
+                            .request_overhead_bytes
+                            .checked_add(excess)
+                            .ok_or_else(|| {
+                                model_context_error(
+                                    crate::model_context::ModelContextError::ContextCostOverflow,
+                                )
+                            })?
+                            .max(
+                                planning_policy
+                                    .max_context_bytes
+                                    .saturating_sub(retained_cost)
+                                    .saturating_add(1),
+                            );
+                        if next_overhead >= planning_policy.max_context_bytes {
+                            prepared.require_fit()?;
+                        }
+                        last_over_budget = Some(prepared);
+                        planning_policy = planning_policy
+                            .clone()
+                            .with_request_overhead_bytes(next_overhead)
+                            .map_err(model_context_error)?;
+                        continue;
                     }
-                    last_over_budget = Some(prepared);
-                    planning_policy = planning_policy
-                        .clone()
-                        .with_request_overhead_bytes(next_overhead)
-                        .map_err(model_context_error)?;
-                    continue;
                 }
-
                 let changed = session.model_context_state != ready.next_state;
                 let floor_advanced = ready.view.floor_advanced;
                 let previous_state = session.model_context_state.clone();
                 let previous_notices = session.context_notices.clone();
                 session.model_context_state = ready.next_state;
-                if floor_advanced {
+                if let Some(kind) = ready.view.notice_kind {
                     session.record_context_notice(
-                        crate::model_context::ContextNotice::adjusted(
-                            turn_id,
-                            ready.view.notice_kind,
-                        ),
+                        crate::model_context::ContextNotice::adjusted(turn_id, kind),
                         (deps.clock)(),
                     );
                 }
@@ -2103,12 +2134,8 @@ async fn prepare_model_context(
                     session.context_notices = previous_notices;
                     return Err(error);
                 }
-                if floor_advanced {
-                    if ready.view.notice_kind == crate::model_context::ContextNoticeKind::Trimmed {
-                        sink.on_context_trimmed(turn_id);
-                    } else {
-                        sink.on_context_adjusted(turn_id, ready.view.notice_kind);
-                    }
+                if let Some(kind) = ready.view.notice_kind {
+                    sink.on_context_adjusted(turn_id, kind);
                 }
                 *pinned_context = planning_policy.clone();
                 return Ok(Some(ready.view));
@@ -2414,9 +2441,13 @@ async fn run_inner_impl(
     crate::conversation_attachment::model_read::validate_pending_reads(deps.session_seam, session)
         .await?;
     refresh_reference_sources(deps, session).await?;
+    // A resumed approval can enter this loop again under the same turn id.
+    // Bind its sequence to the persisted prefix, including on another host.
+    let anchor = session.conversation.last().map(|m| m.message_id.clone());
     let mut seq: u32 = 0;
     let mint = move || {
-        let id = crate::native_ids::stable(crate::native_ids::Kind::Message, &(turn_id, seq));
+        let id =
+            crate::native_ids::stable(crate::native_ids::Kind::Message, &(turn_id, &anchor, seq));
         seq += 1;
         id
     };

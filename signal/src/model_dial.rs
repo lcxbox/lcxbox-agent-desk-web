@@ -2241,6 +2241,13 @@ mod tests {
     }
 
     #[test]
+    fn programmatic_file_selection_preserves_wire_pairs() {
+        native_projection::programmatic_file_selection(|request| {
+            build_anthropic_body("model", request)
+        });
+    }
+
+    #[test]
     fn native_tool_loading_replays_all_mixed_results_before_interruption() {
         native_projection::verify(|request| build_anthropic_body("model", request));
     }
@@ -2907,7 +2914,7 @@ mod tests {
             .context_policy(ModelRequirements::TEXT_ONLY)
             .await
             .unwrap();
-        assert_eq!(first.strategy.as_str(), "checkpoint_summary");
+        assert_eq!(first.platform_context_policy_revision, 0);
         assert!(seam.context_compression_provenance("turn", "now").is_err());
         crate::context_management_config::update(
             &db,
@@ -2915,8 +2922,6 @@ mod tests {
                 compression_history_target_percent: 50,
                 expected_revision: 0,
                 summary_max_output_tokens: 4096,
-                strategy:
-                    desk_signal_facade::context_management::ContextManagementStrategyDto::Window,
             },
         )
         .await
@@ -2933,9 +2938,8 @@ mod tests {
             next.context_policy(ModelRequirements::TEXT_ONLY)
                 .await
                 .unwrap()
-                .strategy
-                .as_str(),
-            "window"
+                .summary_max_output_tokens,
+            4096
         );
     }
     use desk_diagnose_core::chat::{ToolCallRef, ToolSpec};
@@ -4497,7 +4501,9 @@ mod tests {
         tools: &[ToolSpec],
     ) -> (Vec<ChatMessage>, usize) {
         use desk_diagnose_core::model_context::{
-            ModelContextState, PinnedContextPolicy, build_model_context_view,
+            CompressorProvenanceV1, ContextBuildPlan, ModelContextState, PinnedContextPolicy,
+            apply_validated_checkpoint, parse_validated_context_summary_diagnosed,
+            plan_model_context,
         };
         use desk_diagnose_core::replay::SourceContextKey;
         use desk_diagnose_core::trim::model_context_cost;
@@ -4507,7 +4513,7 @@ mod tests {
         let request_overhead = model_context_cost(&system)
             .saturating_add(tool_bytes)
             .saturating_add(LONG_EVAL_FRAMING_RESERVE_BYTES);
-        let policy = PinnedContextPolicy::window(
+        let policy = PinnedContextPolicy::new(
             SourceContextKey::derive(wire_protocol, "lcc-live-eval", provider, "fixed"),
             1,
             LONG_EVAL_CONTEXT_BYTES,
@@ -4515,14 +4521,44 @@ mod tests {
         .unwrap()
         .with_request_overhead_bytes(request_overhead)
         .unwrap();
-        let mut state = ModelContextState::default();
-        let view = build_model_context_view(
-            &conversation,
-            &mut state,
-            &policy,
-            conversation.len() as i64,
-        )
-        .unwrap();
+        let state = ModelContextState::default();
+        let version = conversation.len() as i64;
+        let view = match plan_model_context(&conversation, &state, &policy, version).unwrap() {
+            ContextBuildPlan::Ready(ready) => ready.view,
+            ContextBuildPlan::NeedsCompression(_) => {
+                // Only the fixed unrelated payload precedes the final live eval input.
+                let (current, history) = conversation.split_last().unwrap();
+                let ContextBuildPlan::NeedsCompression(plan) =
+                    plan_model_context(history, &state, &policy, version).unwrap()
+                else {
+                    panic!("expected synthetic history pressure")
+                };
+                let summary = serde_json::json!({
+                    "goals":[],"historical_constraints":[],"reported_observations":[{"text":"Unrelated synthetic history","source_message_ids":[history.last().unwrap().message_id]}],
+                    "completed_actions":[],"unresolved_questions":[],"next_steps":[],"important_identifiers":[],"omitted_evidence":[]
+                });
+                let provenance = CompressorProvenanceV1::for_call(
+                    &policy,
+                    1,
+                    "eval-synthetic".into(),
+                    "2026-12-20T00:00:00Z",
+                    "eval",
+                );
+                let validated = parse_validated_context_summary_diagnosed(
+                    &summary.to_string(),
+                    &plan,
+                    provenance,
+                )
+                .unwrap();
+                let (_, mut view, _) =
+                    apply_validated_checkpoint(&plan, validated, history, &state, version).unwrap();
+                view.messages.push(current.clone());
+                view
+            }
+            ContextBuildPlan::NeedsFloorReconciliation(_) => {
+                panic!("unexpected restricted eval history")
+            }
+        };
         let mut messages = Vec::with_capacity(view.messages.len() + 1);
         messages.push(system);
         messages.extend(view.messages);
@@ -4565,8 +4601,9 @@ mod tests {
         );
         assert!(
             messages.len() < 1_002,
-            "the old prefix must be windowed out"
+            "the fixed history must be compacted"
         );
+        assert_eq!(messages[1].role, ChatRole::ContextSummary);
         assert_eq!(messages.last().unwrap().message_id, "eval-current");
         assert!(measured <= LONG_EVAL_CONTEXT_BYTES);
     }

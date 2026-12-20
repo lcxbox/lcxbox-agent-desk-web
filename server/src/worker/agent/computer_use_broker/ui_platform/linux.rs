@@ -5,6 +5,7 @@ pub(super) fn collect(
     application: &ObservedApplication,
     params: &UiInspectParams,
     selection: Option<&str>,
+    matcher: super::super::UiMatcher,
 ) -> Result<CollectedUiTree, AgentError> {
     native::collect(
         application.process_id,
@@ -12,6 +13,7 @@ pub(super) fn collect(
         application.process_started_at,
         params.clone(),
         selection.map(str::to_owned),
+        matcher,
     )
 }
 

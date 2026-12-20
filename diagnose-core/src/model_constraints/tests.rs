@@ -115,12 +115,11 @@ fn native_limits_keep_their_schema_values_without_numeric_captions() {
         .find(|tool| tool.name() == "read_service_status")
         .unwrap()
         .spec;
-    for filter in [
-        "queries",
-        "start_types",
-        "unit_file_states",
-        "launch_policies",
-    ] {
+    let properties = &services.parameters_schema["properties"];
+    assert!(properties.get("queries").is_none());
+    assert_eq!(properties["query"]["maxLength"], 2048);
+    assert_eq!(properties["regex"]["default"], true);
+    for filter in ["start_types", "unit_file_states", "launch_policies"] {
         let field = &services.parameters_schema["properties"][filter];
         assert_eq!(field["maxItems"], 16);
         assert!(field.get("description").is_none());

@@ -205,7 +205,6 @@ pub const POLICY_FIELDS: &[(&str, &[&str])] = &[
     (
         "context",
         &[
-            "context_management.strategy",
             "context_management.summary_max_output_tokens",
             "context_management.compression_history_target_percent",
         ],

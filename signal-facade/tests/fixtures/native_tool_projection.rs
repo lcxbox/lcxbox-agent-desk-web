@@ -186,5 +186,110 @@ pub fn verify_observation(
         .unwrap();
         assert_eq!(sent.cache_projection, projection.cache_projection);
         assert_eq!(sent.body, final_body);
+        // Evaluate two independent suffixes against exactly the same committed projection.
+        let previous = sent.cache_projection.unwrap();
+        let mut trial = request.clone();
+        trial.preparation = None;
+        trial.previous_cache_projection = Some(previous.clone());
+        trial
+            .messages
+            .push(ChatMessage::text("extra", ChatRole::User, "x".repeat(8192)));
+        let full = render(&trial);
+        trial.messages.pop();
+        trial.messages.push(ChatMessage::text(
+            "extra",
+            ChatRole::User,
+            "bounded evidence",
+        ));
+        let short = render(&trial);
+        let a = full.cache_projection.unwrap();
+        let b = short.cache_projection.unwrap();
+        assert_eq!(a.binding, previous.binding);
+        assert_eq!(b.binding, previous.binding);
+        assert_eq!(a.common_prefix_blocks, b.common_prefix_blocks);
+        assert!(a.common_prefix_blocks > 0);
+        assert_eq!(a.anchor, b.anchor);
+        assert!(
+            desk_diagnose_core::prompt_cache::wire_context_bytes(&short.body)
+                < desk_diagnose_core::prompt_cache::wire_context_bytes(&full.body)
+        );
+        assert_eq!(render(&request).body, final_body);
     }
+}
+
+/// Compare model-facing pairs without changing the host tool registry.
+pub fn programmatic_file_selection(render: impl Fn(&ModelRequest) -> Value) {
+    use desk_diagnose_core::prompt_cache::wire_context_bytes;
+    const SEARCH: &str = "search_text_files";
+    const READ: &str = "read_text_file";
+    const COMBINED: &str = "test_select_file_evidence";
+    let args = json!({"directory":"d1","relative_path":"src/one.rs","query":"^fn target"});
+    let ranges = json!({"directory":"d1","relative_path":"src/one.rs","ranges":[
+        {"start_line":10,"end_line":40},{"start_line":100,"end_line":130}
+    ]});
+    let segments = [10, 100].map(|start| {
+        let text = (start..=start + 30)
+            .map(|line| match line - start {
+                0 => format!("caller {line}"),
+                20 => "fn target() {}".into(),
+                _ => format!("line {line}"),
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        json!({"lines":[start,start+30],"text":text})
+    });
+    let evidence = json!({"file":"f1","segments":segments});
+    let located = json!({"files":[{"file":"f1","lines":[30,120]}],"truncated":false});
+    let combined = json!({"search":located,"read":evidence,"version_comparison":"unconfirmed"});
+    let trial = |calls: &[(&str, Value, Value)]| {
+        let mut request = ModelRequest::text_only(
+            vec![ChatMessage::text(
+                "q",
+                ChatRole::User,
+                "Identify the callers.",
+            )],
+            ResponseFormatSpec::None,
+        );
+        request.use_case = desk_diagnose_core::model_profile::ModelUseCase::Agent;
+        request.tool_choice = ToolChoice::Auto;
+        for (i, (name, input, output)) in calls.iter().enumerate() {
+            let id = format!("call{i}");
+            request.tools.push(ToolSpec {
+                name:(*name).into(),description:"Select evidence from the approved file.".into(),
+                parameters_schema:json!({"type":"object","properties":input.as_object().unwrap().iter().map(|(k,v)|(k.clone(),json!({"type":if v.is_array() {"array"} else {"string"}}))).collect::<serde_json::Map<_,_>>()})
+            });
+            request.messages.push(ChatMessage::agent_tool_calls(
+                format!("a{i}"),
+                "",
+                vec![ToolCallRef {
+                    id: id.clone(),
+                    name: (*name).into(),
+                    arguments_json: input.to_string(),
+                }],
+            ));
+            request.messages.push(ChatMessage::tool_result(
+                format!("r{i}"),
+                id,
+                output.to_string(),
+            ));
+        }
+        let body = render(&request);
+        let messages = body["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 1 + 2 * calls.len());
+        for (i, (name, _, output)) in calls.iter().enumerate() {
+            let call = &messages[1 + 2 * i]["content"][0];
+            let result = &messages[2 + 2 * i]["content"][0];
+            assert_eq!(call["name"], *name);
+            assert_eq!(call["type"], "tool_use");
+            assert_eq!(result["type"], "tool_result");
+            assert_eq!(result["tool_use_id"], call["id"]);
+            assert_eq!(result["content"], output.to_string());
+        }
+        wire_context_bytes(&body)
+    };
+    let ordinary = trial(&[(SEARCH, args.clone(), located), (READ, ranges, evidence)]);
+    let grouped = trial(&[(COMBINED, args, combined)]);
+    eprintln!(
+        "programmatic_file_selection Messages ordinary_pairs=2 bytes={ordinary} grouped_pairs=1 bytes={grouped}"
+    );
 }

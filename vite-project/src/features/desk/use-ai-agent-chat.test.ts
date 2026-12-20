@@ -1619,7 +1619,7 @@ describe('useAiAgentChat', () => {
                         seq: 11,
                         active: true,
                         messages: [{ id: 'answer-11', role: 'assistant', text: 'older answer' }],
-                        contextNotices: [{ id: 'old-notice', turnId: 'old-turn', kind: 'trimmed' }],
+                        contextNotices: [{ id: 'old-notice', turnId: 'old-turn', kind: 'restricted' }],
                         contextAttachments: [],
                         backgroundTasks: [{
                             taskId: 'task-1',
@@ -1713,7 +1713,7 @@ describe('useAiAgentChat', () => {
                         active: true,
                         goal: { goalId: 'obsolete', state: 'running', goalText: 'Old goal' },
                         messages: [{ id: 'answer-11', role: 'assistant', text: 'older answer' }],
-                        contextNotices: [{ id: 'old-notice', turnId: 'old-turn', kind: 'trimmed' }],
+                        contextNotices: [{ id: 'old-notice', turnId: 'old-turn', kind: 'restricted' }],
                         contextAttachments: [],
                         backgroundTasks: [{
                             taskId: 'task-1',
@@ -3311,9 +3311,9 @@ describe('sectioned snapshot reads', () => {
             await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
             expect(result.current.contextNotices).toBe(notices);
             server.state = { ...server.state, seq: 3,
-                contextNotices: [{ id: 'notice', turnId: 'turn', kind: 'trimmed' }] };
+                contextNotices: [{ id: 'notice', turnId: 'turn', kind: 'restricted' }] };
             await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
-            expect(result.current.contextNotices[0].kind).toBe('trimmed');
+            expect(result.current.contextNotices[0].kind).toBe('restricted');
         } finally { unmount(); }
     });
 

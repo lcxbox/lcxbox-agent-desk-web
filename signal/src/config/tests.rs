@@ -691,11 +691,16 @@ async fn rebuilding_runtime_databases_preserves_the_file_and_rebuilding_metadata
     )
     .await
     .unwrap();
-    crate::context_management_config::update(&db, &desk_signal_facade::context_management::UpdateContextManagementRequest {
-        compression_history_target_percent: 50,
-expected_revision: 0, summary_max_output_tokens: 128000,
-        strategy: desk_signal_facade::context_management::ContextManagementStrategyDto::CheckpointSummary,
-    }).await.unwrap();
+    crate::context_management_config::update(
+        &db,
+        &desk_signal_facade::context_management::UpdateContextManagementRequest {
+            compression_history_target_percent: 50,
+            expected_revision: 0,
+            summary_max_output_tokens: 128000,
+        },
+    )
+    .await
+    .unwrap();
     let observation = crate::model_provider::ModelProbeObservation {
         connection_revision: original.connection_revision,
         profile_revision: original.profile_revision,

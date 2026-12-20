@@ -271,6 +271,57 @@ fn text_part(name: &str, count: usize) -> batch::OutputPart {
 }
 
 #[test]
+fn command_pressure_externalization_requires_an_extra_read_for_the_same_evidence() {
+    let identity = batch::DeliveryIdentity {
+        conversation_id: "conversation",
+        actor_id: "owner",
+        device_id: "device",
+        message_id: "message",
+        tool_call_id: "call",
+    };
+    let stdout = format!(
+        "{}\nunique-diagnostic\n{}",
+        "a".repeat(12000),
+        "b".repeat(12000)
+    );
+    for threshold in [INLINE_TEXT_BYTES, 16 * 1024] {
+        let prepared = batch::prepare_delivery_with_forced(
+            &identity,
+            vec![
+                batch::OutputPart {
+                    name: "stdout".into(),
+                    content: batch::PartContent::Text(stdout.clone()),
+                    source_truncated: false,
+                },
+                text_part("stderr", 128),
+            ],
+            &[stdout.len() > threshold, false],
+            1,
+        )
+        .unwrap();
+        assert_eq!(prepared.parts.len(), 2);
+        if threshold == INLINE_TEXT_BYTES {
+            assert!(prepared.attachments.is_empty());
+            assert_eq!(prepared.stored_bytes, 0);
+        } else {
+            let [part] = prepared.attachments.as_slice() else {
+                panic!("one stream only")
+            };
+            assert_eq!(part.metadata.part, "stdout");
+            assert_eq!(part.content, stdout.as_bytes());
+            let mut req = request();
+            req.attachment_id = part.metadata.attachment_id.clone();
+            req.selection = ReadMode::Read {
+                start_line: Some(2),
+                end_line: Some(2),
+            };
+            let page = read_page(&part.metadata, &part.content, &req).unwrap();
+            assert_eq!(body(&page).trim(), "unique-diagnostic");
+        }
+    }
+}
+
+#[test]
 fn personal_conversation_without_device_keeps_web_result_attachments() {
     let identity = batch::DeliveryIdentity {
         conversation_id: "personal-conversation",

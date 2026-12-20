@@ -68,7 +68,7 @@ fn configured_adapter(
     );
     AdapterParts {
         model: Box::new(crate::model_dial::SignalModelSeam::from_config(&config).unwrap()),
-        policy: PinnedContextPolicy::window(source, profile.profile_revision, maximum)
+        policy: PinnedContextPolicy::new(source, profile.profile_revision, maximum)
             .unwrap()
             .with_reasoning_profile(&profile),
         attribution: Attribution {

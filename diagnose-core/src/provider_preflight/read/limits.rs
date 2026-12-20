@@ -41,7 +41,19 @@ fn matches_wait_target(
         return false;
     };
     match wait.condition {
-        UiWaitCondition::Appeared => node.matched_queries == [0],
+        UiWaitCondition::Appeared => params.query.as_ref().is_some_and(|q| {
+            crate::search_matcher::SearchMatcher::device(
+                q.query.as_deref(),
+                q.regex,
+                q.case_sensitive,
+                false,
+            )
+            .is_ok_and(|m| {
+                m.is_some_and(|m| {
+                    m.ui_fields(node.name.as_deref(), node.native_id.as_deref(), &node.role)
+                })
+            })
+        }),
         UiWaitCondition::Enabled | UiWaitCondition::ToggleIs => {
             let Some(selected) = params
                 .query

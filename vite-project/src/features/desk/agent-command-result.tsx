@@ -54,7 +54,7 @@ export function parseCommandReceipt(text: string): CommandReceipt | null {
     }
 }
 
-type ReadWindow = { fileName: string; totalLines: number; startLine: number; endLine: number; truncated: boolean; matches: number | null };
+type ReadWindow = { fileName: string; totalLines: number; startLine: number; endLine: number; truncated: boolean; matches: number | null; ranges?: string[] };
 type FileSearchSummary = { filesScanned: number; filesMatched: number; matches: number; truncated: boolean };
 
 /** Window facts of a `read_text_file` result: the selected lines or the search matches. */
@@ -65,6 +65,18 @@ export function parseReadWindow(text: string): ReadWindow | null {
         if (!isRecord(value) || typeof value.display_name !== 'string' || typeof value.content_utf8 !== 'string'
             || typeof value.truncated !== 'boolean' || !Array.isArray(value.matches)
             || ![value.total_lines, value.start_line, value.end_line].every(n => Number.isSafeInteger(n) && (n as number) >= 0)) return null;
+        const ranges: string[] = [];
+        if (Array.isArray(value.segments)) {
+            for (const segment of value.segments) {
+                if (!isRecord(segment)) return null;
+                const lines = segment.returned;
+                if (lines == null) continue;
+                if (!isRecord(lines) || !Number.isSafeInteger(lines.start_line) || !Number.isSafeInteger(lines.end_line)) return null;
+                ranges.push([lines.start_line, lines.end_line].join('–'));
+            }
+            return { fileName: value.display_name, totalLines: value.total_lines as number, startLine: 0,
+                endLine: 0, matches: null, truncated: value.truncated, ranges };
+        }
         // A search returns no window; its matches carry the text.
         const search = value.start_line === 0 && value.content_utf8 === '' && (value.matches.length > 0 || (value.total_lines as number) > 0);
         return { fileName: value.display_name, totalLines: value.total_lines as number, startLine: value.start_line as number,
@@ -79,12 +91,17 @@ export function parseFileSearchSummary(text: string): FileSearchSummary | null {
     try {
         const envelope: unknown = JSON.parse(text);
         const value = isRecord(envelope) && isRecord(envelope.ReadContext) ? envelope.ReadContext.FileContentSearch : null;
-        if (!isRecord(value) || !Array.isArray(value.matches) || typeof value.truncated !== 'boolean'
+        if (!isRecord(value) || !Array.isArray(value.files) || typeof value.truncated !== 'boolean'
             || ![value.files_scanned, value.files_matched].every(n => Number.isSafeInteger(n) && (n as number) >= 0)) return null;
+        let matches = 0;
+        for (const group of value.files) {
+            if (!isRecord(group) || !Array.isArray(group.matches)) return null;
+            matches += group.matches.length;
+        }
         return {
             filesScanned: value.files_scanned as number,
             filesMatched: value.files_matched as number,
-            matches: value.matches.length,
+            matches,
             truncated: value.truncated,
         };
     } catch {
@@ -157,7 +174,9 @@ export function AgentCommandResult({ text, modelOutput, tool, toolStatus = tool?
             </div>}
             <Disclosure className="min-w-0" title={<>
                     {t('pages.aiAgent.commandResultTitle')}
-                    {readWindow && <span data-testid="read-window" className="font-normal text-muted-foreground"> · {readWindow.fileName} · {readWindow.matches !== null
+                    {readWindow && <span data-testid="read-window" className="font-normal text-muted-foreground"> · {readWindow.fileName} · {readWindow.ranges
+                        ? t('pages.aiAgent.readWindow.ranges', { ranges: readWindow.ranges.join(', ') || '∅', total: readWindow.totalLines })
+                        : readWindow.matches !== null
                         ? t('pages.aiAgent.readWindow.matches', { count: readWindow.matches })
                         : t('pages.aiAgent.readWindow.lines', { start: readWindow.startLine, end: readWindow.endLine, total: readWindow.totalLines })}
                         {readWindow.truncated && <> · {t('pages.aiAgent.readWindow.truncated')}</>}</span>}

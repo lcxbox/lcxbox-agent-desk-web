@@ -47,17 +47,17 @@ impl ApplicationCatalogStore {
                     "application catalog snapshot limit reached; finish existing pages or wait for expiry",
                 );
             }
+            let matcher = ApplicationCatalogSnapshot::matcher(&request)?;
             let collection = enumerate()?;
             let complete = collection.complete();
             let expires_at = now_unix_ms.saturating_add(SNAPSHOT_TTL_MS);
-            let snapshot = ApplicationCatalogSnapshot::new(
+            let snapshot = ApplicationCatalogSnapshot::from_collection(
                 device_id.into(),
                 session_id.into(),
                 expires_at,
                 request.clone(),
-                collection.entries,
-                complete,
-                collection.warnings,
+                (collection.entries, complete, collection.warnings),
+                matcher,
             )?;
             let id = uuid::Uuid::new_v4().to_string();
             self.snapshots.insert(

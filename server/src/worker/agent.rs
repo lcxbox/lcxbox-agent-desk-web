@@ -394,7 +394,7 @@ async fn dispatch_read_context(
                 safe_for_model: true,
                 error_code: None,
             })?;
-            let output = run_blocking(move || collectors::process_list::collect(&params)).await?;
+            let output = run_blocking(move || collectors::process_list::collect(&params)).await??;
             Ok(OperationOutput::ReadContext(
                 ReadContextOutput::ProcessList(output),
             ))

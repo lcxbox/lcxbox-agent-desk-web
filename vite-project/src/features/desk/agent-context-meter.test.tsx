@@ -6,7 +6,7 @@ vi.mock('react-i18next', () => ({ useTranslation: () => ({ i18n: { language: 'en
 
 describe('compression headroom meter', () => {
     it('separates the prepared wire size, protocol adjustment and later history estimates', async () => {
-        const usage = { usedBytes: 250, limitBytes: 1000, strategy: 'checkpoint_summary',
+        const usage = { usedBytes: 250, limitBytes: 1000,
             preparedRequestBytes: 1700, preparedContextBytes: 1250, historyIsEstimated: false,
             breakdown: { messagesBytes: 180, toolsBytes: 60, replayBytes: 0, projectedBytes: 30, protocolBytes: -20 } };
         const view = render(<AgentContextMeter usage={usage} draft="" />);
@@ -21,7 +21,7 @@ describe('compression headroom meter', () => {
         expect(within(panel).queryByText('pages.aiAgent.contextMeter.prepared')).toBeNull();
     });
     it('shows request costs as shares of the full budget without adding them to history usage', async () => {
-        render(<AgentContextMeter usage={{ usedBytes: 360, limitBytes: 720, strategy: 'window',
+        render(<AgentContextMeter usage={{ usedBytes: 360, limitBytes: 720,
             requestBudget: { totalBytes: 1000, systemPromptBytes: 80, toolDefinitionsBytes: 160, otherOverheadBytes: 40 },
             breakdown: { messagesBytes: 180, toolsBytes: 120, replayBytes: 40, projectedBytes: 20 } }} draft="" />);
         expect(screen.getByRole('button')).toHaveAttribute('aria-label', expect.stringContaining('percent50'));
@@ -36,7 +36,7 @@ describe('compression headroom meter', () => {
         expect(within(panel).getByText('pages.aiAgent.contextMeter.remaining').nextElementSibling).toHaveTextContent('bytes360');
     });
     it('lists skill cost as its own request row and includes it in the budget sum', async () => {
-        const usage = { usedBytes: 100, limitBytes: 650, strategy: 'window',
+        const usage = { usedBytes: 100, limitBytes: 650,
             requestBudget: { totalBytes: 1000, systemPromptBytes: 80, toolDefinitionsBytes: 160, skillBytes: 70, otherOverheadBytes: 40 } };
         expect(contextRequestBudget(usage)).toEqual(usage.requestBudget);
         expect(contextRequestBudget({ ...usage, limitBytes: 720 })).toBeNull();
@@ -49,7 +49,7 @@ describe('compression headroom meter', () => {
         expect(request.getByText('pages.aiAgent.contextMeter.request.skillBytes').nextElementSibling).toHaveTextContent('share7');
     });
     it('treats a missing skill row as zero for servers that do not report it', async () => {
-        const usage = { usedBytes: 100, limitBytes: 720, strategy: 'window',
+        const usage = { usedBytes: 100, limitBytes: 720,
             requestBudget: { totalBytes: 1000, systemPromptBytes: 80, toolDefinitionsBytes: 160, otherOverheadBytes: 40 } };
         expect(contextRequestBudget(usage)).toEqual({ ...usage.requestBudget, skillBytes: 0 });
         render(<AgentContextMeter usage={usage} draft="" />);
@@ -58,7 +58,7 @@ describe('compression headroom meter', () => {
         expect(within(panel).getByText('pages.aiAgent.contextMeter.request.skillBytes').nextElementSibling).toHaveTextContent('bytes0');
     });
     it('shows unmeasured request costs as unknown while keeping the valid history meter', async () => {
-        render(<AgentContextMeter usage={{ usedBytes: 250, limitBytes: 1000, strategy: 'window', requestBudget: null }} draft="" />);
+        render(<AgentContextMeter usage={{ usedBytes: 250, limitBytes: 1000, requestBudget: null }} draft="" />);
         fireEvent.click(screen.getByRole('button'));
         const panel = await screen.findByRole('dialog');
         expect(within(panel).getByText('pages.aiAgent.contextMeter.request.systemPromptBytes').nextElementSibling).toHaveTextContent('—');
@@ -67,7 +67,7 @@ describe('compression headroom meter', () => {
         expect(screen.getByRole('button')).toHaveAttribute('aria-label', expect.stringContaining('percent25'));
     });
     it('rejects inconsistent or unsafe request metadata without invalidating history usage', () => {
-        const usage = { usedBytes: 100, limitBytes: 720, strategy: 'window',
+        const usage = { usedBytes: 100, limitBytes: 720,
             requestBudget: { totalBytes: 1000, systemPromptBytes: 80, toolDefinitionsBytes: 160, otherOverheadBytes: 40 } };
         expect(contextRequestBudget(usage)).toEqual({ ...usage.requestBudget, skillBytes: 0 });
         for (const requestBudget of [
@@ -91,7 +91,7 @@ describe('compression headroom meter', () => {
         expect(contextBudgetShare(1001, 1000)).toBeNull();
     });
     it('renders the small-share label and clears request details when switching conversations', async () => {
-        const usage = { usedBytes: 100, limitBytes: 16382, strategy: 'window',
+        const usage = { usedBytes: 100, limitBytes: 16382,
             requestBudget: { totalBytes: 16384, systemPromptBytes: 0, toolDefinitionsBytes: 2, otherOverheadBytes: 0 } };
         const view = render(<AgentContextMeter usage={usage} draft="" />);
         fireEvent.click(screen.getByRole('button'));
@@ -102,7 +102,7 @@ describe('compression headroom meter', () => {
         expect(screen.queryByText('pages.aiAgent.contextMeter.request.systemPromptBytes')).toBeNull();
     });
     it('shows cost categories without adding replay again to total occupancy', async () => {
-        render(<AgentContextMeter usage={{ usedBytes: 250, limitBytes: 1000, strategy: 'checkpoint_summary',
+        render(<AgentContextMeter usage={{ usedBytes: 250, limitBytes: 1000,
             breakdown: { messagesBytes: 50, toolsBytes: 70, replayBytes: 120, projectedBytes: 10 } }} draft="" />);
         expect(screen.getByRole('button')).toHaveAttribute('aria-label', expect.stringContaining('percent25'));
         fireEvent.click(screen.getByRole('button'));
@@ -112,38 +112,37 @@ describe('compression headroom meter', () => {
         expect(panel).toHaveTextContent('bytes250');
     });
     it('reveals budget details on tap without sending a message', async () => {
-        render(<AgentContextMeter usage={{ usedBytes: 250, limitBytes: 1000, strategy: 'checkpoint_summary' }} draft="" />);
+        render(<AgentContextMeter usage={{ usedBytes: 250, limitBytes: 1000 }} draft="" />);
         fireEvent.click(screen.getByRole('button'));
         const tooltip = await screen.findByRole('dialog');
-        expect(tooltip.textContent).toContain('limit.checkpoint_summary');
+        expect(tooltip.textContent).toContain('contextMeter.limit');
         expect(tooltip.textContent).toContain('bytes1,000');
         expect(tooltip.textContent).toContain('bytes750');
     });
     it('uses the effective history threshold and estimates UTF-8 JSON framing, not characters', () => {
-        const value = contextMeterValues({ usedBytes: 250, limitBytes: 1000, strategy: 'checkpoint_summary' }, '你好');
+        const value = contextMeterValues({ usedBytes: 250, limitBytes: 1000 }, '你好');
         expect(value).toMatchObject({ percent: 25, remaining: 750 });
         expect(value?.draftBytes).toBe(new TextEncoder().encode(JSON.stringify({ role: 'user', text: '你好' })).length);
     });
     it('shows zero for a measured empty window, and no usage for missing or invalid data', () => {
-        expect(contextMeterValues({ usedBytes: 0, limitBytes: 1000, strategy: 'window' }, '')).toEqual({ percent: 0, remaining: 1000, draftBytes: 0 });
+        expect(contextMeterValues({ usedBytes: 0, limitBytes: 1000 }, '')).toEqual({ percent: 0, remaining: 1000, draftBytes: 0 });
         expect(contextMeterValues(null, '')).toBeNull();
-        expect(contextMeterValues({ usedBytes: -1, limitBytes: 1000, strategy: 'window' }, '')).toBeNull();
-        expect(contextMeterValues({ usedBytes: 1, limitBytes: 0, strategy: 'window' }, '')).toBeNull();
-        expect(contextMeterValues({ usedBytes: 1, limitBytes: 1000, strategy: 'future' }, '')).toBeNull();
+        expect(contextMeterValues({ usedBytes: -1, limitBytes: 1000 }, '')).toBeNull();
+        expect(contextMeterValues({ usedBytes: 1, limitBytes: 0 }, '')).toBeNull();
     });
     it('clamps overflow and does not round to 100 before the threshold', () => {
-        expect(contextMeterValues({ usedBytes: 999, limitBytes: 1000, strategy: 'window' }, '')?.percent).toBe(99);
-        expect(contextMeterValues({ usedBytes: 1200, limitBytes: 1000, strategy: 'window' }, '')).toMatchObject({ percent: 100, remaining: 0 });
+        expect(contextMeterValues({ usedBytes: 999, limitBytes: 1000 }, '')?.percent).toBe(99);
+        expect(contextMeterValues({ usedBytes: 1200, limitBytes: 1000 }, '')).toMatchObject({ percent: 100, remaining: 0 });
     });
     it('provides a focusable ring and clears its displayed usage on conversation reset', () => {
-        const { rerender } = render(<AgentContextMeter usage={{ usedBytes: 500, limitBytes: 1000, strategy: 'window' }} draft="" />);
+        const { rerender } = render(<AgentContextMeter usage={{ usedBytes: 500, limitBytes: 1000 }} draft="" />);
         expect(screen.getByRole('button').getAttribute('aria-label')).toContain('percent50');
         rerender(<AgentContextMeter usage={null} draft="" />);
         expect(screen.getByRole('button').getAttribute('aria-label')).toContain('unknown');
         expect(screen.queryByText('50%')).toBeNull();
     });
     it('shows actual provider input independently of the local byte estimate and never subtracts clearing twice', async () => {
-        render(<AgentContextMeter usage={{ usedBytes: -1, limitBytes: 1000, strategy: 'window', latestModelCall: {
+        render(<AgentContextMeter usage={{ usedBytes: -1, limitBytes: 1000, latestModelCall: {
             observedAtUnixMs: 1_800_000_000_000, stale: true, inputTokens: 1500,
             clearedThinkingTurns: 2, clearedInputTokens: 700, requestBytes: 900,
         } }} draft="" />);

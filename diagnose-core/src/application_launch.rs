@@ -68,17 +68,41 @@ impl ApplicationCatalogSnapshot {
         if request.cursor.is_some() || device_id.is_empty() || session_id.is_empty() {
             return Err("new catalog snapshots require a subject and no cursor");
         }
-        // Filter the complete collected set before slicing pages.
+        let matcher = Self::matcher(&request)?;
+        Self::from_collection(
+            device_id,
+            session_id,
+            expires_at_unix_ms,
+            request,
+            (entries, enumeration_complete, warnings),
+            matcher,
+        )
+    }
+
+    pub fn matcher(
+        request: &ListApplicationsRequest,
+    ) -> Result<Option<crate::search_matcher::SearchMatcher>, &'static str> {
+        crate::search_matcher::SearchMatcher::device(request.query.as_deref(),request.regex,request.case_sensitive,request.allow_unfiltered).map_err(|_|"Invalid application query. Use a nonempty pattern or regex=false for literal text.")
+    }
+
+    pub fn from_collection(
+        device_id: String,
+        session_id: String,
+        expires_at_unix_ms: u64,
+        request: ListApplicationsRequest,
+        collection: (Vec<ApplicationCatalogEntry>, bool, Vec<String>),
+        matcher: Option<crate::search_matcher::SearchMatcher>,
+    ) -> Result<Self, &'static str> {
+        let (entries, enumeration_complete, warnings) = collection;
         let mut entries: Vec<_> = entries
             .into_iter()
             .filter(|entry| {
-                request.queries.is_empty()
-                    || request.queries.iter().any(|query| {
-                        std::iter::once(&entry.display_name)
-                            .chain(entry.aliases.iter())
-                            .chain(entry.target.iter().map(|target| &target.value))
-                            .any(|value| value.to_lowercase().contains(query))
-                    })
+                matcher.as_ref().is_none_or(|m| {
+                    std::iter::once(&entry.display_name)
+                        .chain(entry.aliases.iter())
+                        .chain(entry.target.iter().map(|target| &target.value))
+                        .any(|value| m.matches_line(value))
+                })
             })
             .collect();
         entries.sort_by_cached_key(|entry| {
@@ -114,7 +138,9 @@ impl ApplicationCatalogSnapshot {
         if self.device_id != device_id
             || self.session_id != session_id
             || now_unix_ms >= self.expires_at_unix_ms
-            || request.queries != self.request.queries
+            || request.query != self.request.query
+            || request.regex != self.request.regex
+            || request.case_sensitive != self.request.case_sensitive
             || request.allow_unfiltered != self.request.allow_unfiltered
         {
             return Err("application snapshot expired or belongs to another query/session");
@@ -505,7 +531,9 @@ mod tests {
 
     fn query(queries: &[&str]) -> ListApplicationsRequest {
         ListApplicationsRequest {
-            queries: queries.iter().map(|v| (*v).into()).collect(),
+            query: Some(queries.join("|")),
+            regex: true,
+            case_sensitive: false,
             allow_unfiltered: false,
             limit: 1,
             cursor: None,
@@ -559,7 +587,7 @@ mod tests {
                 .is_err()
         );
         let mut changed = next.clone();
-        changed.queries = vec!["other".into()];
+        changed.query = Some("other".into());
         assert!(
             snapshot
                 .page("device", "session", 2, changed, "next".into())

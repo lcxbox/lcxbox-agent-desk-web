@@ -91,6 +91,7 @@ impl Drop for ComGuard {
 struct WalkConfig<'a> {
     window_root: Option<&'a str>,
     selection: Option<&'a str>,
+    matcher: &'a super::computer_use_broker::UiMatcher,
     query: Option<&'a desk_agent_protocol::computer_use::UiInspectQuery>,
     focused_only: bool,
     element_only: bool,
@@ -205,6 +206,17 @@ pub(super) fn collect_foreground_selection(
     element_only: bool,
 ) -> Result<CollectedUiTree, AgentError> {
     let expected_image_path = expected_image_path.to_owned();
+    let matcher = if let Some(q) = query {
+        desk_diagnose_core::search_matcher::SearchMatcher::device(
+            q.query.as_deref(),
+            q.regex,
+            q.case_sensitive,
+            true,
+        )?
+        .map(std::sync::Arc::new)
+    } else {
+        None
+    };
     let query = query.cloned();
     let selection = selection.map(str::to_owned);
     super::native_ui_identity::run(move || {
@@ -219,6 +231,7 @@ pub(super) fn collect_foreground_selection(
             selection.as_deref(),
             query.as_ref(),
             element_only,
+            &matcher,
             false,
         )
     })
@@ -239,6 +252,7 @@ fn collect_foreground_selection_inner(
     selection: Option<&str>,
     query: Option<&desk_agent_protocol::computer_use::UiInspectQuery>,
     element_only: bool,
+    matcher: &super::computer_use_broker::UiMatcher,
     focused_only: bool,
 ) -> Result<CollectedUiTree, AgentError> {
     let _com = ComGuard::initialize()?;
@@ -294,6 +308,7 @@ fn collect_foreground_selection_inner(
     };
     let config = WalkConfig {
         window_root: None,
+        matcher,
         selection,
         query,
         focused_only,
@@ -373,7 +388,11 @@ fn collect_foreground_selection_inner(
                     ancestors.reverse();
                     let identity = element_identity(&focused)?;
                     let (node, _) = read_node(&focused, identity, None, ancestors);
-                    if super::computer_use_broker::ui_query_matches(config.query, &node) {
+                    if super::computer_use_broker::ui_query_matches(
+                        config.matcher,
+                        config.query,
+                        &node,
+                    ) {
                         let encoded_bytes = serde_json::to_vec(&node)
                             .map_or(config.max_bytes.saturating_add(1), |d| d.len())
                             .saturating_add(OBJECT_REF_BUDGET);
@@ -503,6 +522,7 @@ pub(super) fn collect_application_selection(
     application: &super::computer_use_broker::ObservedApplication,
     params: &desk_agent_protocol::computer_use::UiInspectParams,
     selection: Option<&str>,
+    matcher: super::computer_use_broker::UiMatcher,
 ) -> Result<CollectedUiTree, AgentError> {
     let application = WindowsForegroundApplication {
         window_handle: application.window_handle,
@@ -526,6 +546,7 @@ pub(super) fn collect_application_selection(
             selection.as_deref(),
             params.query.as_ref(),
             params.element_only,
+            &matcher,
             params.focused_only,
         )?;
         if process_start(application.process_id) != Some(application.process_started_at) {
@@ -947,7 +968,7 @@ fn walk(
                 return Ok(());
             }
         }
-        if !super::computer_use_broker::ui_query_matches(config.query, &node) {
+        if !super::computer_use_broker::ui_query_matches(config.matcher, config.query, &node) {
             (next_ancestors, (None, node.fingerprint))
         } else {
             let encoded_bytes = serde_json::to_vec(&node)

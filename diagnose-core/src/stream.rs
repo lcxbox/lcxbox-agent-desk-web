@@ -49,7 +49,6 @@ pub struct StreamingTurnSink<S> {
     seq: u32,
     terminated: bool,
     uncommitted_partial: bool,
-    context_trimmed_turn_id: Option<String>,
     context_compacted_generation: Option<u32>,
     context_compressing_generation: Option<u32>,
     /// Machine-readable AI marking stamped onto the terminal `Answer` frame, when
@@ -75,7 +74,6 @@ impl<S: AgentFrameSink> StreamingTurnSink<S> {
             seq: initial_seq,
             terminated: false,
             uncommitted_partial: false,
-            context_trimmed_turn_id: None,
             context_compacted_generation: None,
             context_compressing_generation: None,
             provenance: None,
@@ -413,20 +411,6 @@ impl<S: AgentFrameSink> TurnSink for StreamingTurnSink<S> {
         self.sink.emit(frame);
         self.uncommitted_partial = false;
         self.terminated = true;
-    }
-
-    fn on_context_trimmed(&mut self, turn_id: &str) {
-        if self.terminated || self.context_trimmed_turn_id.as_deref() == Some(turn_id) {
-            return;
-        }
-        self.context_trimmed_turn_id = Some(turn_id.to_string());
-        let seq = self.next_seq();
-        self.sink.emit(AgentEvent::status_for_turn(
-            &self.request_id,
-            seq,
-            "context_trimmed",
-            turn_id,
-        ));
     }
 
     fn on_context_adjusted(
@@ -992,23 +976,6 @@ mod tests {
         assert_eq!(events[0].status.as_deref(), Some("context_refreshed"));
         assert_eq!(events[1].status.as_deref(), Some("context_restricted"));
         assert_eq!(events[0].turn_id.as_deref(), Some("turn"));
-    }
-
-    #[test]
-    fn context_trim_notice_is_non_terminal_turn_scoped_and_deduped() {
-        let (store, sink) = recorder();
-        let mut bridge = StreamingTurnSink::new(sink, "r");
-        bridge.on_context_trimmed("turn-7");
-        bridge.on_context_trimmed("turn-7");
-        bridge.on_answer_committed("done");
-
-        let events = store.borrow();
-        assert_eq!(events.len(), 2);
-        assert_eq!(events[0].kind, AgentEventKind::Status);
-        assert_eq!(events[0].status.as_deref(), Some("context_trimmed"));
-        assert_eq!(events[0].turn_id.as_deref(), Some("turn-7"));
-        assert!(!events[0].is_terminal());
-        assert_eq!(events[1].kind, AgentEventKind::Answer);
     }
 
     #[test]

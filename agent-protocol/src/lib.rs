@@ -675,16 +675,20 @@ pub struct SystemInfoParams {
 }
 
 #[derive(
-    Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
+    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
 )]
 #[serde(deny_unknown_fields)]
 pub struct ProcessListParams {
     /// Explicit opt-in to bounded enumeration when no selection is supplied.
     #[serde(default)]
     pub allow_unfiltered: bool,
-    /// OR across case-insensitive process-name substrings.
+    /// Single process-name pattern.
     #[serde(default)]
-    pub queries: Vec<String>,
+    pub query: Option<String>,
+    #[serde(default = "crate::default_regex")]
+    pub regex: bool,
+    #[serde(default)]
+    pub case_sensitive: bool,
     #[serde(default)]
     pub include_details: bool,
     #[serde(default)]
@@ -802,8 +806,6 @@ pub struct ProcessListOutput {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema)]
 pub struct ProcessEntry {
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub matched_queries: Vec<u32>,
     pub pid: u32,
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1261,7 +1263,9 @@ mod tests {
         let env = sample_envelope(OperationInput::ReadContext(ReadContextInput {
             kind: ContextKind::ProcessList(ProcessListParams {
                 allow_unfiltered: false,
-                queries: Vec::new(),
+                query: None,
+                regex: true,
+                case_sensitive: false,
                 include_details: false,
                 limit: 50,
                 sort: ProcessSort::CpuDesc,
@@ -1466,7 +1470,7 @@ mod tests {
                     max_bytes: 65_536,
                     enumerate_directories: false,
                     file_extensions: vec![],
-                    file_name: None,
+                    query: None,
                     paginate: false,
                     cursor: None,
                     min_file_bytes: None,
@@ -1565,52 +1569,66 @@ mod tests {
 
 /// Bounded literal substring search shared by all native adapters. No regex,
 /// shell interpretation, transliteration, or implicit fuzzy spelling guesses.
-pub fn validate_search_terms(terms: &[String]) -> bool {
-    terms.len() <= 16
-        && terms
-            .iter()
-            .all(|term| !term.trim().is_empty() && term.len() <= 128)
+pub(crate) fn default_regex() -> bool {
+    true
 }
 
-pub fn matching_search_terms(terms: &[String], fields: &[&str]) -> Vec<u32> {
-    let fields: Vec<_> = fields.iter().map(|field| field.to_lowercase()).collect();
-    terms
-        .iter()
-        .take(16)
-        .enumerate()
-        .filter_map(|(i, term)| {
-            let needle = term.trim().to_lowercase();
-            (!needle.is_empty() && fields.iter().any(|field| field.contains(&needle)))
-                .then_some(i as u32)
-        })
-        .collect()
+pub fn validate_device_query(
+    query: Option<&str>,
+    regex: bool,
+    case_sensitive: bool,
+) -> Result<(), &'static str> {
+    match query {
+        Some(s)
+            if s.trim().is_empty()
+                || s.len() > 2048
+                || s.chars().any(|c| c.is_control() && c != '\t') =>
+        {
+            Err("query must be a single nonblank pattern of at most 2048 UTF-8 bytes")
+        }
+        None if !regex || case_sensitive => {
+            Err("Non-default regex or case_sensitive requires query")
+        }
+        _ => Ok(()),
+    }
+}
+
+impl Default for ProcessListParams {
+    fn default() -> Self {
+        Self {
+            query: None,
+            regex: true,
+            case_sensitive: false,
+            allow_unfiltered: false,
+            include_details: false,
+            limit: 0,
+            sort: ProcessSort::default(),
+            include_command_line: false,
+        }
+    }
 }
 
 #[cfg(test)]
-mod batch_search_tests {
+mod device_query_tests {
     use super::*;
     #[test]
-    fn alternatives_are_case_insensitive_literal_substrings() {
-        let terms = vec!["日历".into(), "calendar".into(), "calc".into(), ".*".into()];
-        assert_eq!(
-            matching_search_terms(&terms, &["日历", "Calendar"]),
-            vec![0, 1]
-        );
-        assert_eq!(matching_search_terms(&terms, &["Calculator"]), vec![2]);
-        assert!(matching_search_terms(&terms, &["Notes"]).is_empty());
-        assert!(!validate_search_terms(&vec!["x".into(); 17]));
-        assert!(!validate_search_terms(&[" ".into()]));
+    fn device_query_preserves_source_and_checks_options() {
+        for s in ["", " ", "x\ny", &"x".repeat(2049)] {
+            assert!(validate_device_query(Some(s), true, false).is_err());
+        }
+        assert!(validate_device_query(None, false, false).is_err());
+        let p: ProcessListParams = serde_json::from_str(r#"{"query":"日历|Calendar"}"#).unwrap();
+        assert_eq!(p.query.as_deref(), Some("日历|Calendar"));
+        assert!(p.regex && !p.case_sensitive);
     }
 }
 
 impl ProcessListParams {
     pub fn validate_selection(&self) -> Result<(), &'static str> {
-        if !validate_search_terms(&self.queries) {
-            return Err("queries must contain at most 16 nonempty strings of at most 128 bytes");
-        }
-        if self.queries.is_empty() && !self.allow_unfiltered {
+        validate_device_query(self.query.as_deref(), self.regex, self.case_sensitive)?;
+        if self.query.is_none() && !self.allow_unfiltered {
             return Err(
-                r#"Search conditions are required. Use {"queries":["Calendar","Calculator"]}. Only when a broader listing is necessary, explicitly set {"allow_unfiltered":true}; normal result limits still apply. No processes were read."#,
+                r#"Search conditions are required. Use {"query":"Calendar|Calculator"}. Only when a broader listing is necessary, explicitly set {"allow_unfiltered":true}; normal result limits still apply. No processes were read."#,
             );
         }
         Ok(())
@@ -1633,10 +1651,10 @@ mod required_process_search_tests {
         assert!(params.validate_selection().is_err());
         params.allow_unfiltered = true;
         assert!(params.validate_selection().is_ok());
-        params.queries = vec![" ".into()];
+        params.query = Some(" ".into());
         assert!(params.validate_selection().is_err());
         params.allow_unfiltered = false;
-        params.queries = vec!["calendar".into()];
+        params.query = Some("calendar".into());
         assert!(params.validate_selection().is_ok());
     }
 }

@@ -130,7 +130,6 @@ mod tests {
         AgentOutcome::Ok(OperationOutput::ReadContext(
             ReadContextOutput::ProcessList(ProcessListOutput {
                 processes: vec![ProcessEntry {
-                    matched_queries: Vec::new(),
                     pid: 1,
                     name: "init".into(),
                     cpu_percent: Some(0.1),

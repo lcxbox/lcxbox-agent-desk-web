@@ -374,11 +374,6 @@ pub trait TurnSink {
         let _ = text;
     }
 
-    /// The persisted floor for this turn advanced before the provider dial.
-    fn on_context_trimmed(&mut self, turn_id: &str) {
-        let _ = turn_id;
-    }
-
     /// A non-capacity context adjustment was committed to the transcript.
     fn on_context_adjusted(
         &mut self,
@@ -507,6 +502,12 @@ pub enum ContextCompressionAuditOutcome {
 /// (text + tool calls + stop reason + usage).
 #[async_trait(?Send)]
 pub trait ModelSeam {
+    /// Enable only after validating summary recovery cost and durable attempt
+    /// fencing for the host, including scheduled and delegated calls.
+    fn supports_summary_length_recovery(&self) -> bool {
+        false
+    }
+
     fn supports_image_input(&self) -> bool {
         false
     }

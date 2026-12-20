@@ -135,14 +135,17 @@ describe('native file receipts', () => {
         expect(parseReadWindow(read({}))).toEqual({ fileName: 'app.log', totalLines: 500, startLine: 101, endLine: 200, truncated: true, matches: null });
         expect(parseReadWindow(read({ content_utf8: '', start_line: 0, end_line: 0, truncated: false, matches: [{ line: 3, byte_offset: 9, text: 'err' }] }))?.matches).toBe(1);
         expect(parseReadWindow(read({ total_lines: -1 }))).toBeNull();
+        expect(parseReadWindow(read({ content_utf8: '', start_line: 0, end_line: 0, segments: [
+            { returned: { start_line: 3, end_line: 4 } }, { returned: { start_line: 99, end_line: 101 } }, { returned: null },
+        ] }))?.ranges).toEqual(['3–4', '99–101']);
         expect(parseReadWindow('{"Exec":{}}')).toBeNull();
         render(<AgentCommandResult text={read({})} />);
         expect(screen.getByTestId('read-window').textContent).toContain('app.log · pages.aiAgent.readWindow.lines · pages.aiAgent.readWindow.truncated');
         const searchPayload = JSON.stringify({ ReadContext: { FileContentSearch: {
-            directory_snapshot_id: 'snap-1', matches: [{ relative_path: 'src/lib.rs', line: 12, byte_offset: 80, text: 'needle' }],
+            directory_snapshot_id: 'snap-1', files: [{ relative_path: 'src/lib.rs', matches: [{ line: 12, start_line: 12, text: 'needle' }, { line: 13, start_line: 13, text: 'needle' }] }],
             files_scanned: 14, files_matched: 1, skipped_credential_files: 1, skipped_binary_or_large_files: 0, truncated: true,
         } } });
-        expect(parseFileSearchSummary(searchPayload)).toEqual({ filesScanned: 14, filesMatched: 1, matches: 1, truncated: true });
+        expect(parseFileSearchSummary(searchPayload)).toEqual({ filesScanned: 14, filesMatched: 1, matches: 2, truncated: true });
         render(<AgentCommandResult text={searchPayload} />);
         expect(screen.getByTestId('file-search-summary').textContent).toContain('pages.aiAgent.readWindow.searchSummary');
         expect(screen.getByTestId('file-search-summary').textContent).toContain('pages.aiAgent.readWindow.truncated');

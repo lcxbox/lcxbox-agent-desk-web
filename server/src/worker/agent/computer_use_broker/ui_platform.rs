@@ -24,6 +24,7 @@ pub(super) fn collect(
     application: &ObservedApplication,
     params: &UiInspectParams,
     selection: Option<&str>,
+    matcher: super::UiMatcher,
 ) -> Result<
     (
         CollectedUiTree,
@@ -35,7 +36,7 @@ pub(super) fn collect(
 > {
     let (kind, version) = adapter();
     Ok((
-        implementation::collect(application, params, selection)?,
+        implementation::collect(application, params, selection, matcher)?,
         kind,
         version,
         version,

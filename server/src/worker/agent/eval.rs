@@ -72,7 +72,6 @@ pub fn scenario_high_cpu() -> EvidenceSnapshot {
     let process_list = read(ReadContextOutput::ProcessList(ProcessListOutput {
         processes: vec![
             ProcessEntry {
-                matched_queries: Vec::new(),
                 pid: 7321,
                 name: "ffmpeg.exe".into(),
                 cpu_percent: Some(760.0),
@@ -81,7 +80,6 @@ pub fn scenario_high_cpu() -> EvidenceSnapshot {
                 command_line_redacted: false,
             },
             ProcessEntry {
-                matched_queries: Vec::new(),
                 pid: 1044,
                 name: "System".into(),
                 cpu_percent: Some(12.0),
@@ -128,7 +126,6 @@ pub fn scenario_port_occupied() -> EvidenceSnapshot {
     ));
     let process_list = read(ReadContextOutput::ProcessList(ProcessListOutput {
         processes: vec![ProcessEntry {
-            matched_queries: Vec::new(),
             pid: 5120,
             name: "old-api.exe".into(),
             cpu_percent: Some(0.3),

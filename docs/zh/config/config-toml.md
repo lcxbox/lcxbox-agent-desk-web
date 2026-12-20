@@ -212,7 +212,7 @@ OSS 的 AI 网关、审批网关、搜索和策略配置与主机设置保存在
 | `[web_search]` | `schema_version`、`provider`（`duck_duck_go` / `brave` / `tavily`）、可选 `api_key` |
 | `[agent_skill_settings]` | `enable_remote_skill_fetch` 默认开启，设为 `false` 可关闭从 GitHub 公开仓库导入 Skill。 |
 | `[agent_bundled_skills]` | `revision`、`disabled`：本服务停用的随产品 Skill 名称（可选 `issue-analysis`、`gmail-web`、`slack-web`），例如 `["issue-analysis"]`，默认为空；名称未知时拒绝加载。可在 **设置 → 平台 Skill** 修改 |
-| `[context_management]` | `schema_version`、`strategy`（`window` / `checkpoint_summary`） |
+| `[context_management]` | `schema_version`、`revision`、`summary_max_output_tokens`、`compression_history_target_percent`（1–99，默认 50） |
 | `[redaction]` | `revision`、`rules`：追加的凭据识别规则，每条为 `{ kind, pattern }`（正则表达式）或 `{ kind, field }`（字段名），最多 64 条；默认为空。规则无效时拒绝加载。可在 **设置 → 凭据识别规则** 修改，规则与检查见[凭据不发给模型](/zh/security/ai-security-model#credential-redaction) |
 | `[subagent_policy.limits]` | `maxSubagentsPerRoot` 为每个主会话可保留的子智能体数，1 到 32，默认 2。`activationModelCalls` 与 `activationToolCalls` 为子智能体每收到一个任务或一条消息后可用的模型调用与工具调用次数，默认 1000 与 2000 |
 | `[automation_policy]` | `schemaVersion`、`revision`、`autoTriggerEnabled`（后台命令或任务的结果返回后是否自动继续，默认 `true`；为 `false` 时结果仍写入对话，不再自动继续）、`maxAutoTurnsPerChain`（一次请求最多自动继续的次数，`1–500`，默认 100）。可在 **设置 → 自动续跑** 修改 |
@@ -284,7 +284,7 @@ video_fps = 30               # 开发期间降低 FPS 以节省资源
 [context_management]
 schema_version = 2
 revision = "0"
-strategy = "checkpoint_summary"
+compression_history_target_percent = 50
 summary_max_output_tokens = 16384
 
 [terminal_completion]

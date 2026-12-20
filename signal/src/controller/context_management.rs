@@ -22,7 +22,6 @@ fn response(config: desk_diagnose_core::model_context::PlatformContextPolicy) ->
         .insert_header(("Cache-Control", "no-store"))
         .json(RestResponse::succeed_with_data(ContextManagementDto {
             revision: config.revision,
-            strategy: config.strategy.into(),
             summary_max_output_tokens: config.summary_max_output_tokens,
             compression_history_target_percent: config.compression_history_target_percent,
         }))

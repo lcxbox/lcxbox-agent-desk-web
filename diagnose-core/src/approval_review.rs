@@ -4382,7 +4382,7 @@ pub(crate) mod tests {
                     "object_kind":kind, "expires_at":"2026-10-10T15:00:00Z"});
                 let mut native = serde_json::json!({native_field:reference.clone()});
                 if name == "inspect_desktop_ui" {
-                    native["queries"] = serde_json::json!(["窗口", "window"]);
+                    native["query"] = serde_json::json!("窗口|window");
                 }
                 let canonical =
                     crate::permission_tools::canonical_tool_permission_input_json(name, native)

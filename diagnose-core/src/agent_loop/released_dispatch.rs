@@ -219,6 +219,7 @@ pub(super) async fn run<M: FnMut() -> String>(
             session,
             turn_id,
             step_calls::StepCalls {
+                history_key: None,
                 calls: &calls,
                 parent_envelope: parent.as_ref(),
                 response_message_id: &issuing_message_id,

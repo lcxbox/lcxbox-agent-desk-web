@@ -5,8 +5,9 @@ pub(super) fn collect(
     application: &ObservedApplication,
     params: &UiInspectParams,
     selection: Option<&str>,
+    matcher: super::super::UiMatcher,
 ) -> Result<CollectedUiTree, AgentError> {
-    native::collect_application_selection(application, params, selection)
+    native::collect_application_selection(application, params, selection, matcher)
 }
 
 pub(crate) fn is_window(node: &super::super::CollectedUiNode) -> bool {

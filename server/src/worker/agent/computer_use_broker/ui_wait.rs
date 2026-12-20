@@ -56,6 +56,7 @@ impl ComputerUseBroker {
         params
             .validate_selection()
             .map_err(|message| error(AgentErrorKind::InvalidInput, message, false))?;
+        let matcher = super::ui_matcher(&params)?;
         let start = StdInstant::now();
         let wait = params.wait.as_ref().expect("wait branch");
         let expiry = expiry.ok_or_else(|| {
@@ -105,6 +106,7 @@ impl ComputerUseBroker {
             current()?;
             let broker = self.clone();
             let settings_for_sample = settings.clone();
+            let matcher = matcher.clone();
             let request = params.clone();
             let held = permit.clone();
             let usage = report.clone();
@@ -120,7 +122,8 @@ impl ComputerUseBroker {
                             false,
                         ));
                     }
-                    let output = broker.inspect_ui_sample(&request, &ceiling, Some(usage))?;
+                    let output =
+                        broker.inspect_ui_sample(&request, &ceiling, Some(usage), matcher)?;
                     if settings_for_sample.blocking_read().computer_use != ceiling {
                         return Err(error(
                             AgentErrorKind::PermissionDenied,
@@ -239,7 +242,9 @@ mod tests {
             scope: Default::default(),
             query: Some(desk_agent_protocol::computer_use::UiInspectQuery {
                 element_id: Some("element".into()),
-                queries: vec![],
+                query: None,
+                regex: true,
+                case_sensitive: false,
                 roles: vec![],
             }),
             max_nodes: 10,

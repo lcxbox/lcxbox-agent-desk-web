@@ -267,7 +267,15 @@ async fn segments_and_continuations() {
             .contains(&(second.clone(), "queued".to_owned()))
     );
     let after_third = goal().await;
-    assert_eq!(after_third.slice_seq, 3);
+    assert_eq!(
+        after_third.slice_seq,
+        3,
+        "goal state {:?}, deferred until {:?}, session origin {:?}, model calls {}",
+        after_third.state,
+        after_third.next_attempt_unix_ms,
+        session().await.trigger_origin,
+        seen.lock().unwrap().len()
+    );
     assert_eq!(after_third.state, GoalState::Blocked);
     // After that segment the other run is claimed.
     scan("continuation b").await;

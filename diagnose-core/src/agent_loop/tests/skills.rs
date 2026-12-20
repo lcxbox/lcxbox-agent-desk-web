@@ -177,7 +177,7 @@ async fn pure_action_preview_completes_without_a_device_executor_on_both_entries
         seed.conversation = crate::result_model_ids::tests::evidence(
             "inspect_desktop_ui",
             "ui-read",
-            serde_json::json!({"queries":["Calendar"]}),
+            serde_json::json!({"query":"Calendar"}),
             serde_json::json!({"ReadContext":{"DesktopUiInspect":{"snapshot_id":"ui","adapter":{"kind":"macos_accessibility","version":crate::ai_agent::MACOS_ACCESSIBILITY_ADAPTER_VERSION},"nodes":[node(app,"application"),node(target,"button")],"truncated":false}}}),
         );
         for message in &mut seed.conversation {
@@ -284,7 +284,7 @@ async fn pure_action_preview_skips_grant_disclosure_and_never_proposes_permissio
     seed.conversation = crate::result_model_ids::tests::evidence(
         "inspect_desktop_ui",
         "ui-read",
-        serde_json::json!({"queries":["Allow"]}),
+        serde_json::json!({"query":"Allow"}),
         serde_json::json!({"ReadContext":{"DesktopUiInspect":{"snapshot_id":"ui","adapter":{"kind":"macos_accessibility","version":crate::ai_agent::MACOS_ACCESSIBILITY_ADAPTER_VERSION},"nodes":[node(app,"application"),node(target,"button")],"truncated":false}}}),
     );
     for message in &mut seed.conversation {

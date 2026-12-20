@@ -4,6 +4,7 @@ pub(super) fn collect(
     _: &ObservedApplication,
     _: &UiInspectParams,
     _: Option<&str>,
+    _: super::super::UiMatcher,
 ) -> Result<CollectedUiTree, AgentError> {
     Err(super::super::error(
         desk_agent_protocol::AgentErrorKind::UnsupportedPlatform,

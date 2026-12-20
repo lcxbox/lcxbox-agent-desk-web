@@ -136,7 +136,7 @@ async fn check_completion_usage(with_usage: bool, invalid_count: usize) {
     session.cache_projection = Some(baseline.clone());
     let original_context = session.model_context_state.clone();
     if with_usage {
-        let policy = crate::model_context::PinnedContextPolicy::window(
+        let policy = crate::model_context::PinnedContextPolicy::new(
             SourceContextKey::derive(WireProtocol::OpenAiChatCompletions, "test", "test", "test"),
             1,
             TEST_MODEL_CONTEXT_BYTES,

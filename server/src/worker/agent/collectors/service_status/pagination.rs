@@ -84,7 +84,6 @@ pub(super) fn page_with(
     normalized.cursor = None;
     normalized.limit = 50;
     for values in [
-        &mut normalized.queries,
         &mut normalized.start_types,
         &mut normalized.unit_file_states,
         &mut normalized.launch_policies,

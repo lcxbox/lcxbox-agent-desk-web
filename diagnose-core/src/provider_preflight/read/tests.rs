@@ -26,10 +26,7 @@ fn output_digest_accepts_equivalent_json_and_defaults_but_binds_business_content
     };
     for (name, input) in [
         ("read_system_info", "{ \n }"),
-        (
-            "read_process_list",
-            r#"{ "queries": ["worker"], "limit": 3 }"#,
-        ),
+        ("read_process_list", r#"{ "query":"worker", "limit": 3 }"#),
         ("search_public_web", r#"{ "query": "Rust language" }"#),
     ] {
         let original = ToolCall {

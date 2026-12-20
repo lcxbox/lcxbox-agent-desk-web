@@ -587,7 +587,7 @@ mod tests {
             ("macos", vec!["launch_policies"]),
         ] {
             let mut service = provider("service", "service.read", "read_service_status");
-            service.capabilities[0].tool_spec.parameters_schema = json!({"properties":{"queries":{},"start_types":{},"unit_file_states":{},"launch_policies":{},"scope":{}}});
+            service.capabilities[0].tool_spec.parameters_schema = json!({"properties":{"query":{},"start_types":{},"unit_file_states":{},"launch_policies":{},"scope":{}}});
             let registry = ProviderRegistryBuilder::new()
                 .register(service)
                 .build()
@@ -596,7 +596,7 @@ mod tests {
             let schema = &registry.providers["service"].capabilities[0]
                 .tool_spec
                 .parameters_schema["properties"];
-            assert!(schema.get("queries").is_some());
+            assert!(schema.get("query").is_some());
             for field in [
                 "start_types",
                 "unit_file_states",

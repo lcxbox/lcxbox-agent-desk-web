@@ -221,6 +221,29 @@ impl UiReferenceState {
             .is_some_and(|alias| self.desktop.facts.contains_key(alias))
     }
 
+    pub(crate) fn restrict_observation_values(&self, value: &mut Value) {
+        let Some(nodes) = value
+            .pointer_mut("/ReadContext/DesktopUiInspect/nodes")
+            .and_then(Value::as_array_mut)
+        else {
+            return;
+        };
+        for node in nodes {
+            if node.get("value").is_none() {
+                continue;
+            }
+            let current = serde_json::from_value::<ObjectRef>(node["object_ref"].clone())
+                .ok()
+                .as_ref()
+                .and_then(|r| self.fact(r, ""));
+            if (node["is_protected"] == true || current.is_none_or(|f| f.protected))
+                && let Some(fields) = node.as_object_mut()
+            {
+                fields.remove("value");
+            }
+        }
+    }
+
     fn fact(&self, reference: &ObjectRef, device: &str) -> Option<&Fact> {
         let id = self.exact_alias(
             object_kind_prefix(reference.object_kind),

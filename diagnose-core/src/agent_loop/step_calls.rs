@@ -5,6 +5,7 @@ use super::*;
 
 /// Turn-local inputs of one model step's calls.
 pub(super) struct StepCalls<'s, 'a> {
+    pub history_key: Option<crate::model_context::ContextPolicyKey>,
     /// The step's calls, in call order.
     pub calls: &'s [crate::chat::ToolCall],
     /// The envelope of the agent message that issued the calls.
@@ -58,6 +59,7 @@ pub(super) async fn run<M: FnMut() -> String>(
     sink: &mut dyn TurnSink,
 ) -> Result<Option<LoopOutcome>, AgentError> {
     let StepCalls {
+        history_key,
         calls,
         parent_envelope,
         response_message_id,
@@ -2056,6 +2058,7 @@ pub(super) async fn run<M: FnMut() -> String>(
                 sink.on_tool_started(&call.name, &call.id, &call.arguments_json);
                 let result = crate::future::checked_boxed(|| {
                     retrieval_accounting::dispatch_legacy(
+                        history_key.as_ref(),
                         deps,
                         session,
                         call,

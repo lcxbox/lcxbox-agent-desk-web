@@ -221,18 +221,12 @@ fn scan_single_file(
             state.truncation_reason = Some("max_matches".into());
             break;
         }
-        let ctx = params.context_lines as usize;
-        let snippet = if ctx == 0 {
-            bound_snippet(line_text)
-        } else {
-            let start = index.saturating_sub(ctx);
-            let end = (index + ctx + 1).min(lines.len());
-            bound_snippet(&lines[start..end].join("\n"))
-        };
-        let hit = FileSearchHit {
-            line: (index + 1) as u64,
-            text: snippet,
-        };
+        let hit = search_hit(
+            &lines,
+            index,
+            params.context_lines as usize,
+            params.max_bytes as usize,
+        );
         if !file_matched {
             state.files.push(FileSearchFileMatches {
                 relative_path: rel_path.to_owned(),
@@ -242,9 +236,27 @@ fn scan_single_file(
             last.matches.push(hit);
         }
         state.total_matches += 1;
-        if encoded_search_len(snapshot_id, &state.files)
-            .is_ok_and(|len| len > params.max_bytes as usize)
-        {
+        let mut fits = false;
+        for attempt in 0..=2 {
+            if encoded_search_len(snapshot_id, &state.files)
+                .is_ok_and(|len| len <= params.max_bytes as usize)
+            {
+                fits = true;
+                break;
+            }
+            let hit = state.files.last_mut().unwrap().matches.last_mut().unwrap();
+            if hit.text.is_empty() {
+                break;
+            }
+            if attempt == 0 && hit.text.contains('\n') {
+                hit.start_line = hit.line;
+                hit.text = (*line_text).to_owned();
+            } else {
+                hit.start_line = hit.line;
+                hit.text.clear();
+            }
+        }
+        if !fits {
             if let Some(last) = state.files.last_mut() {
                 last.matches.pop();
                 if last.matches.is_empty() {
@@ -346,13 +358,10 @@ pub(super) fn inspect_subtree(
             false,
         ));
     }
-    if params.paginate
-        || params.cursor.is_some()
-        || (effective_depth > 1 && params.file_name.is_some())
-    {
+    if params.paginate || params.cursor.is_some() {
         return Err(error(
             AgentErrorKind::InvalidInput,
-            "recursive or subdirectory inspect_files cannot combine with pagination or max_depth > 1 file_name",
+            "recursive or subdirectory inspect_files cannot combine with pagination",
             false,
         ));
     }
@@ -426,11 +435,15 @@ pub(super) fn inspect_subtree(
             if child.is_directory && is_ignored_dir(&child.name, params.include_ignored_dirs) {
                 continue;
             }
-            let include_entry = if child.is_directory {
-                !filter.is_active()
-            } else {
-                filter.matches_file(&child.name, child.byte_len, child.modified_at)
-            };
+            let include_entry = filter
+                .matcher
+                .as_ref()
+                .is_none_or(|m| m.matches(&child_rel))
+                && if child.is_directory {
+                    !filter.is_active()
+                } else {
+                    filter.matches_file(&child.name, child.byte_len, child.modified_at)
+                };
             if include_entry {
                 if directory_entries.len() >= params.max_entries.saturating_sub(1) as usize {
                     truncated = true;
@@ -478,53 +491,7 @@ pub(super) fn inspect_subtree(
     })
 }
 
-enum SearchMatcher {
-    Literal { query: String, case_sensitive: bool },
-    Regex(regex::Regex),
-}
-
-impl SearchMatcher {
-    fn build(query: &str, use_regex: bool, case_sensitive: bool) -> Result<Self, AgentError> {
-        if use_regex {
-            let compiled = regex::RegexBuilder::new(query)
-                .case_insensitive(!case_sensitive)
-                .size_limit(1 << 20)
-                .dfa_size_limit(1 << 20)
-                .build()
-                .map_err(|cause| {
-                    error(
-                        AgentErrorKind::InvalidInput,
-                        format!("invalid search regex pattern: {cause}"),
-                        false,
-                    )
-                })?;
-            Ok(Self::Regex(compiled))
-        } else {
-            Ok(Self::Literal {
-                query: if case_sensitive {
-                    query.to_owned()
-                } else {
-                    query.to_ascii_lowercase()
-                },
-                case_sensitive,
-            })
-        }
-    }
-
-    fn matches_line(&self, line: &str) -> bool {
-        match self {
-            Self::Literal {
-                query,
-                case_sensitive: true,
-            } => line.contains(query.as_str()),
-            Self::Literal {
-                query,
-                case_sensitive: false,
-            } => line.to_ascii_lowercase().contains(query.as_str()),
-            Self::Regex(re) => re.is_match(line),
-        }
-    }
-}
+use desk_diagnose_core::search_matcher::SearchMatcher;
 
 fn validate_extensions(raw: &[String]) -> Result<Vec<String>, AgentError> {
     if raw.len() > 16 {
@@ -560,17 +527,51 @@ fn matches_extension(extensions: &[String], name: &str) -> bool {
     })
 }
 
-fn bound_snippet(text: &str) -> String {
-    if text.len() <= MAX_MATCH_SNIPPET_BYTES {
-        return text.to_owned();
+fn search_hit(lines: &[&str], index: usize, context: usize, budget: usize) -> FileSearchHit {
+    let line = index as u64 + 1;
+    let mut bytes = lines[index].len();
+    if bytes > budget {
+        return FileSearchHit {
+            line,
+            start_line: line,
+            text: String::new(),
+        };
     }
-    let mut end = MAX_MATCH_SNIPPET_BYTES;
-    while !text.is_char_boundary(end) {
-        end -= 1;
+    let (mut start, mut end) = (index, index);
+    for step in 1..=context {
+        if let Some(prev) = index.checked_sub(step)
+            && start == prev + 1
+            && bytes + 1 + lines[prev].len() <= MAX_MATCH_SNIPPET_BYTES
+        {
+            start = prev;
+            bytes += 1 + lines[start].len();
+        }
+        if let Some(next) = lines.get(index + step)
+            && end + 1 == index + step
+            && bytes + 1 + next.len() <= MAX_MATCH_SNIPPET_BYTES
+        {
+            end += 1;
+            bytes += 1 + next.len();
+        }
     }
-    let mut out = text[..end].to_owned();
-    out.push_str("...");
-    out
+    FileSearchHit {
+        line,
+        start_line: start as u64 + 1,
+        text: lines[start..=end].join("\n"),
+    }
+}
+
+#[test]
+fn file_evidence_selection_coordinates_and_oversize_hit() {
+    let prefix = "x".repeat(512);
+    let lines = [prefix.as_str(), "needle", "", "last"];
+    let hit = search_hit(&lines, 1, 2, 4096);
+    assert_eq!(
+        (hit.start_line, hit.line, hit.text.as_str()),
+        (2, 2, "needle\n\nlast")
+    );
+    assert_eq!(search_hit(&lines, 0, 2, 1024).text, prefix);
+    assert!(search_hit(&lines, 0, 2, 128).text.is_empty());
 }
 
 pub(super) fn search_directory_text(

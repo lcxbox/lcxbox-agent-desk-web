@@ -35,7 +35,7 @@ Model results retain business text, outcomes, times, coverage and usable referen
 | `describe_tools` | `ToolDescriptionList` | 1 | inline |
 | `load_skill` | `SkillLoadReceipt` | 1 | inline |
 | `read_conversation_attachment` | `ReadPage` | 1 | inline |
-| `load_conversation_history` | `HistoryPage` | 1 | inline |
+| `load_conversation_history` | `HistoryPage / HistoricalResultPage` | 1 | inline |
 | `read_memories` | `MemoryReadResult` | 1 | inline |
 | `search_memories` | `MemorySearchResult` | 1 | inline |
 | `read_memory_history` | `MemoryHistoryResult` | 1 | inline |

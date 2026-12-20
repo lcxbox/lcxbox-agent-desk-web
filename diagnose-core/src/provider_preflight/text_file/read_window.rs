@@ -1,18 +1,21 @@
 //! `read_text_file` windows: line ranges, byte continuation inside a long line
-//! and literal search. The window never takes part in read authorization: a
+//! and pattern search. The window never takes part in read authorization: a
 //! grant binds the file source, and paging one source counts as one use.
 use super::*;
 use desk_agent_protocol::computer_use::{
-    DEFAULT_TEXT_READ_OUTPUT_BYTES, MAX_TEXT_READ_OUTPUT_BYTES, TextReadSelection,
+    DEFAULT_TEXT_READ_OUTPUT_BYTES, MAX_TEXT_READ_OUTPUT_BYTES, TextLineRange, TextReadSelection,
+    TextSegmentEnd,
 };
 
 /// Window parameters of `read_text_file`, excluded from authorization binding.
-pub const SELECTION_FIELDS: [&str; 8] = [
+pub const SELECTION_FIELDS: [&str; 10] = [
+    "ranges",
     "start_line",
     "max_lines",
     "start_byte",
     "max_bytes",
     "query",
+    "regex",
     "case_sensitive",
     "context_lines",
     "max_matches",
@@ -53,12 +56,14 @@ impl ReadMode {
 /// omitted and explicit default values compare equal.
 pub fn schema_properties() -> serde_json::Value {
     serde_json::json!({
-        "start_line": {"type":"integer","minimum":1,"default":1,"description":"First line (1-based) of a line window."},
+        "ranges":{"type":"array","minItems":1,"maxItems":8,"description":"Disjoint line ranges in this file only. Share max_bytes. Omit all other selectors.","items":{"type":"object","properties":{"start_line":{"type":"integer","minimum":1},"end_line":{"type":"integer","minimum":1}},"required":["start_line","end_line"],"additionalProperties":false}},
+        "start_line": {"type":"integer","minimum":1,"description":"First line (1-based) of a line window."},
         "max_lines": {"type":["integer","null"],"minimum":1,"default":null,"description":"Most lines in the window; null returns as many as fit max_bytes."},
         "start_byte": {"type":["integer","null"],"minimum":0,"maximum":MAX_TEXT_FILE_BYTES,"default":null,"description":"Continue a line longer than the output budget from the returned next_start_byte."},
         "max_bytes": {"type":"integer","minimum":MIN_MAX_BYTES,"maximum":MAX_TEXT_READ_OUTPUT_BYTES,"default":DEFAULT_TEXT_READ_OUTPUT_BYTES,"x-canonical-omit-default":true,"description":"Maximum UTF-8 bytes returned for this read window (default 16 KiB, max 32 KiB)."},
-        "query": {"type":["string","null"],"minLength":1,"maxLength":MAX_QUERY_BYTES,"default":null,"description":"Literal text to find; returns matches with surrounding lines instead of content."},
-        "case_sensitive": {"type":"boolean","default":true,"description":"false folds ASCII case only."},
+        "query": {"type":["string","null"],"minLength":1,"maxLength":MAX_QUERY_BYTES,"default":null,"description":"Single-line Rust regex (regex=false for literal text); returns matches with surrounding lines instead of content."},
+        "regex":{"type":"boolean","default":true,"x-canonical-omit-default":true},
+        "case_sensitive": {"type":"boolean","default":true,"description":"false uses Unicode simple case folding."},
         "context_lines": {"type":"integer","minimum":0,"maximum":MAX_CONTEXT_LINES,"default":DEFAULT_CONTEXT_LINES},
         "max_matches": {"type":"integer","minimum":1,"maximum":MAX_MATCHES,"default":DEFAULT_MAX_MATCHES}
     })
@@ -77,6 +82,8 @@ pub(super) struct ReadArgs {
     pub relative_path: Option<String>,
     #[serde(default)]
     start_line: Option<u64>,
+    #[serde(default, deserialize_with = "parse_ranges")]
+    ranges: Option<Vec<TextLineRange>>,
     #[serde(default)]
     max_lines: Option<u64>,
     #[serde(default)]
@@ -86,11 +93,19 @@ pub(super) struct ReadArgs {
     #[serde(default)]
     query: Option<String>,
     #[serde(default)]
+    regex: Option<bool>,
+    #[serde(default)]
     case_sensitive: Option<bool>,
     #[serde(default)]
     context_lines: Option<u32>,
     #[serde(default)]
     max_matches: Option<u32>,
+}
+
+fn parse_ranges<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> Result<Option<Vec<TextLineRange>>, D::Error> {
+    serde::Deserialize::deserialize(input).map(Some)
 }
 
 fn invalid(message: &str) -> AgentError {
@@ -117,19 +132,49 @@ impl ReadArgs {
     pub(super) fn selection(&self) -> Result<TextReadSelection, AgentError> {
         let start_line = self.start_line.unwrap_or(1);
         let lines = start_line != 1 || self.max_lines.is_some();
-        let search_options = self.case_sensitive.is_some_and(|value| !value)
+        let search_options = self.regex == Some(false)
+            || self.case_sensitive.is_some_and(|value| !value)
             || self
                 .context_lines
                 .is_some_and(|value| value != DEFAULT_CONTEXT_LINES)
             || self
                 .max_matches
                 .is_some_and(|value| value != DEFAULT_MAX_MATCHES);
+        if let Some(ranges) = &self.ranges {
+            if self.start_line.is_some()
+                || self.max_lines.is_some()
+                || self.start_byte.is_some()
+                || self.query.is_some()
+                || search_options
+                || !(1..=8).contains(&ranges.len())
+                || ranges
+                    .iter()
+                    .any(|r| r.start_line == 0 || r.end_line < r.start_line)
+            {
+                return Err(invalid(
+                    "Use ranges alone with 1 to 8 inclusive line pairs (1 <= start_line <= end_line), and one shared max_bytes.",
+                ));
+            }
+            let mut ordered = ranges.clone();
+            ordered.sort_unstable_by_key(|r| (r.start_line, r.end_line));
+            let mut normalized: Vec<TextLineRange> = Vec::new();
+            for range in ordered {
+                if let Some(last) = normalized.last_mut()
+                    && range.start_line <= last.end_line.saturating_add(1)
+                {
+                    last.end_line = last.end_line.max(range.end_line);
+                } else {
+                    normalized.push(range);
+                }
+            }
+            return Ok(TextReadSelection::Ranges { ranges: normalized });
+        }
         let modes = [lines, self.start_byte.is_some(), self.query.is_some()];
         if modes.iter().filter(|mode| **mode).count() > 1
             || (search_options && self.query.is_none())
         {
             return Err(invalid(
-                "Use one read window: start_line/max_lines, start_byte, or query with its case_sensitive/context_lines/max_matches options. No file was read.",
+                "Use one read window: start_line/max_lines, start_byte, or query with its regex/case_sensitive/context_lines/max_matches options. No file was read.",
             ));
         }
         if start_line == 0
@@ -141,9 +186,10 @@ impl ReadArgs {
             || self
                 .max_matches
                 .is_some_and(|value| value == 0 || value > MAX_MATCHES)
-            || self.query.as_ref().is_some_and(|query| {
-                query.is_empty() || query.len() > MAX_QUERY_BYTES || query.contains('\0')
-            })
+            || self
+                .query
+                .as_ref()
+                .is_some_and(|query| !crate::search_matcher::valid_query(query, MAX_QUERY_BYTES))
         {
             return Err(invalid(
                 "A read window parameter is out of range. No file was read.",
@@ -152,6 +198,7 @@ impl ReadArgs {
         Ok(if let Some(query) = &self.query {
             TextReadSelection::Search {
                 query: query.clone(),
+                regex: self.regex.unwrap_or(true),
                 case_sensitive: self.case_sensitive.unwrap_or(true),
                 context_lines: self.context_lines.unwrap_or(DEFAULT_CONTEXT_LINES),
                 max_matches: self.max_matches.unwrap_or(DEFAULT_MAX_MATCHES),
@@ -212,14 +259,26 @@ fn is_sha256(value: &str) -> bool {
 /// Shape of a read result as version evidence. The digest is checked here
 /// only when the content is the whole file.
 pub(super) fn validate_version(output: &FileContentReadOutput) -> Result<(), ()> {
-    let content = output.content_utf8.len() as u64;
+    let content = output.content_utf8.len() as u64
+        + output
+            .segments
+            .iter()
+            .map(|s| s.text.len() as u64)
+            .sum::<u64>();
     if !is_sha256(&output.sha256)
         || output.byte_len > MAX_TEXT_FILE_BYTES
         || content > u64::from(MAX_TEXT_READ_OUTPUT_BYTES)
         || content > output.byte_len
         || output.content_utf8.contains('\0')
-        || (content == output.byte_len
-            && format!("{:x}", Sha256::digest(output.content_utf8.as_bytes())) != output.sha256)
+        || output.segments.iter().any(|s| s.text.contains('\0'))
+        || (content == output.byte_len && {
+            let mut digest = Sha256::new();
+            digest.update(output.content_utf8.as_bytes());
+            for segment in &output.segments {
+                digest.update(segment.text.as_bytes());
+            }
+            format!("{:x}", digest.finalize()) != output.sha256
+        })
     {
         return Err(());
     }
@@ -242,7 +301,8 @@ pub(crate) fn validate_output(
             && output.start_line <= output.end_line
             && output.end_line <= output.total_lines
     };
-    if !lines_ok
+    if (!output.segments.is_empty() && !matches!(selection, TextReadSelection::Ranges { .. }))
+        || !lines_ok
         || output.content_utf8.len() > budget as usize
         || output
             .next_start_byte
@@ -251,13 +311,106 @@ pub(crate) fn validate_output(
         return Err(());
     }
     match selection {
-        TextReadSelection::Search { max_matches, .. } => {
+        TextReadSelection::Ranges { ranges } => {
+            if !empty
+                || !output.matches.is_empty()
+                || output.next_start_byte.is_some()
+                || output.segments.len() != ranges.len()
+                || output.total_lines > output.byte_len
+                || (output.total_lines == 0) != (output.byte_len == 0)
+            {
+                return Err(());
+            }
+            let mut used = 0;
+            let mut truncated = false;
+            for (r, s) in ranges.iter().zip(&output.segments) {
+                if s.requested != *r {
+                    return Err(());
+                }
+                let last = r.end_line.min(output.total_lines);
+                let reason = if let Some(actual) = s.returned {
+                    let count = s.text.split_inclusive('\n').count() as u64;
+                    if count == 0
+                        || actual.start_line != r.start_line
+                        || actual.end_line > last
+                        || actual.start_line.checked_add(count - 1) != Some(actual.end_line)
+                    {
+                        return Err(());
+                    }
+                    used += s.text.len();
+                    if let Some(next) = s.next_start_byte {
+                        if count != 1
+                            || s.text.ends_with('\n')
+                            || next >= output.byte_len
+                            || next < used as u64
+                            || (r.start_line == 1 && next != s.text.len() as u64)
+                        {
+                            return Err(());
+                        }
+                        TextSegmentEnd::PartialLine
+                    } else {
+                        if actual.end_line < output.total_lines && !s.text.ends_with('\n') {
+                            return Err(());
+                        }
+                        if actual.end_line < last {
+                            TextSegmentEnd::Budget
+                        } else if last < r.end_line {
+                            TextSegmentEnd::Eof
+                        } else {
+                            TextSegmentEnd::Complete
+                        }
+                    }
+                } else {
+                    if !s.text.is_empty() || s.next_start_byte.is_some() {
+                        return Err(());
+                    }
+                    if r.start_line > last {
+                        TextSegmentEnd::OutOfRange
+                    } else {
+                        TextSegmentEnd::Budget
+                    }
+                };
+                if reason != s.reason {
+                    return Err(());
+                }
+                truncated |= matches!(reason, TextSegmentEnd::PartialLine | TextSegmentEnd::Budget);
+            }
+            if used > budget as usize
+                || truncated != output.truncated
+                || (truncated && used == 0 && budget >= 4)
+                || (!truncated
+                    && ranges[0].start_line == 1
+                    && ranges[0].end_line >= output.total_lines
+                    && used as u64 != output.byte_len)
+            {
+                return Err(());
+            }
+        }
+        TextReadSelection::Search {
+            max_matches,
+            query,
+            regex,
+            case_sensitive,
+            ..
+        } => {
+            let eof_valid = |m: &desk_agent_protocol::computer_use::TextReadMatch| {
+                let last = m.text.rsplit('\n').next().unwrap_or_default();
+                *regex
+                    && m.line == output.total_lines
+                    && !last.is_empty()
+                    && m.byte_offset == output.byte_len
+                    && output.byte_len >= last.len() as u64
+                    && crate::search_matcher::SearchMatcher::build(query, true, *case_sensitive)
+                        .is_ok_and(|matcher| matcher.find(last) == Some(last.len()..last.len()))
+            };
             let text: usize = output.matches.iter().map(|m| m.text.len()).sum();
             if !empty
                 || output.matches.len() > *max_matches as usize
                 || text > budget as usize
                 || output.matches.iter().any(|m| {
-                    m.line == 0 || m.line > output.total_lines || m.byte_offset >= output.byte_len
+                    m.line == 0
+                        || m.line > output.total_lines
+                        || (m.byte_offset >= output.byte_len && !eof_valid(m))
                 })
             {
                 return Err(());
@@ -307,6 +460,38 @@ mod tests {
     }
 
     #[test]
+    fn file_evidence_selection_normalizes_and_rejects_ambiguous_windows() {
+        let range =
+            |start_line, end_line| serde_json::json!({"start_line":start_line,"end_line":end_line});
+        let args = serde_json::json!({"ranges":[range(5,8),range(1,4),range(2,4),range(10,11)],"regex":true});
+        assert_eq!(
+            model_selection(args),
+            Some(TextReadSelection::Ranges {
+                ranges: vec![
+                    TextLineRange {
+                        start_line: 1,
+                        end_line: 8
+                    },
+                    TextLineRange {
+                        start_line: 10,
+                        end_line: 11
+                    }
+                ]
+            })
+        );
+        for invalid in [
+            serde_json::json!({"ranges":null}),
+            serde_json::json!({"ranges":[]}),
+            serde_json::json!({"ranges":[range(9,1)]}),
+            serde_json::json!({"ranges":[range(1,2)],"start_line":1}),
+            serde_json::json!({"ranges":[range(1,2)],"regex":false}),
+            serde_json::json!({"ranges":[{"start_line":1,"end_line":2,"file":"f2"}]}),
+        ] {
+            assert!(model_selection(invalid).is_none());
+        }
+    }
+
+    #[test]
     fn window_parameters_map_to_one_exclusive_selection() {
         let base = serde_json::json!({"file_result_call_id":"r"});
         assert_eq!(
@@ -342,12 +527,15 @@ mod tests {
             .unwrap(),
             TextReadSelection::Search {
                 query: "TODO".into(),
+                regex: true,
                 case_sensitive: false,
                 context_lines: 2,
                 max_matches: 50
             }
         );
         for conflicting in [
+            serde_json::json!({"file_result_call_id":"r","regex":false}),
+            serde_json::json!({"file_result_call_id":"r","query":"a\nb"}),
             serde_json::json!({"file_result_call_id":"r","start_line":3,"query":"x"}),
             serde_json::json!({"file_result_call_id":"r","start_byte":3,"max_lines":2}),
             serde_json::json!({"file_result_call_id":"r","context_lines":5}),
@@ -387,6 +575,7 @@ mod tests {
 
     fn output(content: &str, byte_len: u64, sha256: String) -> FileContentReadOutput {
         FileContentReadOutput {
+            segments: vec![],
             file: ObjectRef {
                 token: "file".into(),
                 snapshot_id: "snapshot".into(),
@@ -440,6 +629,7 @@ mod tests {
     fn search_output_respects_requested_match_count_and_budget() {
         let search = TextReadSelection::Search {
             query: "x".into(),
+            regex: true,
             case_sensitive: true,
             context_lines: 0,
             max_matches: 1,
@@ -501,6 +691,7 @@ mod tests {
 
         let search = TextReadSelection::Search {
             query: "z".into(),
+            regex: true,
             case_sensitive: true,
             context_lines: 0,
             max_matches: 10,

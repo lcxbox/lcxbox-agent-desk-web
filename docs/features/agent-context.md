@@ -4,9 +4,11 @@
 
 Older conversation history does not expire with time. Model destination and source authorization are still checked before disclosure. New terminal errors are saved with the conversation, so refreshing or reopening displays the same specific reason; a new turn clears the previous error. Errors not saved before upgrading cannot be reconstructed.
 
-System settings → Context management (`/system/context-management`) switches between checkpoint summaries and window trimming. Summaries are on by default. Changes apply on the next turn and survive restarts. Compaction makes an additional call to the current model and may incur charges; failures are explicit, without silent fallback to trimming.
+In long conversations, the agent can replace large tool outputs it has seen with short receipts. It can also read an excerpt of some large new results and retrieve saved details later. Retrieval requires an available source, current access and enough read budget. It does not rerun commands or confirm the current device state.
 
-Isolated background command interpretation does not reset the regular conversation's context meter baseline; new results and replies still count. Actual summary compaction and history-window trimming produce distinct short system notices in the conversation area, also restored with the session. These notices do not mean the original chat was deleted. While a summary is being created, the conversation shows that context is being compacted.
+If the request still exceeds the limit, the agent calls the model to summarize the history. This can incur additional charges. The original conversation is retained. You can request several line ranges in one file or ask for a literal match such as `a.b` to narrow the results. Adjust the summary output limit and history budget target in System settings → Context management. Changes apply from the next turn.
+
+Isolated background command interpretation does not reset the regular conversation's context meter baseline; new results and replies still count. Summary compaction produces a short system notice in the conversation area, also restored with the session. These notices do not mean the original chat was deleted. While a summary is being created, the conversation shows that context is being compacted.
 
 Open a compaction notice to view the summary it produced, grouped into goals, constraints, observations, completed actions (prefixed with `[requested]`, `[verified]`, or `[failed]` to separate issued actions from verified and failed outcomes), open questions, next steps, key identifiers (retaining compact non-handle details such as ports, addresses, paths, config keys, and memory IDs), and omitted evidence. In the web interface, each item links to the original messages it cites.
 
@@ -20,19 +22,19 @@ The ring at the left of the Send row shows the share of **available conversation
 
 Tool definitions describe tools and their parameters for the AI; they are separate from tool calls and results in the conversation.
 
-Reservations use the latest request preparation and are not added to conversation usage again. Replies and tool results increase conversation usage; compaction/trimming updates it from retained content. Different tools or attached content can change reservations on the next call. These are content-size estimates, not the model’s token limit or exact request size, and remaining bytes are not an exact character allowance. Unmeasured values display “—”, not zero.
+Reservations use the latest request preparation and are not added to conversation usage again. Replies and tool results increase conversation usage; compaction updates it from retained content. Different tools or attached content can change reservations on the next call. These are content-size estimates, not the model’s token limit or exact request size, and remaining bytes are not an exact character allowance. Unmeasured values display “—”, not zero.
 
 An existing conversation updates its request details after the next normal AI call.
 
 On the bottom row of the composer, alongside Send, the left side contains the context ring, Task details icon, then Permission request history icon. Hover to see their names and select an icon to open its panel. The top-right Task details text button is no longer shown. When the agent maintains a task checklist, a compact collapsible progress bar appears directly above the composer in both main and subagent conversations; click it to expand the full list.
 
-Compaction/trimming notices stay at their recorded message boundary and display the server-recorded time; later messages do not move them. Unlocated older records appear in collapsed history, with missing times marked as unrecorded rather than replaced by refresh time.
+Compaction notices stay at their recorded message boundary and display the server-recorded time; later messages do not move them. Unlocated older records appear in collapsed history, with missing times marked as unrecorded rather than replaced by refresh time.
 
 A subagent interpreting a background result in isolation cannot call tools. Automatic continuation in the main conversation uses the current request’s permissions.
 
 When a model returns readable reasoning, committed agent messages include a **Thinking** section that is collapsed by default. Expand it to read the reasoning separately from the answer; it remains available after reload and in conversation history. Long reasoning is bounded for display. No section is shown when readable reasoning is absent, and signatures, encrypted content, and internal protocol replay fields are never displayed.
 
-Completed tool results and agent replies remain part of the conversation when a later message has no new context selection or a tool grant is exhausted. New reads and actions still require authorization. History is summarized or trimmed when the context budget requires it, and attachment pages the model has already read are replaced with short receipts at an answer, a goal decision, a child task's report or before a summary (see [Conversation attachments and model changes](#conversation-attachments-and-model-changes)); restoring an interrupted conversation preserves unknown action outcomes as unknown.
+Completed tool results and agent replies remain part of the conversation when a later message has no new context selection or a tool grant is exhausted. New reads and actions still require authorization. History is summarized when the context budget requires it, and attachment pages the model has already read are replaced with short receipts at an answer, a goal decision, a child task's report or before a summary (see [Conversation attachments and model changes](#conversation-attachments-and-model-changes)); restoring an interrupted conversation preserves unknown action outcomes as unknown.
 
 ## Conversation attachments and model changes
 

@@ -24,8 +24,7 @@ export function contextBudgetShare(bytes: number, total: number) {
 
 export function contextMeterValues(usage: AgentContextUsage | null, draft: string) {
     if (!usage || !Number.isSafeInteger(usage.usedBytes) || !Number.isSafeInteger(usage.limitBytes)
-        || usage.usedBytes < 0 || usage.limitBytes <= 0
-        || !['window', 'checkpoint_summary'].includes(usage.strategy)) return null;
+        || usage.usedBytes < 0 || usage.limitBytes <= 0) return null;
     const text = draft.trim();
     const draftBytes = text ? new TextEncoder().encode(JSON.stringify({ role: 'user', text })).length : 0;
     return {
@@ -87,7 +86,7 @@ export function AgentContextMeter({ usage, draft }: { usage: AgentContextUsage |
             </section>
             <p className="border-t pt-2 text-sm font-medium">{t('pages.aiAgent.contextMeter.historyTitle')}</p>
             <dl className="grid grid-cols-[minmax(0,1fr)_auto] gap-x-3 gap-y-1 text-sm [&_dd]:text-right [&_dd]:tabular-nums">
-                <dt>{t(`pages.aiAgent.contextMeter.limit.${usage.strategy}`)}</dt><dd>{bytes(usage.limitBytes)}</dd>
+                <dt>{t('pages.aiAgent.contextMeter.limit')}</dt><dd>{bytes(usage.limitBytes)}</dd>
                 <dt>{t('pages.aiAgent.contextMeter.used')}</dt><dd>{bytes(usage.usedBytes)}</dd>
                 {usage.breakdown && (['messagesBytes', 'toolsBytes', 'replayBytes', 'projectedBytes'] as const).map(key => <div key={key} className="contents">
                     <dt className="pl-2 text-xs text-muted-foreground">{t(`pages.aiAgent.contextMeter.breakdown.${key}`)}</dt><dd className="text-xs">{bytes(usage.breakdown[key])}</dd>

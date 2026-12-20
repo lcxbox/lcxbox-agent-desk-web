@@ -380,7 +380,8 @@ impl SignalAiAgentTools {
             return Err(dispatch_error);
         }
         let file_recovery_registration =
-            artifact_pre_send!(self.prepare_file_recovery_registration(&plan).await);
+            artifact_pre_send!(desk_diagnose_core::future::checked_boxed(|| self.prepare_file_recovery_registration(&plan)).await);
+        let text = desk_diagnose_core::future::phase(|| async {
         let authz = AuthorizationBlock {
             snapshot_input: None,            file_recovery_registration,
             version: AUTHORIZATION_BLOCK_VERSION,
@@ -439,15 +440,17 @@ impl SignalAiAgentTools {
                 false,
             )
         }));
+        Ok::<_,AgentError>(text)
+        }).await?;
         artifact_pre_send!(
-            store
+            desk_diagnose_core::future::checked_boxed(|| store
                 .bind_computer_transport(
                     &self.target_connection_id,
                     &plan,
                     &session,
                     call,
                     self.model_egress_policy.as_ref()
-                )
+                ))
                 .await
                 .map_err(|_| error(
                     AgentErrorKind::Internal,
@@ -457,12 +460,12 @@ impl SignalAiAgentTools {
                 ))
         );
         if self.selected_device_fence.is_some()
-            && store
+            && desk_diagnose_core::future::checked_boxed(|| store
                 .validate_claimed_dispatch_for_target(
                     &dispatch_id,
                     prepare(),
                     self.selected_device_fence.as_ref(),
-                )
+                ))
                 .await
                 .is_err()
         {

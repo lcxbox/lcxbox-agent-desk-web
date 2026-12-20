@@ -900,7 +900,8 @@ pub struct ResultFileRead {
     file: ObjectRef,
     additional: Vec<ResultFileRead>,
     tool_name: String,
-    file_name: Option<String>,
+    search_context: u32,
+    directory_query: Option<desk_agent_protocol::computer_use::DirectoryQuery>,
     paginated: bool,
     relative_path: Option<String>,
     recursive: bool,
@@ -1102,11 +1103,15 @@ impl ResultFileRead {
         if call.name == crate::tool_names::INSPECT_FILES {
             let arguments: serde_json::Value =
                 serde_json::from_str(&call.arguments_json).map_err(|_| unavailable())?;
-            let file_name = arguments
-                .get("file_name")
-                .filter(|name| !name.is_null())
-                .map(|name| name.as_str().ok_or_else(unavailable).map(str::to_owned))
-                .transpose()?;
+            let (_, desk_agent_protocol::OperationInput::ReadContext(input)) =
+                crate::read_tools::build_read_operation(call)?
+            else {
+                return Err(unavailable());
+            };
+            let desk_agent_protocol::ContextKind::FileMetadataInspect(params) = input.kind else {
+                return Err(unavailable());
+            };
+            let directory_query = params.query;
             let paginated = arguments
                 .get("paginate")
                 .map(|value| value.as_bool().ok_or_else(unavailable))
@@ -1142,9 +1147,7 @@ impl ResultFileRead {
                 })
                 .transpose()?
                 .unwrap_or(1);
-            if (max_depth > 1 && (paginated || file_name.is_some()))
-                || (file_name.is_some() && paginated)
-            {
+            if (max_depth > 1 || relative_path.is_some()) && paginated {
                 return Err(unavailable());
             }
             let owner = session
@@ -1164,7 +1167,8 @@ impl ResultFileRead {
                 file,
                 additional: vec![],
                 tool_name: call.name.clone(),
-                file_name,
+                search_context: 0,
+                directory_query,
                 paginated,
                 relative_path,
                 recursive: max_depth > 1,
@@ -1200,7 +1204,8 @@ impl ResultFileRead {
                 file,
                 additional: vec![],
                 tool_name: call.name.clone(),
-                file_name: None,
+                search_context: params.context_lines,
+                directory_query: None,
                 paginated: false,
                 relative_path: params.relative_path,
                 recursive: false,
@@ -1234,7 +1239,8 @@ impl ResultFileRead {
                     file,
                     additional: vec![],
                     tool_name: call.name.clone(),
-                    file_name: None,
+                    search_context: 0,
+                    directory_query: None,
                     paginated: false,
                     relative_path: Some(relative_path),
                     recursive: false,
@@ -1307,7 +1313,8 @@ impl ResultFileRead {
             file: evidence.reference.clone(),
             additional: vec![],
             tool_name: call.name.clone(),
-            file_name: None,
+            search_context: 0,
+            directory_query: None,
             paginated: false,
             relative_path: None,
             recursive: false,
@@ -1476,6 +1483,11 @@ impl ResultFileRead {
                 else {
                     return Err(unavailable());
                 };
+                let matcher = self
+                    .directory_query
+                    .as_ref()
+                    .map(crate::search_matcher::DirectoryMatcher::build)
+                    .transpose()?;
                 let browse_mode = self.recursive || self.relative_path.is_some();
                 if metadata.entries.len() != 1
                     || metadata.entries[0].object_ref != self.file
@@ -1495,15 +1507,23 @@ impl ResultFileRead {
                     || metadata.next_cursor.as_ref().is_some_and(|cursor| {
                         cursor.is_empty() || cursor.len() > 128 || !cursor.is_ascii()
                     })
-                    || self.file_name.as_ref().is_some_and(|name| {
-                        metadata.directory_entries.len() > 1
-                            || metadata
-                                .directory_entries
-                                .iter()
-                                .any(|entry| entry.is_directory || entry.display_name != *name)
-                    })
                     || metadata.directory_entries.iter().any(|entry| {
-                        entry.parent_snapshot_id != self.file.snapshot_id
+                        let candidate = if browse_mode {
+                            entry.relative_path.as_deref()
+                        } else {
+                            entry.exact_name.as_deref()
+                        };
+                        matcher.as_ref().is_some_and(|m| {
+                            candidate.is_none_or(|path| {
+                                !m.matches(path)
+                                    || !entry.display_name.chars().eq(path
+                                        .rsplit('/')
+                                        .next()
+                                        .unwrap_or(path)
+                                        .chars()
+                                        .take(512))
+                            })
+                        }) || entry.parent_snapshot_id != self.file.snapshot_id
                             || entry.object_ref.as_ref().is_some_and(|r| {
                                 r.object_kind != ObjectKind::File || entry.is_directory
                             })
@@ -1544,7 +1564,17 @@ impl ResultFileRead {
                                 &group.relative_path,
                             )
                             .is_err()
-                            || group.matches.iter().any(|hit| hit.line == 0)
+                            || group.matches.iter().any(|hit| {
+                                let Some(before) = hit.line.checked_sub(hit.start_line) else {
+                                    return true;
+                                };
+                                let newlines = hit.text.matches('\n').count() as u64;
+                                hit.start_line == 0
+                                    || before > self.search_context as u64
+                                    || before > newlines
+                                    || newlines - before > self.search_context as u64
+                                    || hit.start_line.checked_add(newlines).is_none()
+                            })
                     })
                 {
                     return Err(unavailable());
@@ -2005,6 +2035,7 @@ mod tests {
         let evidence = VerifiedTextFile::from_read(
             "read-call",
             &FileContentReadOutput {
+                segments: vec![],
                 file: ObjectRef {
                     token: "file".into(),
                     snapshot_id: "file-snapshot".into(),
@@ -2191,6 +2222,7 @@ mod tests {
     #[test]
     fn read_evidence_checks_whole_content_and_binds_window_versions() {
         let mut output = FileContentReadOutput {
+            segments: vec![],
             file: ObjectRef {
                 token: "file".into(),
                 snapshot_id: "snapshot".into(),
@@ -2305,6 +2337,7 @@ mod tests {
         let (mut session, evidence, _) = fixture();
         session.bind_agent_input_targets(&[]).unwrap();
         let output = FileContentReadOutput {
+            segments: vec![],
             file: evidence.reference,
             relative_path: None,
             display_name: "notes.txt".into(),
@@ -2442,7 +2475,7 @@ mod tests {
             id: "metadata".into(),
             name: "inspect_files".into(),
             arguments_json:
-                serde_json::json!({"directory_request_id":"directory","file_name":"notes.txt"})
+                serde_json::json!({"directory_request_id":"directory","query":"^notes[.]txt$"})
                     .to_string(),
         };
         let root = crate::file_scope::select_output_directory(&session, &source, 1000).unwrap();

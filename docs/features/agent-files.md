@@ -72,13 +72,17 @@ Update and delete approvals show the file name, its SHA-256 and the source call 
 
 For a restore, review every row. Each row identifies the approved directory or command working directory, the relative file path and the action to delete, recreate or replace its contents. An overwrite warning shows the new read and the SHA-256 of the version you would replace. Approval applies once to the displayed entries. If the card or overwrite details are missing, request a fresh approval.
 
-The agent can browse approved directory trees read-only (`inspect_files` with `relative_path` and `max_depth` 1–5, skipping ignored build directories such as `.git`, `node_modules`, and `target` unless `include_ignored_dirs=true`), search text across the tree or within a single file (`search_text_files` literal or regex, accepting a directory or a single file via `relative_path` / file handle and grouping matches by file), and read, update, and delete UTF-8 text files up to 16 MiB, create new text files, and use `restore_changes` to undo protected changes.
+The agent can browse approved directory trees read-only (`inspect_files` with `relative_path` and `max_depth` 1–5, skipping ignored build directories such as `.git`, `node_modules`, and `target` unless `include_ignored_dirs=true`), search text across the tree or within a single file (`search_text_files` literal or regex, accepting a directory or a single file via `relative_path` within that directory and grouping matches by file), and read, update, and delete UTF-8 text files up to 16 MiB, create new text files, and use `restore_changes` to undo protected changes.
 
 Read-only browsing, search, and text reads inside an approved directory subtree require no per-subdirectory or per-file approval; every update, deletion and restore still requires exact confirmation and a one-use grant. Tree traversal and search automatically skip symbolic links, hard links, and known credential or private-key files; `read_text_file` returns a refusal instead of the content for known credential files, such as SSH private keys or `.env` files, and for files containing a private key; updates and new files that contain a `<redacted:` placeholder are refused.
 
 See [credential redaction](/security/ai-security-model#credential-redaction).
 
-Each read defaults to 16 KiB of text (`max_bytes` accepts 1 KiB–32 KiB, capped at 32 KiB), together with the whole file's size, line count and SHA-256. Without options it returns the start of the file and marks the result as truncated when more remains. The agent can then read a range of lines, continue a line longer than the read window from where the previous read stopped, or search for literal text and receive each match with surrounding lines (2 by default, up to 10; up to 50 matches by default, at most 200).
+Each read defaults to 16 KiB of text (`max_bytes` accepts 1 KiB–32 KiB, capped at 32 KiB), together with the whole file's size, line count and SHA-256. Without options it returns the start of the file and marks the result as truncated when more remains. The agent can then read a range of lines, continue a line longer than the read window from where the previous read stopped, or search the file and receive each match with surrounding lines (2 by default, up to 10; up to 50 matches by default, at most 200).
+
+For one file, the agent can request up to eight line ranges in one read with `ranges`. Adjacent or overlapping ranges are merged. All ranges share the byte limit for that read.
+
+`inspect_files` matches `query` against names and relative paths. `search_text_files` and `read_text_file` match file contents. All three use regular expressions by default. To find the literal text `a.b`, use `{"query":"a.b","regex":false}`. Search results group hits by file and show adjacent or overlapping context lines once.
 
 Paging through and searching the same version of a file under one read approval count as a single use.
 

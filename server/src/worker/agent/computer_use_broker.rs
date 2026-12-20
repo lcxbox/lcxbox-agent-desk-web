@@ -3040,7 +3040,7 @@ impl ComputerUseBroker {
         params: &UiInspectParams,
         ceiling: &ComputerUseSettings,
     ) -> Result<UiInspectOutput, AgentError> {
-        match self.inspect_ui_sample(params, ceiling, None)? {
+        match self.inspect_ui_sample(params, ceiling, None, ui_matcher(params)?)? {
             desk_agent_protocol::ReadContextOutput::DesktopUiInspect(output) => Ok(output),
             _ => unreachable!("single UI sample"),
         }
@@ -3051,6 +3051,7 @@ impl ComputerUseBroker {
         params: &UiInspectParams,
         ceiling: &ComputerUseSettings,
         mut report: Option<desk_agent_protocol::computer_use::UiWaitReport>,
+        matcher: UiMatcher,
     ) -> Result<desk_agent_protocol::ReadContextOutput, AgentError> {
         use desk_agent_protocol::{ReadContextOutput, computer_use::UiWaitStatus};
         params
@@ -3107,7 +3108,7 @@ impl ComputerUseBroker {
                 ));
             }
             return self
-                .inspect_application_catalog(session_id, params, ceiling)
+                .inspect_application_catalog(session_id, params, ceiling, matcher)
                 .map(ReadContextOutput::DesktopUiInspect);
         }
         let selected_application = ui_platform::selected_application(resolved_root.as_ref())?;
@@ -3185,8 +3186,12 @@ impl ComputerUseBroker {
             native_params.max_nodes -= report.visited_nodes;
             native_params.max_bytes -= report.read_bytes;
         }
-        let (mut collected, adapter_kind, adapter_version, adapter_name) =
-            ui_platform::collect(&application, &native_params, selected_window.as_deref())?;
+        let (mut collected, adapter_kind, adapter_version, adapter_name) = ui_platform::collect(
+            &application,
+            &native_params,
+            selected_window.as_deref(),
+            matcher,
+        )?;
 
         if let Some(usage) = report.as_mut() {
             ui_wait::record_sample(params, usage, &collected);
@@ -3276,18 +3281,6 @@ impl ComputerUseBroker {
                 location: node.location,
                 application_state: None,
                 element_id: Some(element_id),
-                matched_queries: params
-                    .query
-                    .as_ref()
-                    .map(|q| {
-                        ui_matching_terms(
-                            &q.queries,
-                            node.name.as_deref(),
-                            node.native_id.as_deref(),
-                            &node.role,
-                        )
-                    })
-                    .unwrap_or_default(),
                 collapsed_children,
                 ancestor_path: node.ancestor_path,
                 native_id: node.native_id,
@@ -4639,8 +4632,6 @@ impl CompactUiBudgetEstimator {
             application_state: Option<&'a desk_agent_protocol::computer_use::ApplicationState>,
             #[serde(skip_serializing_if = "Option::is_none")]
             element_id: Option<&'a str>,
-            #[serde(skip_serializing_if = "Vec::is_empty")]
-            matched_queries: &'a Vec<u32>,
             #[serde(skip_serializing_if = "is_zero_u32")]
             collapsed_children: u32,
             #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -4692,7 +4683,6 @@ impl CompactUiBudgetEstimator {
             },
             application_state: projection.application_state.as_ref(),
             element_id: projection.element_id.as_deref(),
-            matched_queries: &projection.matched_queries,
             collapsed_children: projection.collapsed_children,
             ancestor_path: &projection.ancestor_path,
             native_id: projection.native_id.as_deref(),
@@ -4890,57 +4880,26 @@ fn path_eq(left: &str, right: &str) -> bool {
     left == right
 }
 
-/// Exact selectors never infer missing names or native identifiers.
-/// Match native text and explicit bilingual control-type aliases in one OR set.
-pub(super) fn ui_matching_terms(
-    terms: &[String],
-    name: Option<&str>,
-    native_id: Option<&str>,
-    role: &str,
-) -> Vec<u32> {
-    let normalized = role.to_ascii_lowercase();
-    let mut aliases = if normalized.contains("datetime")
-        || normalized.contains("datepicker")
-        || normalized.contains("日期")
-        || normalized.contains("时间")
-    {
-        "日期 时间 日期选择器 时间选择器 date time datepicker timepicker".to_string()
-    } else if normalized.contains("popover")
-        || normalized.contains("dialog")
-        || normalized.contains("sheet")
-        || normalized.contains("对话框")
-        || normalized.contains("弹层")
-    {
-        "弹层 弹窗 对话框 popover popup dialog sheet".to_string()
-    } else if normalized.contains("textfield")
-        || normalized.contains("textarea")
-        || normalized == "edit"
-        || normalized.contains("编辑")
-        || normalized.contains("输入框")
-    {
-        "文本 输入框 编辑框 text input field edit".to_string()
-    } else if normalized.contains("button") || normalized.contains("按钮") {
-        "按钮 button".to_string()
-    } else if normalized.contains("checkbox") || normalized.contains("复选框") {
-        "复选框 checkbox".to_string()
-    } else if normalized.contains("combobox") || normalized.contains("组合框") {
-        "下拉框 组合框 combobox dropdown".to_string()
-    } else {
-        String::new()
+pub(super) type UiMatcher =
+    Option<std::sync::Arc<desk_diagnose_core::search_matcher::SearchMatcher>>;
+
+pub(super) fn ui_matcher(params: &UiInspectParams) -> Result<UiMatcher, AgentError> {
+    let Some(q) = &params.query else {
+        return Ok(None);
     };
-    if normalized.contains("window") || normalized.contains("窗口") {
-        if !aliases.is_empty() {
-            aliases.push(' ');
-        }
-        aliases.push_str("窗口 window");
-    }
-    desk_agent_protocol::matching_search_terms(
-        terms,
-        &[name.unwrap_or(""), native_id.unwrap_or(""), role, &aliases],
-    )
+    desk_agent_protocol::validate_device_query(q.query.as_deref(), q.regex, q.case_sensitive)
+        .map_err(|msg| error(AgentErrorKind::InvalidInput, msg, false))?;
+    let allow_broad = params.wait.is_none()
+        && (params.allow_unfiltered || q.element_id.is_some() || !q.roles.is_empty());
+    Ok(desk_diagnose_core::search_matcher::SearchMatcher::device(
+        q.query.as_deref(),
+        q.regex,
+        q.case_sensitive,
+        allow_broad,
+    )?
+    .map(std::sync::Arc::new))
 }
 
-#[cfg(any(not(target_os = "linux"), test))]
 pub(super) fn ui_role_matches(node_role: &str, filter: &str) -> bool {
     let needle = filter.trim();
     if needle.is_empty() {
@@ -4955,8 +4914,8 @@ pub(super) fn ui_role_matches(node_role: &str, filter: &str) -> bool {
         })
 }
 
-#[cfg(any(not(target_os = "linux"), test))]
 pub(super) fn ui_query_matches_fields(
+    matcher: &UiMatcher,
     query: Option<&desk_agent_protocol::computer_use::UiInspectQuery>,
     role: &str,
     name: Option<&str>,
@@ -4964,7 +4923,9 @@ pub(super) fn ui_query_matches_fields(
     fingerprint: Option<&str>,
 ) -> bool {
     query.is_none_or(|q| {
-        (q.queries.is_empty() || !ui_matching_terms(&q.queries, name, native_id, role).is_empty())
+        matcher
+            .as_ref()
+            .is_none_or(|m| m.ui_fields(name, native_id, role))
             && (q.roles.is_empty() || q.roles.iter().any(|filter| ui_role_matches(role, filter)))
             && q.element_id
                 .as_ref()
@@ -4974,10 +4935,12 @@ pub(super) fn ui_query_matches_fields(
 
 #[cfg(any(windows, test))]
 pub(super) fn ui_query_matches(
+    matcher: &UiMatcher,
     query: Option<&desk_agent_protocol::computer_use::UiInspectQuery>,
     node: &CollectedUiNode,
 ) -> bool {
     ui_query_matches_fields(
+        matcher,
         query,
         &node.role,
         node.name.as_deref(),
@@ -5131,15 +5094,37 @@ mod tests {
         assert!(!tree.truncated);
         let q = desk_agent_protocol::computer_use::UiInspectQuery {
             element_id: None,
-            queries: vec!["missing".into(), "button".into()],
+            query: Some("missing|button".into()),
             ..Default::default()
         };
-        assert!(ui_query_matches(Some(&q), &tree.nodes[2]));
+        assert!(ui_query_matches(
+            &q.query.as_deref().map(|s| std::sync::Arc::new(
+                desk_diagnose_core::search_matcher::SearchMatcher::build(
+                    s,
+                    q.regex,
+                    q.case_sensitive
+                )
+                .unwrap()
+            )),
+            Some(&q),
+            &tree.nodes[2]
+        ));
         let q = desk_agent_protocol::computer_use::UiInspectQuery {
-            queries: vec!["absent".into()],
+            query: Some("absent".into()),
             ..q
         };
-        assert!(!ui_query_matches(Some(&q), &tree.nodes[2]));
+        assert!(!ui_query_matches(
+            &q.query.as_deref().map(|s| std::sync::Arc::new(
+                desk_diagnose_core::search_matcher::SearchMatcher::build(
+                    s,
+                    q.regex,
+                    q.case_sensitive
+                )
+                .unwrap()
+            )),
+            Some(&q),
+            &tree.nodes[2]
+        ));
     }
 
     #[test]
@@ -5179,28 +5164,17 @@ mod tests {
 
     #[test]
     fn bilingual_control_types_match_unnamed_dates_and_popovers() {
-        let terms = vec!["标题".into(), "日期".into(), "时间".into(), "DATE".into()];
-        assert_eq!(
-            ui_matching_terms(&terms, None, Some("start-datepicker"), "AXDateTimeArea"),
-            vec![1, 2, 3]
-        );
-        assert_eq!(
-            ui_matching_terms(&["弹层".into(), "dialog".into()], None, None, "AXPopover"),
-            vec![0, 1]
-        );
-        assert_eq!(
-            ui_matching_terms(&["input".into()], None, None, "编辑"),
-            vec![0]
-        );
-        assert!(
-            ui_matching_terms(
-                &["日期".into()],
-                Some("开会"),
-                Some("title-field"),
-                "AXTextField"
-            )
-            .is_empty()
-        );
+        let terms = "标题|日期|时间|DATE";
+        let matched = |query, role| {
+            desk_diagnose_core::search_matcher::SearchMatcher::build(query, true, false)
+                .unwrap()
+                .ui_fields(None, None, role)
+        };
+        assert!(matched(terms, "AXDateTimeArea"));
+        assert!(matched("弹层|dialog", "AXPopover"));
+        assert!(matched("input", "编辑"));
+        assert!(!matched("日期", "AXTextField"));
+        assert!(!matched("text input", "AXTextField"));
         let node = CollectedUiNode {
             location: Default::default(),
             window_fingerprint: None,
@@ -5219,12 +5193,34 @@ mod tests {
             fingerprint: "date".into(),
         };
         let mut query = desk_agent_protocol::computer_use::UiInspectQuery {
-            queries: terms,
+            query: Some(terms.into()),
             ..Default::default()
         };
-        assert!(ui_query_matches(Some(&query), &node));
-        query.queries = vec!["end-datepicker".into()];
-        assert!(!ui_query_matches(Some(&query), &node));
+        assert!(ui_query_matches(
+            &query.query.as_deref().map(|s| std::sync::Arc::new(
+                desk_diagnose_core::search_matcher::SearchMatcher::build(
+                    s,
+                    query.regex,
+                    query.case_sensitive
+                )
+                .unwrap()
+            )),
+            Some(&query),
+            &node
+        ));
+        query.query = Some("end-datepicker".into());
+        assert!(!ui_query_matches(
+            &query.query.as_deref().map(|s| std::sync::Arc::new(
+                desk_diagnose_core::search_matcher::SearchMatcher::build(
+                    s,
+                    query.regex,
+                    query.case_sensitive
+                )
+                .unwrap()
+            )),
+            Some(&query),
+            &node
+        ));
     }
 
     #[test]
@@ -5249,21 +5245,65 @@ mod tests {
         };
         let mut query = UiInspectQuery {
             element_id: None,
-            queries: vec!["missing".into(), "display".into()],
+            query: Some("missing|display".into()),
             ..Default::default()
         };
-        assert!(ui_query_matches(Some(&query), &node));
-        query.queries = vec!["statictext".into()];
-        assert!(ui_query_matches(Some(&query), &node));
-        query.queries = vec!["RESU".into()];
-        assert!(ui_query_matches(Some(&query), &node));
+        assert!(ui_query_matches(
+            &query.query.as_deref().map(|s| std::sync::Arc::new(
+                desk_diagnose_core::search_matcher::SearchMatcher::build(
+                    s,
+                    query.regex,
+                    query.case_sensitive
+                )
+                .unwrap()
+            )),
+            Some(&query),
+            &node
+        ));
+        query.query = Some("statictext".into());
+        assert!(ui_query_matches(
+            &query.query.as_deref().map(|s| std::sync::Arc::new(
+                desk_diagnose_core::search_matcher::SearchMatcher::build(
+                    s,
+                    query.regex,
+                    query.case_sensitive
+                )
+                .unwrap()
+            )),
+            Some(&query),
+            &node
+        ));
+        query.query = Some("RESU".into());
+        assert!(ui_query_matches(
+            &query.query.as_deref().map(|s| std::sync::Arc::new(
+                desk_diagnose_core::search_matcher::SearchMatcher::build(
+                    s,
+                    query.regex,
+                    query.case_sensitive
+                )
+                .unwrap()
+            )),
+            Some(&query),
+            &node
+        ));
         let missing = CollectedUiNode {
             location: Default::default(),
             window_fingerprint: None,
             native_id: None,
             ..node
         };
-        assert!(!ui_query_matches(Some(&query), &missing));
+        assert!(!ui_query_matches(
+            &query.query.as_deref().map(|s| std::sync::Arc::new(
+                desk_diagnose_core::search_matcher::SearchMatcher::build(
+                    s,
+                    query.regex,
+                    query.case_sensitive
+                )
+                .unwrap()
+            )),
+            Some(&query),
+            &missing
+        ));
     }
 
     #[test]
@@ -5446,7 +5486,7 @@ mod tests {
         // enumeration or search. They still require observation permission.
         params.allow_unfiltered = false;
         params.query = Some(desk_agent_protocol::computer_use::UiInspectQuery {
-            queries: vec!["Calendar".into()],
+            query: Some("Calendar".into()),
             ..Default::default()
         });
         assert!(params.root.is_none());
@@ -5508,6 +5548,7 @@ mod tests {
                 max_nodes: 1,
                 max_bytes: 1,
             },
+            None,
             None,
         )
         .err()
@@ -7277,8 +7318,16 @@ mod tests {
         assert!(ui_role_matches("AXButton", "Button"));
         assert!(ui_role_matches("AXWindow/Sheet", "sheet"));
         assert!(!ui_role_matches("AXStaticText", "Button"));
-        assert!(!ui_matching_terms(&["window".into()], None, None, "AXWindow").is_empty());
-        assert!(!ui_matching_terms(&["窗口".into()], None, None, "AXWindow").is_empty());
+        assert!(
+            desk_diagnose_core::search_matcher::SearchMatcher::build("window", true, false)
+                .unwrap()
+                .ui_fields(None, None, "AXWindow")
+        );
+        assert!(
+            desk_diagnose_core::search_matcher::SearchMatcher::build("窗口", true, false)
+                .unwrap()
+                .ui_fields(None, None, "AXWindow")
+        );
 
         let node = CollectedUiNode {
             location: Default::default(),
@@ -7299,15 +7348,39 @@ mod tests {
         };
         let query = UiInspectQuery {
             roles: vec!["MenuItem".into(), "Button".into()],
-            queries: vec!["Save".into()],
+            query: Some("Save".into()),
+            regex: true,
+            case_sensitive: false,
             element_id: None,
         };
-        assert!(ui_query_matches(Some(&query), &node));
+        assert!(ui_query_matches(
+            &query.query.as_deref().map(|s| std::sync::Arc::new(
+                desk_diagnose_core::search_matcher::SearchMatcher::build(
+                    s,
+                    query.regex,
+                    query.case_sensitive
+                )
+                .unwrap()
+            )),
+            Some(&query),
+            &node
+        ));
         let wrong_text = UiInspectQuery {
-            queries: vec!["Cancel".into()],
+            query: Some("Cancel".into()),
             ..query
         };
-        assert!(!ui_query_matches(Some(&wrong_text), &node));
+        assert!(!ui_query_matches(
+            &wrong_text.query.as_deref().map(|s| std::sync::Arc::new(
+                desk_diagnose_core::search_matcher::SearchMatcher::build(
+                    s,
+                    wrong_text.regex,
+                    wrong_text.case_sensitive
+                )
+                .unwrap()
+            )),
+            Some(&wrong_text),
+            &node
+        ));
     }
 
     #[test]
@@ -7472,7 +7545,6 @@ mod tests {
                 },
                 application_state: None,
                 element_id: Some(elem_token.clone()),
-                matched_queries: Vec::new(),
                 collapsed_children: 0,
                 ancestor_path: Vec::new(),
                 native_id: None,

@@ -2586,7 +2586,6 @@ export type ContextAttachmentDto = {
 export const contextNoticeKindDtoEnum = {
     refreshed: "refreshed",
     restricted: "restricted",
-    trimmed: "trimmed",
     compacted: "compacted",
     automation_limit: "automation_limit",
     resume_stopped: "resume_stopped"
@@ -2747,10 +2746,6 @@ export type ContextUsageDto = {
     */
     preparedRequestBytes?: number | null;
     requestBudget?: (null | ContextRequestBudgetDto);
-    /**
-     * @type string
-    */
-    strategy: string;
     /**
      * @minLength 0
      * @type integer, int64
@@ -7751,15 +7746,6 @@ export type ConnectionsFetchedData = {
     current_connection_id: string;
 };
 
-export const contextManagementStrategyDtoEnum = {
-    window: "window",
-    checkpoint_summary: "checkpoint_summary"
-} as const;
-
-export type ContextManagementStrategyDtoEnumKey = (typeof contextManagementStrategyDtoEnum)[keyof typeof contextManagementStrategyDtoEnum];
-
-export type ContextManagementStrategyDto = ContextManagementStrategyDtoEnumKey;
-
 export type ContextManagementDto = {
     /**
      * @minLength 1
@@ -7772,10 +7758,6 @@ export type ContextManagementDto = {
      * @type integer, int64
     */
     revision: number;
-    /**
-     * @type string
-    */
-    strategy: ContextManagementStrategyDto;
     /**
      * @minLength 0
      * @type integer, int32
@@ -16843,10 +16825,6 @@ export type RestResponseContextManagementDto = {
         */
         revision: number;
         /**
-         * @type string
-        */
-        strategy: ContextManagementStrategyDto;
-        /**
          * @minLength 0
          * @type integer, int32
         */
@@ -23817,10 +23795,6 @@ export type UpdateContextManagementRequest = {
      * @type integer, int64
     */
     expectedRevision: number;
-    /**
-     * @type string
-    */
-    strategy: ContextManagementStrategyDto;
     /**
      * @minLength 0
      * @type integer, int32

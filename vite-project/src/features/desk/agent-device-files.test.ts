@@ -84,7 +84,7 @@ describe('agent-device-files', () => {
                 {
                     ReadContext: {
                         FileContentSearch: {
-                            matches: [{ relative_path: 'nested\\a.txt' }],
+                            files: [{ relative_path: 'nested\\a.txt', matches: [{ line: 4, start_line: 4, text: 'a' }] }],
                         },
                     },
                 },

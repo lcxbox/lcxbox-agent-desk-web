@@ -35,7 +35,11 @@ pub const MAX_SERVICE_PAGE_BYTES: usize = 32 * 1024;
 )]
 #[serde(default, deny_unknown_fields)]
 pub struct ServiceStatusParams {
-    pub queries: Vec<String>,
+    pub query: Option<String>,
+    #[serde(default = "crate::default_regex")]
+    pub regex: bool,
+    #[serde(default)]
+    pub case_sensitive: bool,
     pub allow_unfiltered: bool,
     pub start_types: Vec<String>,
     pub unit_file_states: Vec<String>,
@@ -47,7 +51,9 @@ pub struct ServiceStatusParams {
 impl Default for ServiceStatusParams {
     fn default() -> Self {
         Self {
-            queries: vec![],
+            query: None,
+            regex: true,
+            case_sensitive: false,
             allow_unfiltered: false,
             start_types: vec![],
             unit_file_states: vec![],
@@ -60,9 +66,7 @@ impl Default for ServiceStatusParams {
 }
 impl ServiceStatusParams {
     pub fn validate_selection(&self) -> Result<(), &'static str> {
-        if !crate::validate_search_terms(&self.queries) {
-            return Err("queries accepts at most 16 nonempty substrings, each at most 128 bytes");
-        }
+        crate::validate_device_query(self.query.as_deref(), self.regex, self.case_sensitive)?;
         for (values, allowed) in [
             (&self.start_types, WINDOWS_START_TYPES),
             (&self.unit_file_states, UNIT_FILE_STATES),
@@ -91,14 +95,14 @@ impl ServiceStatusParams {
         {
             return Err("scope must be system, user or all");
         }
-        if self.queries.is_empty()
+        if self.query.is_none()
             && self.start_types.is_empty()
             && self.unit_file_states.is_empty()
             && self.launch_policies.is_empty()
             && !self.allow_unfiltered
         {
             return Err(
-                "Search conditions are required: use queries or platform filters, or allow_unfiltered=true for enumeration",
+                "Search conditions are required: use query or platform filters, or allow_unfiltered=true for enumeration",
             );
         }
         Ok(())
@@ -185,7 +189,7 @@ mod tests {
     #[test]
     fn search_filters_and_paging_survive_binary_and_json_transport() {
         let params = ServiceStatusParams {
-            queries: vec!["Windows".into(), "服务".into()],
+            query: Some("Windows|服务".into()),
             start_types: vec!["auto".into(), "manual".into()],
             limit: 17,
             cursor: Some("opaque".into()),

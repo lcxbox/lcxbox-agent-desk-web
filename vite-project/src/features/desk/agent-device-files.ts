@@ -214,8 +214,8 @@ export function extractKnownDeviceFiles({
         if (tool.name === 'search_text_files') {
             const dir = explicitDir ?? uniqueApproved;
             const search = output && isRecord(output.ReadContext) ? output.ReadContext.FileContentSearch : null;
-            if (!dir || !isRecord(search) || !Array.isArray(search.matches)) continue;
-            for (const match of search.matches) {
+            if (!dir || !isRecord(search) || !Array.isArray(search.files)) continue;
+            for (const match of search.files) {
                 if (!isRecord(match) || typeof match.relative_path !== 'string' || !match.relative_path) continue;
                 upsertIfPreviewable(dir.deviceRef, joinDevicePath(dir.canonicalPath, match.relative_path), match.relative_path);
             }

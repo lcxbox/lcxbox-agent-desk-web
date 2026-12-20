@@ -262,7 +262,7 @@ OSS saves AI gateways, search and global policies in the same `config.toml` as h
 | `[web_search]` | `schema_version`, `provider` (`duck_duck_go`, `brave`, `tavily`), optional `api_key` |
 | `[agent_skill_settings]` | `enable_remote_skill_fetch` defaults to `true`. Set it to `false` to disable skill imports from public GitHub repositories. |
 | `[agent_bundled_skills]` | `revision`, `disabled`: names of bundled skills turned off for this server (available names: `issue-analysis`, `gmail-web`, `slack-web`), for example `["issue-analysis"]`; default empty. Unknown names reject loading. Editable on **Settings → Platform skills** |
-| `[context_management]` | `schema_version`, `strategy` (`window`, `checkpoint_summary`) |
+| `[context_management]` | `schema_version`, `revision`, `summary_max_output_tokens`, `compression_history_target_percent` (1–99, default 50) |
 | `[redaction]` | `revision`, `rules`: additional credential rules, each `{ kind, pattern }` (regular expression) or `{ kind, field }` (field name), at most 64; default empty. Invalid rules reject loading. Editable under **Settings → Credential rules**; see [credential redaction](/security/ai-security-model#credential-redaction) for the rules and checks |
 | `[subagent_policy.limits]` | `maxSubagentsPerRoot` is the number of subagents one main conversation can keep, 1 to 32, default 2. `activationModelCalls` and `activationToolCalls` are the model and tool calls a subagent can make after each task or message it receives, default 1000 and 2000 |
 | `[automation_policy]` | `schemaVersion`, `revision`, `autoTriggerEnabled` (whether the agent continues automatically when a background command or task returns its result, default `true`; with `false` the result is still added to the conversation without continuing), `maxAutoTurnsPerChain` (automatic continuations per request, `1–500`, default 100). Editable under **Settings → Automatic continuation** |
@@ -334,7 +334,7 @@ The Context management and Terminal completion pages save the following global s
 [context_management]
 schema_version = 2
 revision = "0"
-strategy = "checkpoint_summary"
+compression_history_target_percent = 50
 summary_max_output_tokens = 16384
 
 [terminal_completion]

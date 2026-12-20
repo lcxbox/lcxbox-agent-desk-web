@@ -152,6 +152,7 @@ struct WalkState {
 }
 
 struct WalkConfig {
+    matcher: super::computer_use_broker::UiMatcher,
     query: Option<desk_agent_protocol::computer_use::UiInspectQuery>,
     overview: bool,
     element_only: bool,
@@ -272,6 +273,7 @@ pub(super) fn collect_application_with_params(
     scoped_window_id: Option<u32>,
     params: &desk_agent_protocol::computer_use::UiInspectParams,
     menu_window: Option<&str>,
+    matcher: super::computer_use_broker::UiMatcher,
 ) -> Result<CollectedUiTree, AgentError> {
     let expected_image_path = expected_image_path.to_owned();
     let params = params.clone();
@@ -283,6 +285,7 @@ pub(super) fn collect_application_with_params(
             scoped_window_id,
             &params,
             selection.as_deref(),
+            matcher,
         )
     })
 }
@@ -323,6 +326,7 @@ pub(super) fn collect_application_selection(
         scoped_window_id,
         &params,
         menu_window,
+        super::computer_use_broker::ui_matcher(&params)?,
     )
 }
 
@@ -332,6 +336,7 @@ fn collect_application_with_params_inner(
     scoped_window_id: Option<u32>,
     params: &desk_agent_protocol::computer_use::UiInspectParams,
     menu_window: Option<&str>,
+    matcher: super::computer_use_broker::UiMatcher,
 ) -> Result<CollectedUiTree, AgentError> {
     if !crate::macos_permissions::probe().accessibility {
         return Err(failure(
@@ -369,6 +374,7 @@ fn collect_application_with_params_inner(
         ));
     }
     let config = WalkConfig {
+        matcher,
         query: params.query.clone(),
         overview: params.overview,
         element_only: params.element_only,
@@ -1685,6 +1691,7 @@ fn collect_focused_element_scoped(
     });
     let matches = id_ok
         && super::computer_use_broker::ui_query_matches_fields(
+            &config.matcher,
             query_no_id.as_ref(),
             &stage1.role,
             stage1.name.as_deref(),
@@ -1848,6 +1855,7 @@ fn bfs_collect(
                     .is_some_and(|target| unsafe { CFEqual(entry.element.0, target.0) != 0 })
         });
         let fields_ok = super::computer_use_broker::ui_query_matches_fields(
+            &config.matcher,
             query_without_id.as_ref(),
             &stage1.role,
             stage1.name.as_deref(),
@@ -3259,7 +3267,7 @@ mod tests {
             .find(|app| app.image_path.ends_with("/Calendar"))
             .expect("Calendar must be running");
         let query = desk_agent_protocol::computer_use::UiInspectQuery {
-            queries: vec!["AXScrollArea".into()],
+            query: Some("AXScrollArea".into()),
             ..Default::default()
         };
         let tree = collect_application_selection(
@@ -3506,7 +3514,7 @@ mod tests {
         let all = collect_application(app.process_id, &app.image_path, 12, 300, 262144).unwrap();
         let query = UiInspectQuery {
             element_id: None,
-            queries: vec!["AXStaticText".into()],
+            query: Some("AXStaticText".into()),
             ..Default::default()
         };
         let found = collect_application_selection(
@@ -3553,7 +3561,8 @@ mod tests {
             .expect("a native identifier");
         let query = UiInspectQuery {
             element_id: None,
-            queries: identified.native_id.clone().into_iter().collect(),
+            query: identified.native_id.clone(),
+            regex: false,
             ..Default::default()
         };
         let by_id = collect_application_selection(
@@ -3577,7 +3586,7 @@ mod tests {
         );
         let query = UiInspectQuery {
             element_id: None,
-            queries: vec!["nonexistent-precise-query".into()],
+            query: Some("nonexistent-precise-query".into()),
             ..Default::default()
         };
         assert!(

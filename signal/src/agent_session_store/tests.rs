@@ -222,7 +222,7 @@ async fn context_request_budget_survives_session_store_recreation() {
     };
     let owner = store().await;
     let mut session = owner.claim_turn(claim("budget-turn")).await.unwrap();
-    let policy = PinnedContextPolicy::window(
+    let policy = PinnedContextPolicy::new(
         SourceContextKey::derive(WireProtocol::OpenAiChatCompletions, "test", "test", "test"),
         1,
         16_384,

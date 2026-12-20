@@ -70,6 +70,7 @@ fn same_input(tool: &str, original: &str, resolved: &str, history: &[ChatMessage
 
 fn read_history() -> Vec<ChatMessage> {
     let read = FileContentReadOutput {
+        segments: vec![],
         file: ObjectRef {
             token: "file".into(),
             snapshot_id: "read-snapshot".into(),

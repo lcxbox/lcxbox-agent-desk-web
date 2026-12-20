@@ -812,9 +812,7 @@ fn compile(
 
 #[test]
 fn approved_ui_root_id_matches_resolved_read_on_both_surfaces() {
-    assert_ui_read_binding(
-        serde_json::json!({"root_id":"session-id","queries":["计算器","Calculator"]}),
-    );
+    assert_ui_read_binding(serde_json::json!({"root_id":"session-id","query":"计算器|Calculator"}));
 }
 
 #[test]
@@ -924,7 +922,7 @@ fn assert_ui_read_binding(input: serde_json::Value) {
             inputs.push(ordinary);
         } else {
             let mut changed = input.clone();
-            changed["queries"] = serde_json::json!(["another application"]);
+            changed["query"] = serde_json::json!("another application");
             inputs.push(changed);
         }
         for arguments in inputs {

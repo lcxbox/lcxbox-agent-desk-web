@@ -71,7 +71,11 @@ catalog!(
     ("describe_tools", "ToolDescriptionList", Inline),
     ("load_skill", "SkillLoadReceipt", Inline),
     ("read_conversation_attachment", "ReadPage", Inline),
-    ("load_conversation_history", "HistoryPage", Inline),
+    (
+        "load_conversation_history",
+        "HistoryPage / HistoricalResultPage",
+        Inline
+    ),
     ("read_memories", "MemoryReadResult", Inline),
     ("search_memories", "MemorySearchResult", Inline),
     ("read_memory_history", "MemoryHistoryResult", Inline),

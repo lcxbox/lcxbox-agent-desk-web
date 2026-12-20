@@ -161,6 +161,7 @@ fn prepare_model_budget(
         "image_input": request.tool_requirements.image_input, "response_format": format,
         "use_case": format!("{:?}", request.use_case), "output_cap": request.caller_output_hard_cap,
         "previous_cache_projection": request.previous_cache_projection,
+        "result_views":request.result_locators.iter().filter(|l|l.replay!=crate::model_context::tool_history::Replay::Full).map(|l|(&l.message_id,&l.replay)).collect::<Vec<_>>(),
     });
     let bytes = serde_json::to_vec(&neutral)
         .map_err(|_| crate::subagent::invalid("model budget request cannot be serialized"))?;

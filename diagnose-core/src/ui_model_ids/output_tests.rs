@@ -581,7 +581,7 @@ fn attachment_pages_share_inline_projection_and_keep_original_proof_on_small_sta
             let mut part=delivery.attachments.remove(0);part.metadata.source_envelope=result.data_envelope.clone();
             let original=part.clone();
             let mut refs=crate::ui_references::UiReferenceState::default();refs.observe_attachment(&part).unwrap();
-            let mut input=model_read::Input {attachment_id:part.metadata.attachment_id.clone(),cursor:None,queries:None,start_line:None,end_line:None,ignore_case:false,before_context:0,after_context:0,max_bytes:Some(512)};
+            let mut input=model_read::Input {attachment_id:part.metadata.attachment_id.clone(),cursor:None,query:None,start_line:None,end_line:None,regex:true,case_sensitive:true,context_lines:0,max_bytes:Some(512)};
             let mut body=String::new();let mut pages=0;
             loop {
                 let (wire,proof)=model_read::text_page_with_references(&part,&input,"read",100000,None,&crate::model_observability::tool::ToolObservation::default(),&crate::redaction::CustomRules::none(),&Default::default(),&mut refs).unwrap();
@@ -776,7 +776,6 @@ fn desktop_ui_inspect_final_result_view_keeps_hints_negative_facts_and_short_ids
                 location: Default::default(),
                 application_state: Some(ApplicationState::Foreground),
                 element_id: None,
-                matched_queries: vec![],
                 collapsed_children: 0,
                 ancestor_path: vec![],
                 native_id: None,
@@ -910,12 +909,12 @@ fn sent_model_output_freezes_first_send_skips_attachments_and_respects_mutators(
         input: AttachmentReadInput {
             attachment_id: "att-1".into(),
             cursor: None,
-            queries: None,
+            query: None,
             start_line: Some(1),
             end_line: Some(2),
-            ignore_case: false,
-            before_context: 0,
-            after_context: 0,
+            regex: true,
+            case_sensitive: true,
+            context_lines: 0,
             max_bytes: None,
         },
         projection_version: 1,

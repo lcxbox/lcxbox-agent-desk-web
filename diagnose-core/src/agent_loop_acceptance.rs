@@ -125,7 +125,7 @@ impl ModelSeam for CapturedModel {
         &self,
         _requirements: crate::model_capability::ModelRequirements,
     ) -> Result<crate::model_context::PinnedContextPolicy, AgentError> {
-        crate::model_context::PinnedContextPolicy::window(
+        crate::model_context::PinnedContextPolicy::new(
             SourceContextKey::derive(WireProtocol::OpenAiChatCompletions, "test", "test", "test"),
             1,
             ACCEPTANCE_MODEL_CONTEXT_BYTES,

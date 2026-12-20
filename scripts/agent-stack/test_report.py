@@ -49,7 +49,8 @@ class Reports(unittest.TestCase):
                 ('desk-diagnose-core', report.protected, core + 'request_devices::infer_single_target'),
                 ('desk-diagnose-core', report.protected, core + 'model_input::describe_error_with_schema'),
                 ('desk-signal', report.protected, host_save + '::{closure#0}'),
-                ('desk-signal', report.protected, host_save + '_response' + '::{closure#0}' * 3),
+                ('desk-signal', report.protected, host_save + '_response::{closure#0}'),
+                ('desk-signal', report.protected, '<desk_signal::agent_session_store::SignalAgentSessionStore>::save_response_with_event' + '::{closure#0}' * 3),
                 ('lcxbox-agent-desk-manager', report.protected, manager_save + '::{closure#0}'),
                 ('lcxbox-agent-desk-manager', report.protected, manager_save + '_response' + '::{closure#0}'),
                 ('lcxbox-agent-desk-server', consumer.protected, server + 'resolve_directory_target')]:
@@ -629,6 +630,19 @@ class Reports(unittest.TestCase):
         symbol = '_ZN' + ''.join(f'{len(part)}{part}' for part in parts) + '17h0123456789abcdefE'
         data = report.collect([record(4096, symbol)])
         self.assertEqual(data['frames'], {'::'.join(parts): 4096})
+
+    def test_response_storage_requires_both_trait_and_event_transaction(self):
+        for pkg, store, depth in [
+            ('desk-signal', 'desk_signal::agent_session_store::SignalAgentSessionStore', 3),
+            ('lcxbox-agent-desk-manager', 'lcxbox_agent_desk_manager::service::agent_session_store::AgentSessionStore', 1),
+        ]:
+            entry = '_<' + store + ' as desk_diagnose_core::seam::SessionSeam>::save_response'
+            write = store + '::save_response_with_event'
+            for method, count in [(entry, 1), (write, depth)]:
+                poll = method + '::_{{closure}}' * count
+                self.assertTrue(report.protected(poll))
+                self.assertTrue(any(re.search(p, poll) for p in gate.REQUIRED[pkg]))
+                self.assertFalse(any(re.search(p, method) for p in gate.REQUIRED[pkg]))
 
     def test_permission_finalization_covers_actual_transaction_poll(self):
         for package, symbol in [

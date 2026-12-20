@@ -21,14 +21,7 @@ pub(crate) fn group_messages_for_policy(
             &message.replay_disposition,
             Some(ReplayDisposition::Present { envelope }) if envelope.validate().is_ok()
         );
-        // Under Window + preserve_history, invalid replay cannot be compressed or
-        // silently dropped. Under CheckpointSummary, whole-replacement summarizes
-        // facts without provider replay.
-        if !valid_replay && policy.strategy == ContextManagementStrategy::Window {
-            return Err(ModelContextError::ProtectedReplayUnsafe(
-                message.message_id.clone(),
-            ));
-        }
+        // Unsafe replay can be summarized without resending provider state.
         group.replay_safe = valid_replay;
         group.summary_eligible = true;
         group.discard_only = false;
@@ -106,6 +99,7 @@ pub fn adopt_compatible_checkpoint(
     let mut next = state.clone();
     let mut adopted = previous.clone();
     adopted.policy_key = policy.key();
+    adopted.tools = Default::default();
     // Keep original compressor identity, covered hashes and generation intact.
     upsert_entry(&mut next, adopted);
     Ok(next)
@@ -121,7 +115,7 @@ mod tests {
             source,
             source,
         );
-        let mut policy = PinnedContextPolicy::window(source, 1, budget).unwrap();
+        let mut policy = PinnedContextPolicy::new(source, 1, budget).unwrap();
         policy.preserve_history = true;
         policy
     }
@@ -155,23 +149,21 @@ mod tests {
             answer.replay_disposition
         );
         answer.replay_disposition = Some(ReplayDisposition::legacy_unknown());
-        assert!(matches!(
-            group_messages_for_policy(&[answer], &new),
-            Err(ModelContextError::ProtectedReplayUnsafe(_))
-        ));
+        let groups = group_messages_for_policy(&[answer], &new).unwrap();
+        assert!(!groups[0].replay_safe && groups[0].summary_eligible);
     }
 
     #[test]
-    fn durable_window_rejects_overflow_instead_of_dropping_old_facts() {
+    fn durable_overflow_requires_a_checkpoint() {
         let policy = policy("model", 4096);
         let conversation = vec![
             ChatMessage::text("old", ChatRole::User, "old fact".repeat(600)),
             ChatMessage::text("new", ChatRole::User, "continue"),
         ];
-        let mut state = ModelContextState::default();
-        assert!(matches!(
-            build_model_context_view(&conversation, &mut state, &policy, 1),
-            Err(ModelContextError::ProtectedStateTooLarge { .. })
+        let state = ModelContextState::default();
+        assert!(!matches!(
+            plan_model_context(&conversation, &state, &policy, 1),
+            Ok(ContextBuildPlan::Ready(_))
         ));
         assert!(state.entries.is_empty());
     }

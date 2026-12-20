@@ -458,7 +458,7 @@ fn provider_risk_classifies_bounded_diagnostics_and_sensitive_reads() {
     assert_eq!(
         SignalAiAgentTools::capability_risk(
             process,
-            &call("read_process_list", r#"{"queries":["Calendar"]}"#)
+            &call("read_process_list", r#"{"query":"Calendar"}"#)
         )
         .unwrap(),
         CapabilityRiskTier::R0
@@ -468,7 +468,7 @@ fn provider_risk_classifies_bounded_diagnostics_and_sensitive_reads() {
             process,
             &call(
                 "read_process_list",
-                r#"{"queries":["Calendar"],"include_command_line":true}"#
+                r#"{"query":"Calendar","include_command_line":true}"#
             )
         )
         .unwrap(),

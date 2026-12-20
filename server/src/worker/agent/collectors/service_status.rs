@@ -62,14 +62,23 @@ pub fn collect(params: &ServiceStatusParams) -> Result<ServiceStatusOutput, Agen
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     {
         let deadline = Instant::now() + Duration::from_secs(15);
+        let matcher = desk_diagnose_core::search_matcher::SearchMatcher::device(
+            params.query.as_deref(),
+            params.regex,
+            params.case_sensitive,
+            params.allow_unfiltered
+                || !params.start_types.is_empty()
+                || !params.unit_file_states.is_empty()
+                || !params.launch_policies.is_empty(),
+        )?;
         let mut found = backend::enumerate(params, deadline);
         found.services.retain(|s| {
-            params.queries.is_empty()
-                || !desk_agent_protocol::matching_search_terms(
-                    &params.queries,
-                    &[&s.name, s.display_name.as_deref().unwrap_or("")],
-                )
-                .is_empty()
+            matcher.as_ref().is_none_or(|m| {
+                m.matches_line(&s.name)
+                    || s.display_name
+                        .as_deref()
+                        .is_some_and(|display| m.matches_line(display))
+            })
         });
         pagination::page_with(found, params, |service| {
             if Instant::now() >= deadline {
@@ -146,7 +155,7 @@ mod tests {
                 .all(|s| !first.services.iter().any(|f| f.name == s.name))
         );
         let one = collect(&ServiceStatusParams {
-            queries: vec!["EventLog".into()],
+            query: Some("EventLog".into()),
             start_types: vec!["auto".into()],
             ..Default::default()
         })

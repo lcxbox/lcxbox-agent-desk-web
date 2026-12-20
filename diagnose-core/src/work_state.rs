@@ -98,6 +98,7 @@ pub(crate) fn observe_handoff_aliases(
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn build(
+    tools: &crate::model_context::tool_history::ToolHistory,
     session: &PersistedAgentSession,
     references: &UiReferenceState,
     checkpoint: Option<&ContextCheckpointV1>,
@@ -208,6 +209,17 @@ pub(crate) fn build(
         }
     }
 
+    if checkpoint.is_some() {
+        let mut remaining = 1024.min(MAX_WORK_STATE_BYTES.saturating_sub(fixed_bytes));
+        for row in tools.handoff(references).take(8) {
+            if row.len() + 1 > remaining {
+                break;
+            }
+            remaining -= row.len() + 1;
+            fixed_bytes += row.len() + 1;
+            fixed_sections.push(row);
+        }
+    }
     // Build final content via `ModelContent` so server facts stay server text
     // and owner/model text carries its original DataEnvelope label.
     let mut builder = ModelContent::builder().server(&ServerText::generated(HEADER));
@@ -743,7 +755,7 @@ fn build_compaction_handoff(
         }
     }
     lines.push(
-        "Recall tools: call load_conversation_history with {around_message_id: \"msgN\"} or {before_message_id: \"msgN\"} to inspect earlier turns; call read_text_file with {file: \"fN\"} to re-read files; reference protected changes with change: \"cN\"."
+        "Recall tools: call load_conversation_history with {around_message_id: \"msgN\"} or {before_message_id: \"msgN\"} to inspect earlier turns; call read_text_file with {file: \"fN\"} only for current file state or missing ranges. For saved file content prefer load_conversation_history with result_message_id or file_index=true; reference protected changes with change: \"cN\"."
             .to_string(),
     );
 
@@ -1261,6 +1273,7 @@ mod tests {
     fn empty_state_without_checkpoint_omits_work_state_entirely() {
         let session = empty_session();
         let built = build(
+            &Default::default(),
             &session,
             &session.ui_references,
             None,
@@ -1389,6 +1402,7 @@ mod tests {
         observe_handoff_aliases(&mut session.ui_references, Some(cp), &omitted).unwrap();
         let visible = BTreeSet::from(["m-task-call".to_owned()]);
         let msg = build(
+            &Default::default(),
             &session,
             &session.ui_references,
             Some(cp),
@@ -1454,6 +1468,7 @@ mod tests {
         };
         let _ = AgentInputTarget::fixed("dev-1".into());
         let msg = build(
+            &Default::default(),
             &session,
             &session.ui_references,
             None,
@@ -1571,6 +1586,7 @@ mod tests {
         });
 
         let msg = build(
+            &Default::default(),
             &session,
             &session.ui_references,
             None,
@@ -1636,6 +1652,7 @@ mod tests {
         .unwrap();
 
         let built = build(
+            &Default::default(),
             &session,
             &session.ui_references,
             None,
@@ -1773,6 +1790,7 @@ mod tests {
 
         // 1) Immediately after compaction: surfaced.
         let built_now = build(
+            &Default::default(),
             &session,
             &session.ui_references,
             Some(&cp),
@@ -1802,6 +1820,7 @@ mod tests {
             .conversation
             .push(ChatMessage::tool_result("m-recall-res", "tc-rec", "{}"));
         let built_mid = build(
+            &Default::default(),
             &session,
             &session.ui_references,
             Some(&cp),
@@ -1822,6 +1841,7 @@ mod tests {
         let mut with_final = session.clone();
         with_final.conversation.push(final_ans);
         let built_final = build(
+            &Default::default(),
             &with_final,
             &with_final.ui_references,
             Some(&cp),
@@ -1845,6 +1865,7 @@ mod tests {
         .unwrap();
         session.conversation.push(user_next);
         let built_user = build(
+            &Default::default(),
             &session,
             &session.ui_references,
             Some(&cp),
@@ -1935,6 +1956,7 @@ mod tests {
             "m-call-b".to_owned(),
         ]);
         let msg = build(
+            &Default::default(),
             &session,
             &session.ui_references,
             None,
@@ -1993,6 +2015,7 @@ mod tests {
         // m-compacted stays in session.conversation, but is NOT in visible_message_ids.
         let visible = BTreeSet::from(["m-owner".to_owned()]);
         let msg = build(
+            &Default::default(),
             &session,
             &session.ui_references,
             None,
@@ -2066,6 +2089,7 @@ mod tests {
             updated_at: "2026-12-18T00:00:00Z".into(),
         });
         let msg = build(
+            &Default::default(),
             &session,
             &session.ui_references,
             None,

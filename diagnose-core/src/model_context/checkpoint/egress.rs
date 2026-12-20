@@ -41,7 +41,6 @@ pub fn reconcile_context_eligibility(
     // every original group is authorized again; normal planning below still
     // enforces the byte budget and performs compression when required.
     if floor > 0
-        && policy.strategy == ContextManagementStrategy::CheckpointSummary
         && entry.is_some_and(|entry| entry.checkpoint.is_none())
         && groups.iter().all(|group| group.replay_safe)
         && conversation

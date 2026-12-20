@@ -161,15 +161,15 @@ it('validates instructions by UTF-8 bytes and preserves unrelated preferences', 
     });
 });
 
-it('converts strategy to a boolean while preserving the other context limits', async () => {
+it('saves one limit while preserving the other context limit', async () => {
     const limits = { summaryMaxOutputTokens: 100, compressionHistoryTargetPercent: 50 };
-    vi.mocked(api.getContextManagement).mockResolvedValue(ok({ revision: 8, strategy: 'checkpoint_summary', ...limits }));
+    vi.mocked(api.getContextManagement).mockResolvedValue(ok({ revision: 8, ...limits }));
     vi.mocked(api.updateContextManagement).mockResolvedValue(ok({}));
-    const key = 'context_management.strategy';
+    const key = 'context_management.compression_history_target_percent';
     const row = (await fields(key))[key];
-    expect(row.value).toBe(true);
-    await row.save!(false, confirm);
-    expect(api.updateContextManagement).toHaveBeenCalledWith({ expectedRevision: 8, strategy: 'window', ...limits });
+    expect(row.value).toBe(50);
+    await row.save!(65, confirm);
+    expect(api.updateContextManagement).toHaveBeenCalledWith({ expectedRevision: 8, ...limits, compressionHistoryTargetPercent: 65 });
 });
 
 it('limits custom rules and replaces the revisioned list', async () => {

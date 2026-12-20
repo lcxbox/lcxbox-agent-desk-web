@@ -86,8 +86,10 @@ pub(super) async fn apply_checkpoint(
     // reserving budget; if actual wire encoding exceeds the limit, drop the
     // oldest remaining group and retry until it fits or the required batch fails.
     let model_conversation = session.model_conversation();
-    plan.project_with_ui_references(&model_conversation, &session.ui_references)
-        .map_err(model_context_error)?;
+    if plan.ui_references.is_none() {
+        plan.project_with_ui_references(&model_conversation, &session.ui_references)
+            .map_err(model_context_error)?;
+    }
     let (authorized_input, request) = loop {
         let authorized_input = match deps.model.model_egress_policy()? {
             Some(policy) => match crate::model_context::authorize_compression_input(
@@ -118,7 +120,7 @@ pub(super) async fn apply_checkpoint(
         if let Some(prepared) = deps.model.prepare_request(&request)? {
             if prepared.context_bytes > prepared.maximum_context_bytes {
                 match plan
-                    .drop_oldest_group(&model_conversation)
+                    .drop_oldest_for_request(&model_conversation, Some(template))
                     .map_err(model_context_error)?
                 {
                     Some(smaller) => {
@@ -175,7 +177,7 @@ pub(super) async fn apply_checkpoint(
     let mut current_request = request;
     let mut current_identity = compression_identity.clone();
     // Defer mutating `session.focus_epoch` until the retry loop exits so
-    // `agent_data::prepare_request` on `format-retry-1` still matches the
+    // `agent_data::prepare_request` on `summary-retry-1` still matches the
     // persisted session snapshot.
     let mut pending_usage = Vec::<TokenUsage>::new();
     let (turn, mut validated, compression_usage, compression_observation) = loop {
@@ -260,8 +262,7 @@ pub(super) async fn apply_checkpoint(
                 Some(FailureKind::InvalidSchema)
             }
         };
-        if let Some(kind) = disposition_failure {
-            flush_auxiliary_usage(session, &mut pending_usage);
+        let (kind, correction) = if let Some(kind) = disposition_failure {
             if let Some(context) = &compression_observation {
                 context.output(
                     match disposition {
@@ -276,91 +277,77 @@ pub(super) async fn apply_checkpoint(
                     crate::model_observability::tool::now_ms(),
                 );
             }
-            return Err(report_context_compression_failure(
-                deps.model,
-                kind,
-                Some(audit_context),
-                Some(compression_usage),
-            )
-            .await);
-        }
-        let created_at = (deps.clock)();
-        let provenance = match deps
-            .model
-            .context_compression_provenance(turn_id, &created_at)
-        {
-            Ok(provenance) => provenance,
-            Err(error) => {
-                flush_auxiliary_usage(session, &mut pending_usage);
-                return Err(error);
+            (kind, None)
+        } else {
+            let created_at = (deps.clock)();
+            let provenance = match deps
+                .model
+                .context_compression_provenance(turn_id, &created_at)
+            {
+                Ok(provenance) => provenance,
+                Err(error) => {
+                    flush_auxiliary_usage(session, &mut pending_usage);
+                    return Err(error);
+                }
+            };
+            match crate::model_context::parse_validated_context_summary_diagnosed(
+                &turn.text, &plan, provenance,
+            ) {
+                Ok(validated) => {
+                    break (turn, validated, compression_usage, compression_observation);
+                }
+                Err(parse_err) => {
+                    if let Some(context) = &compression_observation {
+                        context.output(
+                            crate::model_observability::OutputOutcome::InvalidStructuredOutput,
+                            crate::model_observability::tool::now_ms(),
+                        );
+                    }
+                    deps.model.on_context_compression_format_issue(
+                        plan.generation,
+                        attempt,
+                        parse_err.issue,
+                        turn.text.len(),
+                        parse_err.had_code_fence,
+                        &parse_err.detail,
+                    );
+                    (
+                        compression_failure_for_context_error(&parse_err.error),
+                        Some(parse_err.issue),
+                    )
+                }
             }
         };
-        match crate::model_context::parse_validated_context_summary_diagnosed(
-            &turn.text, &plan, provenance,
-        ) {
-            Ok(validated) => {
-                break (turn, validated, compression_usage, compression_observation);
-            }
-            Err(parse_err) => {
-                if let Some(context) = &compression_observation {
-                    context.output(
-                        crate::model_observability::OutputOutcome::InvalidStructuredOutput,
-                        crate::model_observability::tool::now_ms(),
-                    );
-                }
-                deps.model.on_context_compression_format_issue(
-                    plan.generation,
-                    attempt,
-                    parse_err.issue,
-                    turn.text.len(),
-                    parse_err.had_code_fence,
-                    &parse_err.detail,
-                );
-                if attempt == 0 {
-                    if !lease_is_current(deps).await {
-                        flush_auxiliary_usage(session, &mut pending_usage);
-                        return Err(report_context_compression_failure(
-                            deps.model,
-                            FailureKind::StaleContext,
-                            Some(audit_context),
-                            Some(compression_usage),
-                        )
-                        .await);
-                    }
-                    let mut retry_messages = authorized_input.as_ref().map_or_else(
-                        || crate::model_context::compression_request_messages(&plan),
-                        |input| input.messages.clone(),
-                    );
-                    crate::model_context::append_compression_format_feedback(
-                        &mut retry_messages,
-                        parse_err.issue,
-                    );
-                    let mut retry_request = build_compression_request(
-                        deps,
-                        &session.conversation_id,
-                        &plan,
-                        retry_messages,
-                    );
-                    let fits = match deps.model.prepare_request(&retry_request) {
-                        Ok(Some(prepared)) => {
-                            let ok = prepared.context_bytes <= prepared.maximum_context_bytes;
-                            if ok {
-                                retry_request.preparation = Some(Box::new(prepared));
-                            }
-                            ok
-                        }
-                        Ok(None) => true,
-                        Err(_) => false,
-                    };
-                    if fits {
-                        current_identity = format!("{compression_identity}:format-retry-1");
-                        current_request = retry_request;
-                        attempt = 1;
-                        continue;
-                    }
-                }
+        let recover_length = turn.stop_reason == crate::chat::StopReason::MaxTokens
+            && turn.tool_calls.is_empty()
+            && deps.model.supports_summary_length_recovery();
+        if attempt == 0 && (correction.is_some() || recover_length) {
+            if !lease_is_current(deps).await {
                 flush_auxiliary_usage(session, &mut pending_usage);
-                let kind = compression_failure_for_context_error(&parse_err.error);
+                return Err(report_context_compression_failure(
+                    deps.model,
+                    FailureKind::StaleContext,
+                    Some(audit_context),
+                    Some(compression_usage),
+                )
+                .await);
+            }
+            let mut retry_messages = authorized_input.as_ref().map_or_else(
+                || crate::model_context::compression_request_messages(&plan),
+                |input| input.messages.clone(),
+            );
+            if let Some(issue) = correction {
+                crate::model_context::append_compression_format_feedback(
+                    &mut retry_messages,
+                    issue,
+                );
+            } else if let Some(system) = retry_messages
+                .first_mut()
+                .filter(|m| m.role == ChatRole::System)
+            {
+                system.rewrite_instructions(format!("{}\nSERVER LENGTH CORRECTION: Return a shorter JSON summary. Keep every required field, constraints, outstanding actions, evidence sources, gaps and version changes. Prefer concise facts over quotations. Do not repeat raw tool output.",system.text));
+            } else {
+                flush_auxiliary_usage(session, &mut pending_usage);
                 return Err(report_context_compression_failure(
                     deps.model,
                     kind,
@@ -369,7 +356,34 @@ pub(super) async fn apply_checkpoint(
                 )
                 .await);
             }
+            let mut retry_request =
+                build_compression_request(deps, &session.conversation_id, &plan, retry_messages);
+            let fits = match deps.model.prepare_request(&retry_request) {
+                Ok(Some(prepared)) => {
+                    let ok = prepared.context_bytes <= prepared.maximum_context_bytes;
+                    if ok {
+                        retry_request.preparation = Some(Box::new(prepared));
+                    }
+                    ok
+                }
+                Ok(None) => true,
+                Err(_) => false,
+            };
+            if fits {
+                current_identity = format!("{compression_identity}:summary-retry-1");
+                current_request = retry_request;
+                attempt = 1;
+                continue;
+            }
         }
+        flush_auxiliary_usage(session, &mut pending_usage);
+        return Err(report_context_compression_failure(
+            deps.model,
+            kind,
+            Some(audit_context),
+            Some(compression_usage),
+        )
+        .await);
     };
     flush_auxiliary_usage(session, &mut pending_usage);
     if let Some(input) = &authorized_input {
@@ -427,7 +441,7 @@ pub(super) async fn apply_checkpoint(
     }
     let generation = plan.generation;
     let covered_message_count = plan.covered_message_count;
-    let (next_state, view, final_context_cost) =
+    let (mut next_state, mut view, final_context_cost) =
         match crate::model_context::apply_validated_checkpoint(
             &plan,
             validated,
@@ -446,6 +460,19 @@ pub(super) async fn apply_checkpoint(
                 .await);
             }
         };
+    if let Some(history) = compatible_state.tools(&view.policy_key)
+        && let Some(entry) = next_state
+            .entries
+            .iter_mut()
+            .find(|e| e.policy_key == view.policy_key)
+    {
+        entry.tools = history.checkpoint(
+            &session.conversation,
+            &plan.covered_through_message_id,
+            &session.ui_references,
+        );
+        view.tools = entry.tools.clone();
+    }
     let candidate_cp = next_state.checkpoint_for_key(&view.policy_key);
     let now_ms = if session.surface == crate::session::AgentSessionSurface::AiAgent {
         current_unix_ms(deps.clock)?
@@ -453,6 +480,7 @@ pub(super) async fn apply_checkpoint(
         0
     };
     let mut preview_refs = session.ui_references.clone();
+    preview_refs.register_message_ids(next_state.result_aliases())?;
     let preview_anchors = select_context_request_anchors(
         template,
         &view,

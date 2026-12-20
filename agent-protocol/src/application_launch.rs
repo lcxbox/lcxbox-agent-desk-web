@@ -25,7 +25,11 @@ pub struct ResolvedApplicationIdentity {
 #[serde(deny_unknown_fields)]
 pub struct ListApplicationsRequest {
     #[serde(default)]
-    pub queries: Vec<String>,
+    pub query: Option<String>,
+    #[serde(default = "crate::default_regex")]
+    pub regex: bool,
+    #[serde(default)]
+    pub case_sensitive: bool,
     #[serde(default)]
     pub allow_unfiltered: bool,
     #[serde(default = "default_limit")]
@@ -40,22 +44,12 @@ fn default_limit() -> u32 {
 impl ListApplicationsRequest {
     /// Must run before enumeration, including requests carrying a cursor.
     pub fn normalize(&mut self) -> Result<(), &'static str> {
-        if self.queries.len() > 16 || !(1..=100).contains(&self.limit) {
-            return Err("queries accepts at most 16 alternatives; limit must be 1..=100");
+        crate::validate_device_query(self.query.as_deref(), self.regex, self.case_sensitive)?;
+        if !(1..=100).contains(&self.limit) {
+            return Err("limit must be 1..=100");
         }
-        let mut normalized = Vec::new();
-        for query in &self.queries {
-            let query = query.trim();
-            if query.is_empty() || query.len() > 128 || query.contains('\0') {
-                return Err("each query must contain 1..=128 UTF-8 bytes without NUL");
-            }
-            let query = query.to_lowercase();
-            if !normalized.contains(&query) {
-                normalized.push(query);
-            }
-        }
-        if normalized.is_empty() && !self.allow_unfiltered {
-            return Err("provide queries or explicitly set allow_unfiltered=true");
+        if self.query.is_none() && !self.allow_unfiltered {
+            return Err("provide query or explicitly set allow_unfiltered=true");
         }
         if self
             .cursor
@@ -64,7 +58,6 @@ impl ListApplicationsRequest {
         {
             return Err("invalid application catalog cursor");
         }
-        self.queries = normalized;
         Ok(())
     }
 }
@@ -318,28 +311,24 @@ mod tests {
 
     #[test]
     fn search_requires_explicit_intent_even_with_cursor() {
-        for value in [
-            json!({}),
-            json!({"cursor":"existing"}),
-            json!({"queries":[]}),
-        ] {
+        for value in [json!({}), json!({"cursor":"existing"}), json!({"query":""})] {
             let mut request: ListApplicationsRequest = serde_json::from_value(value).unwrap();
             assert!(request.normalize().is_err());
         }
         let mut request: ListApplicationsRequest =
             serde_json::from_value(json!({"allow_unfiltered":true})).unwrap();
         assert!(request.normalize().is_ok());
-        request.queries = vec![" ".into()];
+        request.query = Some(" ".into());
         assert!(request.normalize().is_err());
     }
 
     #[test]
-    fn queries_are_trimmed_deduplicated_and_unicode_bounded() {
+    fn query_is_preserved_and_unicode_bounded() {
         let mut request: ListApplicationsRequest =
-            serde_json::from_value(json!({"queries":[" Chrome ","CHROME","谷歌"]})).unwrap();
+            serde_json::from_value(json!({"query":" Chrome |CHROME|谷歌"})).unwrap();
         request.normalize().unwrap();
-        assert_eq!(request.queries, ["chrome", "谷歌"]);
-        request.queries = vec!["中".repeat(43)];
+        assert_eq!(request.query.as_deref(), Some(" Chrome |CHROME|谷歌"));
+        request.query = Some("中".repeat(683));
         assert!(request.normalize().is_err());
     }
 

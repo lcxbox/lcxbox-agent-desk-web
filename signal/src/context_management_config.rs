@@ -31,7 +31,6 @@ pub async fn update(
             let next = config
                 .context_management
                 .candidate(
-                    request.strategy.into(),
                     request.summary_max_output_tokens,
                     request.compression_history_target_percent,
                 )

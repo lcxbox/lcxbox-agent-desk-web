@@ -888,6 +888,7 @@ fn a_sixteen_mebibyte_file_reads_in_windows_and_by_search() {
     );
     let found = read(TextReadSelection::Search {
         query: "needle".into(),
+        regex: true,
         case_sensitive: true,
         context_lines: 0,
         max_matches: 5,

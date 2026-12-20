@@ -41,7 +41,7 @@ use crate::context_attachment::{
 use crate::model_context::{ContextNotice, MAX_CONTEXT_NOTICES, ModelContextState};
 use crate::replay::{ReplayDisposition, ReplayUnavailableReason};
 
-pub const CONVERSATION_SCHEMA_VERSION: u16 = 61;
+pub const CONVERSATION_SCHEMA_VERSION: u16 = 63;
 /// Opaque replay is bounded independently from visible transcript text.
 pub const MAX_REPLAY_ENVELOPE_BYTES: usize = 256 * 1024;
 pub const MAX_SESSION_REPLAY_BYTES: usize = 2 * 1024 * 1024;
@@ -1181,7 +1181,6 @@ impl PersistedAgentSession {
         &self,
         replay: Option<&ReplayDisposition>,
         sent: &HashSet<String>,
-        preserve_window: bool,
         native: bool,
     ) -> bool {
         let Some(ReplayDisposition::Present { envelope }) = replay else {
@@ -1204,8 +1203,7 @@ impl PersistedAgentSession {
         let protected = crate::thinking_context::protected_replay_ids(self);
         evicted.iter().all(|index| {
             let id = &self.conversation[*index].message_id;
-            !preserve_window
-                && !sent.contains(id)
+            !sent.contains(id)
                 && !protected.contains(id)
                 && !crate::native_tools::replay_needed(self, *index)
         })
@@ -1259,6 +1257,9 @@ impl PersistedAgentSession {
         let evidence = self.agent_role.subagent().is_some()
             && self.ui_references.observe_evidence(&self.conversation)?;
         let history = self.ui_references.observe(&self.conversation)?;
+        let deliveries = self
+            .ui_references
+            .register_message_ids(self.model_context_state.result_aliases())?;
         let checkpoints = self
             .ui_references
             .register_message_ids(self.model_context_state.checkpoint_message_ids())?;
@@ -1275,7 +1276,13 @@ impl PersistedAgentSession {
                         .map(|trigger| trigger.event_id.as_str()),
                 ),
         )?;
-        Ok(files || evidence || history || checkpoints || boundaries || pending_events)
+        Ok(files
+            || evidence
+            || history
+            || checkpoints
+            || boundaries
+            || pending_events
+            || deliveries)
     }
 
     pub fn admit_owner_uploads(
@@ -1309,6 +1316,10 @@ impl PersistedAgentSession {
         let mut protected = self
             .ui_references
             .retained_call_aliases(&self.conversation, &self.permission_requests);
+        protected.extend(
+            self.ui_references
+                .message_aliases(self.model_context_state.result_aliases()),
+        );
         protected.extend(
             self.ui_references
                 .message_aliases(self.model_context_state.checkpoint_message_ids()),
@@ -4952,14 +4963,14 @@ mod tests {
             .conversation
             .push(ChatMessage::text("first", ChatRole::User, "question"));
         assert!(state.record_context_notice(
-            ContextNotice::trimmed("turn"),
+            ContextNotice::adjusted("turn", crate::model_context::ContextNoticeKind::Refreshed),
             "2026-09-05T15:00:00Z".into()
         ));
         state
             .conversation
             .push(ChatMessage::text("later", ChatRole::Assistant, "answer"));
         assert!(!state.record_context_notice(
-            ContextNotice::trimmed("turn"),
+            ContextNotice::adjusted("turn", crate::model_context::ContextNoticeKind::Refreshed),
             "2026-09-05T16:00:00Z".into()
         ));
         let restored: PersistedAgentSession =
@@ -6934,11 +6945,10 @@ mod tests {
         let mut value = session();
         let full = replay(MAX_REPLAY_ENVELOPE_BYTES);
         let sent = HashSet::from(["m0".to_owned()]);
-        assert!(value.protocol_replay_fits(Some(&full), &sent, true, false));
+        assert!(value.protocol_replay_fits(Some(&full), &sent, false));
         assert!(!value.protocol_replay_fits(
             Some(&replay(MAX_REPLAY_ENVELOPE_BYTES + 1)),
             &sent,
-            true,
             false
         ));
         let mut claude = ProviderReplayEnvelope::new(
@@ -6958,14 +6968,12 @@ mod tests {
                 envelope: claude.clone()
             }),
             &sent,
-            true,
             true
         ));
         claude.payload[0]["thinking"] = "x".repeat(padding + 1).into();
         assert!(!value.protocol_replay_fits(
             Some(&ReplayDisposition::Present { envelope: claude }),
             &sent,
-            true,
             true
         ));
         for index in 0..8 {
@@ -6979,11 +6987,10 @@ mod tests {
             value.conversation.push(message);
         }
         let half = MAX_REPLAY_ENVELOPE_BYTES / 2;
-        assert!(value.protocol_replay_fits(Some(&replay(half)), &sent, true, false));
+        assert!(value.protocol_replay_fits(Some(&replay(half)), &sent, false));
         let over = replay(half + 1);
-        assert!(!value.protocol_replay_fits(Some(&over), &sent, false, false));
-        assert!(!value.protocol_replay_fits(Some(&over), &HashSet::new(), true, false));
-        assert!(value.protocol_replay_fits(Some(&over), &HashSet::new(), false, false));
+        assert!(!value.protocol_replay_fits(Some(&over), &sent, false));
+        assert!(value.protocol_replay_fits(Some(&over), &HashSet::new(), false));
         let mut next = ChatMessage::text("last", ChatRole::Assistant, "done");
         next.replay_disposition = Some(over);
         value.conversation.push(next);
@@ -7616,8 +7623,8 @@ mod tests {
     fn checkpoint_covered_write_paths_append_instead_of_rewriting_covered_messages() {
         use crate::model_context::{
             CONTEXT_SUMMARY_PROMPT_VERSION, CONTEXT_SUMMARY_SCHEMA_VERSION, CompressorProvenanceV1,
-            ContextBuildPlan, ContextManagementStrategy, ModelContextEntry, PinnedContextPolicy,
-            apply_validated_checkpoint, parse_validated_context_summary, plan_model_context,
+            ContextBuildPlan, ModelContextEntry, PinnedContextPolicy, apply_validated_checkpoint,
+            parse_validated_context_summary, plan_model_context,
         };
         use crate::model_profile::WireProtocol;
         use crate::replay::{ReplayDisposition, SourceContextKey};
@@ -7733,10 +7740,10 @@ mod tests {
             0,
             ModelContextEntry {
                 policy_key: other_policy.key(),
-                strategy: ContextManagementStrategy::CheckpointSummary,
                 floor_group_head_message_id: None,
                 floor_after_group_head_message_id: None,
                 checkpoint: None,
+                tools: Default::default(),
                 last_used_session_version: 0,
             },
         );

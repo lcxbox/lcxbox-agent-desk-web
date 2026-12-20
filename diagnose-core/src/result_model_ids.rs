@@ -18,7 +18,9 @@ pub struct ResultLocator {
     pub message_id: String,
     pub call_id: String,
     pub handoff_id: Option<String>,
+    pub(crate) replay: crate::model_context::tool_history::Replay,
     pub(crate) literal_pipe: bool,
+    pub(crate) search: Option<crate::file_handles::search_view::Selection>,
     pub(crate) text_read: Option<crate::provider_preflight::text_file::read_window::ReadMode>,
     pub(crate) review_evidence: Option<String>,
     pub web_source_ordinals: Vec<(String, String)>,
@@ -53,12 +55,18 @@ pub fn locators(history: &[ChatMessage]) -> Vec<ResultLocator> {
                 })
                 .unwrap_or_default();
             Some(ResultLocator {
+                replay: Default::default(),
                 message_id: message.message_id.clone(),
                 call_id: call.id.clone(),
-                literal_pipe: call.name == crate::tool_names::SEARCH_TEXT_FILES
-                    && serde_json::from_str::<Value>(&call.arguments_json).is_ok_and(|v| {
-                        v["regex"] != true && v["query"].as_str().is_some_and(|q| q.contains('|'))
-                    }),
+                search: (call.name == crate::tool_names::SEARCH_TEXT_FILES)
+                    .then(|| serde_json::from_str(&call.arguments_json).ok())
+                    .flatten(),
+                literal_pipe: matches!(
+                    call.name.as_str(),
+                    crate::tool_names::SEARCH_TEXT_FILES | crate::tool_names::READ_TEXT_FILE
+                ) && serde_json::from_str::<Value>(&call.arguments_json).is_ok_and(
+                    |v| v["regex"] == false && v["query"].as_str().is_some_and(|q| q.contains('|')),
+                ),
                 text_read: crate::provider_preflight::text_file::read_window::ReadMode::from_call(
                     call,
                 ),

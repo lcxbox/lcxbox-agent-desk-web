@@ -14,9 +14,16 @@ use sysinfo::{ProcessesToUpdate, System, Users};
 const DEFAULT_LIMIT: usize = 20;
 
 /// Collect the process table, sorted per `params.sort` and truncated to the
-/// effective limit. Infallible: `sysinfo` yields best-effort data, and a host
-/// with no enumerable processes simply returns an empty list.
-pub fn collect(params: &ProcessListParams) -> ProcessListOutput {
+/// effective limit. Invalid filters fail before process collection.
+pub fn collect(
+    params: &ProcessListParams,
+) -> Result<ProcessListOutput, desk_agent_protocol::AgentError> {
+    let matcher = desk_diagnose_core::search_matcher::SearchMatcher::device(
+        params.query.as_deref(),
+        params.regex,
+        params.case_sensitive,
+        params.allow_unfiltered,
+    )?;
     let mut sys = System::new_all();
     // The first CPU sample came from `new_all`; a second after the minimum
     // interval is required for a meaningful per-process percentage.
@@ -31,12 +38,9 @@ pub fn collect(params: &ProcessListParams) -> ProcessListOutput {
         .processes()
         .values()
         .filter(|proc| {
-            params.queries.is_empty()
-                || !desk_agent_protocol::matching_search_terms(
-                    &params.queries,
-                    &[&proc.name().to_string_lossy()],
-                )
-                .is_empty()
+            matcher
+                .as_ref()
+                .is_none_or(|m| m.matches_line(&proc.name().to_string_lossy()))
         })
         .map(|proc| {
             let user = proc
@@ -49,10 +53,6 @@ pub fn collect(params: &ProcessListParams) -> ProcessListOutput {
             // data was withheld rather than absent.
             let command_line_redacted = params.include_command_line && !proc.cmd().is_empty();
             ProcessEntry {
-                matched_queries: desk_agent_protocol::matching_search_terms(
-                    &params.queries,
-                    &[&proc.name().to_string_lossy()],
-                ),
                 pid: proc.pid().as_u32(),
                 name: proc.name().to_string_lossy().into_owned(),
                 cpu_percent: Some(proc.cpu_usage()),
@@ -89,10 +89,10 @@ pub fn collect(params: &ProcessListParams) -> ProcessListOutput {
         }
     }
 
-    ProcessListOutput {
+    Ok(ProcessListOutput {
         processes: entries,
         truncated,
-    }
+    })
 }
 
 #[cfg(test)]
@@ -102,7 +102,9 @@ mod tests {
     fn params(limit: u32, sort: ProcessSort, include_command_line: bool) -> ProcessListParams {
         ProcessListParams {
             allow_unfiltered: false,
-            queries: Vec::new(),
+            query: None,
+            regex: true,
+            case_sensitive: false,
             include_details: true,
             limit,
             sort,
@@ -112,7 +114,7 @@ mod tests {
 
     #[test]
     fn batch_name_filter_runs_before_limit_and_discovery_omits_details() {
-        let full = collect(&params(100_000, ProcessSort::Pid, false));
+        let full = collect(&params(100_000, ProcessSort::Pid, false)).unwrap();
         let own = full
             .processes
             .iter()
@@ -120,15 +122,20 @@ mod tests {
             .unwrap();
         let query = ProcessListParams {
             allow_unfiltered: false,
-            queries: vec!["no-such-process-1234567890".into(), own.name.to_uppercase()],
+            query: Some(format!(
+                "no-such-process-1234567890|{}",
+                regex::escape(&own.name.to_uppercase())
+            )),
+            regex: true,
+            case_sensitive: false,
             include_details: false,
             limit: 1,
             sort: ProcessSort::Pid,
             include_command_line: false,
         };
-        let found = collect(&query);
+        let found = collect(&query).unwrap();
         assert_eq!(found.processes.len(), 1);
-        assert_eq!(found.processes[0].matched_queries, vec![1]);
+        assert_eq!(found.processes[0].name, own.name);
         assert!(found.processes[0].cpu_percent.is_none());
         assert!(found.processes[0].memory_bytes.is_none());
         assert!(
@@ -145,7 +152,7 @@ mod tests {
         // truncate us out. We assert self-presence rather than "every pid > 0":
         // pid 0 is legitimate on Windows (the System Idle Process), so the
         // latter is a false invariant.
-        let out = collect(&params(100_000, ProcessSort::Pid, false));
+        let out = collect(&params(100_000, ProcessSort::Pid, false)).unwrap();
         assert!(!out.processes.is_empty());
         let self_pid = std::process::id();
         assert!(
@@ -156,7 +163,7 @@ mod tests {
 
     #[test]
     fn cpu_desc_sort_is_monotonic() {
-        let out = collect(&params(0, ProcessSort::CpuDesc, false));
+        let out = collect(&params(0, ProcessSort::CpuDesc, false)).unwrap();
         for win in out.processes.windows(2) {
             assert!(win[0].cpu_percent >= win[1].cpu_percent);
         }
@@ -164,7 +171,7 @@ mod tests {
 
     #[test]
     fn memory_desc_sort_is_monotonic() {
-        let out = collect(&params(0, ProcessSort::MemoryDesc, false));
+        let out = collect(&params(0, ProcessSort::MemoryDesc, false)).unwrap();
         for win in out.processes.windows(2) {
             assert!(win[0].memory_bytes >= win[1].memory_bytes);
         }
@@ -172,7 +179,7 @@ mod tests {
 
     #[test]
     fn pid_sort_is_ascending() {
-        let out = collect(&params(0, ProcessSort::Pid, false));
+        let out = collect(&params(0, ProcessSort::Pid, false)).unwrap();
         for win in out.processes.windows(2) {
             assert!(win[0].pid <= win[1].pid);
         }
@@ -180,9 +187,9 @@ mod tests {
 
     #[test]
     fn explicit_limit_truncates_and_flags() {
-        let full = collect(&params(0, ProcessSort::Pid, false));
+        let full = collect(&params(0, ProcessSort::Pid, false)).unwrap();
         // Only meaningful when the host has more than one process (it always does).
-        let out = collect(&params(1, ProcessSort::Pid, false));
+        let out = collect(&params(1, ProcessSort::Pid, false)).unwrap();
         assert_eq!(out.processes.len(), 1);
         if full.processes.len() > 1 {
             assert!(out.truncated);
@@ -194,11 +201,11 @@ mod tests {
         // With command lines requested, at least one real process (e.g. the
         // test runner) has a non-empty cmd and must be flagged redacted; the
         // raw line itself is never emitted.
-        let out = collect(&params(0, ProcessSort::CpuDesc, true));
+        let out = collect(&params(0, ProcessSort::CpuDesc, true)).unwrap();
         assert!(out.processes.iter().any(|p| p.command_line_redacted));
 
         // Without the request, nothing is flagged redacted.
-        let plain = collect(&params(0, ProcessSort::CpuDesc, false));
+        let plain = collect(&params(0, ProcessSort::CpuDesc, false)).unwrap();
         assert!(plain.processes.iter().all(|p| !p.command_line_redacted));
     }
 }

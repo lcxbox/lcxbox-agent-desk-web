@@ -93,7 +93,7 @@ async fn application_catalog_passes_observation_gate_and_reaches_remote_dispatch
     // reached only after parsing, the observation gate, and envelope validation.
     // No native application enumeration or launch is performed by this test.
     for arguments in [
-        r#"{"queries":["chrome","谷歌浏览器"],"limit":20}"#,
+        r#"{"query":"chrome|谷歌浏览器","limit":20}"#,
         r#"{"allow_unfiltered":true,"limit":1}"#,
     ] {
         let call = ToolCall {

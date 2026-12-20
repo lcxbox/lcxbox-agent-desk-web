@@ -147,7 +147,12 @@ pub async fn claim_goal(
             txn,
             session,
             "goal",
-            &format!("{}:{}", goal.goal_id, goal.source_message_id),
+            // A scheduled input can seal an earlier interval for this goal.
+            // Reclaims of the same segment share its native sequence.
+            &format!(
+                "{}:{}:{}",
+                goal.goal_id, goal.source_message_id, goal.slice_seq
+            ),
         )
         .await?;
     }

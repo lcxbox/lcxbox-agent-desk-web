@@ -471,7 +471,7 @@ async fn context_assembly_keeps_current_facts_after_personalization_and_before_t
         .unwrap()
         .unwrap(),
     );
-    let policy = crate::model_context::PinnedContextPolicy::window(
+    let policy = crate::model_context::PinnedContextPolicy::new(
         crate::replay::SourceContextKey::derive(
             crate::model_profile::WireProtocol::OpenAiChatCompletions,
             "model",
@@ -483,7 +483,8 @@ async fn context_assembly_keeps_current_facts_after_personalization_and_before_t
     )
     .unwrap();
     let view = crate::model_context::ModelContextView {
-        notice_kind: crate::model_context::ContextNoticeKind::Refreshed,
+        tools: Default::default(),
+        notice_kind: Some(crate::model_context::ContextNoticeKind::Refreshed),
         messages: vec![ChatMessage::text(
             "question",
             ChatRole::User,
@@ -580,7 +581,8 @@ fn anchors_select_mandatory_then_newest_within_half_budget_for_main_and_subagent
     )
     .unwrap();
     let view = ModelContextView {
-        notice_kind: ContextNoticeKind::Compacted,
+        tools: Default::default(),
+        notice_kind: Some(ContextNoticeKind::Compacted),
         messages: vec![ChatMessage::context_summary("checkpoint:1", "{}")],
         policy_key: policy.key(),
         floor_group_head_message_id: None,

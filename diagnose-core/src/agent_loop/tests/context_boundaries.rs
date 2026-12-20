@@ -60,6 +60,17 @@ impl ToolSeam for AuditedGrantTools {
 
 impl RebuildingModel<'_> {
     fn body(&self, request: &ModelRequest) -> serde_json::Value {
+        let projected;
+        let request = if request
+            .messages
+            .iter()
+            .any(|m| m.message_id.starts_with("receipt-capacity-"))
+        {
+            projected = crate::ui_model_ids::project_request(request);
+            &projected
+        } else {
+            request
+        };
         serde_json::json!({"protocol_framing": if self.policy.is_some() && request.use_case == crate::model_profile::ModelUseCase::Agent { "p".repeat(5000) } else { String::new() }, "messages": request.messages.iter().map(|message| serde_json::json!({
             "role": message.role.as_str(), "content": message.text, "tool_calls": message.tool_calls,
             "tool_call_id": message.tool_call_id,
@@ -980,10 +991,10 @@ async fn pressure_rebuilds_the_step_and_compresses_only_if_the_receipt_still_doe
                 .entries
                 .push(crate::model_context::ModelContextEntry {
                     policy_key: old.key(),
-                    strategy: old.strategy,
                     floor_group_head_message_id: None,
                     floor_after_group_head_message_id: None,
                     checkpoint: None,
+                    tools: Default::default(),
                     last_used_session_version: session.version,
                 });
         }
@@ -1339,3 +1350,7 @@ async fn an_interactive_command_is_proposed_only_while_the_owner_is_at_hand() {
         }
     }
 }
+
+mod capacity;
+
+mod experiments;

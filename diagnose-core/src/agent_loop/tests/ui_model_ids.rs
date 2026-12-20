@@ -32,7 +32,7 @@ async fn model_ids_resolve_for_execution_without_rewriting_original_proposal() {
             broad.clone(),
             "2026-09-11T00:00:00Z",
         );
-        initial.conversation.push(ChatMessage::agent_tool_calls(
+        initial.conversation.push(replayable_calls(
             "prior-call",
             "",
             vec![crate::chat::ToolCallRef {
@@ -46,7 +46,7 @@ async fn model_ids_resolve_for_execution_without_rewriting_original_proposal() {
             "os":"macos","interactive_session_incarnation":"worker"
         }}}).to_string()));
         *sess.inner.borrow_mut() = Some(initial);
-        let input = r#"{"root_id":"s1","queries":["Calendar"]}"#;
+        let input = r#"{"root_id":"s1","query":"Calendar"}"#;
         let requests = Rc::new(RefCell::new(vec![]));
         let model = ScriptModel {
             turns: RefCell::new(

@@ -129,6 +129,7 @@ pub mod result_model_ids;
 pub mod retry_backoff;
 pub mod schedule;
 pub mod seam;
+pub mod search_matcher;
 pub mod secret_admission;
 pub mod session;
 pub mod session_reclaim;

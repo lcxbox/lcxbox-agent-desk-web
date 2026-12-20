@@ -2317,7 +2317,7 @@ fn every_tool_effect_is_classified_for_continuation() {
 #[test]
 fn the_model_guard_records_step_result_missing() {
     let (mut stored, _, _) = crate::grant_disclosure::tests::fixture();
-    stored.conversation.push(ChatMessage::agent_tool_calls(
+    stored.conversation.push(replayable_calls(
         "assistant",
         "",
         vec![crate::chat::ToolCallRef {

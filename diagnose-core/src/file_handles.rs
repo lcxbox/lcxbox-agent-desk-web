@@ -92,8 +92,9 @@ pub(crate) struct TextReadKey {
 #[derive(PartialEq, Eq, Hash)]
 enum ReadPosition {
     Line(u64),
+    Ranges(Vec<desk_agent_protocol::computer_use::TextLineRange>),
     Byte(u64),
-    Search(String, bool),
+    Search(String, bool, bool),
 }
 
 /// Group aliases for counting only. Authorization still resolves the original call.
@@ -129,18 +130,22 @@ pub(crate) fn text_read_key(
         TextReadSelection::Whole | TextReadSelection::Bytes { start_byte: 0 } => {
             ReadPosition::Line(1)
         }
+        TextReadSelection::Ranges { ranges } => ReadPosition::Ranges(ranges),
+        TextReadSelection::Lines {
+            start_line,
+            max_lines: Some(limit),
+        } => ReadPosition::Ranges(vec![desk_agent_protocol::computer_use::TextLineRange {
+            start_line,
+            end_line: start_line.saturating_add(limit - 1),
+        }]),
         TextReadSelection::Lines { start_line, .. } => ReadPosition::Line(start_line),
         TextReadSelection::Bytes { start_byte } => ReadPosition::Byte(start_byte),
         TextReadSelection::Search {
-            mut query,
+            query,
+            regex,
             case_sensitive,
             ..
-        } => {
-            if !case_sensitive {
-                query.make_ascii_lowercase();
-            }
-            ReadPosition::Search(query, case_sensitive)
-        }
+        } => ReadPosition::Search(query, regex, case_sensitive),
     };
     Some(TextReadKey {
         device: binding.device_id.clone(),
@@ -994,6 +999,7 @@ impl UiReferenceState {
 }
 
 mod projection;
+pub(crate) mod search_view;
 
 #[cfg(test)]
 pub(crate) mod tests;

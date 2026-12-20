@@ -265,7 +265,7 @@ const MESSAGE_PREFIX: &str = "msg";
 const RECORD_PREFIXES: &[&str] = &["sc", "mem", ATTACHMENT_PREFIX, MESSAGE_PREFIX];
 
 /// Conversation history pages are server-labelled run control results.
-fn is_history_result(message: &ChatMessage) -> bool {
+pub(crate) fn is_history_result(message: &ChatMessage) -> bool {
     message.role == ChatRole::Tool
         && message.data_envelope.as_ref().is_some_and(|label| {
             label.provenance.source_provider_id == crate::dynamic_run::RUN_CONTROL_PROVIDER_ID
@@ -1715,7 +1715,11 @@ impl UiReferenceState {
                 );
             }
             if tool == crate::conversation_history::LOAD_CONVERSATION_HISTORY_TOOL_NAME {
-                for field in ["before_message_id", "around_message_id"] {
+                for field in [
+                    "before_message_id",
+                    "around_message_id",
+                    "result_message_id",
+                ] {
                     if let Some(id) = value.get(field).and_then(Value::as_str) {
                         found.push(id.to_owned());
                     }
@@ -2089,6 +2093,9 @@ impl UiReferenceState {
                 }
             }
             if let Some(selection) = receipt.get_mut("selection") {
+                if let Some(fields) = selection.as_object_mut() {
+                    fields.remove("query");
+                }
                 self.project_cursors(
                     crate::conversation_attachment::READ_ATTACHMENT_TOOL,
                     selection,
@@ -2269,7 +2276,11 @@ impl UiReferenceState {
             *id = Value::String(self.expand_record_id(ATTACHMENT_PREFIX, selected)?);
         }
         if tool == crate::conversation_history::LOAD_CONVERSATION_HISTORY_TOOL_NAME {
-            for field in ["before_message_id", "around_message_id"] {
+            for field in [
+                "before_message_id",
+                "around_message_id",
+                "result_message_id",
+            ] {
                 if let Some(id) = value.get_mut(field)
                     && let Some(selected) = id.as_str()
                 {
@@ -2436,8 +2447,7 @@ mod tests {
         let original = ToolCall {
             id: "inspect".into(),
             name: "inspect_desktop_ui".into(),
-            arguments_json: r#"{ "target_ref": "device", "root_id": "a1", "queries": ["a1"] }"#
-                .into(),
+            arguments_json: r#"{ "target_ref": "device", "root_id": "a1", "query":"a1" }"#.into(),
         };
         let executed =
             crate::ui_model_ids::resolve_session_call_with_context(&original, &session, 0, None)
@@ -2453,7 +2463,7 @@ mod tests {
         assert_eq!(canonical(&recorded), canonical(&executed));
         let value: Value = serde_json::from_str(&recorded.arguments_json).unwrap();
         assert_eq!(value["root"], native);
-        assert_eq!(value["queries"], serde_json::json!(["a1"]));
+        assert_eq!(value["query"], serde_json::json!("a1"));
         assert_eq!(
             canonical(&crate::ui_model_ids::resolve_recorded_call(&executed, &session).unwrap()),
             canonical(&executed)
@@ -2505,7 +2515,7 @@ mod tests {
         assert!(crate::ui_model_ids::resolve_recorded_call(&wrong_kind, &session).is_err());
         assert_eq!(
             original.arguments_json,
-            r#"{ "target_ref": "device", "root_id": "a1", "queries": ["a1"] }"#
+            r#"{ "target_ref": "device", "root_id": "a1", "query":"a1" }"#
         );
     }
 
@@ -2580,7 +2590,7 @@ mod tests {
         let call = ToolCall {
             id: "read".into(),
             name: "inspect_desktop_ui".into(),
-            arguments_json: serde_json::json!({"root_id":"a1","queries":["Calendar"]}).to_string(),
+            arguments_json: serde_json::json!({"root_id":"a1","query":"Calendar"}).to_string(),
         };
         let resolved =
             crate::ui_model_ids::resolve_session_call_with_context(&call, &session, 1, None)
@@ -2641,7 +2651,7 @@ mod reference_lifecycle_tests {
         let history = crate::result_model_ids::tests::evidence(
             "read_service_status",
             "services",
-            json!({"queries":["ssh"]}),
+            json!({"query":"ssh"}),
             json!({"ReadContext":{"ServiceStatus":{"next_cursor":"complete-query-bound-service-cursor","complete":false}}}),
         );
         let mut references = UiReferenceState::default();
@@ -2656,15 +2666,15 @@ mod reference_lifecycle_tests {
         let call = ToolCall {
             id: "next".into(),
             name: "read_service_status".into(),
-            arguments_json: json!({"queries":["ssh"],"cursor":"cur1"}).to_string(),
+            arguments_json: json!({"query":"ssh","cursor":"cur1"}).to_string(),
         };
         let (expanded, _) = references.expand_call(&call).unwrap();
         let value: Value = serde_json::from_str(&expanded.arguments_json).unwrap();
         assert_eq!(value["cursor"], "complete-query-bound-service-cursor");
-        assert_eq!(value["queries"], json!(["ssh"]));
+        assert_eq!(value["query"], json!("ssh"));
         for invalid in ["c1", "cur2", "123", "complete-query-bound-service-cursor"] {
             let forged = ToolCall {
-                arguments_json: json!({"queries":["ssh"],"cursor":invalid}).to_string(),
+                arguments_json: json!({"query":"ssh","cursor":invalid}).to_string(),
                 ..call.clone()
             };
             assert!(references.expand_call(&forged).is_err(), "{invalid}");

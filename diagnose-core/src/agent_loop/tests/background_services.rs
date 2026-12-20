@@ -281,7 +281,7 @@ async fn a_settled_stop_is_the_call_result_and_acked_after_the_whole_group() {
     {
         let mut held = sess.inner.borrow_mut();
         let session = held.as_mut().unwrap();
-        session.conversation.push(ChatMessage::agent_tool_calls(
+        session.conversation.push(replayable_calls(
             "start-service",
             "",
             vec![ToolCallRef {
@@ -495,7 +495,7 @@ fn settled_session_of(calls: &[(&str, &str, &str)]) -> MemSession {
         "2026-06-20T00:00:00Z",
     );
     for (index, (name, arguments, task)) in calls.iter().enumerate() {
-        s.conversation.push(ChatMessage::agent_tool_calls(
+        s.conversation.push(replayable_calls(
             format!("start-{index}"),
             "",
             vec![ToolCallRef {

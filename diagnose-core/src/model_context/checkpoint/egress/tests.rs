@@ -51,11 +51,8 @@ fn history() -> Vec<ChatMessage> {
 }
 
 #[test]
-fn time_alone_never_advances_history_floor_in_either_strategy() {
-    for strategy in [
-        ContextManagementStrategy::Window,
-        ContextManagementStrategy::CheckpointSummary,
-    ] {
+fn time_alone_never_advances_history_floor() {
+    {
         let mut conversation = vec![user("old", 100), user("recent", 100)];
         let mut output = user("background-result", 100);
         output.role = ChatRole::UntrustedOutput;
@@ -71,8 +68,7 @@ fn time_alone_never_advances_history_floor_in_either_strategy() {
         }
         let original = conversation.clone();
         let state = ModelContextState::default();
-        let mut pinned = context_policy();
-        pinned.strategy = strategy;
+        let pinned = context_policy();
         let mut protection = ContextProtectionSet::default();
         protection.protect_message("recent");
         for now in [499, 500, 1_000_000, 86_400_000] {
@@ -157,10 +153,10 @@ fn completed_tool_call_and_result_remain_paired_on_next_day_followup() {
     let mut restricted = ModelContextState::default();
     restricted.entries.push(ModelContextEntry {
         policy_key: context_policy().key(),
-        strategy: ContextManagementStrategy::CheckpointSummary,
         floor_group_head_message_id: Some("followup".into()),
         floor_after_group_head_message_id: None,
         checkpoint: None,
+        tools: Default::default(),
         last_used_session_version: 1,
     });
     let repair = reconcile_context_eligibility(
@@ -198,12 +194,8 @@ fn completed_tool_call_and_result_remain_paired_on_next_day_followup() {
             .len(),
         1
     );
-    for strategy in [
-        ContextManagementStrategy::Window,
-        ContextManagementStrategy::CheckpointSummary,
-    ] {
-        let mut pinned = context_policy();
-        pinned.strategy = strategy;
+    {
+        let pinned = context_policy();
         let state = ModelContextState::default();
         assert!(
             reconcile_context_eligibility(
@@ -925,12 +917,8 @@ fn prompt_permission_resume_keeps_fresh_history_without_a_notice() {
         .expires_at_unix_ms = Some(300_000);
     let mut egress = policy();
     egress.permission_resume = true;
-    for strategy in [
-        ContextManagementStrategy::Window,
-        ContextManagementStrategy::CheckpointSummary,
-    ] {
-        let mut pinned = context_policy();
-        pinned.strategy = strategy;
+    {
+        let pinned = context_policy();
         assert!(
             reconcile_context_eligibility(
                 &egress,
@@ -962,12 +950,8 @@ fn unauthorized_history_is_preserved_and_blocks_egress_in_both_strategies() {
         .unwrap()
         .allowed_destinations
         .clear();
-    for strategy in [
-        ContextManagementStrategy::Window,
-        ContextManagementStrategy::CheckpointSummary,
-    ] {
-        let mut pinned = context_policy();
-        pinned.strategy = strategy;
+    {
+        let pinned = context_policy();
         let state = ModelContextState::default();
         assert!(
             reconcile_context_eligibility(
@@ -1009,12 +993,8 @@ fn delayed_permission_resume_keeps_history_in_both_strategies() {
         .expires_at_unix_ms = Some(61_000);
     let mut egress = policy();
     egress.permission_resume = true;
-    for strategy in [
-        ContextManagementStrategy::Window,
-        ContextManagementStrategy::CheckpointSummary,
-    ] {
-        let mut pinned = context_policy();
-        pinned.strategy = strategy;
+    {
+        let pinned = context_policy();
         let repair = reconcile_context_eligibility(
             &egress,
             &conversation,

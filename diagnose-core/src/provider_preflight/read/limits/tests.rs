@@ -64,6 +64,7 @@ fn read_limits_narrow_typed_bounds_without_dropping_selected_roots() {
 fn read_output_limits_count_wire_bytes_and_actual_projections() {
     let registry = crate::ai_agent::ai_agent_provider_registry();
     let text = output(ReadContextOutput::FileContentRead(FileContentReadOutput {
+        segments: vec![],
         file: reference(),
         relative_path: None,
         display_name: "synthetic".into(),
@@ -148,7 +149,6 @@ fn desktop_ui_limits_narrow_request_and_count_returned_nodes() {
         location: Default::default(),
         application_state: None,
         element_id: None,
-        matched_queries: Vec::new(),
         collapsed_children: 0,
         ancestor_path: Vec::new(),
         native_id: None,

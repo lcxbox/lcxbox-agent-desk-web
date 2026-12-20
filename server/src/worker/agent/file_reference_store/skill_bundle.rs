@@ -173,6 +173,7 @@ mod tests {
 
     #[test]
     fn materialize_writes_non_executable_files_never_overwrites_and_blocks_symlinks() {
+        let _guard = file_store_test_lock();
         let root = tempfile::tempdir().unwrap();
         let outside = tempfile::tempdir().unwrap();
         let root_ref = resolve_directory(&root.path().to_string_lossy())

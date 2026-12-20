@@ -8,7 +8,6 @@ pub struct ContextUsageBasis {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     wire_snapshot: Option<ContextWireSnapshot>,
     pub limit_bytes: usize,
-    pub strategy: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     request_budget: Option<ContextRequestBudget>,
     retained_ids: Vec<String>,
@@ -33,7 +32,6 @@ pub struct ContextUsage {
     pub latest_model_call: Option<crate::thinking_context::ProviderContextObservation>,
     pub used_bytes: usize,
     pub limit_bytes: usize,
-    pub strategy: String,
     pub breakdown: ContextUsageBreakdown,
     pub request_budget: Option<ContextRequestBudget>,
 }
@@ -91,13 +89,6 @@ impl ContextUsageBasis {
             wire_snapshot: None,
             limit_bytes: policy.history_context_bytes(),
             request_budget: None,
-            strategy: match policy.strategy {
-                crate::model_context::ContextManagementStrategy::Window => "window",
-                crate::model_context::ContextManagementStrategy::CheckpointSummary => {
-                    "checkpoint_summary"
-                }
-            }
-            .into(),
             retained_ids: projected
                 .iter()
                 .filter(|m| ids.contains(m.message_id.as_str()))
@@ -231,7 +222,6 @@ impl ContextUsageBasis {
             latest_model_call: None,
             used_bytes,
             limit_bytes: self.limit_bytes,
-            strategy: self.strategy.clone(),
             breakdown,
             request_budget: self
                 .request_budget
@@ -248,7 +238,7 @@ mod tests {
     use crate::{chat::ChatRole, model_profile::WireProtocol, replay::SourceContextKey};
 
     fn policy() -> PinnedContextPolicy {
-        PinnedContextPolicy::window(
+        PinnedContextPolicy::new(
             SourceContextKey::derive(
                 WireProtocol::OpenAiChatCompletions,
                 "provider",
@@ -401,9 +391,8 @@ mod tests {
     }
 
     #[test]
-    fn preserves_strategy_and_reports_overflow_without_clamping_actual_usage() {
-        let mut policy = policy();
-        policy.strategy = crate::model_context::ContextManagementStrategy::CheckpointSummary;
+    fn reports_overflow_without_clamping_actual_usage() {
+        let policy = policy();
         let basis = ContextUsageBasis::observe(&[], &[], &policy);
         let message = ChatMessage::text(
             "large",
@@ -411,7 +400,6 @@ mod tests {
             "x".repeat(policy.max_context_bytes),
         );
         let usage = basis.usage(&[message]).unwrap();
-        assert_eq!(usage.strategy, "checkpoint_summary");
         assert!(usage.used_bytes > usage.limit_bytes);
     }
 
@@ -481,7 +469,7 @@ mod tests {
             "model",
             "test",
         );
-        let policy = PinnedContextPolicy::window(source, 1, 8192).unwrap();
+        let policy = PinnedContextPolicy::new(source, 1, 8192).unwrap();
         let history = vec![ChatMessage::text(
             "id",
             crate::chat::ChatRole::Tool,

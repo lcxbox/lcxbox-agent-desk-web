@@ -579,7 +579,7 @@ mod tests {
     fn baseline(versions: Versions, projection: NativeTools) -> ToolView {
         let source =
             crate::replay::SourceContextKey::derive(WireProtocol::AnthropicMessages, "a", "x", "y");
-        let key = PinnedContextPolicy::window(source.clone(), 1, crate::MIN_MODEL_CONTEXT_BYTES)
+        let key = PinnedContextPolicy::new(source.clone(), 1, crate::MIN_MODEL_CONTEXT_BYTES)
             .unwrap()
             .key();
         ToolView {

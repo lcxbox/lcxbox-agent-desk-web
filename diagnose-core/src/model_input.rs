@@ -1333,7 +1333,7 @@ mod tests {
             ),
             (
                 "inspect_desktop_ui",
-                json!({"element_id":"control","element_only":true,"queries":["wrong"]}),
+                json!({"element_id":"control","element_only":true,"query":"wrong"}),
             ),
             ("inspect_files", json!({"cursor":"cursor","paginate":false})),
             ("read_text_file", json!({"entry_name":"notes.txt"})),
@@ -1356,7 +1356,7 @@ mod tests {
             ),
             (
                 "read_conversation_attachment",
-                json!({"attachment_id":"part","queries":["test"],"start_line":1}),
+                json!({"attachment_id":"part","query":"test","start_line":1}),
             ),
         ];
         for (name, input) in cases {

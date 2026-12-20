@@ -7,6 +7,7 @@ impl ComputerUseBroker {
         session_id: &str,
         params: &UiInspectParams,
         ceiling: &ComputerUseSettings,
+        matcher: UiMatcher,
     ) -> Result<UiInspectOutput, AgentError> {
         let (applications, truncated) = ui_platform::running_applications()?;
         if !truncated {
@@ -21,7 +22,7 @@ impl ComputerUseBroker {
             (application, metadata)
         });
         let mut output =
-            self.project_application_catalog(session_id, params, ceiling, applications)?;
+            self.project_application_catalog(session_id, params, ceiling, matcher, applications)?;
         output.truncated |= truncated;
         Ok(output)
     }
@@ -31,6 +32,7 @@ impl ComputerUseBroker {
         session_id: &str,
         params: &UiInspectParams,
         ceiling: &ComputerUseSettings,
+        matcher: UiMatcher,
         applications: impl IntoIterator<
             Item = (
                 ObservedApplication,
@@ -79,31 +81,17 @@ impl ComputerUseBroker {
                 (Some(wid), None) => format!("{base_name} [window #{wid}]"),
                 (None, _) => base_name,
             };
-            let matched_queries = params
-                .query
-                .as_ref()
-                .map(|q| {
-                    if let Some(title) = dialog_title {
-                        desk_agent_protocol::matching_search_terms(
-                            &q.queries,
-                            &[
-                                &display_name,
-                                &localized_name,
-                                &application.image_path,
-                                title,
-                            ],
-                        )
-                    } else {
-                        desk_agent_protocol::matching_search_terms(
-                            &q.queries,
-                            &[&display_name, &localized_name, &application.image_path],
-                        )
-                    }
-                })
-                .unwrap_or_default();
             if params.query.as_ref().is_some_and(|q| {
-                (!q.queries.is_empty() && matched_queries.is_empty())
-                    || !q.roles.is_empty()
+                matcher.as_ref().is_some_and(|m| {
+                    ![
+                        display_name.as_str(),
+                        localized_name.as_str(),
+                        application.image_path.as_str(),
+                    ]
+                    .into_iter()
+                    .chain(dialog_title)
+                    .any(|s| m.matches_line(s))
+                }) || !q.roles.is_empty()
                     || q.element_id.is_some()
             }) {
                 continue;
@@ -129,7 +117,6 @@ impl ComputerUseBroker {
                 location: Default::default(),
                 application_state,
                 element_id: None,
-                matched_queries: Vec::new(),
                 collapsed_children: 0,
                 ancestor_path: Vec::new(),
                 native_id: None,
@@ -226,6 +213,7 @@ mod tests {
                 "1",
                 &params(),
                 &ceiling,
+                None,
                 [
                     entry(app_path("other-app").as_str(), 1),
                     entry(app_path("allowed-app").as_str(), 2),
@@ -268,6 +256,7 @@ mod tests {
                 "1",
                 &params,
                 &ceiling,
+                None,
                 [
                     entry(app_path("app").as_str(), 1),
                     entry(app_path("app").as_str(), 2),
@@ -283,6 +272,7 @@ mod tests {
                     "1",
                     &params,
                     &ceiling,
+                    None,
                     [entry(app_path("app").as_str(), 1)]
                 )
                 .unwrap_err()

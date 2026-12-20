@@ -1935,6 +1935,23 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                         &mut history_policy,
                         &mut state.compression_attempted,
                         &mut state.pressure_release_step,
+                        if goal_control_only
+                            || adjustment
+                            || deps
+                                .max_steps_per_turn
+                                .saturating_sub(session.current_turn_steps)
+                                < 2
+                            || crate::focus_epoch::MAX_FOCUS_EPOCH_STEPS
+                                .saturating_sub(session.focus_epoch.steps_used)
+                                < 2
+                        {
+                            0
+                        } else {
+                            state.repeats.remaining(
+                                crate::conversation_history::LOAD_CONVERSATION_HISTORY_TOOL_NAME,
+                                deps.max_same_tool_per_turn,
+                            )
+                        },
                         &request,
                         &unavailable_attachment_ids,
                         sink,
@@ -1959,7 +1976,7 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                     &mut request,
                     &mut owned_exposed,
                     deps.registry,
-                    adopted_checkpoint,
+                    adopted_checkpoint || context_view.tools.needs_history(),
                     !goal_control_only && !adjustment,
                     tool_spec_bytes,
                 )?;
@@ -2108,6 +2125,12 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                 );
                 let recalled_history_ids =
                     collect_recalled_history_ids(&request.messages, &request_message_ids);
+                let accepted_tools = crate::model_context::tool_history::Accepted::capture(
+                    &session.model_context_state,
+                    &history_policy.key(),
+                    &request,
+                    &request_message_ids,
+                );
                 let sent_tool_outputs = crate::ui_model_ids::extract_first_sent_tool_outputs(
                     &request,
                     &request_message_ids,
@@ -2667,9 +2690,6 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                     if !session.protocol_replay_fits(
                         turn.provider_meta.replay.as_ref(),
                         &request_message_ids,
-                        history_policy.preserve_history
-                            && history_policy.strategy
-                                == crate::model_context::ContextManagementStrategy::Window,
                         tool_view
                             .as_deref()
                             .is_some_and(crate::native_tools::ToolView::native),
@@ -2771,6 +2791,12 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                             staged.cache_projection = turn.provider_meta.cache_projection.clone();
                             staged.latest_model_context =
                                 turn.provider_meta.context_observation.clone();
+                        }
+                        if let Some(accepted) = accepted_tools {
+                            accepted.apply(
+                                &mut staged.model_context_state,
+                                &mut staged.ui_references,
+                            )?;
                         }
                         let projected_tool_events = sent_tool_outputs
                             .map(|items| apply_sent_tool_outputs(&mut staged.conversation, *items))
@@ -3038,6 +3064,7 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                                         session,
                                         turn_id,
                                         step_calls::StepCalls {
+                                            history_key: Some(history_policy.key()),
                                             calls: &turn.tool_calls,
                                             parent_envelope: turn
                                                 .provider_meta

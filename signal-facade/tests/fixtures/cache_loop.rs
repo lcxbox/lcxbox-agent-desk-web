@@ -3,7 +3,6 @@ use super::*;
 use desk_agent_protocol::{agent_event::ToolStatus, data_lineage::DestinationIdentity};
 use desk_diagnose_core::{
     ai_agent, capability_disclosure,
-    model_context::ContextManagementStrategy,
     model_message_labels::{ServerResultSource, model_bound_user_message},
     model_preparation::ModelRequestPreparation as Prepared,
 };
@@ -189,7 +188,6 @@ impl Task {
         let mut parts = configured_adapter(url, WIRE, key, native, maximum, "deepseek-v4-flash");
         parts.policy.wire_protocol = Some(WIRE);
         parts.policy.native_tool_loading = native;
-        parts.policy.strategy = ContextManagementStrategy::CheckpointSummary;
         let mut session = PersistedAgentSession::new(
             "chain-conversation",
             "owner",

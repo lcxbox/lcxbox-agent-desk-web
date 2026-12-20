@@ -965,7 +965,6 @@ fn inspect_paginated(
         || params.roots.len() != 1
         || params.roots[0].object_kind != ObjectKind::Directory
         || params.max_entries < 2
-        || params.file_name.is_some()
         || params
             .cursor
             .as_ref()
@@ -1138,7 +1137,7 @@ fn inspect_paginated(
 #[derive(Debug, Default)]
 struct ValidatedDirectoryFilter {
     file_extensions: Vec<String>,
-    file_name: Option<String>,
+    matcher: Option<desk_diagnose_core::search_matcher::DirectoryMatcher>,
     min_file_bytes: Option<u64>,
     max_file_bytes: Option<u64>,
     modified_after: Option<jiff::Timestamp>,
@@ -1169,16 +1168,6 @@ impl ValidatedDirectoryFilter {
         }
         let modified_after = parse_filter_time(params.modified_after.as_deref())?;
         let modified_before = parse_filter_time(params.modified_before.as_deref())?;
-        if params.file_name.as_ref().is_some_and(|name| {
-            name.is_empty()
-                || name.chars().count() > 512
-                || matches!(name.as_str(), "." | "..")
-                || name
-                    .chars()
-                    .any(|ch| ch.is_control() || matches!(ch, '/' | '\\'))
-        }) {
-            return Err(invalid_file_filter());
-        }
         if params
             .min_file_bytes
             .zip(params.max_file_bytes)
@@ -1191,7 +1180,11 @@ impl ValidatedDirectoryFilter {
         }
         Ok(Self {
             file_extensions,
-            file_name: params.file_name.clone(),
+            matcher: params
+                .query
+                .as_ref()
+                .map(desk_diagnose_core::search_matcher::DirectoryMatcher::build)
+                .transpose()?,
             min_file_bytes: params.min_file_bytes,
             max_file_bytes: params.max_file_bytes,
             modified_after,
@@ -1201,7 +1194,6 @@ impl ValidatedDirectoryFilter {
 
     fn is_active(&self) -> bool {
         !self.file_extensions.is_empty()
-            || self.file_name.is_some()
             || self.min_file_bytes.is_some()
             || self.max_file_bytes.is_some()
             || self.modified_after.is_some()
@@ -1214,13 +1206,6 @@ impl ValidatedDirectoryFilter {
         byte_len: u64,
         modified_at: Option<jiff::Timestamp>,
     ) -> bool {
-        if self
-            .file_name
-            .as_deref()
-            .is_some_and(|requested| display_name != requested)
-        {
-            return false;
-        }
         if !self.file_extensions.is_empty()
             && !self.file_extensions.iter().any(|extension| {
                 display_name
@@ -1352,9 +1337,9 @@ fn enumerate_directory_from(
         }
         scanned += 1;
         if filter
-            .file_name
-            .as_deref()
-            .is_some_and(|requested| name.to_str().ok() != Some(requested))
+            .matcher
+            .as_ref()
+            .is_some_and(|m| name.to_str().map_or(true, |path| !m.matches(path)))
         {
             continue;
         }
@@ -1742,6 +1727,7 @@ pub fn read_text(params: &FileContentReadParams) -> Result<FileContentReadOutput
         (None, TargetSource::File { .. }) => unreachable!(),
     };
     Ok(FileContentReadOutput {
+        segments: window.segments,
         file: returned_file,
         display_name: target_display,
         relative_path: target_rel,
@@ -2753,7 +2739,7 @@ mod tests {
                 max_bytes: 8192,
                 enumerate_directories: true,
                 file_extensions: vec![],
-                file_name: None,
+                query: None,
                 paginate: false,
                 cursor: None,
                 min_file_bytes: None,
@@ -2968,7 +2954,7 @@ mod tests {
             max_bytes: 4096,
             enumerate_directories: false,
             file_extensions: vec![],
-            file_name: None,
+            query: None,
             paginate: false,
             cursor: None,
             min_file_bytes: None,
@@ -2992,7 +2978,7 @@ mod tests {
             max_bytes: 4096,
             enumerate_directories: false,
             file_extensions: vec![],
-            file_name: None,
+            query: None,
             paginate: false,
             cursor: None,
             min_file_bytes: None,
@@ -3023,7 +3009,7 @@ mod tests {
                 max_bytes: 4096,
                 enumerate_directories: false,
                 file_extensions: vec![],
-                file_name: None,
+                query: None,
                 paginate: false,
                 cursor: None,
                 min_file_bytes: None,
@@ -3131,7 +3117,7 @@ mod tests {
             max_bytes: 64 * 1024,
             enumerate_directories: true,
             file_extensions: vec![],
-            file_name: None,
+            query: None,
             paginate: false,
             cursor: None,
             min_file_bytes: None,
@@ -3245,7 +3231,7 @@ mod tests {
             max_bytes: 64 * 1024,
             enumerate_directories: true,
             file_extensions: vec![],
-            file_name: None,
+            query: None,
             paginate: false,
             cursor: None,
             min_file_bytes: None,
@@ -3276,7 +3262,7 @@ mod tests {
             max_bytes: 256 * 1024,
             enumerate_directories: true,
             file_extensions: vec![],
-            file_name: None,
+            query: None,
             paginate: false,
             cursor: None,
             min_file_bytes: None,
@@ -3304,7 +3290,12 @@ mod tests {
             max_bytes: 4096,
             enumerate_directories: true,
             file_extensions: vec![],
-            file_name: Some("entry-0599.txt".into()),
+            query: Some(desk_agent_protocol::computer_use::DirectoryQuery {
+                query: "^entry-0599[.]txt$".into(),
+                regex: true,
+                case_sensitive: true,
+                query_target: Default::default(),
+            }),
             paginate: false,
             cursor: None,
             min_file_bytes: None,
@@ -3337,7 +3328,7 @@ mod tests {
             max_bytes: 32 * 1024,
             enumerate_directories: true,
             file_extensions: vec![".txt".into()],
-            file_name: None,
+            query: None,
             paginate: true,
             cursor: None,
             min_file_bytes: None,
@@ -3516,7 +3507,7 @@ mod tests {
             max_bytes: 64 * 1024,
             enumerate_directories: true,
             file_extensions: vec![".csv".into()],
-            file_name: None,
+            query: None,
             paginate: false,
             cursor: None,
             min_file_bytes: Some(4),
@@ -3549,7 +3540,7 @@ mod tests {
                 max_bytes: 64 * 1024,
                 enumerate_directories: true,
                 file_extensions: extensions,
-                file_name: None,
+                query: None,
                 paginate: false,
                 cursor: None,
                 min_file_bytes: minimum,
@@ -3563,14 +3554,19 @@ mod tests {
             .unwrap_err();
             assert_eq!(error.kind, AgentErrorKind::InvalidInput);
         }
-        for name in ["", ".", "../c.csv", "nested\\c.csv", "bad\nname"] {
+        for name in ["", "[", "bad\nname", "bad\rname", "bad\0name"] {
             let error = inspect(&FileMetadataInspectParams {
                 roots: vec![directory.clone()],
                 max_entries: 256,
                 max_bytes: 64 * 1024,
                 enumerate_directories: true,
                 file_extensions: vec![],
-                file_name: Some(name.into()),
+                query: Some(desk_agent_protocol::computer_use::DirectoryQuery {
+                    query: name.into(),
+                    regex: true,
+                    case_sensitive: true,
+                    query_target: Default::default(),
+                }),
                 paginate: false,
                 cursor: None,
                 min_file_bytes: None,
@@ -3615,6 +3611,7 @@ mod tests {
                 TextReadSelection::Bytes { start_byte: 4 },
                 TextReadSelection::Search {
                     query: "a".into(),
+                    regex: true,
                     case_sensitive: false,
                     context_lines: 0,
                     max_matches: 4,
@@ -3771,7 +3768,7 @@ mod tests {
             max_bytes: 64 * 1024,
             enumerate_directories: true,
             file_extensions: vec![],
-            file_name: None,
+            query: None,
             paginate: false,
             cursor: None,
             min_file_bytes: None,
@@ -3829,7 +3826,7 @@ mod tests {
             max_bytes: 64 * 1024,
             enumerate_directories: true,
             file_extensions: vec![],
-            file_name: None,
+            query: None,
             paginate: false,
             cursor: None,
             min_file_bytes: None,
@@ -3879,7 +3876,7 @@ mod tests {
             max_bytes: 64 * 1024,
             enumerate_directories: true,
             file_extensions: vec![],
-            file_name: None,
+            query: None,
             paginate: false,
             cursor: None,
             min_file_bytes: None,
@@ -3915,6 +3912,114 @@ mod tests {
                 "unreadable file should still be listed without object_ref: {unreadable_entry:?}"
             );
         }
+    }
+
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn programmatic_file_selection_measures_single_query_before_search_then_ranges() {
+        use desk_agent_protocol::computer_use::TextLineRange;
+        let _guard = file_store_test_lock();
+        let root = tempfile::tempdir().unwrap();
+        let registry = tempfile::tempdir().unwrap();
+        reset_worker_incarnation();
+        configure_durable_artifact_store(Some(registry.path()));
+        let path = "one.rs";
+        let source = (1..=160)
+            .map(|n| match n {
+                30 | 120 => "fn target() {}\n".to_string(),
+                10 | 100 => format!("caller {n}\n"),
+                _ => format!("line {n}\n"),
+            })
+            .collect::<String>();
+        let file = root.path().join(path);
+        std::fs::write(&file, &source).unwrap();
+        let directory = resolve_directory(root.path().to_str().unwrap())
+            .unwrap()
+            .directory;
+        let read = |selection| {
+            read_text(&FileContentReadParams::for_directory_relative(
+                directory.clone(),
+                path.into(),
+                8192,
+                selection,
+            ))
+            .unwrap()
+        };
+        let query = "^fn target";
+        let single = read(TextReadSelection::Search {
+            query: query.into(),
+            regex: true,
+            case_sensitive: true,
+            context_lines: 10,
+            max_matches: 3,
+        });
+        assert!(!single.truncated);
+        assert_eq!(single.matches.len(), 2);
+        assert!(
+            single
+                .matches
+                .iter()
+                .all(|m| m.text.contains("fn target") && !m.text.contains("caller"))
+        );
+        assert!(file.is_file());
+        let found = search_text(&FileContentSearchParams {
+            directory: directory.clone(),
+            relative_path: Some(path.into()),
+            query: query.into(),
+            regex: true,
+            case_sensitive: true,
+            file_extensions: vec![],
+            max_depth: 1,
+            context_lines: 0,
+            max_matches: 3,
+            max_bytes: 8192,
+            include_ignored_dirs: false,
+        })
+        .unwrap();
+        assert!(!found.truncated);
+        assert_eq!(found.files.len(), 1);
+        let one = &found.files[0];
+        assert_eq!(one.relative_path, path);
+        assert_eq!(
+            one.matches.iter().map(|m| m.line).collect::<Vec<_>>(),
+            [30, 120]
+        );
+        let selection = TextReadSelection::Ranges {
+            ranges: one
+                .matches
+                .iter()
+                .map(|m| TextLineRange {
+                    start_line: m.line - 20,
+                    end_line: m.line + 10,
+                })
+                .collect(),
+        };
+        let selected = read(selection.clone());
+        assert_eq!(selected.sha256, single.sha256);
+        assert_eq!(selected.segments.len(), 2);
+        for (s, caller) in selected.segments.iter().zip(["caller 10", "caller 100"]) {
+            assert_eq!(s.returned, Some(s.requested));
+            assert!(s.text.contains(caller) && s.text.contains("fn target"));
+            assert!(!s.text.contains("line 80\n"));
+        }
+        let bytes = |v: &FileContentReadOutput| serde_json::to_vec(v).unwrap().len();
+        eprintln!(
+            "programmatic_file_selection device JSON single={} search={} ranges={}",
+            bytes(&single),
+            serde_json::to_vec(&found).unwrap().len(),
+            bytes(&selected)
+        );
+        std::fs::write(&file, source.replace("fn target", "fn changed")).unwrap();
+        let changed = read(selection);
+        assert_ne!(changed.sha256, selected.sha256);
+        assert!(
+            changed
+                .segments
+                .iter()
+                .all(|s| !s.text.contains("fn target"))
+        );
+        configure_durable_artifact_store(None);
+        reset_worker_incarnation();
     }
 
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
@@ -3969,7 +4074,7 @@ mod tests {
             max_bytes: 32 * 1024,
             enumerate_directories: true,
             file_extensions: vec![],
-            file_name: None,
+            query: None,
             paginate: false,
             cursor: None,
             min_file_bytes: None,
@@ -4005,7 +4110,7 @@ mod tests {
             max_bytes: 32 * 1024,
             enumerate_directories: true,
             file_extensions: vec![],
-            file_name: None,
+            query: None,
             paginate: false,
             cursor: None,
             min_file_bytes: None,
@@ -4220,7 +4325,7 @@ mod tests {
         let flat = inspect(&FileMetadataInspectParams {
             roots: vec![dir_ref.clone()],
             enumerate_directories: true,
-            file_name: None,
+            query: None,
             max_entries: 256,
             max_bytes: 32 * 1024,
             paginate: false,
@@ -4248,7 +4353,7 @@ mod tests {
         let subtree = inspect(&FileMetadataInspectParams {
             roots: vec![dir_ref.clone()],
             enumerate_directories: true,
-            file_name: None,
+            query: None,
             max_entries: 256,
             max_bytes: 32 * 1024,
             paginate: false,

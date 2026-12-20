@@ -206,6 +206,7 @@ async fn admitted_invalid_history_input_settles_only_the_small_framed_failure() 
     call.arguments_json = "{\"limit\":0}".into();
     let mut attachment_budget = 32768;
     let result = accounting::dispatch_legacy(
+        None,
         &deps,
         &mut session,
         &call,
@@ -377,7 +378,6 @@ async fn load_conversation_history_refuses_1_byte_reservation_and_accepts_exact_
         .entries
         .push(crate::model_context::ModelContextEntry {
             policy_key: policy.key(),
-            strategy: crate::model_context::ContextManagementStrategy::CheckpointSummary,
             floor_group_head_message_id: None,
             floor_after_group_head_message_id: None,
             checkpoint: Some(crate::model_context::ContextCheckpoint::V1(
@@ -402,6 +402,7 @@ async fn load_conversation_history_refuses_1_byte_reservation_and_accepts_exact_
                     unconsumed_tool_result_ids: Vec::new(),
                 },
             )),
+            tools: Default::default(),
             last_used_session_version: 1,
         });
 
@@ -430,6 +431,7 @@ async fn load_conversation_history_refuses_1_byte_reservation_and_accepts_exact_
         .read_bytes = 1;
     let obs = crate::model_observability::tool::ToolObservation::default();
     let res_one = accounting::dispatch_legacy(
+        None,
         &deps,
         &mut budget_one,
         &call,
@@ -475,6 +477,7 @@ async fn load_conversation_history_refuses_1_byte_reservation_and_accepts_exact_
         .limits
         .read_bytes = u64::from(min_bytes);
     let res_min = accounting::dispatch_legacy(
+        None,
         &deps,
         &mut exact_ok,
         &call,
@@ -508,6 +511,7 @@ async fn load_conversation_history_refuses_1_byte_reservation_and_accepts_exact_
     );
     exact_ok.conversation.push(*res_min.message.clone());
     let replayed = accounting::dispatch_legacy(
+        None,
         &deps,
         &mut exact_ok,
         &call,
@@ -530,6 +534,7 @@ async fn load_conversation_history_refuses_1_byte_reservation_and_accepts_exact_
         .limits
         .read_bytes = u64::from(min_bytes);
     let res_oversized = accounting::dispatch_legacy(
+        None,
         &deps,
         &mut session,
         &call,
@@ -581,9 +586,9 @@ async fn history_page_reports_accurate_remaining_calls_across_surfaces() {
         schema_version: crate::model_context::MODEL_CONTEXT_STATE_SCHEMA_VERSION,
         entries: vec![crate::model_context::ModelContextEntry {
             policy_key: policy.key(),
-            strategy: crate::model_context::ContextManagementStrategy::CheckpointSummary,
             floor_group_head_message_id: None,
             floor_after_group_head_message_id: None,
+            tools: Default::default(),
             last_used_session_version: 1,
             checkpoint: Some(crate::model_context::ContextCheckpoint::V1(
                 crate::model_context::ContextCheckpointV1 {
@@ -626,6 +631,7 @@ async fn history_page_reports_accurate_remaining_calls_across_surfaces() {
             }],
         ));
         let res = accounting::dispatch_legacy(
+            None,
             &deps,
             &mut ai_session,
             &call,
@@ -647,6 +653,7 @@ async fn history_page_reports_accurate_remaining_calls_across_surfaces() {
     let deps2 = super::deps(&store2, &model, &tools, &[], &clock);
     let call_non = read("call-non-1", LOAD_CONVERSATION_HISTORY_TOOL_NAME);
     let res_non = accounting::dispatch_legacy(
+        None,
         &deps2,
         &mut non_ai,
         &call_non,
@@ -859,6 +866,7 @@ async fn image_attachment_reads_large_jpeg_under_32k_limit_and_replays_cleanly_a
         let mut attachment_budget = 32_768;
 
         let res = accounting::dispatch_legacy(
+            None,
             &deps,
             &mut session,
             &call,
@@ -887,6 +895,7 @@ async fn image_attachment_reads_large_jpeg_under_32k_limit_and_replays_cleanly_a
         session.conversation.push(*res.message);
         crate::image_input::retain_latest_session_image(&mut session.conversation).unwrap();
         let replay_same = accounting::dispatch_legacy(
+            None,
             &deps,
             &mut session,
             &call,
@@ -923,6 +932,7 @@ async fn image_attachment_reads_large_jpeg_under_32k_limit_and_replays_cleanly_a
         // Strip pixels on turn settlement and replay again: must NOT resurrect pixels or re-bill.
         crate::image_input::strip_session_images(&mut session.conversation);
         let replay_stripped = accounting::dispatch_legacy(
+            None,
             &deps,
             &mut session,
             &call,
@@ -1016,6 +1026,7 @@ async fn image_attachment_rejects_oversized_or_unauthorized_reads_and_keeps_text
     let call_wrong =
         push_read_attachment_call(&mut session, "prod-wrong", "call-wrong", "att-auth");
     let err_res = accounting::dispatch_legacy(
+        None,
         &deps_wrong,
         &mut session,
         &call_wrong,
@@ -1078,6 +1089,7 @@ async fn image_attachment_rejects_oversized_or_unauthorized_reads_and_keeps_text
     let call_text =
         push_read_attachment_call(&mut text_session, "prod-text", "call-text", "att-text");
     let text_res = accounting::dispatch_legacy(
+        None,
         &deps_text,
         &mut text_session,
         &call_text,
@@ -1158,6 +1170,7 @@ async fn read_attachment_enforces_effective_upper_floor_and_image_error_fallback
             let deps = deps(&store, &model_ok, &tools, &[], &clock);
             let call = push_read_attachment_call(&mut session, "prod", call_id, "att-any");
             let res = accounting::dispatch_legacy(
+                None,
                 &deps,
                 &mut session,
                 &call,
@@ -1218,6 +1231,7 @@ async fn read_attachment_enforces_effective_upper_floor_and_image_error_fallback
         let call_exact =
             push_read_attachment_call(&mut session_exact, "prod-exact", call_id, "att-min");
         let res_exact = accounting::dispatch_legacy(
+            None,
             &deps_exact,
             &mut session_exact,
             &call_exact,
@@ -1258,6 +1272,7 @@ async fn read_attachment_enforces_effective_upper_floor_and_image_error_fallback
             .read_bytes = u64::from(min_err);
         session_exact.conversation.push(*res_exact.message);
         let replayed = accounting::dispatch_legacy(
+            None,
             &deps_exact,
             &mut session_exact,
             &call_exact,
@@ -1320,6 +1335,7 @@ async fn read_attachment_enforces_effective_upper_floor_and_image_error_fallback
     let deps = deps(&store, &model_ok, &tools, &[], &clock);
     let call = push_read_attachment_call(&mut mid_session, "prod-mid", "a", "att-mid");
     let res = accounting::dispatch_legacy(
+        None,
         &deps,
         &mut mid_session,
         &call,

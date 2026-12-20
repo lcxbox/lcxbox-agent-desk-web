@@ -466,6 +466,7 @@ impl SignalAiAgentTools {
                         CapabilityRiskTier::R2 => desk_agent_protocol::RiskLevel::Medium,
                         CapabilityRiskTier::R3 => desk_agent_protocol::RiskLevel::High,
                     };
+                    let text=desk_diagnose_core::future::phase(|| async {
                     let authz = AuthorizationBlock {
                         snapshot_input: None,                        file_recovery_registration: None,
                         version: AUTHORIZATION_BLOCK_VERSION,
@@ -528,20 +529,22 @@ impl SignalAiAgentTools {
                                 false,
                             )
                         }));
+                    Ok::<_,AgentError>(text)
+                    }).await?;
                     let durable = !matches!(
                         capability.wire.execution_policy,
                         ExecutionPolicy::InlineOnly
                     );
                     if durable {
                         browser_pre_send!(
-                            store
+                            desk_diagnose_core::future::checked_boxed(|| store
                                 .bind_computer_transport(
                                     &self.target_connection_id,
                                     &plan,
                                     &session,
                                     call,
                                     self.model_egress_policy.as_ref()
-                                )
+                                ))
                                 .await
                                 .map_err(|_| {
                                     error(
@@ -580,12 +583,12 @@ impl SignalAiAgentTools {
                     }
                     if self.selected_device_fence.is_some() {
                         browser_pre_send!(
-                            store
+                            desk_diagnose_core::future::checked_boxed(|| store
                                 .validate_claimed_dispatch_for_target(
                                     &dispatch_id,
                                     prepare(),
                                     self.selected_device_fence.as_ref(),
-                                )
+                                ))
                                 .await
                                 .map_err(|_| error(
                                     AgentErrorKind::PermissionDenied,

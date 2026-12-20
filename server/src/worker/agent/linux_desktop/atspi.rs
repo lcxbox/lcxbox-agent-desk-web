@@ -242,6 +242,7 @@ pub(in crate::worker::agent) fn collect(
     started: Option<u64>,
     params: UiInspectParams,
     selection: Option<String>,
+    matcher: crate::worker::agent::computer_use_broker::UiMatcher,
 ) -> Result<CollectedUiTree> {
     native_ui_identity::run(move || {
         bounded(async move {
@@ -351,6 +352,7 @@ pub(in crate::worker::agent) fn collect(
                     desk_agent_protocol::computer_use::UiInspectScope::Menus => in_menu,
                 };
                 let matches = crate::worker::agent::computer_use_broker::ui_query_matches_fields(
+                    &matcher,
                     params.query.as_ref(),
                     &role,
                     name.as_deref(),

@@ -1,4 +1,4 @@
-//! Versioned, provider-neutral model history views and persisted window state.
+//! Versioned, provider-neutral model history views and persisted checkpoint state.
 
 use std::collections::HashSet;
 
@@ -14,7 +14,9 @@ mod checkpoint;
 
 pub use checkpoint::*;
 
-pub const MODEL_CONTEXT_STATE_SCHEMA_VERSION: u16 = 4;
+pub const MODEL_CONTEXT_STATE_SCHEMA_VERSION: u16 = 5;
+pub mod tool_history;
+pub(crate) mod ui_delta;
 pub const CONTEXT_STRATEGY_SCHEMA_VERSION: u16 = 1;
 pub const PLATFORM_CONTEXT_POLICY_SCHEMA_VERSION: u32 = 2;
 pub const DEFAULT_SUMMARY_MAX_OUTPUT_TOKENS: u32 = 16 * 1024;
@@ -54,29 +56,12 @@ impl ContextPlanningOptions {
 pub const MAX_CONTEXT_POLICY_ENTRIES: usize = 8;
 pub const MAX_CONTEXT_NOTICES: usize = 256;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ContextManagementStrategy {
-    Window,
-    CheckpointSummary,
-}
-
-impl ContextManagementStrategy {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Window => "window",
-            Self::CheckpointSummary => "checkpoint_summary",
-        }
-    }
-}
-
 /// Product policy persisted by the central service, independent of deployment.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PlatformContextPolicy {
     pub schema_version: u32,
     pub revision: u64,
-    pub strategy: ContextManagementStrategy,
     pub summary_max_output_tokens: u32,
     #[serde(default = "default_compression_history_target_percent")]
     pub compression_history_target_percent: u8,
@@ -87,7 +72,6 @@ impl Default for PlatformContextPolicy {
         Self {
             schema_version: PLATFORM_CONTEXT_POLICY_SCHEMA_VERSION,
             revision: 0,
-            strategy: ContextManagementStrategy::CheckpointSummary,
             summary_max_output_tokens: DEFAULT_SUMMARY_MAX_OUTPUT_TOKENS,
             compression_history_target_percent: DEFAULT_COMPRESSION_HISTORY_TARGET_PERCENT,
         }
@@ -110,7 +94,6 @@ impl PlatformContextPolicy {
 
     pub fn candidate(
         &self,
-        strategy: ContextManagementStrategy,
         summary_max_output_tokens: u32,
         compression_history_target_percent: u8,
     ) -> Result<Self, &'static str> {
@@ -121,7 +104,6 @@ impl PlatformContextPolicy {
         let candidate = Self {
             schema_version: PLATFORM_CONTEXT_POLICY_SCHEMA_VERSION,
             revision: self.revision.checked_add(1).ok_or("revision overflow")?,
-            strategy,
             summary_max_output_tokens,
             compression_history_target_percent,
         };
@@ -143,8 +125,7 @@ impl PlatformContextPolicy {
     ) -> Result<PinnedContextPolicy, ModelContextError> {
         self.validate()
             .map_err(|_| ModelContextError::UnsupportedStrategy)?;
-        let mut policy = PinnedContextPolicy::window(source, profile_revision, budget)?;
-        policy.strategy = self.strategy;
+        let mut policy = PinnedContextPolicy::new(source, profile_revision, budget)?;
         policy.summary_max_output_tokens = self.summary_max_output_tokens;
         policy.platform_context_policy_revision = self.revision;
         Ok(policy)
@@ -168,7 +149,6 @@ impl ContextPolicyKey {
             policy.reasoning_contract.as_str().to_string(),
             policy.anthropic_prefix_binding.to_string(),
             policy.max_context_bytes.to_string(),
-            policy.strategy.as_str().to_string(),
             policy.summary_max_output_tokens.to_string(),
             policy.platform_context_policy_revision.to_string(),
             policy.context_strategy_schema_version.to_string(),
@@ -176,7 +156,7 @@ impl ContextPolicyKey {
             digest.update((component.len() as u64).to_be_bytes());
             digest.update(component.as_bytes());
         }
-        if policy.strategy == ContextManagementStrategy::CheckpointSummary {
+        {
             for component in [
                 CONTEXT_SUMMARY_PROMPT_VERSION.to_string(),
                 CONTEXT_SUMMARY_SCHEMA_VERSION.to_string(),
@@ -210,14 +190,13 @@ pub struct PinnedContextPolicy {
     /// and request framing. This is ephemeral and deliberately excluded from
     /// the persisted policy key.
     pub request_overhead_bytes: usize,
-    pub strategy: ContextManagementStrategy,
     pub summary_max_output_tokens: u32,
     pub platform_context_policy_revision: u64,
     pub context_strategy_schema_version: u16,
 }
 
 impl PinnedContextPolicy {
-    pub fn window(
+    pub fn new(
         source_context_key: SourceContextKey,
         profile_revision: i64,
         max_context_bytes: usize,
@@ -238,7 +217,6 @@ impl PinnedContextPolicy {
             profile_revision,
             max_context_bytes,
             request_overhead_bytes: 0,
-            strategy: ContextManagementStrategy::Window,
             summary_max_output_tokens: DEFAULT_SUMMARY_MAX_OUTPUT_TOKENS,
             platform_context_policy_revision: 1,
             context_strategy_schema_version: CONTEXT_STRATEGY_SCHEMA_VERSION,
@@ -251,8 +229,7 @@ impl PinnedContextPolicy {
         max_context_bytes: usize,
         platform_context_policy_revision: u64,
     ) -> Result<Self, ModelContextError> {
-        let mut policy = Self::window(source_context_key, profile_revision, max_context_bytes)?;
-        policy.strategy = ContextManagementStrategy::CheckpointSummary;
+        let mut policy = Self::new(source_context_key, profile_revision, max_context_bytes)?;
         policy.platform_context_policy_revision = platform_context_policy_revision;
         Ok(policy)
     }
@@ -361,8 +338,8 @@ impl Default for ModelContextState {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ModelContextEntry {
+    pub tools: tool_history::ToolHistory,
     pub policy_key: ContextPolicyKey,
-    pub strategy: ContextManagementStrategy,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub floor_group_head_message_id: Option<String>,
     /// When every current group is excluded, retain the same logical suffix
@@ -381,7 +358,6 @@ pub struct ModelContextEntry {
 pub enum ContextNoticeKind {
     Refreshed,
     Restricted,
-    Trimmed,
     Compacted,
     /// Automatic follow-ups stopped at the chain limit; the result is saved.
     AutomationLimit,
@@ -393,7 +369,6 @@ pub enum ContextNoticeKind {
 impl ContextNoticeKind {
     pub fn status(self) -> &'static str {
         match self {
-            Self::Trimmed => "context-trimmed",
             Self::Compacted => "context-compacted",
             Self::Refreshed => "context-refreshed",
             Self::Restricted => "context-restricted",
@@ -472,10 +447,6 @@ pub fn context_summary_lookup<'a>(
 }
 
 impl ContextNotice {
-    pub fn trimmed(turn_id: impl Into<String>) -> Self {
-        Self::adjusted(turn_id, ContextNoticeKind::Trimmed)
-    }
-
     pub fn adjusted(turn_id: impl Into<String>, kind: ContextNoticeKind) -> Self {
         let turn_id = turn_id.into();
         Self {
@@ -509,7 +480,8 @@ impl ContextNotice {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModelContextView {
-    pub notice_kind: ContextNoticeKind,
+    pub tools: tool_history::ToolHistory,
+    pub notice_kind: Option<ContextNoticeKind>,
     pub messages: Vec<ChatMessage>,
     pub policy_key: ContextPolicyKey,
     pub floor_group_head_message_id: Option<String>,
@@ -526,202 +498,6 @@ pub(crate) struct MessageGroup {
     pub(crate) discard_only: bool,
 }
 
-/// Build the sole model-facing history view and update the current policy entry.
-/// The stored conversation itself is never changed.
-pub fn build_model_context_view(
-    conversation: &[ChatMessage],
-    state: &mut ModelContextState,
-    policy: &PinnedContextPolicy,
-    session_version: i64,
-) -> Result<ModelContextView, ModelContextError> {
-    validate_state(state)?;
-    if policy.strategy != ContextManagementStrategy::Window
-        || policy.context_strategy_schema_version != CONTEXT_STRATEGY_SCHEMA_VERSION
-    {
-        return Err(ModelContextError::UnsupportedStrategy);
-    }
-    if !(MIN_MODEL_CONTEXT_BYTES..=MAX_MODEL_CONTEXT_BYTES).contains(&policy.max_context_bytes) {
-        return Err(ModelContextError::InvalidBudget(policy.max_context_bytes));
-    }
-    if policy.history_context_bytes() == 0 {
-        return Err(ModelContextError::InvalidBudget(
-            policy.history_context_bytes(),
-        ));
-    }
-
-    let groups = group_messages_for_policy(conversation, policy)?;
-    let policy_key = policy.key();
-    let existing_entry = state
-        .entries
-        .iter()
-        .find(|entry| entry.policy_key == policy_key);
-    if existing_entry.is_some_and(|entry| entry.strategy != policy.strategy) {
-        return Err(ModelContextError::UnsupportedStrategy);
-    }
-    let existing_group_index = match existing_entry {
-        Some(entry) if entry.floor_group_head_message_id.is_some() => {
-            let id = entry
-                .floor_group_head_message_id
-                .as_deref()
-                .unwrap_or_default();
-            Some(
-                groups
-                    .iter()
-                    .position(|group| conversation[group.start].message_id == id)
-                    .ok_or_else(|| ModelContextError::MissingPersistedFloor(id.to_string()))?,
-            )
-        }
-        Some(entry) if entry.floor_after_group_head_message_id.is_some() => {
-            let id = entry
-                .floor_after_group_head_message_id
-                .as_deref()
-                .unwrap_or_default();
-            Some(
-                groups
-                    .iter()
-                    .position(|group| conversation[group.start].message_id == id)
-                    .map(|index| index + 1)
-                    .ok_or_else(|| ModelContextError::MissingPersistedFloor(id.to_string()))?,
-            )
-        }
-        _ => None,
-    };
-    let initial_group_index = existing_group_index.unwrap_or(0).min(groups.len());
-    if policy.preserve_history && initial_group_index != 0 {
-        return Err(ModelContextError::InvalidCheckpoint(
-            "A plain history window cannot discard durable facts".into(),
-        ));
-    }
-
-    // A replay-unsafe group advances the suffix floor beyond that group. This
-    // preserves a stable, monotonic prefix boundary rather than creating holes.
-    let replay_floor = groups
-        .iter()
-        .enumerate()
-        .skip(initial_group_index)
-        .filter(|(_, group)| !group.replay_safe)
-        .map(|(index, _)| index + 1)
-        .max()
-        .unwrap_or(initial_group_index);
-
-    let safe_groups = &groups[replay_floor.min(groups.len())..];
-    let total_cost = checked_cost_sum(safe_groups.iter().map(|group| group.cost))?;
-    let mut selected_group_index = replay_floor.min(groups.len());
-
-    let history_budget = policy.history_context_bytes();
-    if total_cost > history_budget {
-        if policy.preserve_history {
-            return Err(ModelContextError::ProtectedStateTooLarge {
-                cost: total_cost,
-                high_watermark: history_budget,
-            });
-        }
-        let Some(last) = safe_groups.last() else {
-            selected_group_index = groups.len();
-            return finish_view(
-                conversation,
-                state,
-                policy,
-                session_version,
-                policy_key,
-                existing_group_index,
-                selected_group_index,
-                &groups,
-            );
-        };
-        if last.cost > history_budget {
-            return Err(ModelContextError::ContextItemTooLarge {
-                group_head_message_id: conversation[last.start].message_id.clone(),
-                cost: last.cost,
-                high_watermark: history_budget,
-            });
-        }
-
-        let low = policy.low_watermark_bytes();
-        let mut used = 0usize;
-        selected_group_index = groups.len() - 1;
-        for index in (replay_floor..groups.len()).rev() {
-            let cost = groups[index].cost;
-            let next = used
-                .checked_add(cost)
-                .ok_or(ModelContextError::ContextCostOverflow)?;
-            if index != groups.len() - 1 && next > low {
-                break;
-            }
-            used = next;
-            selected_group_index = index;
-        }
-    }
-
-    finish_view(
-        conversation,
-        state,
-        policy,
-        session_version,
-        policy_key,
-        existing_group_index,
-        selected_group_index,
-        &groups,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-fn finish_view(
-    conversation: &[ChatMessage],
-    state: &mut ModelContextState,
-    policy: &PinnedContextPolicy,
-    session_version: i64,
-    policy_key: ContextPolicyKey,
-    existing_group_index: Option<usize>,
-    selected_group_index: usize,
-    groups: &[MessageGroup],
-) -> Result<ModelContextView, ModelContextError> {
-    let old_position = existing_group_index.unwrap_or(0);
-    if selected_group_index < old_position {
-        return Err(ModelContextError::FloorRegression);
-    }
-    let floor_group_head_message_id = groups
-        .get(selected_group_index)
-        .map(|group| conversation[group.start].message_id.clone());
-    let floor_after_group_head_message_id = (selected_group_index == groups.len())
-        .then(|| {
-            groups
-                .last()
-                .map(|group| conversation[group.start].message_id.clone())
-        })
-        .flatten();
-    let floor_advanced = selected_group_index > old_position;
-    let start = groups
-        .get(selected_group_index)
-        .map_or(conversation.len(), |group| group.start);
-
-    upsert_entry(
-        state,
-        ModelContextEntry {
-            policy_key: policy_key.clone(),
-            strategy: policy.strategy,
-            floor_group_head_message_id: floor_group_head_message_id.clone(),
-            floor_after_group_head_message_id,
-            checkpoint: None,
-            last_used_session_version: session_version,
-        },
-    );
-    Ok(ModelContextView {
-        notice_kind: if groups[old_position..selected_group_index]
-            .iter()
-            .any(|group| !group.replay_safe)
-        {
-            ContextNoticeKind::Restricted
-        } else {
-            ContextNoticeKind::Trimmed
-        },
-        messages: conversation[start..].to_vec(),
-        policy_key,
-        floor_group_head_message_id,
-        floor_advanced,
-    })
-}
-
 pub(crate) fn validate_state(state: &ModelContextState) -> Result<(), ModelContextError> {
     if state.schema_version != MODEL_CONTEXT_STATE_SCHEMA_VERSION {
         return Err(ModelContextError::UnsupportedStateSchema(
@@ -733,15 +509,6 @@ pub(crate) fn validate_state(state: &ModelContextState) -> Result<(), ModelConte
     }
     let mut keys = HashSet::new();
     for entry in &state.entries {
-        match entry.strategy {
-            ContextManagementStrategy::Window if entry.checkpoint.is_none() => {}
-            // A discard-only floor reconciliation can legitimately precede the
-            // first provider-backed checkpoint. The strategy/floor is still
-            // typed and versioned; a later planner either returns a raw Ready
-            // view or creates the first checkpoint.
-            ContextManagementStrategy::CheckpointSummary => {}
-            _ => return Err(ModelContextError::UnsupportedStrategy),
-        }
         if entry.floor_group_head_message_id.is_some()
             && entry.floor_after_group_head_message_id.is_some()
         {
@@ -1018,7 +785,7 @@ mod tests {
     }
 
     fn policy(label: &str, high: usize) -> PinnedContextPolicy {
-        PinnedContextPolicy::window(source(label), 1, high).unwrap()
+        PinnedContextPolicy::new(source(label), 1, high).unwrap()
     }
 
     fn user(id: &str, size: usize) -> ChatMessage {
@@ -1048,16 +815,10 @@ mod tests {
         let initial = PlatformContextPolicy::default();
         assert_eq!(initial.compression_history_target_percent, 50);
         for target in [0, 100, 255] {
-            assert!(
-                initial
-                    .candidate(ContextManagementStrategy::CheckpointSummary, 16384, target)
-                    .is_err()
-            );
+            assert!(initial.candidate(16384, target).is_err());
         }
         for target in [1, 50, 99] {
-            let saved = initial
-                .candidate(ContextManagementStrategy::CheckpointSummary, 16384, target)
-                .unwrap();
+            let saved = initial.candidate(16384, target).unwrap();
             assert_eq!(
                 saved.planning_options().compression_history_target_percent,
                 target
@@ -1122,108 +883,32 @@ mod tests {
         assert_eq!(reserved.history_context_bytes(), MIN_MODEL_CONTEXT_BYTES);
 
         let conversation = vec![user("old", MIN_MODEL_CONTEXT_BYTES), user("new", 512)];
-        let mut state = ModelContextState::default();
-        let view = build_model_context_view(&conversation, &mut state, &reserved, 1).unwrap();
-        assert!(
-            view.messages.iter().map(model_context_cost).sum::<usize>()
-                <= reserved.history_context_bytes()
-        );
+        let state = ModelContextState::default();
+        let plan = plan_model_context(&conversation, &state, &reserved, 1);
+        assert!(!matches!(plan, Ok(ContextBuildPlan::Ready(_))));
+        assert!(state.entries.is_empty());
     }
 
     #[test]
-    fn under_high_keeps_append_only_floor() {
-        let policy = policy("same", MIN_MODEL_CONTEXT_BYTES);
-        let conversation = vec![user("u1", 10), user("u2", 10)];
-        let mut state = ModelContextState::default();
-        let first = build_model_context_view(&conversation, &mut state, &policy, 1).unwrap();
-        assert_eq!(first.messages, conversation);
-        assert!(!first.floor_advanced);
-        let mut appended = conversation;
-        appended.push(user("u3", 10));
-        let second = build_model_context_view(&appended, &mut state, &policy, 2).unwrap();
-        assert_eq!(second.messages, appended);
-        assert!(!second.floor_advanced);
-    }
-
-    #[test]
-    fn over_high_trims_to_low_and_floor_never_regresses() {
-        let policy = policy("same", MIN_MODEL_CONTEXT_BYTES);
-        let conversation = vec![user("u1", 2000), user("u2", 2000), user("u3", 1000)];
-        let mut state = ModelContextState::default();
-        let first = build_model_context_view(&conversation, &mut state, &policy, 1).unwrap();
-        assert!(first.floor_advanced);
-        assert_eq!(first.messages[0].message_id, "u2");
-        let floor = first.floor_group_head_message_id;
-
-        let second = build_model_context_view(&conversation, &mut state, &policy, 2).unwrap();
-        assert!(!second.floor_advanced);
-        assert_eq!(second.floor_group_head_message_id, floor);
-    }
-
-    #[test]
-    fn latest_group_between_low_and_high_is_kept() {
-        let policy = policy("same", MIN_MODEL_CONTEXT_BYTES);
-        let conversation = vec![user("old", 2000), user("latest", 3200)];
-        let mut state = ModelContextState::default();
-        let view = build_model_context_view(&conversation, &mut state, &policy, 1).unwrap();
-        assert_eq!(view.messages.len(), 1);
-        assert_eq!(view.messages[0].message_id, "latest");
-    }
-
-    #[test]
-    fn latest_group_over_high_fails_without_mutating_state() {
-        let policy = policy("same", MIN_MODEL_CONTEXT_BYTES);
-        let conversation = vec![user("latest", 5000)];
-        let mut state = ModelContextState::default();
-        let before = state.clone();
+    fn pressure_never_advances_floor_without_a_checkpoint() {
+        let policy = policy("same", MIN_MODEL_CONTEXT_BYTES * 6);
+        let state = ModelContextState::default();
+        let conversation = vec![
+            user("old", MIN_MODEL_CONTEXT_BYTES * 4),
+            user("new", MIN_MODEL_CONTEXT_BYTES * 3),
+        ];
         assert!(matches!(
-            build_model_context_view(&conversation, &mut state, &policy, 1),
-            Err(ModelContextError::ContextItemTooLarge { .. })
+            plan_model_context(&conversation, &state, &policy, 1),
+            Ok(ContextBuildPlan::NeedsCompression(_))
         ));
-        assert_eq!(state, before);
-    }
-
-    #[test]
-    fn source_mismatch_omits_the_whole_tool_group() {
-        let old_source = source("old");
-        let mut conversation = vec![user("u1", 10)];
-        conversation.extend(tool_group(old_source));
-        conversation.push(user("u2", 10));
-        let policy = policy("new", MIN_MODEL_CONTEXT_BYTES);
-        let mut state = ModelContextState::default();
-        let view = build_model_context_view(&conversation, &mut state, &policy, 1).unwrap();
-        assert_eq!(view.messages.len(), 1);
-        assert_eq!(view.messages[0].message_id, "u2");
-        assert!(view.floor_advanced);
-    }
-
-    #[test]
-    fn excluded_tail_cursor_does_not_reannounce_on_next_append() {
-        let old_source = source("old");
-        let mut conversation = vec![user("u1", 10)];
-        conversation.extend(tool_group(old_source));
-        let policy = policy("new", MIN_MODEL_CONTEXT_BYTES);
-        let mut state = ModelContextState::default();
-
-        let first = build_model_context_view(&conversation, &mut state, &policy, 1).unwrap();
-        assert!(first.messages.is_empty());
-        assert!(first.floor_advanced);
-        let entry = &state.entries[0];
-        assert_eq!(
-            entry.floor_after_group_head_message_id.as_deref(),
-            Some("a1")
-        );
-
-        conversation.push(user("u2", 10));
-        let second = build_model_context_view(&conversation, &mut state, &policy, 2).unwrap();
-        assert_eq!(second.messages.len(), 1);
-        assert_eq!(second.messages[0].message_id, "u2");
-        assert!(!second.floor_advanced);
-        assert_eq!(
-            state.entries[0].floor_group_head_message_id.as_deref(),
-            Some("u2")
-        );
-        assert!(state.entries[0].floor_after_group_head_message_id.is_none());
+        assert!(state.entries.is_empty());
+        let short = &conversation[..1];
+        let ContextBuildPlan::Ready(ready) = plan_model_context(short, &state, &policy, 2).unwrap()
+        else {
+            panic!("under budget")
+        };
+        assert_eq!(ready.view.messages, short);
+        assert!(!ready.view.floor_advanced);
     }
 
     #[test]
@@ -1233,7 +918,12 @@ mod tests {
         for revision in 1..=9 {
             let mut policy = policy("same", MIN_MODEL_CONTEXT_BYTES);
             policy.profile_revision = revision;
-            build_model_context_view(&conversation, &mut state, &policy, revision).unwrap();
+            let ContextBuildPlan::Ready(ready) =
+                plan_model_context(&conversation, &state, &policy, revision).unwrap()
+            else {
+                panic!()
+            };
+            state = ready.next_state;
         }
         assert_eq!(state.entries.len(), MAX_CONTEXT_POLICY_ENTRIES);
         assert!(
@@ -1253,11 +943,6 @@ mod tests {
             PLATFORM_CONTEXT_POLICY_SCHEMA_VERSION
         );
         assert_eq!(platform.revision, 0);
-        assert_eq!(
-            platform.strategy,
-            ContextManagementStrategy::CheckpointSummary
-        );
-
         let zero =
             PinnedContextPolicy::checkpoint_summary(source("same"), 1, MIN_MODEL_CONTEXT_BYTES, 0)
                 .unwrap();
@@ -1266,26 +951,19 @@ mod tests {
                 .unwrap();
         assert_ne!(zero.key(), one.key());
         let larger = PlatformContextPolicy::default()
-            .candidate(ContextManagementStrategy::CheckpointSummary, 32768, 50)
+            .candidate(32768, 50)
             .unwrap();
         let frozen = larger
             .pin(source("same"), 1, MIN_MODEL_CONTEXT_BYTES)
             .unwrap();
         assert_eq!(frozen.summary_max_output_tokens, 32768);
         assert_ne!(frozen.key(), one.key());
-        assert!(
-            larger
-                .candidate(ContextManagementStrategy::Window, 0, 50)
-                .is_err()
-        );
-        let window = platform
-            .candidate(ContextManagementStrategy::Window, 4096, 50)
-            .unwrap();
+        assert!(larger.candidate(0, 50).is_err());
+        let window = platform.candidate(4096, 50).unwrap();
         assert_eq!(window.revision, 1);
         let pinned = window
             .pin(source("same"), 1, MIN_MODEL_CONTEXT_BYTES)
             .unwrap();
-        assert_eq!(pinned.strategy, ContextManagementStrategy::Window);
         assert_ne!(pinned.key(), zero.key());
         let mut invalid = platform.clone();
         invalid.schema_version += 1;
@@ -1296,11 +974,7 @@ mod tests {
         );
         invalid = platform;
         invalid.revision = u64::MAX;
-        assert!(
-            invalid
-                .candidate(ContextManagementStrategy::Window, 4096, 50)
-                .is_err()
-        );
+        assert!(invalid.candidate(4096, 50).is_err());
     }
 
     #[test]
@@ -1336,7 +1010,7 @@ mod tests {
     }
 
     #[test]
-    fn context_summary_is_grouped_and_window_rejects_a_strategy_mismatch() {
+    fn context_summary_is_grouped_with_raw_suffix() {
         let source = source("same");
         let mut conversation = vec![user("old", 10)];
         conversation.extend(tool_group(source.clone()));
@@ -1354,24 +1028,6 @@ mod tests {
         assert_eq!(groups.len(), 2);
         assert_eq!(future_view[0].role, ChatRole::ContextSummary);
         assert!(model_context_cost(&future_view[0]) > future_view[0].text.len());
-
-        let policy = policy("same", MIN_MODEL_CONTEXT_BYTES);
-        let mut state = ModelContextState {
-            schema_version: MODEL_CONTEXT_STATE_SCHEMA_VERSION,
-            entries: vec![ModelContextEntry {
-                policy_key: policy.key(),
-                strategy: ContextManagementStrategy::Window,
-                floor_group_head_message_id: None,
-                floor_after_group_head_message_id: None,
-                checkpoint: None,
-                last_used_session_version: 1,
-            }],
-        };
-        state.entries[0].strategy = ContextManagementStrategy::CheckpointSummary;
-        assert_eq!(
-            build_model_context_view(&conversation, &mut state, &policy, 1),
-            Err(ModelContextError::UnsupportedStrategy)
-        );
     }
 }
 

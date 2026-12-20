@@ -227,19 +227,21 @@ pub enum UiInspectScope {
     All,
 }
 
-/// Multiple case-insensitive substring terms match native text and control-type aliases.
+/// A single pattern matches individual native fields and control-type aliases.
 #[derive(
-    Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
+    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
 )]
 #[serde(deny_unknown_fields)]
 pub struct UiInspectQuery {
     /// Worker-issued native element identity; independent of snapshot/grant expiry.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub element_id: Option<String>,
-    /// Case-insensitive substring alternatives, combined with OR across name,
-    /// native id, role and bilingual control types.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub queries: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query: Option<String>,
+    #[serde(default = "crate::default_regex")]
+    pub regex: bool,
+    #[serde(default)]
+    pub case_sensitive: bool,
     /// Case-insensitive role alternatives (OR within `roles`, AND with `queries` / `element_id`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub roles: Vec<String>,
@@ -397,8 +399,6 @@ pub struct UiNodeProjection {
     /// Stable for this native element lifetime; not an authorization token.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub element_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub matched_queries: Vec<u32>,
     /// Direct or visible child items folded out of this overview collection node.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub collapsed_children: u32,
@@ -654,6 +654,36 @@ pub fn validate_relative_path(path: &str) -> Result<Vec<&str>, &'static str> {
 #[derive(
     Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
 )]
+pub struct DirectoryQuery {
+    pub query: String,
+    pub regex: bool,
+    pub case_sensitive: bool,
+    pub query_target: DirectoryQueryTarget,
+}
+
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Default,
+    Serialize,
+    Deserialize,
+    SchemaWrite,
+    SchemaRead,
+    ToSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum DirectoryQueryTarget {
+    #[default]
+    Name,
+    RelativePath,
+}
+
+#[derive(
+    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
+)]
 pub struct FileMetadataInspectParams {
     pub roots: Vec<ObjectRef>,
     pub max_entries: u32,
@@ -676,11 +706,7 @@ pub struct FileMetadataInspectParams {
     pub modified_after: Option<String>,
     #[serde(default)]
     pub modified_before: Option<String>,
-    /// Match one immediate regular-file child by its exact leaf name. The
-    /// edge compares names from the pinned directory enumeration; this value
-    /// is never opened as a caller-supplied path.
-    #[serde(default)]
-    pub file_name: Option<String>,
+    pub query: Option<DirectoryQuery>,
     /// Opt into bounded best-effort pagination of one selected directory.
     #[serde(default)]
     pub paginate: bool,
@@ -841,6 +867,48 @@ impl FileContentReadParams {
     }
 }
 
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    Serialize,
+    Deserialize,
+    SchemaWrite,
+    SchemaRead,
+    ToSchema,
+)]
+#[serde(deny_unknown_fields)]
+pub struct TextLineRange {
+    pub start_line: u64,
+    pub end_line: u64,
+}
+
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum TextSegmentEnd {
+    Complete,
+    Eof,
+    OutOfRange,
+    Budget,
+    PartialLine,
+}
+
+#[derive(
+    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
+)]
+pub struct TextReadSegment {
+    pub requested: TextLineRange,
+    pub returned: Option<TextLineRange>,
+    pub text: String,
+    pub reason: TextSegmentEnd,
+    pub next_start_byte: Option<u64>,
+}
+
 /// Which part of a text file one read returns. Every read reports the whole
 /// file's size, line count and SHA-256.
 #[derive(
@@ -856,11 +924,17 @@ pub enum TextReadSelection {
         start_line: u64,
         max_lines: Option<u64>,
     },
+    Ranges {
+        ranges: Vec<TextLineRange>,
+    },
     /// Continue inside one long line from a UTF-8 boundary byte offset.
-    Bytes { start_byte: u64 },
-    /// Literal matches with surrounding lines.
+    Bytes {
+        start_byte: u64,
+    },
+    /// Line matches with surrounding context.
     Search {
         query: String,
+        regex: bool,
         case_sensitive: bool,
         context_lines: u32,
         max_matches: u32,
@@ -914,6 +988,8 @@ pub struct FileContentReadOutput {
     /// Where to continue a line cut by the output budget.
     pub next_start_byte: Option<u64>,
     pub matches: Vec<TextReadMatch>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub segments: Vec<TextReadSegment>,
 }
 
 #[derive(
@@ -924,9 +1000,7 @@ pub struct FileContentSearchParams {
     #[serde(default)]
     pub relative_path: Option<String>,
     pub query: String,
-    #[serde(default)]
     pub regex: bool,
-    #[serde(default)]
     pub case_sensitive: bool,
     #[serde(default)]
     pub file_extensions: Vec<String>,
@@ -942,6 +1016,7 @@ pub struct FileContentSearchParams {
     Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
 )]
 pub struct FileSearchHit {
+    pub start_line: u64,
     pub line: u64,
     pub text: String,
 }
@@ -4033,9 +4108,20 @@ fn is_zero(value: &u32) -> bool {
     *value == 0
 }
 
+impl Default for UiInspectQuery {
+    fn default() -> Self {
+        Self {
+            element_id: None,
+            query: None,
+            regex: true,
+            case_sensitive: false,
+            roles: vec![],
+        }
+    }
+}
 impl UiInspectQuery {
     pub fn has_filters(&self) -> bool {
-        self.element_id.is_some() || !self.queries.is_empty() || !self.roles.is_empty()
+        self.element_id.is_some() || self.query.is_some() || !self.roles.is_empty()
     }
 }
 
@@ -4047,12 +4133,11 @@ pub fn validate_role_filters(roles: &[String]) -> bool {
 }
 
 impl UiInspectParams {
-    /// Drops empty or whitespace-only query/role arrays so they do not disable `overview`.
+    /// Drops empty role filters so they do not disable `overview`.
     pub fn normalize(&mut self) {
         if let Some(q) = &mut self.query {
-            q.queries.retain(|term| !term.trim().is_empty());
             q.roles.retain(|role| !role.trim().is_empty());
-            if !q.has_filters() {
+            if !q.has_filters() && q.regex && !q.case_sensitive {
                 self.query = None;
             }
         }
@@ -4060,7 +4145,7 @@ impl UiInspectParams {
 
     pub fn validate_selection(&self) -> Result<(), &'static str> {
         if self.query.as_ref().is_some_and(|q| {
-            !crate::validate_search_terms(&q.queries)
+            crate::validate_device_query(q.query.as_deref(), q.regex, q.case_sensitive).is_err()
                 || !validate_role_filters(&q.roles)
                 || [&q.element_id]
                     .into_iter()
@@ -4068,7 +4153,7 @@ impl UiInspectParams {
                     .any(|v| v.trim().is_empty() || v.len() > 512)
         }) {
             return Err(
-                "queries accepts at most 16 nonempty strings of at most 128 bytes; roles accepts at most 8 nonempty strings of at most 64 bytes; element_id must be nonblank and at most 512 bytes",
+                "query accepts one nonblank pattern of at most 2048 bytes; roles accepts at most 8 nonempty strings of at most 64 bytes; element_id must be nonblank and at most 512 bytes",
             );
         }
         let query = self.query.as_ref().is_some_and(UiInspectQuery::has_filters);
@@ -4087,7 +4172,7 @@ impl UiInspectParams {
                 || !valid_root
             {
                 return Err(
-                    "focused_only requires scope=content, element_only=false, allow_unfiltered=false, wait=null, no queries/roles/element_id, and root=null, application, or window",
+                    "focused_only requires scope=content, element_only=false, allow_unfiltered=false, wait=null, no query/roles/element_id, and root=null, application, or window",
                 );
             }
         }
@@ -4105,7 +4190,7 @@ impl UiInspectParams {
                         && self
                             .query
                             .as_ref()
-                            .is_some_and(|q| q.element_id.is_none() && q.queries.len() == 1)
+                            .is_some_and(|q| q.element_id.is_none() && q.query.is_some())
                 }
                 UiWaitCondition::Enabled | UiWaitCondition::ToggleIs => {
                     self.element_only
@@ -4113,7 +4198,7 @@ impl UiInspectParams {
                         && self
                             .query
                             .as_ref()
-                            .is_some_and(|q| q.element_id.is_some() && q.queries.is_empty())
+                            .is_some_and(|q| q.element_id.is_some() && q.query.is_none())
                 }
             };
             if !valid_target
@@ -4125,7 +4210,7 @@ impl UiInspectParams {
                 || wait.desired.is_some() != (wait.condition == UiWaitCondition::ToggleIs)
             {
                 return Err(
-                    "wait requires content scope, timeout_ms 500–3000 and a precise target without roles or focused_only. appeared needs application/window root_id and exactly one query. enabled and toggle_is need element_id and element_only=true, without queries or root_id. Only toggle_is takes a required boolean desired.",
+                    "wait requires content scope, timeout_ms 500–3000 and a precise target without roles or focused_only. appeared needs application/window root_id and exactly one query. enabled and toggle_is need element_id and element_only=true, without query or root_id. Only toggle_is takes a required boolean desired.",
                 );
             }
         }
@@ -4145,7 +4230,7 @@ impl UiInspectParams {
             && !self.allow_unfiltered
         {
             return Err(
-                r#"Search conditions are required. Use {"queries":["Add event","Calendar"]}, roles, focused_only=true, element_id, or overview=true on a window/control root. To read one known control, provide its complete UI element root and element_only=true. Only if a broader listing is necessary, explicitly set allow_unfiltered=true; normal bounds and overview behavior still apply. No UI was read."#,
+                r#"Search conditions are required. Use {"query":"Add event|Calendar"}, roles, focused_only=true, element_id, or overview=true on a window/control root. To read one known control, provide its complete UI element root and element_only=true. Only if a broader listing is necessary, explicitly set allow_unfiltered=true; normal bounds and overview behavior still apply. No UI was read."#,
             );
         }
         Ok(())
@@ -4174,13 +4259,13 @@ mod required_ui_search_tests {
         input["wait"] = serde_json::json!({"condition":"appeared"});
         assert!(!valid(&input));
         input["element_only"] = serde_json::json!(false);
-        input["query"] = serde_json::json!({"queries":["Apply"]});
+        input["query"] = serde_json::json!({"query":"Apply"});
         assert!(!valid(&input));
         input["root"] = serde_json::json!({"object_kind":"window","token":"window","snapshot_id":"identity","expires_at":""});
         assert!(valid(&input));
-        input["query"]["queries"] = serde_json::json!(["Apply", "Cancel"]);
+        input["query"]["query"] = serde_json::json!(" ");
         assert!(!valid(&input));
-        input["query"]["queries"] = serde_json::json!(["Apply"]);
+        input["query"]["query"] = serde_json::json!("Apply");
         input["scope"] = serde_json::json!("menus");
         assert!(!valid(&input));
         input["wait"]["script"] = serde_json::json!("ignored");
@@ -4205,7 +4290,7 @@ mod required_ui_search_tests {
         assert!(params.validate_selection().is_err());
         params.query = Some(UiInspectQuery::default());
         assert!(params.validate_selection().is_err());
-        params.query.as_mut().unwrap().queries = vec!["Add".into()];
+        params.query.as_mut().unwrap().query = Some("Add".into());
         assert!(params.validate_selection().is_ok());
         params.query = None;
         params.root = Some(ObjectRef {
@@ -4226,7 +4311,7 @@ mod required_ui_search_tests {
         params.allow_unfiltered = true;
         assert!(params.validate_selection().is_ok());
         params.query = Some(UiInspectQuery {
-            queries: vec![" ".into()],
+            query: Some(" ".into()),
             ..Default::default()
         });
         assert!(params.validate_selection().is_err());
@@ -4269,7 +4354,9 @@ mod required_ui_search_tests {
         assert!(focused.validate_selection().is_err());
         focused.root = None;
         focused.query = Some(UiInspectQuery {
-            queries: vec![" ".into()],
+            query: None,
+            regex: true,
+            case_sensitive: false,
             roles: vec!["  ".into()],
             element_id: None,
         });
@@ -4288,7 +4375,9 @@ mod required_ui_search_tests {
             overview: true,
             query: Some(UiInspectQuery {
                 element_id: None,
-                queries: vec!["Save".into()],
+                query: Some("Save".into()),
+                regex: true,
+                case_sensitive: false,
                 roles: vec!["AXButton".into()],
             }),
             element_only: false,
@@ -4315,7 +4404,6 @@ mod required_ui_search_tests {
             location: UiNodeLocation::default(),
             application_state: None,
             element_id: Some("e1".into()),
-            matched_queries: vec![0],
             collapsed_children: 3,
             ancestor_path: vec!["Insert".into(), "Table".into()],
             native_id: None,

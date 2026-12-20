@@ -362,10 +362,6 @@ impl TurnSink for DisplaySink<'_> {
         self.inner.on_answer_committed(text);
     }
 
-    fn on_context_trimmed(&mut self, turn_id: &str) {
-        self.inner.on_context_trimmed(turn_id);
-    }
-
     fn on_context_adjusted(
         &mut self,
         turn_id: &str,

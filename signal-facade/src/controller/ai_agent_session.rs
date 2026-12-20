@@ -873,7 +873,6 @@ impl From<ChatMessage> for SnapshotMessageDto {
 pub enum ContextNoticeKindDto {
     Refreshed,
     Restricted,
-    Trimmed,
     Compacted,
     AutomationLimit,
     ResumeStopped,
@@ -884,7 +883,6 @@ impl From<desk_diagnose_core::model_context::ContextNoticeKind> for ContextNotic
         match kind {
             desk_diagnose_core::model_context::ContextNoticeKind::Refreshed => Self::Refreshed,
             desk_diagnose_core::model_context::ContextNoticeKind::Restricted => Self::Restricted,
-            desk_diagnose_core::model_context::ContextNoticeKind::Trimmed => Self::Trimmed,
             desk_diagnose_core::model_context::ContextNoticeKind::Compacted => Self::Compacted,
             desk_diagnose_core::model_context::ContextNoticeKind::AutomationLimit => {
                 Self::AutomationLimit
@@ -1445,7 +1443,6 @@ pub struct ContextUsageDto {
     pub latest_model_call: Option<ModelContextObservationDto>,
     pub used_bytes: u64,
     pub limit_bytes: u64,
-    pub strategy: String,
     pub breakdown: ContextUsageBreakdownDto,
     pub request_budget: Option<ContextRequestBudgetDto>,
 }
@@ -1490,7 +1487,6 @@ impl From<desk_diagnose_core::context_usage::ContextUsage> for ContextUsageDto {
                 }),
             used_bytes: value.used_bytes as u64,
             limit_bytes: value.limit_bytes as u64,
-            strategy: value.strategy,
             breakdown: ContextUsageBreakdownDto {
                 protocol_bytes: Some(value.breakdown.protocol_bytes),
                 messages_bytes: value.breakdown.messages_bytes as u64,
@@ -3105,7 +3101,6 @@ mod tests {
             latest_model_call: None,
             used_bytes: 42,
             limit_bytes: 128,
-            strategy: "checkpoint_summary".into(),
             breakdown: desk_diagnose_core::context_usage::ContextUsageBreakdown {
                 protocol_bytes: 0,
                 messages_bytes: 12,
@@ -3124,7 +3119,7 @@ mod tests {
         assert_eq!(
             serde_json::to_value(dto).unwrap(),
             serde_json::json!({
-                "usedBytes": 42, "limitBytes": 128, "strategy": "checkpoint_summary",
+                "usedBytes": 42, "limitBytes": 128,
                 "preparedRequestBytes": null, "preparedContextBytes": null,
                 "historyIsEstimated": true, "latestModelCall": null,
                 "breakdown": {"messagesBytes": 12, "toolsBytes": 10, "replayBytes": 20, "projectedBytes": 0, "protocolBytes": 0},
@@ -3142,7 +3137,6 @@ mod tests {
             latest_model_call: None,
             used_bytes: 0,
             limit_bytes: 128,
-            strategy: "window".into(),
             breakdown: Default::default(),
             request_budget: None,
         });

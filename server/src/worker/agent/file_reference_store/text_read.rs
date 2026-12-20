@@ -1,13 +1,15 @@
 //! Bounded windows of a UTF-8 text file: whole-line ranges, continuation
-//! inside a long line, and literal search with context lines.
+//! inside a long line, and line search with context lines.
 //!
 //! Lines are counted by `\n`; a final line feed adds no line, and a CRLF
 //! line keeps its `\r`. A window ends at a line boundary when it can; a line
 //! longer than the budget is cut at a character boundary and the read reports
 //! where to continue.
-use desk_agent_protocol::computer_use::{TextReadMatch, TextReadSelection};
+use desk_agent_protocol::computer_use::{
+    TextLineRange, TextReadMatch, TextReadSegment, TextReadSelection, TextSegmentEnd,
+};
 use desk_agent_protocol::{AgentError, AgentErrorKind};
-use memchr::memmem;
+use desk_diagnose_core::search_matcher::SearchMatcher;
 
 use super::error;
 
@@ -22,6 +24,7 @@ pub(super) struct TextWindow {
     pub truncated: bool,
     pub next_start_byte: Option<u64>,
     pub matches: Vec<TextReadMatch>,
+    pub segments: Vec<TextReadSegment>,
 }
 
 pub(super) fn total_lines(text: &str) -> u64 {
@@ -35,6 +38,7 @@ pub(super) fn select(
     budget: usize,
 ) -> Result<TextWindow, AgentError> {
     match selection {
+        TextReadSelection::Ranges { ranges } => select_ranges(text, ranges, budget),
         TextReadSelection::Whole => lines(text, 1, u64::MAX, budget),
         TextReadSelection::Lines {
             start_line,
@@ -66,18 +70,133 @@ pub(super) fn select(
         }
         TextReadSelection::Search {
             query,
+            regex,
             case_sensitive,
             context_lines,
             max_matches,
         } => search(
             text,
-            query,
-            *case_sensitive,
+            &SearchMatcher::build(query, *regex, *case_sensitive)?,
             (*context_lines).min(MAX_CONTEXT_LINES),
             *max_matches,
             budget,
         ),
     }
+}
+
+fn select_ranges(
+    text: &str,
+    ranges: &[TextLineRange],
+    budget: usize,
+) -> Result<TextWindow, AgentError> {
+    if !(1..=8).contains(&ranges.len())
+        || ranges
+            .iter()
+            .any(|r| r.start_line == 0 || r.start_line > r.end_line)
+        || ranges
+            .windows(2)
+            .any(|p| p[0].end_line.saturating_add(1) >= p[1].start_line)
+    {
+        return Err(invalid("Expected ordered, disjoint line ranges"));
+    }
+    let mut lines = text.split_inclusive('\n');
+    let mut offset = 0;
+    let mut number = 1;
+    let mut spans = Vec::with_capacity(ranges.len());
+    for range in ranges {
+        let mut start = None;
+        while number <= range.end_line {
+            let Some(line) = lines.next() else { break };
+            if number == range.start_line {
+                start = Some(offset);
+            }
+            number += 1;
+            offset += line.len();
+        }
+        spans.push((start.unwrap_or(offset), offset, number - 1));
+    }
+    let mut remaining = budget;
+    let mut shares = vec![0; spans.len()];
+    let mut order: Vec<_> = (0..spans.len()).collect();
+    order.sort_by_key(|&i| spans[i].1 - spans[i].0);
+    for (n, i) in order.into_iter().enumerate() {
+        let equal = remaining / (spans.len() - n);
+        if spans[i].1 - spans[i].0 > equal {
+            for (slot, (start, end, _)) in shares.iter_mut().zip(&spans) {
+                if *slot == 0 && start < end {
+                    *slot = equal;
+                    remaining -= equal;
+                }
+            }
+            break;
+        }
+        let share = spans[i].1 - spans[i].0;
+        shares[i] = share;
+        remaining -= share;
+    }
+    let mut result = TextWindow::default();
+    for ((&requested, (start, end, last)), share) in ranges.iter().zip(spans).zip(shares) {
+        let mut segment = TextReadSegment {
+            requested,
+            returned: None,
+            text: String::new(),
+            reason: TextSegmentEnd::OutOfRange,
+            next_start_byte: None,
+        };
+        if start < end {
+            let window = from_offset(
+                &text[..end],
+                start,
+                requested.start_line,
+                u64::MAX,
+                share + remaining,
+            );
+            remaining = remaining + share - window.content.len();
+            result.truncated |= window.truncated;
+            segment.reason = if window.content.is_empty() {
+                TextSegmentEnd::Budget
+            } else if window.next_start_byte.is_some() {
+                TextSegmentEnd::PartialLine
+            } else if window.truncated {
+                TextSegmentEnd::Budget
+            } else if last < requested.end_line {
+                TextSegmentEnd::Eof
+            } else {
+                TextSegmentEnd::Complete
+            };
+            if !window.content.is_empty() {
+                segment.text = window.content;
+                segment.returned = Some(TextLineRange {
+                    start_line: requested.start_line,
+                    end_line: window.end_line,
+                });
+                segment.next_start_byte = window.next_start_byte;
+            }
+        }
+        result.segments.push(segment);
+    }
+    Ok(result)
+}
+
+#[test]
+fn file_evidence_selection_one_budget_real_offsets_and_eof() {
+    let selection = TextReadSelection::Ranges {
+        ranges: [(1, 1), (3, 4), (9, 10)]
+            .map(|(start_line, end_line)| TextLineRange {
+                start_line,
+                end_line,
+            })
+            .to_vec(),
+    };
+    let window = select("中文测试\nskip\nok", &selection, 9).unwrap();
+    assert_eq!(window.segments[0].text, "中文");
+    assert_eq!(window.segments[0].next_start_byte, Some(6));
+    assert_eq!(window.segments[1].text, "ok");
+    assert_eq!(window.segments[1].reason, TextSegmentEnd::Eof);
+    assert_eq!(window.segments[2].reason, TextSegmentEnd::OutOfRange);
+    assert!(window.truncated && window.content.is_empty());
+    let empty = select("", &selection, 1024).unwrap();
+    assert!(!empty.truncated && empty.segments.iter().all(|s| s.returned.is_none()));
 }
 
 /// Lines from `start_line`, at most `max_lines` of them.
@@ -156,48 +275,34 @@ fn line_bounds(text: &str, offset: usize) -> (usize, usize) {
 
 fn search(
     text: &str,
-    query: &str,
-    case_sensitive: bool,
+    matcher: &SearchMatcher,
     context_lines: u32,
     max_matches: u32,
     budget: usize,
 ) -> Result<TextWindow, AgentError> {
-    if query.is_empty() {
-        return Err(invalid("query must not be empty"));
-    }
     if max_matches == 0 {
         return Err(invalid("max_matches starts at 1"));
     }
-    // ASCII case folding keeps byte offsets identical to the original.
-    let (haystack, needle) = if case_sensitive {
-        (
-            std::borrow::Cow::Borrowed(text),
-            std::borrow::Cow::Borrowed(query),
-        )
-    } else {
-        (
-            std::borrow::Cow::Owned(text.to_ascii_lowercase()),
-            std::borrow::Cow::Owned(query.to_ascii_lowercase()),
-        )
-    };
     let mut window = TextWindow::default();
-    let mut used = 0_usize;
-    let mut line = 1_u64;
-    let mut counted_to = 0_usize;
-    let mut last_line = 0_u64;
-    for position in memmem::find_iter(haystack.as_bytes(), needle.as_bytes()) {
-        line += memchr::memchr_iter(b'\n', &text.as_bytes()[counted_to..position]).count() as u64;
-        counted_to = position;
-        // One entry per line.
-        if line == last_line {
+    let mut room = budget;
+    let mut cursor = 0;
+    for (index, raw) in text.split_inclusive('\n').enumerate() {
+        let base = cursor;
+        cursor += raw.len();
+        let row = raw
+            .strip_suffix("\r\n")
+            .or_else(|| raw.strip_suffix('\n'))
+            .unwrap_or(raw);
+        let Some(found) = matcher.find(row) else {
             continue;
-        }
-        if window.matches.len() as u32 == max_matches {
+        };
+        if window.matches.len() == max_matches as usize || room == 0 {
             window.truncated = true;
             break;
         }
-        last_line = line;
-        let (mut start, mut end) = line_bounds(text, position);
+        let position = base + found.start;
+        let mut start = base;
+        let mut end = base + raw.trim_end_matches('\n').len();
         for _ in 0..context_lines {
             if start == 0 {
                 break;
@@ -205,30 +310,28 @@ fn search(
             start = line_bounds(text, start - 1).0;
         }
         for _ in 0..context_lines {
-            if end >= text.len() {
+            if end + 1 >= text.len() {
                 break;
             }
             end = line_bounds(text, end + 1).1;
         }
-        let room = budget.saturating_sub(used);
-        if room == 0 {
+        let snippet = if end - start <= room {
+            &text[start..end]
+        } else {
             window.truncated = true;
-            break;
-        }
-        let mut snippet_end = end;
-        if snippet_end - start > room {
-            snippet_end = start + room;
-            while !text.is_char_boundary(snippet_end) {
-                snippet_end -= 1;
+            if row.len() <= room {
+                row
+            } else if position == text.len() {
+                break;
+            } else {
+                ""
             }
-            window.truncated = true;
-        }
-        let snippet = text[start..snippet_end].to_owned();
-        used += snippet.len();
+        };
+        room -= snippet.len();
         window.matches.push(TextReadMatch {
-            line,
+            line: index as u64 + 1,
             byte_offset: position as u64,
-            text: snippet,
+            text: snippet.to_owned(),
         });
     }
     Ok(window)
@@ -334,6 +437,7 @@ mod tests {
                 &text,
                 TextReadSelection::Search {
                     query: "needle".into(),
+                    regex: true,
                     case_sensitive,
                     context_lines: 1,
                     max_matches,
@@ -359,6 +463,33 @@ mod tests {
         let cut = search(false, 50, 20);
         assert!(cut.truncated);
         assert!(cut.matches.iter().map(|m| m.text.len()).sum::<usize>() <= 20);
+    }
+
+    #[test]
+    fn search_preserves_hits_before_context_and_uses_original_offsets() {
+        let select = |text, query: &str, regex, budget| {
+            read(
+                text,
+                TextReadSelection::Search {
+                    query: query.into(),
+                    regex,
+                    case_sensitive: false,
+                    context_lines: 1,
+                    max_matches: 20,
+                },
+                budget,
+            )
+        };
+        let hits = select("aaa\r\n中Ky\r\nend", "kY|abc", true, 7);
+        assert_eq!(hits.matches[0].byte_offset, 8);
+        assert_eq!(hits.matches[0].text, "中Ky");
+        assert!(hits.truncated);
+        assert!(select("abc", "a|b", false, 16).matches.is_empty());
+        assert_eq!(select("abc", "$", true, 3).matches[0].byte_offset, 3);
+        let cut = select("abc", "$", true, 2);
+        assert!(cut.truncated && cut.matches.is_empty());
+        assert!(select("", "^", true, 2).matches.is_empty());
+        assert_eq!(select("\n", "^", true, 2).matches.len(), 1);
     }
 
     #[test]

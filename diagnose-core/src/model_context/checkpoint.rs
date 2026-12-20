@@ -9,9 +9,9 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::{
-    ContextManagementStrategy, ContextNoticeKind, ContextPolicyKey, MessageGroup,
-    ModelContextEntry, ModelContextError, ModelContextState, ModelContextView, PinnedContextPolicy,
-    checked_cost_sum, group_messages_for_policy, upsert_entry, validate_state,
+    ContextNoticeKind, ContextPolicyKey, MessageGroup, ModelContextEntry, ModelContextError,
+    ModelContextState, ModelContextView, PinnedContextPolicy, checked_cost_sum,
+    group_messages_for_policy, upsert_entry, validate_state,
 };
 use crate::chat::{ChatMessage, ChatRole};
 use crate::redaction::{Redactor, RegexRedactor};
@@ -406,6 +406,7 @@ impl CompressionPlan {
             &self.policy,
             self.planning_options,
             Some(ui_references),
+            None,
         )?;
         self.input = built.input;
         self.input_canonical_json = built.input_canonical_json;
@@ -424,6 +425,13 @@ impl CompressionPlan {
     pub fn drop_oldest_group(
         &self,
         conversation: &[ChatMessage],
+    ) -> Result<Option<Self>, ModelContextError> {
+        self.drop_oldest_for_request(conversation, None)
+    }
+    pub(crate) fn drop_oldest_for_request(
+        &self,
+        conversation: &[ChatMessage],
+        template: Option<&crate::seam::ModelRequest>,
     ) -> Result<Option<Self>, ModelContextError> {
         if self.input_start_group_index >= self.must_keep_group_index {
             return Ok(None);
@@ -453,6 +461,7 @@ impl CompressionPlan {
             &self.policy,
             self.planning_options,
             self.ui_references.as_ref(),
+            template,
         )?;
         let summary_omitted_through_message_id = Some(
             conversation[groups[next_start - 1].end - 1]
@@ -509,8 +518,50 @@ pub fn plan_model_context_with_options(
     session_version: i64,
     options: super::ContextPlanningOptions,
 ) -> Result<ContextBuildPlan, ModelContextError> {
+    plan_for_request(conversation, state, policy, session_version, options, None)
+}
+
+pub(crate) fn plan_for_request(
+    conversation: &[ChatMessage],
+    state: &ModelContextState,
+    policy: &PinnedContextPolicy,
+    session_version: i64,
+    options: super::ContextPlanningOptions,
+    template: Option<&crate::seam::ModelRequest>,
+) -> Result<ContextBuildPlan, ModelContextError> {
     options.validate()?;
-    let mut plan = plan_model_context_inner(conversation, state, policy, session_version, options)?;
+    let mut plan = plan_model_context_inner(
+        conversation,
+        state,
+        policy,
+        session_version,
+        options,
+        false,
+        template,
+    )?;
+    if let ContextBuildPlan::Ready(ready) = &mut plan {
+        super::project_portable_replay(&mut ready.view.messages, policy);
+    }
+    Ok(plan)
+}
+
+pub(crate) fn replay_plan(
+    conversation: &[ChatMessage],
+    state: &ModelContextState,
+    policy: &PinnedContextPolicy,
+    session_version: i64,
+    options: super::ContextPlanningOptions,
+) -> Result<ContextBuildPlan, ModelContextError> {
+    options.validate()?;
+    let mut plan = plan_model_context_inner(
+        conversation,
+        state,
+        policy,
+        session_version,
+        options,
+        true,
+        None,
+    )?;
     if let ContextBuildPlan::Ready(ready) = &mut plan {
         super::project_portable_replay(&mut ready.view.messages, policy);
     }
@@ -523,29 +574,11 @@ fn plan_model_context_inner(
     policy: &PinnedContextPolicy,
     session_version: i64,
     options: super::ContextPlanningOptions,
+    replay_only: bool,
+    template: Option<&crate::seam::ModelRequest>,
 ) -> Result<ContextBuildPlan, ModelContextError> {
     validate_state(state)?;
-    let retained_checkpoint = policy.preserve_history
-        && state
-            .entries
-            .iter()
-            .any(|entry| entry.policy_key == policy.key() && entry.checkpoint.is_some());
-    if policy.strategy == ContextManagementStrategy::Window && !retained_checkpoint {
-        let mut next_state = state.clone();
-        let view = super::build_model_context_view(
-            conversation,
-            &mut next_state,
-            policy,
-            session_version,
-        )?;
-        return Ok(ContextBuildPlan::Ready(ReadyContextPlan {
-            view,
-            next_state,
-        }));
-    }
-    if (policy.strategy != ContextManagementStrategy::CheckpointSummary && !retained_checkpoint)
-        || policy.context_strategy_schema_version != super::CONTEXT_STRATEGY_SCHEMA_VERSION
-    {
+    if policy.context_strategy_schema_version != super::CONTEXT_STRATEGY_SCHEMA_VERSION {
         return Err(ModelContextError::UnsupportedStrategy);
     }
     let mut message_ids = HashSet::with_capacity(conversation.len());
@@ -566,9 +599,6 @@ fn plan_model_context_inner(
         .entries
         .iter()
         .find(|entry| entry.policy_key == policy_key);
-    if entry.is_some_and(|entry| entry.strategy != policy.strategy) && !retained_checkpoint {
-        return Err(ModelContextError::UnsupportedStrategy);
-    }
     let floor = resolve_floor(conversation, &groups, entry)?;
     let checkpoint = entry.and_then(|entry| entry.checkpoint.as_ref());
     if let Some(checkpoint) = checkpoint {
@@ -608,7 +638,10 @@ fn plan_model_context_inner(
     if history_budget == 0 {
         return Err(ModelContextError::InvalidBudget(history_budget));
     }
-    if all_raw_safe && checkpoint_and_raw_cost <= history_budget {
+    if replay_only && !all_raw_safe {
+        return Err(ModelContextError::NoCompressiblePrefix);
+    }
+    if all_raw_safe && (replay_only || checkpoint_and_raw_cost <= history_budget) {
         return Ok(ContextBuildPlan::Ready(ready_checkpoint_view(
             conversation,
             state,
@@ -618,18 +651,6 @@ fn plan_model_context_inner(
             floor,
             checkpoint.cloned(),
         )?));
-    }
-
-    if policy.strategy == ContextManagementStrategy::Window {
-        if let Some(unsafe_group) = groups[floor..].iter().find(|group| !group.replay_safe) {
-            return Err(ModelContextError::ProtectedReplayUnsafe(
-                conversation[unsafe_group.start].message_id.clone(),
-            ));
-        }
-        return Err(ModelContextError::ProtectedStateTooLarge {
-            cost: checkpoint_and_raw_cost,
-            high_watermark: history_budget,
-        });
     }
 
     // Whole-replacement compaction covers from `floor` to the end of the conversation.
@@ -677,7 +698,8 @@ fn plan_model_context_inner(
             &covered_through_message_id,
             policy,
             options,
-            None,
+            template.and_then(|r| r.ui_references.as_ref()),
+            template,
         )?;
         let fits = built.input.summarize_prefix.len() <= egress::MAX_SUMMARY_SOURCES
             && built.input_canonical_json.len() <= policy.max_context_bytes
@@ -754,7 +776,7 @@ fn plan_model_context_inner(
             )?,
             generation,
             unconsumed_tool_result_ids,
-            ui_references: None,
+            ui_references: template.and_then(|r| r.ui_references.clone()),
         },
     )))
 }
@@ -1228,10 +1250,10 @@ pub fn apply_validated_checkpoint(
         &mut next_state,
         ModelContextEntry {
             policy_key: plan.policy_key.clone(),
-            strategy: ContextManagementStrategy::CheckpointSummary,
             floor_group_head_message_id: floor_group_head_message_id.clone(),
             floor_after_group_head_message_id,
             checkpoint: Some(checkpoint.clone()),
+            tools: Default::default(),
             last_used_session_version: session_version,
         },
     );
@@ -1322,7 +1344,6 @@ fn ready_checkpoint_view(
         &mut next_state,
         ModelContextEntry {
             policy_key: policy.key(),
-            strategy: ContextManagementStrategy::CheckpointSummary,
             floor_group_head_message_id: groups
                 .get(floor)
                 .map(|group| conversation[group.start].message_id.clone()),
@@ -1334,10 +1355,11 @@ fn ready_checkpoint_view(
                 })
                 .flatten(),
             checkpoint: checkpoint.clone(),
+            tools: state.tools(&policy.key()).cloned().unwrap_or_default(),
             last_used_session_version: session_version,
         },
     );
-    let view = match checkpoint {
+    let mut view = match checkpoint {
         Some(checkpoint) => checkpoint_view(
             conversation,
             groups,
@@ -1347,7 +1369,8 @@ fn ready_checkpoint_view(
             false,
         )?,
         None => ModelContextView {
-            notice_kind: ContextNoticeKind::Trimmed,
+            tools: Default::default(),
+            notice_kind: None,
             messages: conversation[groups
                 .get(floor)
                 .map_or(conversation.len(), |group| group.start)..]
@@ -1359,6 +1382,7 @@ fn ready_checkpoint_view(
             floor_advanced: false,
         },
     };
+    view.tools = state.tools(&policy.key()).cloned().unwrap_or_default();
     Ok(ReadyContextPlan { view, next_state })
 }
 
@@ -1389,7 +1413,8 @@ fn checkpoint_view(
         .map_or(conversation.len(), |group| group.start);
     messages.extend_from_slice(&conversation[start..]);
     Ok(ModelContextView {
-        notice_kind: ContextNoticeKind::Compacted,
+        tools: Default::default(),
+        notice_kind: floor_advanced.then_some(ContextNoticeKind::Compacted),
         messages,
         policy_key: policy_key.clone(),
         floor_group_head_message_id: groups
@@ -1413,7 +1438,6 @@ fn floor_reconciliation_plan(
         &mut next_state,
         ModelContextEntry {
             policy_key: policy.key(),
-            strategy: policy.strategy,
             floor_group_head_message_id: groups
                 .get(next_floor)
                 .map(|group| conversation[group.start].message_id.clone()),
@@ -1425,6 +1449,7 @@ fn floor_reconciliation_plan(
                 })
                 .flatten(),
             checkpoint,
+            tools: Default::default(),
             last_used_session_version: session_version,
         },
     );
@@ -1988,6 +2013,7 @@ fn build_compression_input_for_range(
     policy: &PinnedContextPolicy,
     options: super::ContextPlanningOptions,
     ui_references: Option<&crate::ui_references::UiReferenceState>,
+    template: Option<&crate::seam::ModelRequest>,
 ) -> Result<BuiltCompressionInput, ModelContextError> {
     let mut raw_messages = Vec::new();
     for group in &groups[input_start..suffix_start] {
@@ -2017,6 +2043,16 @@ fn build_compression_input_for_range(
                 &locators,
                 crate::model_profile::ModelUseCase::ContextCompression,
             );
+            if let Some(request) = template
+                && let Some(layout) = crate::file_handles::search_view::Layout::capture(message)
+            {
+                crate::conversation_history::redact_message_full(
+                    message,
+                    &request.custom_redaction,
+                    &request.known_secrets,
+                );
+                layout.format(message, &locators);
+            }
         }
     }
     let summarize_prefix = raw_messages.iter().map(project_message).collect::<Vec<_>>();
@@ -2317,16 +2353,15 @@ mod tests {
 
     #[test]
     fn schema_v1_null_checkpoint_migrates_losslessly() {
-        let policy =
-            PinnedContextPolicy::window(source("same"), 1, MIN_MODEL_CONTEXT_BYTES).unwrap();
+        let policy = PinnedContextPolicy::new(source("same"), 1, MIN_MODEL_CONTEXT_BYTES).unwrap();
         let old_v1 = ModelContextState {
             schema_version: 1,
             entries: vec![ModelContextEntry {
                 policy_key: policy.key(),
-                strategy: ContextManagementStrategy::Window,
                 floor_group_head_message_id: None,
                 floor_after_group_head_message_id: None,
                 checkpoint: None,
+                tools: Default::default(),
                 last_used_session_version: 1,
             }],
         };
@@ -2677,7 +2712,7 @@ mod tests {
         .unwrap();
 
         let window =
-            PinnedContextPolicy::window(source("same"), 1, policy().max_context_bytes).unwrap();
+            PinnedContextPolicy::new(source("same"), 1, policy().max_context_bytes).unwrap();
         let ContextBuildPlan::Ready(rolled_back) =
             plan_model_context(&conversation, &checkpoint_state, &window, 8).unwrap()
         else {
@@ -2886,7 +2921,7 @@ mod tests {
     }
 
     #[test]
-    fn compression_message_ids_and_window_replay_safety_are_strict() {
+    fn compression_checks_ids_and_summarizes_unsafe_replay() {
         let duplicate = vec![user("same", 9000), user("same", 8000)];
         assert!(matches!(
             plan_model_context(&duplicate, &ModelContextState::default(), &policy(), 1),
@@ -2915,17 +2950,12 @@ mod tests {
             ChatMessage::tool_result("tool", "call-1", "historical"),
             user("recent", 10),
         ];
-        let mut window_preserve =
-            PinnedContextPolicy::window(source("same"), 1, policy().max_context_bytes).unwrap();
-        window_preserve.preserve_history = true;
+        let mut durable =
+            PinnedContextPolicy::new(source("same"), 1, policy().max_context_bytes).unwrap();
+        durable.preserve_history = true;
         assert!(matches!(
-            plan_model_context(
-                &conversation,
-                &ModelContextState::default(),
-                &window_preserve,
-                1,
-            ),
-            Err(ModelContextError::ProtectedReplayUnsafe(id)) if id == "assistant"
+            plan_model_context(&conversation, &ModelContextState::default(), &durable, 1,),
+            Ok(ContextBuildPlan::NeedsCompression(_))
         ));
     }
 

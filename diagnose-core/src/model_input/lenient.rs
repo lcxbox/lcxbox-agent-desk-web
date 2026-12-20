@@ -318,7 +318,46 @@ fn normalize_turn_tools_with_devices(
             &mut value,
             device_aliases,
         );
-        let report = normalize(&spec.parameters_schema, &mut value, lenient(&call.name));
+        // Never turn a file-specific request into an unbounded directory scan.
+        let range_selection =
+            call.name == crate::tool_names::READ_TEXT_FILE && value.get("ranges").is_some();
+        if range_selection && !value["ranges"].is_array() {
+            continue;
+        }
+        let strict_selector = range_selection
+            || (matches!(
+                call.name.as_str(),
+                "read_process_list"
+                    | "read_service_status"
+                    | "list_applications"
+                    | "inspect_desktop_ui"
+            ) && ["queries", "query_target", "ignore_case"]
+                .iter()
+                .any(|k| value.get(k).is_some()))
+            || (call.name == crate::conversation_attachment::READ_ATTACHMENT_TOOL
+                && [
+                    "queries",
+                    "ignore_case",
+                    "before_context",
+                    "after_context",
+                    "query_target",
+                ]
+                .iter()
+                .any(|key| value.get(key).is_some()))
+            || matches!(
+                call.name.as_str(),
+                crate::tool_names::SEARCH_TEXT_FILES | crate::tool_names::INSPECT_FILES
+            ) && !value["file"].is_null()
+            || (call.name == crate::tool_names::INSPECT_FILES && value.get("file_name").is_some())
+            || (matches!(
+                call.name.as_str(),
+                crate::tool_names::READ_TEXT_FILE | crate::tool_names::SEARCH_TEXT_FILES
+            ) && value.get("query_target").is_some());
+        let report = normalize(
+            &spec.parameters_schema,
+            &mut value,
+            !strict_selector && lenient(&call.name),
+        );
         if report.is_empty() && !alias_resolved {
             continue;
         }
@@ -607,7 +646,7 @@ mod turn_tests {
         let mut turn = turn(&[
             (
                 "inspect_desktop_ui",
-                json!({"target_ref":"a","queries":["Calculator"],"verbose":true,"max_depth":null}),
+                json!({"target_ref":"a","query":"Calculator","verbose":true,"max_depth":null}),
             ),
             (
                 "update_text_file",
@@ -622,7 +661,7 @@ mod turn_tests {
             original_read
         );
         let read: Value = serde_json::from_str(&turn.tool_calls[0].arguments_json).unwrap();
-        assert_eq!(read, json!({"target_ref":"a","queries":["Calculator"]}));
+        assert_eq!(read, json!({"target_ref":"a","query":"Calculator"}));
         assert_eq!(
             turn.provider_meta.normalized_inputs["call-0"].notice,
             "Ignored unsupported input fields: verbose. Null optional fields were treated as omitted: max_depth."
@@ -666,10 +705,7 @@ mod turn_tests {
     }
 
     fn turn_with_extra() -> ModelTurn {
-        turn(&[(
-            "inspect_desktop_ui",
-            json!({"queries":["a"],"verbose":true}),
-        )])
+        turn(&[("inspect_desktop_ui", json!({"query":"a","verbose":true}))])
     }
 
     #[test]

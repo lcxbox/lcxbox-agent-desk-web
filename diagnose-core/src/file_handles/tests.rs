@@ -248,6 +248,7 @@ fn admitted_device_inference_agrees_for_nested_files_and_rejects_mixed_handles()
 pub(crate) fn read(s: &mut PersistedAgentSession, id: &str, content: &str, file_ref: &ObjectRef) {
     use sha2::{Digest, Sha256};
     let output = FileContentReadOutput {
+        segments: vec![],
         file: file_ref.clone(),
         relative_path: None,
         display_name: "notes.txt".into(),
@@ -646,6 +647,7 @@ fn model_projections_omit_redundant_metadata_and_allow_256_entries() {
     );
 
     let read_out = FileContentReadOutput {
+        segments: vec![],
         file: ObjectRef {
             token: "ephemeral-file".into(),
             snapshot_id: "snap".into(),
@@ -687,6 +689,7 @@ fn model_projections_omit_redundant_metadata_and_allow_256_entries() {
         files: vec![FileSearchFileMatches {
             relative_path: "src/lib.rs".into(),
             matches: vec![FileSearchHit {
+                start_line: 1,
                 line: 1,
                 text: "pub fn ok() {}".into(),
             }],

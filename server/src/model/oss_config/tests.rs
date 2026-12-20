@@ -245,8 +245,7 @@ async fn file_updates_and_host_updates_preserve_the_complete_profile_across_data
                     api_key: Some("synthetic-search-secret".into()),
                 })
                 .unwrap();
-            config.context_management.strategy =
-                desk_diagnose_core::model_context::ContextManagementStrategy::Window;
+            config.context_management.summary_max_output_tokens = 8192;
             config.subagent_policy.limits.max_subagents_per_root = 8;
             config.subagent_policy.limits.activation_model_calls = 45;
             config.goal_budget_policy.limits.model_tokens = None;
@@ -288,10 +287,7 @@ async fn file_updates_and_host_updates_preserve_the_complete_profile_across_data
         Some("approval-model")
     );
     assert!(global.web_search.public().has_api_key);
-    assert_eq!(
-        global.context_management.strategy,
-        desk_diagnose_core::model_context::ContextManagementStrategy::Window
-    );
+    assert_eq!(global.context_management.summary_max_output_tokens, 8192);
     assert_eq!(global.subagent_policy.limits.max_subagents_per_root, 8);
     assert_eq!(global.subagent_policy.limits.activation_model_calls, 45);
     assert!(global.goal_budget_policy.limits.model_tokens.is_none());

@@ -7,6 +7,7 @@
 //! decision provenance, redacts all fields before truncation, packs pages within
 //! framed response budgets, and returns approved export lineage envelopes.
 
+pub(crate) mod exact;
 use std::collections::HashSet;
 
 use desk_agent_protocol::{AgentError, AgentErrorKind, data_lineage::DataEnvelope};
@@ -109,16 +110,16 @@ pub fn conversation_history_tool_registry() -> Vec<RegisteredTool> {
     vec![RegisteredTool {
         spec: ToolSpec {
             name: crate::conversation_attachment::READ_ATTACHMENT_TOOL.into(),
-            description: "Read an immutable attachment from this conversation by attachment_id. When a tool result is externalized, read it before interpreting its content or taking dependent actions. Owner-uploaded files listed in the work_state owner-uploaded files section are read as text attachments. JSON supports original ordered pages, never search; narrow the source tool's parameters for filtered JSON. Without queries, a page returns content: one contiguous text that starts at content.start_line (a non-zero content.byte_offset_in_line continues a line split by the previous page) and fills up to max_bytes; pass the returned cursor to continue. Text supports literal OR queries and grep-like context lines, returned as numbered lines; each page reports total_lines stored. A source_truncated part holds only the beginning of the source output, so its end is not stored. Images return historical pixels, never fresh desktop observations. Deleted or automatically evicted contents cannot be recovered; never repeat a side effect to recreate them. After you use a page, its body may become a short receipt when you answer, settle a goal segment, submit a yielding child report, or need room before summarization. Reopen the attachment if you need the body again. Rereading requires an available attachment and remaining read budget.".into(),
+            description: "Read an immutable attachment from this conversation by attachment_id. When a tool result is externalized, read it before interpreting its content or taking dependent actions. Owner-uploaded files listed in the work_state owner-uploaded files section are read as text attachments. JSON supports original ordered pages, never search; narrow the source tool's parameters for filtered JSON. Without query, a page returns content: one contiguous text that starts at content.start_line (a non-zero content.byte_offset_in_line continues a line split by the previous page) and fills up to max_bytes; pass the returned cursor to continue. Text supports a single-line regex query and symmetric context_lines, returned as numbered lines; each page reports total_lines stored. A source_truncated part holds only the beginning of the source output, so its end is not stored. Images return historical pixels, never fresh desktop observations. Deleted or automatically evicted contents cannot be recovered; never repeat a side effect to recreate them. After you use a page, its body may become a short receipt when you answer, settle a goal segment, submit a yielding child report, or need room before summarization. Reopen the attachment if you need the body again. Rereading requires an available attachment and remaining read budget.".into(),
             parameters_schema: json!({"type":"object", "required":["attachment_id"], "properties":{
                 "attachment_id":{"description":"Copy the attachment_id shown in the result, such as att3.","type":"string","minLength":1,"maxLength":256},
                 "cursor":{"type":"string"},
-                "queries":{"description":"Text attachments only. Omit for JSON and images. JSON must be read with attachment_id and optional cursor/max_bytes, never queries.","type":"array","items":{"type":"string"},"minItems":1,"maxItems":8},
+                "query":{"description":"Text attachments only. Omit for JSON and images. Rust regex by default, regex=false for literal text.","type":"string","minLength":1,"maxLength":1024},
+                "regex":{"type":"boolean","default":true,"x-canonical-omit-default":true},
+                "case_sensitive":{"type":"boolean","default":true,"x-canonical-omit-default":true},
                 "start_line":{"type":"integer","minimum":1},
                 "end_line":{"type":"integer","minimum":1},
-                "ignore_case":{"type":"boolean","default":false},
-                "before_context":{"type":"integer","minimum":0,"maximum":10},
-                "after_context":{"type":"integer","minimum":0,"maximum":10},
+                "context_lines":{"type":"integer","minimum":0,"maximum":10},
                 "max_bytes":{"type":"integer","minimum":4,"maximum":32768,"default":32768}},
                 "additionalProperties":false}),
         },
@@ -127,10 +128,22 @@ pub fn conversation_history_tool_registry() -> Vec<RegisteredTool> {
     }, RegisteredTool {
         spec: ToolSpec {
             name: LOAD_CONVERSATION_HISTORY_TOOL_NAME.into(),
-            description: "Load one bounded page of older compacted turns (and optionally tool calls, bounded results, and standalone events with include_tool_results=true) from this conversation. Pass around_message_id (e.g. msg4 from the summary or work_state) or before_message_id (mutually exclusive). When verifying historical tool arguments or outputs, set include_tool_results=true with a sufficient limit (up to 20).".into(),
+            description: "Use result_message_id=msgN to retrieve a saved result without repeating work, or file_index=true for compacted file sources. Repeat the selection with cursor. Field queries use regex by default, regex=false is literal. Otherwise load one bounded page of older compacted turns (and optionally tool calls, bounded results, and standalone events with include_tool_results=true) from this conversation. Pass around_message_id (e.g. msg4 from the summary or work_state) or before_message_id (mutually exclusive). When verifying historical tool arguments or outputs, set include_tool_results=true with a sufficient limit (up to 20).".into(),
             parameters_schema: json!({
                 "type": "object",
                 "properties": {
+                    "result_message_id":{"type":"string","pattern":"^msg[0-9]+$"},
+                    "file_index":{"type":"boolean"},
+                    "file":{"type":"string","description":"Restrict file_index to a file alias."},
+                    "cursor":{"type":"string"},
+                    "field":{"type":"string","enum":["body","stdout","stderr","entries","matches","nodes"]},
+                    "query":{"type":"string","description":"Only on a selected field. Mutually exclusive with file line windows."},
+                    "regex":{"type":"boolean"},
+                    "case_sensitive":{"type":"boolean"},
+                    "context_lines":{"type":"integer","minimum":0,"maximum":5},
+                    "start_line":{"type":"integer","minimum":1},
+                    "max_lines":{"type":"integer","minimum":1},
+                    "max_bytes":{"type":"integer","minimum":1,"maximum":8192},
                     "before_message_id": {
                         "description": "Copy a registered msgN alias shown in a history page, work_state, or summary (mutually exclusive with around_message_id).",
                         "type": "string",
@@ -502,7 +515,11 @@ fn apply_projection_and_redaction(
     }
     // Redact every role (including Assistant text and tool call arguments) BEFORE
     // any truncation so split secrets cannot slip past the redactor.
+    let layout = crate::file_handles::search_view::Layout::capture(message);
     redact_message_full(message, custom_redaction, known_secrets);
+    if let Some(layout) = layout {
+        layout.format(message, ctx.result_locators);
+    }
     if !data_read {
         crate::ui_model_ids::project_call_facts(message);
         if let Some(references) = ctx.ui_references {
@@ -519,7 +536,7 @@ fn apply_projection_and_redaction(
     }
 }
 
-fn redact_message_full(
+pub(crate) fn redact_message_full(
     message: &mut ChatMessage,
     custom_redaction: &CustomRules,
     known_secrets: &KnownSecrets,
@@ -784,7 +801,7 @@ fn try_build_packed_page(
 }
 
 fn serialize_and_check_fit(
-    page: &HistoryPage,
+    page: &impl Serialize,
     call_id: &str,
     max_page_bytes: usize,
 ) -> Result<Option<String>, AgentError> {
@@ -886,7 +903,7 @@ mod tests {
                 .contains("JSON supports original ordered pages, never search")
         );
         assert!(
-            read.parameters_schema["properties"]["queries"]["description"]
+            read.parameters_schema["properties"]["query"]["description"]
                 .as_str()
                 .unwrap()
                 .contains("Text attachments only")

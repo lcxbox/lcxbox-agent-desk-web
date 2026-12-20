@@ -123,9 +123,9 @@ pub(super) fn enumerate_directory_from(
             let display_name = String::from_utf16_lossy(&name_utf16);
             let exact_name = String::from_utf16(&name_utf16).ok();
             let exact_name_matches = filter
-                .file_name
-                .as_deref()
-                .is_none_or(|requested| exact_name.as_deref() == Some(requested));
+                .matcher
+                .as_ref()
+                .is_none_or(|m| exact_name.as_deref().is_some_and(|path| m.matches(path)));
             let reparse = info.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0;
             let credential =
                 crate::credential_paths::credential_kind(&stored.path.join(&display_name))

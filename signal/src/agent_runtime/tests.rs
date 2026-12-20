@@ -10,7 +10,7 @@ async fn agent_turns_are_normalized_before_the_loop_sees_them() {
         actix_web::App::new().route(
             "/v1/chat/completions",
             actix_web::web::post().to(|| async {
-                let arguments = serde_json::json!({"queries":["Calculator"],"verbose":true,"max_depth":null}).to_string();
+                let arguments = serde_json::json!({"query":"Calculator","verbose":true,"max_depth":null}).to_string();
                 let delta = serde_json::json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call-1","type":"function","function":{"name":"inspect_desktop_ui","arguments":arguments}}]},"finish_reason":"tool_calls"}]});
                 actix_web::HttpResponse::Ok().content_type("text/event-stream").body(format!(
                     "data: {delta}\n\ndata: {{\"choices\":[],\"usage\":{{\"prompt_tokens\":5,\"completion_tokens\":2}}}}\n\ndata: [DONE]\n\n"
@@ -60,7 +60,7 @@ async fn agent_turns_are_normalized_before_the_loop_sees_them() {
     crate::test_server::stop(&handle).await;
     let arguments: serde_json::Value =
         serde_json::from_str(&turn.tool_calls[0].arguments_json).unwrap();
-    assert_eq!(arguments, serde_json::json!({"queries":["Calculator"]}));
+    assert_eq!(arguments, serde_json::json!({"query":"Calculator"}));
     assert_eq!(
         turn.provider_meta.normalized_inputs["call-1"].notice,
         "Ignored unsupported input fields: verbose. Null optional fields were treated as omitted: max_depth."

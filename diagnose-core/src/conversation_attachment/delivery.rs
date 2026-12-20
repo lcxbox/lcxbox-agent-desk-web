@@ -1079,6 +1079,7 @@ pub(crate) mod tests {
         assert!(body.len() > MAX_JSON_BYTES);
         let read_out = OperationOutput::ReadContext(ReadContextOutput::FileContentRead(
             FileContentReadOutput {
+                segments: vec![],
                 file: ObjectRef {
                     token: "file-tok".into(),
                     snapshot_id: "snap-1".into(),
@@ -1268,7 +1269,6 @@ pub(crate) mod tests {
                     },
                     application_state: None,
                     element_id: Some(format!("ax-elem-{i:04}-{}", "b".repeat(48))),
-                    matched_queries: vec![],
                     collapsed_children: 0,
                     ancestor_path: vec![],
                     native_id: None,

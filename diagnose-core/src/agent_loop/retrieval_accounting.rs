@@ -24,6 +24,7 @@ pub(super) struct LegacyToolResult {
 
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn dispatch_legacy(
+    key: Option<&crate::model_context::ContextPolicyKey>,
     deps: &LoopDeps<'_>,
     session: &mut PersistedAgentSession,
     call: &ToolCall,
@@ -103,25 +104,23 @@ pub(super) async fn dispatch_legacy(
         })
         .await
     } else {
-        let covered_through = session
-            .model_context_state
-            .entries
-            .iter()
-            .filter_map(|entry| {
-                entry.checkpoint.as_ref().map(|cp| {
-                    (
-                        entry.last_used_session_version,
-                        cp.v1().covered_through_message_id.as_str(),
-                    )
-                })
-            })
-            .max_by_key(|(version, _)| *version)
-            .map(|(_, id)| id);
-        match covered_through {
-            None => Err(invalid(
-                "This conversation has not been compacted; all messages are already in your context.",
-            )),
-            Some(covered_through) => {
+        let entries = &session.model_context_state.entries;
+        let entry = match key {
+            Some(key) => entries.iter().find(|e| &e.policy_key == key),
+            None => {
+                if let [only] = entries.as_slice() {
+                    Some(only)
+                } else {
+                    None
+                }
+            }
+        };
+        let covered_through = entry
+            .and_then(|e| e.checkpoint.as_ref())
+            .map(|cp| cp.v1().covered_through_message_id.as_str());
+        let exact = crate::conversation_history::exact::requested(call);
+        match entry {
+            Some(entry) if covered_through.is_some() || (exact && key.is_some()) => {
                 let focus_remaining = crate::conversation_history::MAX_HISTORY_BYTES_PER_FOCUS
                     .saturating_sub(session.focus_epoch.history_result_bytes);
                 let focus_cap = usize::try_from(focus_remaining).unwrap_or(usize::MAX);
@@ -159,15 +158,18 @@ pub(super) async fn dispatch_legacy(
                     max_response_bytes: Some(max_response_bytes),
                     remaining_calls,
                 };
-                crate::conversation_history::load_history_page_bounded(
+                if exact && key.is_some(){
+                    crate::conversation_history::exact::load(call,&session.conversation,deps.model.model_egress_policy()?.as_ref(),covered_through,&ctx,&entry.tools,&session.conversation_id)
+                }else{crate::conversation_history::load_history_page_bounded(
                     call,
                     &session.conversation,
                     deps.model.model_egress_policy()?.as_ref(),
-                    Some(covered_through),
+                    covered_through,
                     &ctx,
                     current_unix_ms(deps.clock)?,
-                )
+                )}
             }
+            _=>Err(invalid("This conversation has not been compacted; all messages are already in your context.")),
         }
         .and_then(|result| {
             session

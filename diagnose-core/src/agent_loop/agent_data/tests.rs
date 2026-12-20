@@ -585,7 +585,7 @@ impl ModelSeam for FollowupModel {
         &self,
         _: crate::model_capability::ModelRequirements,
     ) -> Result<crate::model_context::PinnedContextPolicy, AgentError> {
-        crate::model_context::PinnedContextPolicy::window(
+        crate::model_context::PinnedContextPolicy::new(
             crate::replay::SourceContextKey::derive(
                 crate::model_profile::WireProtocol::OpenAiChatCompletions,
                 "gateway",

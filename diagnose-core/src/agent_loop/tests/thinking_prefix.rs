@@ -67,7 +67,7 @@ impl ModelSeam for AnthropicPrefixModel {
         &self,
         _requirements: crate::model_capability::ModelRequirements,
     ) -> Result<crate::model_context::PinnedContextPolicy, AgentError> {
-        let mut policy = crate::model_context::PinnedContextPolicy::window(
+        let mut policy = crate::model_context::PinnedContextPolicy::new(
             anthropic_source(),
             1,
             TEST_MODEL_CONTEXT_BYTES,

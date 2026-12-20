@@ -5,6 +5,7 @@ pub(super) fn collect(
     application: &ObservedApplication,
     params: &UiInspectParams,
     selection: Option<&str>,
+    matcher: super::super::UiMatcher,
 ) -> Result<CollectedUiTree, AgentError> {
     native::collect_application_with_params(
         application.process_id,
@@ -12,6 +13,7 @@ pub(super) fn collect(
         application.scoped_window_id,
         params,
         selection,
+        matcher,
     )
 }
 

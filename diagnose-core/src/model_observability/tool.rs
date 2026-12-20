@@ -633,9 +633,6 @@ impl TurnSink for ObservedTurnSink<'_> {
     fn on_answer_committed(&mut self, text: &str) {
         self.inner.on_answer_committed(text);
     }
-    fn on_context_trimmed(&mut self, id: &str) {
-        self.inner.on_context_trimmed(id);
-    }
     fn on_context_adjusted(&mut self, id: &str, kind: crate::model_context::ContextNoticeKind) {
         self.inner.on_context_adjusted(id, kind);
     }

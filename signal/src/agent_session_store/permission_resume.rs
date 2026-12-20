@@ -724,6 +724,13 @@ impl SignalAgentSessionStore {
         transition(&txn, &resume, "started", true, now)
             .await
             .map_err(ClaimError::Backend)?;
+        // The paused input may already be sealed. Bind the released call
+        // to the decision's lease in the same transaction as its claim.
+        desk_diagnose_core::future::checked_boxed(|| {
+            desk_agent_data_store::snapshot_input::claim(&txn, &session, request_id)
+        })
+        .await
+        .map_err(|e| ClaimError::Backend(storage(e)))?;
         txn.commit()
             .await
             .map_err(|e| ClaimError::Backend(storage(e)))?;

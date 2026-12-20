@@ -12,6 +12,10 @@ pub(super) struct Counts {
 }
 
 impl Counts {
+    pub(super) fn remaining(&self, name: &str, limit: u32) -> u32 {
+        limit.saturating_sub(self.totals.get(name).copied().unwrap_or(0))
+    }
+
     /// Return the previous count so an atomic batch can admit all calls or none.
     pub(super) fn add(&mut self, name: &str, amount: usize) -> u32 {
         let total = self.totals.entry(name.to_owned()).or_default();
@@ -78,16 +82,35 @@ mod tests {
         assert!(!blocked(
             json!({"file":"f1","start_line":1,"max_lines":10,"query":null})
         ));
-        assert!(blocked(json!({"file":"f1","start_byte":0})));
+        assert!(!blocked(
+            json!({"file":"f1","ranges":[{"start_line":6,"end_line":10},{"start_line":1,"end_line":5}]})
+        ));
+        assert!(blocked(
+            json!({"directory":"d1","relative_path":"notes.txt","ranges":[{"start_line":1,"end_line":10}]})
+        ));
+        assert!(!blocked(json!({"file":"f1","start_line":1,"max_lines":11})));
+        assert!(!blocked(json!({"file":"f1","start_byte":0})));
+        assert!(blocked(json!({"file":"f1"})));
         assert!(!blocked(json!({"file":"f1","start_byte":21})));
         assert!(!blocked(
-            json!({"file":"f1","query":"WORD","case_sensitive":false})
+            json!({"file":"f1","query":"word","regex":true,"case_sensitive":false})
         ));
         assert!(!blocked(
             json!({"file":"f1","query":"word","case_sensitive":false,"max_matches":1})
         ));
         assert!(blocked(
             json!({"file":"f1","query":"word","case_sensitive":false,"context_lines":0})
+        ));
+        assert!(!blocked(
+            json!({"file":"f1","query":"word","regex":false,"case_sensitive":false})
+        ));
+        for _ in 0..2 {
+            assert!(!blocked(
+                json!({"file":"f1","query":"\\D","case_sensitive":false})
+            ));
+        }
+        assert!(!blocked(
+            json!({"file":"f1","query":"\\d","case_sensitive":false})
         ));
         assert!(!blocked(json!({"file":"f1","query":"word"})));
         assert!(!blocked(json!({"file":"f9"})));
