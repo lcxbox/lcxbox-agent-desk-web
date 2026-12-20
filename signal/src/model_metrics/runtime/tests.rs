@@ -1,6 +1,6 @@
 use super::*;
 use desk_diagnose_core::model_observability::*;
-use sea_orm::{EntityTrait, Statement};
+use sea_orm::Statement;
 
 #[tokio::test]
 async fn fresh_file_and_same_version_reopen_preserve_the_original_capture_boundary() {
@@ -151,6 +151,74 @@ async fn existing_missing_schema_corrupt_file_and_unusable_directory_are_not_reb
 }
 
 #[tokio::test]
+async fn same_version_missing_record_column_blocks_open_without_touching_pending_events() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("model-metrics.sqlite");
+    let creating = AtomicBool::new(false);
+    let context = crate::config::test_support::context().await;
+    let store = open_current_store(&path, &creating, context.clone())
+        .await
+        .unwrap();
+    let now = jiff::Timestamp::now().as_millisecond();
+    store.persist(&[sample_event(now)], now).await.unwrap();
+    let before = model_metric_event::Entity::find()
+        .all(&store.db)
+        .await
+        .unwrap();
+    assert_eq!(before.len(), 1);
+    assert!(!before[0].applied);
+    for statement in [
+        "DROP INDEX idx_model_metric_record_session",
+        "ALTER TABLE model_metric_record DROP COLUMN session_link",
+    ] {
+        store
+            .db
+            .execute_raw(Statement::from_string(
+                store.db.get_database_backend(),
+                statement,
+            ))
+            .await
+            .unwrap();
+    }
+    let error = open_current_store(&path, &creating, context.clone())
+        .await
+        .err()
+        .unwrap();
+    assert!(
+        error
+            .to_string()
+            .contains("model_metric_record.session_link"),
+        "{error}"
+    );
+    assert_eq!(
+        model_metric_event::Entity::find()
+            .all(&store.db)
+            .await
+            .unwrap(),
+        before
+    );
+    store
+        .db
+        .execute_raw(Statement::from_string(
+            store.db.get_database_backend(),
+            "ALTER TABLE model_metric_record ADD COLUMN session_link VARCHAR",
+        ))
+        .await
+        .unwrap();
+    let repaired = open_current_store(&path, &creating, context).await.unwrap();
+    let result = repaired.aggregate(now).await.unwrap();
+    assert_eq!((result.applied, result.discarded), (1, 0));
+    assert!(
+        model_metric_event::Entity::find_by_id(before[0].id)
+            .one(&repaired.db)
+            .await
+            .unwrap()
+            .unwrap()
+            .applied
+    );
+}
+
+#[tokio::test]
 async fn wrong_component_format_remains_unavailable_without_altering_or_importing_data() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("model-metrics.sqlite");
@@ -174,15 +242,15 @@ async fn wrong_component_format_remains_unavailable_without_altering_or_importin
         .await
         .unwrap()
         .unwrap();
-    assert!(
-        open_current_store(
-            &path,
-            &AtomicBool::new(false),
-            crate::config::test_support::context().await
-        )
-        .await
-        .is_err()
-    );
+    let error = open_current_store(
+        &path,
+        &AtomicBool::new(false),
+        crate::config::test_support::context().await,
+    )
+    .await
+    .err()
+    .unwrap();
+    assert!(error.to_string().contains("schema version -1"), "{error}");
     let after = model_metric_state::Entity::find_by_id(1)
         .one(&store.db)
         .await

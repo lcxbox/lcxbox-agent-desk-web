@@ -17,7 +17,10 @@ use desk_signal_facade::{
         self, AggregateProgress, Collector, MetricsBackend, WriterHealth,
     },
 };
-use sea_orm::{ConnectOptions, ConnectionTrait, Database, DbErr, Schema, TransactionTrait};
+use sea_orm::{
+    ConnectOptions, ConnectionTrait, Database, DbErr, EntityTrait, QuerySelect, Schema,
+    TransactionTrait,
+};
 
 use super::{entity::*, store::Store};
 
@@ -86,18 +89,33 @@ impl LocalBackend {
             &self.creating_current_schema,
             self.configuration.clone(),
         )
-        .await?;
+        .await
+        .map_err(storage_failure!("open"))?;
         let _ = STORE.set(store);
         STORE.get().ok_or(())
     }
+}
+
+macro_rules! metric_tables {
+    ($action:ident) => {
+        $action!(model_metric_event);
+        $action!(model_metric_compact);
+        $action!(model_metric_record);
+        $action!(model_metric_rollup);
+        $action!(model_metric_state);
+        $action!(model_metric_health);
+        $action!(model_metric_lease);
+    };
 }
 
 async fn open_current_store(
     path: &std::path::Path,
     creating_current_schema: &AtomicBool,
     configuration: std::sync::Arc<crate::config::ConfigContext>,
-) -> Result<Store, ()> {
-    let existing = tokio::fs::try_exists(path).await.map_err(|_| ())?;
+) -> Result<Store, DbErr> {
+    let existing = tokio::fs::try_exists(path)
+        .await
+        .map_err(|error| DbErr::Custom(format!("cannot inspect metrics database: {error}")))?;
     if !existing {
         creating_current_schema.store(true, Ordering::Relaxed);
     }
@@ -121,10 +139,19 @@ async fn open_current_store(
             .pragma("wal_autocheckpoint", "256")
             .pragma("journal_size_limit", "1048576")
     });
-    let write_db = Database::connect(options).await.map_err(|_| ())?;
+    let write_db = Database::connect(options).await?;
     if creating_current_schema.load(Ordering::Relaxed) {
         let init_db = DatabaseConnection::new(write_db.clone(), configuration.clone());
-        create_schema(&init_db).await.map_err(|_| ())?;
+        create_schema(&init_db).await?;
+    } else {
+        // Prepare the actual entity projections without scanning any rows.
+        // An unchanged version alone cannot detect a missing column.
+        macro_rules! check {
+            ($entity:ident) => {
+                $entity::Entity::find().limit(0).all(&write_db).await?;
+            };
+        }
+        metric_tables!(check);
     }
     let read_url = format!(
         "sqlite://{}?mode=ro",
@@ -143,13 +170,12 @@ async fn open_current_store(
             .busy_timeout(Duration::from_millis(500))
             .pragma("cache_size", "-2048")
     });
-    let read_db = Database::connect(read_options).await.map_err(|_| ())?;
+    let read_db = Database::connect(read_options).await?;
     let db = DatabaseConnection::with_read_pool(write_db, Some(read_db), configuration);
     let store = Store::new(db, false, "local".into());
     store
         .initialize_settings(jiff::Timestamp::now().as_millisecond())
-        .await
-        .map_err(|_| ())?;
+        .await?;
     creating_current_schema.store(false, Ordering::Relaxed);
     Ok(store)
 }
@@ -171,13 +197,7 @@ pub async fn create_schema(db: &DatabaseConnection) -> Result<(), DbErr> {
             }
         };
     }
-    create!(model_metric_event);
-    create!(model_metric_compact);
-    create!(model_metric_record);
-    create!(model_metric_rollup);
-    create!(model_metric_state);
-    create!(model_metric_health);
-    create!(model_metric_lease);
+    metric_tables!(create);
     macro_rules! index {
         ($name:literal, $entity:ident, $($column:ident),+ $(,)?) => {
             txn.execute(&sea_orm::sea_query::Index::create().if_not_exists()
@@ -316,7 +336,10 @@ impl MetricsBackend for LocalBackend {
                 .and_then(|wal| main.len().checked_add(wal))
                 .and_then(|value| i64::try_from(value).ok())
             {
-                let _ = store.record_physical_allocation(bytes, now).await;
+                let _ = store
+                    .record_physical_allocation(bytes, now)
+                    .await
+                    .map_err(storage_failure!("record allocation"));
             }
         }
         Ok(())

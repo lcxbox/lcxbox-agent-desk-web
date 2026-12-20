@@ -29,6 +29,7 @@ use sea_orm::{
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
 
+use super::STORE_SCHEMA_VERSION;
 use super::entity::{
     model_metric_compact as compact, model_metric_event as event, model_metric_health as health,
     model_metric_lease as lease, model_metric_record as detail, model_metric_rollup as rollup,
@@ -120,7 +121,7 @@ impl Store {
     pub async fn initialize_settings(&self, now: i64) -> Result<MetricsSettings, DbErr> {
         settings::Entity::insert(settings::ActiveModel {
             id: Set(1),
-            schema_version: Set(EVENT_SCHEMA_VERSION as i32),
+            schema_version: Set(STORE_SCHEMA_VERSION),
             available_from_ms: Set(now),
             updated_at_ms: Set(now),
             frozen_before_ms: Set(0),
@@ -165,8 +166,11 @@ impl Store {
             .one(&self.db)
             .await?
             .ok_or_else(|| DbErr::Custom("metrics runtime state unavailable".into()))?;
-        if runtime.schema_version != EVENT_SCHEMA_VERSION as i32 {
-            return Err(DbErr::Custom("metrics runtime format unavailable".into()));
+        if runtime.schema_version != STORE_SCHEMA_VERSION {
+            return Err(DbErr::Custom(format!(
+                "metrics store schema version {}, expected {STORE_SCHEMA_VERSION}",
+                runtime.schema_version
+            )));
         }
         self.load_settings().await
     }
@@ -1376,10 +1380,12 @@ impl desk_signal_facade::service::model_metrics::collector::MetricsBackend for S
     async fn settings(&self) -> Result<MetricsSettings, ()> {
         self.initialize_settings(jiff::Timestamp::now().as_millisecond())
             .await
-            .map_err(|_| ())
+            .map_err(storage_failure!("initialize settings"))
     }
     async fn persist(&self, events: &[ObservationEvent], now: i64) -> Result<u32, ()> {
-        Store::persist(self, events, now).await.map_err(|_| ())
+        Store::persist(self, events, now)
+            .await
+            .map_err(storage_failure!("persist"))
     }
     async fn aggregate(
         &self,
@@ -1388,7 +1394,9 @@ impl desk_signal_facade::service::model_metrics::collector::MetricsBackend for S
         let started = std::time::Instant::now();
         let mut total = BatchResult::default();
         for batch in 0..4 {
-            let result = Store::aggregate(self, now).await.map_err(|_| ())?;
+            let result = Store::aggregate(self, now)
+                .await
+                .map_err(storage_failure!("aggregate"))?;
             let progressed = result.applied > 0 || result.discarded > 0;
             total.applied = total.applied.saturating_add(result.applied);
             total.discarded = total.discarded.saturating_add(result.discarded);
@@ -1415,13 +1423,17 @@ impl desk_signal_facade::service::model_metrics::collector::MetricsBackend for S
         )
     }
     async fn cleanup(&self, now: i64) -> Result<(), ()> {
-        Store::cleanup(self, now).await.map_err(|_| ())
+        Store::cleanup(self, now)
+            .await
+            .map_err(storage_failure!("cleanup"))
     }
     async fn report(
         &self,
         health: &desk_signal_facade::service::model_metrics::collector::WriterHealth,
     ) -> Result<(), ()> {
-        self.report_health(health).await.map_err(|_| ())
+        self.report_health(health)
+            .await
+            .map_err(storage_failure!("report health"))
     }
 }
 

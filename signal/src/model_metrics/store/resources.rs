@@ -128,7 +128,7 @@ pub(super) async fn configuration(
         .one(txn)
         .await?
         .ok_or_else(|| DbErr::Custom("metrics settings unavailable".into()))?;
-    if row.schema_version != EVENT_SCHEMA_VERSION as i32 || !valid(&row) {
+    if row.schema_version != STORE_SCHEMA_VERSION || !valid(&row) {
         return Err(DbErr::Custom("metrics schema unavailable".into()));
     }
     let config = txn.config_read().await.model_metrics.clone();

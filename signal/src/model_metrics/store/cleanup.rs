@@ -56,7 +56,7 @@ impl Store {
         let Some(row) = settings::Entity::find_by_id(1).one(&read_db).await? else {
             return Ok(true);
         };
-        if row.schema_version != EVENT_SCHEMA_VERSION as i32 || !resources::valid(&row) {
+        if row.schema_version != STORE_SCHEMA_VERSION || !resources::valid(&row) {
             return Ok(true);
         }
         let config = read_db.config_read().await.model_metrics.clone();
