@@ -206,3 +206,76 @@ async fn approval_transition_replaces_pending_and_unbound_contributions() {
     );
     assert_resource_accounting(&store).await;
 }
+
+#[tokio::test]
+async fn approval_replays_keep_first_timings_and_reject_conflicting_facts() {
+    use desk_diagnose_core::approval_observation::{ReviewReason, ReviewTracking};
+    use desk_signal_facade::model::approval_trace::ApprovalMetricsQuery;
+    let store = fixture_store(NOW - DAY).await;
+    let peer = super::Store::new(store.db.clone(), store.manager, "second-node".into());
+    let review = |item: &str, start, model, end| {
+        let mut tracking = ReviewTracking::queued(
+            "owner",
+            "device",
+            "main",
+            "main",
+            "delegation",
+            1,
+            "permission_item",
+            item,
+            start,
+        );
+        let queued = tracking.event(ObservationPhase::Started, 0, start);
+        tracking.snapshot.provider_started_at_ms = Some(model);
+        let output = tracking.event(ObservationPhase::Output, 1, model);
+        let completed =
+            tracking
+                .settled("approved", None, end)
+                .event(ObservationPhase::Completed, 2, end);
+        [queued, output, completed]
+    };
+    let first = review("item", NOW, NOW + 100, NOW + 1_000);
+    let later = review("item", NOW + HOUR, NOW + HOUR + 200, NOW + HOUR + 2_000);
+    let now = NOW + HOUR + 3_000;
+    assert_eq!(store.persist(&first, NOW + 1_000).await.unwrap(), 0);
+    assert_eq!(peer.persist(&later, now).await.unwrap(), 0);
+    assert_eq!(store.aggregate(now).await.unwrap().discarded, 0);
+    assert_eq!(peer.persist(&later, now).await.unwrap(), 0);
+    assert_eq!(event::Entity::find().count(&store.db).await.unwrap(), 3);
+    let filters = ApprovalMetricsQuery {
+        from: Some(timestamp(NOW - HOUR)),
+        to: Some(timestamp(now)),
+        granularity: Some("hour".into()),
+        model_id: None,
+        provider_id: None,
+        source_kind: None,
+        session_kind: None,
+        reason: None,
+        outcome: None,
+    };
+    let stats = store.approval_overview(&filters, now).await.unwrap();
+    assert_eq!(stats.rates.approved, "1");
+    assert_eq!(stats.waiting.average_ms, Some(1_000.0));
+    assert_eq!(stats.before_model.average_ms, Some(100.0));
+
+    let other = review("other", NOW, NOW + 100, NOW + 1_000);
+    assert_eq!(peer.persist(&other, now).await.unwrap(), 0);
+    assert_eq!(store.aggregate(now).await.unwrap().discarded, 0);
+    let mut conflicts = vec![later[2].clone(); 4];
+    for (index, event) in conflicts.iter_mut().enumerate() {
+        let ObservationPayload::Approval(snapshot) = &mut event.payload else {
+            unreachable!()
+        };
+        match index {
+            0 => snapshot.outcome = desk_diagnose_core::approval_observation::ReviewOutcome::Denied,
+            1 => snapshot.reason = Some(ReviewReason::Revoked),
+            2 => snapshot.provider_started_at_ms = None,
+            _ => event.attribution.model_id = "another-model".into(),
+        }
+    }
+    assert_eq!(peer.persist(&conflicts, now).await.unwrap(), 4);
+    let stats = store.approval_overview(&filters, now).await.unwrap();
+    assert_eq!(stats.rates.denominator, "2");
+    assert_eq!(stats.rates.approved, "2");
+    assert_resource_accounting(&store).await;
+}

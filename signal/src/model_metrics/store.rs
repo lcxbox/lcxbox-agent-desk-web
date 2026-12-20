@@ -1327,41 +1327,10 @@ impl Store {
 }
 
 fn same_fact(rows: &[event::Model], observed: &ObservationEvent) -> bool {
-    rows.len() == 1
-        && decode::<ObservationEvent>(&rows[0].payload_json)
-            .ok()
-            .is_some_and(|mut stored| {
-                stored.event_id.clone_from(&observed.event_id);
-                if let (ObservationPayload::Approval(old), ObservationPayload::Approval(new)) =
-                    (&mut stored.payload, &observed.payload)
-                {
-                    stored.occurred_at_ms = observed.occurred_at_ms;
-                    if observed.phase == ObservationPhase::Started
-                        && !old.terminal()
-                        && !new.terminal()
-                    {
-                        // Repeated scans describe one queued source. Preserve the first
-                        // persisted queue time; later claim/reconcile clocks are not new work.
-                        old.eligible_at_ms = new.eligible_at_ms;
-                        stored.started_at_ms = observed.started_at_ms;
-                    }
-                }
-
-                // Replaying a stable association or initial permission snapshot is the
-                // same fact even when another business continuation submits it later.
-                if matches!(&observed.relation, Some(ObservationRelation::Link { .. }))
-                    || (matches!(
-                        &observed.relation,
-                        Some(ObservationRelation::ResolveTool(_))
-                    ) && ((observed.phase == ObservationPhase::Stage
-                        && observed.sequence <= 1)
-                        || (observed.phase == ObservationPhase::Completed
-                            && observed.sequence == 1)))
-                {
-                    stored.occurred_at_ms = observed.occurred_at_ms;
-                }
-                stored == *observed
-            })
+    let [row] = rows else { return false };
+    decode(&row.payload_json).is_ok_and(|stored| {
+        desk_signal_facade::service::model_metrics::projection::same_fact(stored, observed)
+    })
 }
 
 fn series_key(

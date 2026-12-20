@@ -95,6 +95,39 @@ impl CorrectionState {
     }
 }
 
+/// Compare a replay against a decoded copy. The first persisted timing sample wins.
+pub fn same_fact(mut stored: ObservationEvent, observed: &ObservationEvent) -> bool {
+    stored.event_id.clone_from(&observed.event_id);
+    if let (ObservationPayload::Approval(old), ObservationPayload::Approval(new)) =
+        (&mut stored.payload, &observed.payload)
+    {
+        // Multiple candidates for one permission item can reach the same verdict
+        // at different times. Keep attribution, verdict, reason and timing presence.
+        stored.occurred_at_ms = observed.occurred_at_ms;
+        stored.started_at_ms = observed.started_at_ms;
+        old.eligible_at_ms = new.eligible_at_ms;
+        if old.provider_started_at_ms.is_some() && new.provider_started_at_ms.is_some() {
+            old.provider_started_at_ms = new.provider_started_at_ms;
+        }
+        if old.finished_at_ms.is_some() && new.finished_at_ms.is_some() {
+            old.finished_at_ms = new.finished_at_ms;
+        }
+    }
+
+    // Stable associations and initial permission snapshots can be replayed
+    // by a later business continuation.
+    if matches!(&observed.relation, Some(ObservationRelation::Link { .. }))
+        || (matches!(
+            &observed.relation,
+            Some(ObservationRelation::ResolveTool(_))
+        ) && ((observed.phase == ObservationPhase::Stage && observed.sequence <= 1)
+            || (observed.phase == ObservationPhase::Completed && observed.sequence == 1)))
+    {
+        stored.occurred_at_ms = observed.occurred_at_ms;
+    }
+    stored == *observed
+}
+
 pub fn same_binding(original: &ObservationEvent, source: &ObservationEvent) -> bool {
     original.object_id == source.object_id
         && original.call_id == source.call_id
