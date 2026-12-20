@@ -56,7 +56,7 @@ impl SignalCapabilityGrantStore {
     ) -> Result<CapabilityGrant, DbErr> {
         let prepared = decode_prepared_payload(work)?;
         let row = agent_capability_grant::Entity::find()
-            .filter(agent_capability_grant::Column::GrantId.eq(&payload.grant_id))
+            .filter(agent_capability_grant::Column::GrantId.eq(payload.require_grant()?))
             .one(txn)
             .await?
             .ok_or_else(invalid)?;

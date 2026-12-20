@@ -87,6 +87,7 @@ pub(crate) fn clean_transaction(
     };
     let allow_unpublished = match state {
         ChangeState::Aborted => true,
+        _ if tx.member.is_some() && files.original_file_id == [0; 16] && current.is_none() => true,
         ChangeState::Succeeded => false,
         _ => {
             let current = current
@@ -206,7 +207,7 @@ fn normalized(bytes: &[u8]) -> io::Result<(serde_json::Value, String)> {
         .ok_or_else(incomplete)?;
     Ok((metadata, security))
 }
-fn remove_handle(file: &File) -> io::Result<()> {
+pub(super) fn remove_handle(file: &File) -> io::Result<()> {
     let info = FILE_DISPOSITION_INFO { DeleteFile: true };
     unsafe {
         SetFileInformationByHandle(

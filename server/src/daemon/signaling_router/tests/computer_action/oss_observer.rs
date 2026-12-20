@@ -37,7 +37,7 @@ async fn foreground_db(
     let now = desk_agent_data_store::datetime::utc_now();
     let work_id: i64 = p.work_id.parse().unwrap();
     let payload = serde_json::json!({
-        "grant_id": "grant", "reservation_id": "reservation", "generation":1,
+        "source": {"Grant":"grant"}, "window_digest":null, "reservation_id": "reservation", "generation":1,
         "call_id":p.action_request_id,"input_revision":1,"input_watermark":1,
         "canonical_input_json":"{}","canonical_input_digest_sha256":p.draft_hash,
         "provider_id":"browser","capability_id":"browser.page.open","tool_name":"browser_open_page",
@@ -66,7 +66,7 @@ async fn foreground_db(
         policy_revision: Set(1),
         is_side_effecting: Set(false),
         payload_json: Set(payload.clone()),
-        payload_schema_version: Set(1),
+        payload_schema_version: Set(2),
         completion_event_id: Set("completion".into()),
         completion_delivery_state: Set("pending".into()),
         created_at: Set(now),
@@ -84,7 +84,7 @@ async fn foreground_db(
         generation: Set(1),
         state: Set("sending".into()),
         payload_json: Set(payload),
-        payload_schema_version: Set(1),
+        payload_schema_version: Set(2),
         created_at: Set(now),
         updated_at: Set(now),
         ..Default::default()
@@ -94,7 +94,8 @@ async fn foreground_db(
     .unwrap();
     reservation::ActiveModel {
         reservation_id: Set("reservation".into()),
-        grant_id: Set("grant".into()),
+        origin_reservation_id: Set(Some("reservation".into())),
+        grant_id: Set(Some("grant".into())),
         run_id: Set("conversation".into()),
         call_id: Set(p.action_request_id.clone()),
         work_id: Set(work_id),

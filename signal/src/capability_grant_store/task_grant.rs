@@ -31,7 +31,7 @@ pub(super) async fn issue_on(
     registry: &desk_diagnose_core::provider_registry::ProviderRegistry,
 ) -> Result<Option<desk_diagnose_core::dynamic_run::PermissionRequest>, DbErr> {
     let call = &request.call;
-    let grant_id = request.grant_id;
+    let grant_id = request.require_grant()?;
     if session.actor_id != call.actor_id
         || session.device_id != call.target_device_id
         || session.input_revision != request.input_revision

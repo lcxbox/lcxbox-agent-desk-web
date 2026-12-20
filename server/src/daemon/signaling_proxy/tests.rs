@@ -1077,6 +1077,7 @@ use desk_agent_protocol::{AgentScope, RiskLevel};
 
 fn block(request_id: &str, audience: &str) -> AuthorizationBlock {
     AuthorizationBlock {
+        snapshot_input: None,
         file_recovery_registration: None,
         version: AUTHORIZATION_BLOCK_VERSION,
         scope: AgentScope {

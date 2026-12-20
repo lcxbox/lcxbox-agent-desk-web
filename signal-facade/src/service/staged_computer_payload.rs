@@ -249,6 +249,7 @@ pub async fn stage_bundle_authorized(
         let wrapper = AuthorizedControlPayload {
             inner: payload,
             authz: AuthorizationBlock {
+                snapshot_input: None,
                 file_recovery_registration: None,
                 version: AUTHORIZATION_BLOCK_VERSION,
                 scope: AgentScope {

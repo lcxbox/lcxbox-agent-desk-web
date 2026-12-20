@@ -32,6 +32,8 @@ use desk_ipc_protocol::message::ExecFileRecoveryBinding;
 
 use crate::worker::exec_sandbox::{ExecLaunch, ExecSandbox, SandboxError};
 
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+mod interval;
 mod protected;
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 mod vault;
@@ -53,6 +55,75 @@ enum Availability {
 }
 
 impl ExecSnapshots {
+    pub(crate) fn control(
+        &self,
+        payload: &desk_ipc_protocol::message::FileRecoveryRequestPayload,
+    ) -> desk_agent_protocol::file_recovery::FileRecoveryReply {
+        use desk_agent_protocol::file_recovery::*;
+        let authority = payload.authority.clone();
+        let os_user = crate::file_recovery_service::platform_user::current().unwrap_or_default();
+        let request = &payload.request;
+        let outcome = (|| {
+            let FileRecoveryCommand::InputSnapshot {
+                conversation_id,
+                seq,
+                epoch,
+                operation_id,
+                native_operations,
+                phase,
+            } = &request.command
+            else {
+                return Err(FileRecoveryFailure::InvalidRequest);
+            };
+            if os_user.is_empty()
+                || request.expected_os_user.as_ref() != Some(&os_user)
+                || request.expected_authority.as_ref() != Some(&authority)
+            {
+                return Err(FileRecoveryFailure::IdentityChanged);
+            }
+            #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+            if let Availability::Enabled(owner) = &self.0 {
+                let scope = desk_file_recovery::Scope {
+                    authority: authority.clone(),
+                    device: payload.device_id.clone(),
+                    owner: payload.actor_id.clone(),
+                    os_user: os_user.clone(),
+                };
+                let status = if !native_operations.is_empty() {
+                    owner.native_status(
+                        &scope,
+                        conversation_id,
+                        *epoch,
+                        *seq,
+                        native_operations,
+                        *phase == SnapshotPhase::Seal,
+                    )
+                } else {
+                    owner.status(
+                        &scope,
+                        conversation_id,
+                        *epoch,
+                        *seq,
+                        operation_id,
+                        *phase == SnapshotPhase::Seal,
+                    )
+                }
+                .map_err(crate::file_recovery_service::storage_failure)?;
+                return Ok(FileRecoveryOutcome::InputSnapshot {
+                    operation_id: operation_id.clone(),
+                    status: Box::new(status),
+                });
+            }
+            Err(FileRecoveryFailure::StorageUnavailable)
+        })()
+        .unwrap_or_else(|reason| FileRecoveryOutcome::Unavailable { reason });
+        FileRecoveryReply {
+            authority,
+            os_user,
+            outcome,
+        }
+    }
+
     pub(crate) fn unavailable() -> Self {
         Self(Availability::Unavailable)
     }
@@ -87,6 +158,49 @@ impl ExecSnapshots {
             let _ = (data_root, quota, protected);
             Self::unavailable()
         }
+    }
+
+    async fn run_unprotected<F, Fut>(
+        &self,
+        plan: &ExecPlan,
+        started: Arc<AtomicBool>,
+        launch: ExecLaunch,
+        execute: F,
+    ) -> AgentOutcome
+    where
+        F: FnOnce(Arc<AtomicBool>, ExecLaunch) -> Fut,
+        Fut: Future<Output = AgentOutcome>,
+    {
+        #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+        let writer = if let Availability::Enabled(enabled) = &self.0 {
+            let owner = Arc::clone(enabled);
+            let plan = plan.clone();
+            match tokio::task::spawn_blocking(move || interval::Unprotected::track(&owner, &plan))
+                .await
+            {
+                Ok(Ok(writer)) => Some(writer),
+                _ => {
+                    return execute(
+                        started,
+                        ExecLaunch::Refused(SandboxError::Restriction(
+                            "cannot coordinate command with file restore".into(),
+                        )),
+                    )
+                    .await;
+                }
+            }
+        } else {
+            None
+        };
+        let outcome = execute(Arc::clone(&started), launch).await;
+        #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+        if let Some(writer) = writer
+            && (!started.load(Ordering::Acquire)
+                || matches!(&outcome,AgentOutcome::Ok(OperationOutput::Exec(output)) if !output.outcome_unknown()))
+        {
+            let _ = tokio::task::spawn_blocking(move || writer.finish()).await;
+        }
+        outcome
     }
 
     /// Run `execute` around the plan's sandbox and snapshot and attach the
@@ -124,18 +238,109 @@ impl ExecSnapshots {
             },
         };
         if plan.snapshot_roots.is_empty() {
+            if plan.sandbox_mode == ExecSandboxMode::Unrestricted {
+                return self.run_unprotected(plan, started, launch, execute).await;
+            }
             return execute(started, launch).await;
         }
+        #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+        let (launch, opened) = if let Some(root) =
+            desk_agent_protocol::exec::implicit_working_directory(
+                plan.cwd.as_deref(),
+                &plan.snapshot_roots,
+            ) {
+            let root = root.clone();
+            match tokio::task::spawn_blocking(move || {
+                let roots = match opened {
+                    Some(roots) => roots,
+                    None => vec![crate::worker::agent::file_reference_store::command_changes::open_snapshot_root(&root)
+                        .map_err(|e| SandboxError::RootUnavailable(e.message))?],
+                };
+                let directory = crate::worker::exec_sandbox::LaunchDirectory {
+                    path: roots[0].path.clone(),
+                    handle: roots[0].handle.try_clone().map_err(|e| SandboxError::RootUnavailable(e.to_string()))?,
+                };
+                Ok((ExecLaunch::InDirectory(Box::new(launch), Box::new(directory)), Some(roots)))
+            })
+            .await
+            .unwrap_or_else(|e| Err(SandboxError::Restriction(e.to_string())))
+            {
+                Ok(result) => result,
+                Err(error) => return execute(started, ExecLaunch::Refused(error)).await,
+            }
+        } else {
+            (launch, opened)
+        };
+        #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+        if let (Availability::Enabled(enabled), Some(scope)) = (&self.0, binding.as_ref())
+            && scope.recovery.snapshot_input.is_some()
+        {
+            let owner = Arc::clone(enabled);
+            let scope = scope.clone();
+            let frozen = plan.clone();
+            let timer = std::time::Instant::now();
+            let admitted =
+                tokio::task::spawn_blocking(move || owner.enter(&frozen, scope, opened)).await;
+            log::debug!(
+                "input snapshot generation={} prepare_ms={}",
+                plan.execution_generation,
+                timer.elapsed().as_millis()
+            );
+            let Ok(Ok(membership)) = admitted else {
+                return execute(
+                    started,
+                    ExecLaunch::Refused(SandboxError::RootUnavailable(
+                        "input closed or command directory changed".into(),
+                    )),
+                )
+                .await;
+            };
+            let outcome = execute(Arc::clone(&started), launch).await;
+            let ran = started.load(Ordering::Acquire);
+            if !ran
+                || matches!(&outcome,AgentOutcome::Ok(OperationOutput::Exec(output)) if !output.outcome_unknown())
+            {
+                let _ = tokio::task::spawn_blocking(move || membership.exit(ran)).await;
+            }
+            return outcome;
+        }
         let begun_at = now_ms();
-        match self.prepare(plan, binding, opened).await {
+        let timer = std::time::Instant::now();
+        let prepared = self.prepare(plan, binding, opened).await;
+        log::debug!(
+            "command snapshot generation={} prepare_ms={} prepared={}",
+            plan.execution_generation,
+            timer.elapsed().as_millis(),
+            prepared.is_ok()
+        );
+        #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+        let launch = if matches!(launch, ExecLaunch::InDirectory(..)) {
+            let root = plan.snapshot_roots[0].clone();
+            match tokio::task::spawn_blocking(move || {
+                crate::worker::agent::file_reference_store::command_changes::open_snapshot_root(
+                    &root,
+                )
+            })
+            .await
+            {
+                Ok(Ok(_)) => launch,
+                _ => ExecLaunch::Refused(SandboxError::RootUnavailable(
+                    "working directory changed before launch".into(),
+                )),
+            }
+        } else {
+            launch
+        };
+        match prepared {
             Err(reason) => {
-                let outcome = execute(started, launch).await;
+                let outcome = self.run_unprotected(plan, started, launch, execute).await;
                 attach(outcome, Some(skipped(reason, begun_at)))
             }
             #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
             Ok(pending) => {
                 let outcome = execute(Arc::clone(&started), launch).await;
                 let ran = started.load(Ordering::Acquire);
+                let finish = std::time::Instant::now();
                 let report = tokio::task::spawn_blocking(move || pending.finish(ran))
                     .await
                     .unwrap_or_else(|_| {
@@ -144,6 +349,11 @@ impl ExecSnapshots {
                             begun_at,
                         ))
                     });
+                log::debug!(
+                    "command snapshot generation={} finish_ms={}",
+                    plan.execution_generation,
+                    finish.elapsed().as_millis()
+                );
                 attach(outcome, report)
             }
         }
@@ -317,6 +527,30 @@ pub(crate) fn root_display_path(path: &std::path::Path) -> Option<String> {
     .then(|| path.into_owned())
 }
 
+pub(crate) fn recreation(
+    attrs: &desk_file_recovery::SnapshotAttributes,
+) -> desk_agent_protocol::exec::Recreation {
+    use desk_agent_protocol::exec::Recreation;
+    #[cfg(unix)]
+    {
+        if attrs.extended_acl != Some(false) || attrs.mode & 0o7000 != 0 {
+            Recreation::RestrictedAccess
+        } else if attrs.mode & 0o111 != 0 {
+            Recreation::Executable
+        } else {
+            Recreation::BasicPermissions
+        }
+    }
+    #[cfg(windows)]
+    {
+        if attrs.attributes & !(0x1 | 0x2 | 0x4 | 0x20 | 0x80 | 0x2000) != 0 {
+            Recreation::RestrictedAccess
+        } else {
+            Recreation::InheritParent
+        }
+    }
+}
+
 fn change_kind(kind: desk_file_recovery::ChangeKind) -> ExecFileChangeKind {
     match kind {
         desk_file_recovery::ChangeKind::Added => ExecFileChangeKind::Added,
@@ -361,6 +595,19 @@ pub(crate) fn taken(
             continue;
         }
         let change = ExecFileChange {
+            recreation: change.attributes.as_ref().map_or_else(
+                || {
+                    if change.kind == desk_file_recovery::ChangeKind::Deleted {
+                        Some(desk_agent_protocol::exec::Recreation::MissingAttributes)
+                    } else {
+                        None
+                    }
+                },
+                |attrs| {
+                    (change.kind == desk_file_recovery::ChangeKind::Deleted)
+                        .then(|| recreation(attrs))
+                },
+            ),
             path: change.path,
             root,
             kind: change_kind(change.kind),
@@ -417,6 +664,7 @@ impl ActionRecovery {
         }
         Ok(
             crate::worker::agent::file_reference_store::text_mutation::RecoveryContext {
+                input_seq: binding.snapshot_input.as_ref().map(|input| input.seq),
                 #[cfg(test)]
                 _test_data: None,
                 execution_epoch: binding.execution_epoch,

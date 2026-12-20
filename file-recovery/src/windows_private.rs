@@ -169,7 +169,7 @@ impl PrivateDirectory {
 
     /// A newly created, fixed transaction leaf. The returned handle retains
     /// write/delete rights for the executor without permitting competing writers.
-    pub(crate) fn create_replacement(&self) -> io::Result<File> {
+    pub fn create_replacement(&self) -> io::Result<File> {
         self.validate()?;
         let file = open_relative(
             &self.handle,
@@ -435,4 +435,23 @@ fn open_relative(parent: &File, leaf: &str, user: &str, kind: OpenKind) -> io::R
         ));
     }
     Ok(unsafe { File::from_raw_handle(handle.0) })
+}
+
+pub(super) fn remove_empty_stage(
+    parent: &File,
+    name: &str,
+    stage: PrivateDirectory,
+) -> io::Result<()> {
+    let id = file_identity(stage.handle(), FileKind::Directory)?;
+    drop(stage);
+    let handle = open_relative(
+        parent,
+        name,
+        &security::current_user()?,
+        OpenKind::DeleteDirectory,
+    )?;
+    if file_identity(&handle, FileKind::Directory)? != id {
+        return Err(crate::invalid("staging directory changed"));
+    }
+    transaction_cleanup::remove_handle(&handle)
 }

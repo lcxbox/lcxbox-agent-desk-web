@@ -18,29 +18,35 @@ pub(crate) enum Content {
     },
     /// Too large or unreadable; compared by stat only.
     StatOnly,
+    Unreadable,
 }
 impl Content {
     pub fn sha256(&self) -> Option<&str> {
         match self {
             Content::Text { sha256, .. } | Content::Binary { sha256 } => Some(sha256),
-            Content::StatOnly => None,
+            Content::StatOnly | Content::Unreadable => None,
         }
     }
     pub fn object(&self) -> Option<&ObjRef> {
         match self {
             Content::Text { object, .. } => object.as_ref(),
-            Content::Binary { .. } | Content::StatOnly => None,
+            Content::Binary { .. } | Content::StatOnly | Content::Unreadable => None,
         }
     }
     /// Whether an unchanged stat lets a later scan keep this entry unread.
     pub fn reusable(&self) -> bool {
-        !matches!(self, Content::Text { object: None, .. })
+        !matches!(
+            self,
+            Content::Text { object: None, .. } | Content::Unreadable
+        )
     }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ManifestFile {
+    #[serde(default, skip_serializing_if = "Option::is_none", rename = "a")]
+    pub attributes: Option<crate::SnapshotAttributes>,
     pub path: String,
     pub size: u64,
     pub mtime_ns: i64,
@@ -53,6 +59,7 @@ pub(crate) struct ManifestFile {
 impl ManifestFile {
     pub fn new(path: String, stat: &scan_fs::Stat, content: Content) -> Self {
         Self {
+            attributes: matches!(content, Content::Text { .. }).then(|| stat.attributes.clone()),
             path,
             size: stat.size,
             mtime_ns: stat.mtime_ns,
@@ -92,6 +99,7 @@ pub(crate) struct ManifestPointer {
     pub directory_identity: String,
     pub sha256: String,
     pub files: u64,
+    pub observed_at_ns: i64,
     pub updated_at_ms: u64,
     pub expires_at_ms: u64,
     /// Ledger bytes billed to the scope's namespace.
@@ -125,7 +133,23 @@ pub(crate) fn manifest_key(scope: &Scope, conversation: &str, directory_identity
 }
 
 /// Serialize a manifest as a full-frame object, bounded like any object.
-pub(crate) fn encode(manifest: &Manifest) -> Result<(String, Vec<u8>), Stop> {
+pub(crate) fn encode(manifest: &mut Manifest) -> Result<(String, Vec<u8>), Stop> {
+    let raw = serde_json::to_vec(&*manifest).map_err(io::Error::from)?;
+    if raw.len() <= MAX_TEXT_BYTES {
+        return Ok((hash(&raw), object::encode_full(&raw)?));
+    }
+    manifest.strip_attributes();
+    encode_bare(manifest)
+}
+
+impl Manifest {
+    pub fn strip_attributes(&mut self) {
+        for file in &mut self.files {
+            file.attributes = None;
+        }
+    }
+}
+fn encode_bare(manifest: &Manifest) -> Result<(String, Vec<u8>), Stop> {
     let raw = serde_json::to_vec(manifest).map_err(io::Error::from)?;
     if raw.len() > MAX_TEXT_BYTES {
         return Err(Stop::Skip(SkipReason::ManifestTooLarge));
@@ -210,6 +234,7 @@ impl LockedVault {
                     continue;
                 };
                 entries.push(Entry {
+                    attributes: file.attributes,
                     lineage: lineage(&root.directory_identity, &file.path),
                     before: Some(object.clone()),
                     rel_path: file.path,

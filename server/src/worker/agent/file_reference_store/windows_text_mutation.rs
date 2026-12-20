@@ -138,6 +138,17 @@ pub(super) fn mutate(
         return Err(text_version_conflict());
     }
     let mut vault = context.open_vault()?;
+    let _writer = context.writer(
+        &mut vault,
+        &root.path,
+        &directory_identity(&parent.identity),
+        &parent.handle,
+        &name,
+        matches!(
+            &request.intent,
+            super::text_recovery_context::TextIntent::Restore { .. }
+        ),
+    )?;
     let directory_identity = directory_identity(&parent.identity);
     let planned = context.plan(
         &vault,
@@ -552,6 +563,7 @@ mod tests {
 
     fn context(data_root: &Path) -> RecoveryContext {
         RecoveryContext {
+            input_seq: None,
             data_root: data_root.to_owned(),
             execution_epoch: 0,
             quota: None,

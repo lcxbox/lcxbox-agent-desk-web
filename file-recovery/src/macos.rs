@@ -58,6 +58,15 @@ impl Drop for Acl {
     }
 }
 
+pub(crate) fn extended_acl(file: &File) -> Option<bool> {
+    let ptr = unsafe { acl_get_fd_np(file.as_raw_fd(), ACL_TYPE_EXTENDED) };
+    if ptr.is_null() {
+        return (io::Error::last_os_error().raw_os_error() == Some(libc::ENOENT)).then_some(false);
+    }
+    drop(Acl(ptr));
+    Some(true)
+}
+
 pub fn make_private(file: &File) -> io::Result<()> {
     let acl = Acl(unsafe { acl_init(0) });
     if acl.0.is_null() {

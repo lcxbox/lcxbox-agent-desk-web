@@ -73,7 +73,7 @@ fn exited_from_stored(task: agent_exec_task::Model, max_bytes: u32) -> CurrentTa
         status: TaskOutputStatus::Exited,
         tail: stored.tail,
         terminal: stored.terminal,
-        settled_task: Some((task, stored.complete_without_file_changes)),
+        settled_task: Some((task, stored.complete_streams)),
     }
 }
 
@@ -114,7 +114,10 @@ impl SignalAiAgentTools {
             use crate::entity::agent_capability_grant as grant;
             use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
             grant::Entity::find()
-                .filter(grant::Column::GrantId.eq(&payload.grant_id))
+                .filter(
+                    grant::Column::GrantId
+                        .eq(payload.require_grant().map_err(|_| not_own_task())?),
+                )
                 .one(&self.db)
                 .await
                 .map_err(|_| completion::invalid())?
@@ -324,11 +327,11 @@ impl SignalAiAgentTools {
             .model_egress_policy
             .as_ref()
             .ok_or_else(completion::invalid)?;
-        let origin = self.command_origin(&task).await?;
+        let initial_origin = self.command_origin(&task).await?;
         // Only the public status is given before the output is authorized
         // for this model.
         desk_diagnose_core::wait_tools::authorize_task_output_read(
-            &origin,
+            &initial_origin,
             task_id,
             if task.status == STATUS_DONE {
                 TaskOutputStatus::Exited
@@ -339,7 +342,39 @@ impl SignalAiAgentTools {
             now_ms()?,
         )?;
         let current =
-            desk_diagnose_core::future::boxed(|| self.current_output(task, max_bytes)).await?;
+            desk_diagnose_core::future::boxed(|| self.current_output(task.clone(), max_bytes))
+                .await?;
+        let current_task = self.own_command_task(task_id).await?;
+        if current_task.id != task.id
+            || current_task.execution_generation != task.execution_generation
+            || current_task.target_device_id != task.target_device_id
+        {
+            return Err(not_own_task());
+        }
+        // Neither a device read nor a stored tail leaves the request's devices.
+        crate::agent_exec::admit_task_device(&self.db, session, &task.target_device_id).await?;
+        if session.scheduled_request.is_some() {
+            // A scheduled turn reads only while its run still holds the
+            // conversation under this turn.
+            let fence = desk_diagnose_core::action_turn_fence::AgentTurnFence::for_device(
+                session,
+                &task.target_device_id,
+            )
+            .ok()
+            .flatten()
+            .ok_or_else(run_ended)?;
+            let txn = crate::db::begin_write(&self.db, crate::entity::agent_session::Entity)
+                .await
+                .map_err(|_| completion::invalid())?;
+            crate::schedule_store::admit_scheduled_task_call(&txn, &fence)
+                .await
+                .map_err(|_| run_ended())?;
+        }
+        let policy = self
+            .model_egress_policy
+            .as_ref()
+            .ok_or_else(completion::invalid)?;
+        let origin = self.command_origin(&current_task).await?;
         let (mut read, trimmed) = desk_diagnose_core::wait_tools::task_output_read_with_meta(
             &origin,
             task_id,
@@ -353,7 +388,8 @@ impl SignalAiAgentTools {
         if session.scheduled_request.is_none()
             && !trimmed
             && let Some((settled_task, true)) = current.settled_task
-            && let Some((_, receipt)) = self.exec_store().command_result(&settled_task).await?
+            && let Some((output, receipt)) = self.exec_store().command_result(&settled_task).await?
+            && output.content.len() <= desk_diagnose_core::conversation_attachment::MAX_JSON_BYTES
         {
             SignalCapabilityGrantStore::new(self.db.clone())
                 .record_dispatch_completion(
@@ -375,7 +411,14 @@ impl SignalAiAgentTools {
                         false,
                     )
                 })?;
-            read.settled_event_id = Some(settled_task.event_id);
+            read.completion = Some(Box::new(desk_diagnose_core::seam::CommandCompletion {
+                failed: crate::agent_exec_store::command_failed(&settled_task),
+                action: receipt.action,
+                original_call_id: settled_task.tool_call_id,
+                output,
+                event_id: settled_task.event_id,
+                data_envelope: Some(receipt.envelope),
+            }));
         }
         Ok(read)
     }

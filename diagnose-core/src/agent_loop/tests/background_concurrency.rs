@@ -62,7 +62,11 @@ async fn wait_selects_second_task_and_keeps_first_running() {
     let model = ScriptModel {
         turns: RefCell::new(
             [
-                tool_use_args("wait-b", "wait_for_task", r#"{"task_id":"task-b"}"#),
+                tool_use_args(
+                    "wait-b",
+                    "wait_for_task",
+                    r#"{"background_task_id":"task-b"}"#,
+                ),
                 answer("done"),
             ]
             .into(),

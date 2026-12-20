@@ -4,13 +4,17 @@
 //! by component. Content is staged beside the target and moved into place by
 //! handle without replacing anything; a replaced file is first moved aside by
 //! its own verified handle and then deleted.
-use super::super::text_recovery_context::{digest, directory_identity};
+use super::super::text_recovery_context::directory_identity;
 use super::Applied;
 use super::*;
 use desk_file_recovery::windows::{
-    FileIdentity as NativeIdentity, FileKind, MUTATION_DIRECTORY_ACCESS, MoveOutcome,
-    file_identity, move_no_replace,
+    FileKind, MUTATION_DIRECTORY_ACCESS, MoveOutcome, file_identity, move_no_replace,
 };
+use desk_file_recovery::{
+    SnapshotAttributes,
+    windows::{PrivateDirectory, SourceSnapshot, inherit_from_sibling, remove_empty_stage},
+};
+use std::io::Write;
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::AsRawHandle;
 use windows::Win32::Foundation::HANDLE;
@@ -24,8 +28,6 @@ pub(super) struct Root {
     path: PathBuf,
     /// Keeps the root and its ancestors in place while the restore runs.
     _pinned: (OpenedFile, Vec<File>),
-    /// A handle beneath which missing directories are created.
-    handle: File,
 }
 
 pub(super) fn open_directory(path: &Path) -> Result<OpenedFile, AgentError> {
@@ -49,10 +51,6 @@ pub(super) fn open_root(directory: &super::CommandDirectory) -> Result<Root, Age
     Ok(Root {
         path: directory.path.clone(),
         _pinned: (pinned, ancestors),
-        handle: directory
-            .handle
-            .try_clone()
-            .map_err(|cause| io_error("open the snapshot root", cause))?,
     })
 }
 
@@ -114,51 +112,41 @@ fn open_current(path: &Path) -> std::io::Result<Option<OpenedFile>> {
             "not a regular file",
         ));
     }
-    let id = file_identity(&file, FileKind::File)?;
-    Ok(Some(OpenedFile {
-        handle: file,
-        metadata,
-        identity: FileIdentity {
-            primary: u64::from(id.volume_serial),
-            secondary: id.file_index,
-            content_revision: [0; 32],
-        },
-    }))
+    windows_opened(file)
+        .map(Some)
+        .map_err(|cause| std::io::Error::other(cause.message))
 }
 
-fn read_all(file: &File) -> std::io::Result<Vec<u8>> {
-    let mut handle = file.try_clone()?;
-    handle.seek(SeekFrom::Start(0))?;
-    let mut bytes = Vec::new();
-    handle
-        .take(MAX_TEXT_FILE_BYTES + 1)
-        .read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > MAX_TEXT_FILE_BYTES {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "file exceeds the text size limit",
-        ));
-    }
-    Ok(bytes)
+fn capture(
+    parent: &File,
+    path: &Path,
+    leaf: &str,
+) -> std::io::Result<Option<(SourceSnapshot, ObservedFile)>> {
+    let Some(current) = open_current(&path.join(leaf))? else {
+        return Ok(None);
+    };
+    let native = file_identity(&current.handle, FileKind::File)?;
+    let identity = current.identity;
+    drop(current.handle);
+    let source = SourceSnapshot::capture(parent, leaf, native, None)?;
+    let mut metadata = serde_json::to_value(SnapshotAttributes::capture(parent, source.handle())?)?;
+    metadata["native"] = serde_json::from_slice(&source.metadata()?)?;
+    let observed = ObservedFile {
+        bytes: source.content().to_vec(),
+        identity,
+        metadata: Some(serde_json::to_vec(&metadata)?),
+    };
+    Ok(Some((source, observed)))
 }
 
-/// Current content of `path` beneath the root; `None` when it is absent.
 pub(super) fn read(root: &Root, path: &str) -> std::io::Result<Option<ObservedFile>> {
     let (parent, _, leaf) = locate(root, path)?;
     if absent(&parent) {
         return Ok(None);
     }
-    let _anchors = windows_path_anchor::open_anchored(&parent, FileKind::Directory)
-        .map_err(|cause| std::io::Error::other(cause.message))?;
-    open_current(&parent.join(leaf))?
-        .map(|file| {
-            Ok(ObservedFile {
-                bytes: read_all(&file.handle)?,
-                identity: file.identity,
-                metadata: None,
-            })
-        })
-        .transpose()
+    let (anchor, _ancestors, _) = windows_path_anchor::open_anchored(&parent, FileKind::Directory)
+        .map_err(|e| std::io::Error::other(e.message))?;
+    Ok(capture(&anchor.handle, &parent, leaf)?.map(|(_, file)| file))
 }
 
 /// Mark an open file for deletion; it disappears when its last handle closes.
@@ -173,31 +161,6 @@ fn delete_on_close(file: &File) -> std::io::Result<()> {
         )
     }
     .map_err(|cause| std::io::Error::other(cause.to_string()))
-}
-
-/// Write `content` to a new file `stage` in `parent`; it inherits the
-/// directory's permissions like any new file.
-fn stage(parent: &Path, stage: &str, content: &[u8]) -> std::io::Result<(File, NativeIdentity)> {
-    let mut file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create_new(true)
-        .access_mode((FILE_GENERIC_READ | FILE_GENERIC_WRITE | DELETE).0)
-        .share_mode(FILE_SHARE_READ.0)
-        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
-        .open(parent.join(stage))?;
-    let staged = (|| {
-        file.write_all(content)?;
-        file.sync_all()?;
-        file_identity(&file, FileKind::File)
-    })();
-    match staged {
-        Ok(identity) => Ok((file, identity)),
-        Err(cause) => {
-            let _ = delete_on_close(&file);
-            Err(cause)
-        }
-    }
 }
 
 fn moved(result: Result<(), desk_file_recovery::windows::MoveError>) -> Result<(), Applied> {
@@ -215,20 +178,15 @@ pub(super) fn apply(
     root: &Root,
     path: &str,
     expected: Option<&str>,
-    identity: Option<&FileIdentity>,
+    observed: Option<&ObservedFile>,
     content: Option<&[u8]>,
-    _metadata: Option<&[u8]>,
-    stage_name: &str,
+    metadata: Option<&[u8]>,
+    publication: super::Publication<'_>,
 ) -> Applied {
-    let Ok((parent_path, directory, leaf)) = locate(root, path) else {
+    let stage_name = publication.stage;
+    let Ok((parent_path, _, leaf)) = locate(root, path) else {
         return Applied::Conflict;
     };
-    if expected.is_none()
-        && let Some(directory) = directory
-        && desk_file_recovery::create_directories(&root.handle, directory).is_err()
-    {
-        return Applied::NotStarted;
-    }
     if absent(&parent_path) {
         return Applied::Conflict;
     }
@@ -247,117 +205,173 @@ pub(super) fn apply(
     if file_identity(&parent.handle, FileKind::Directory).ok() != Some(parent_id) {
         return Applied::Conflict;
     }
-    let current = match open_current(&parent_path.join(leaf)) {
-        Ok(current) => current,
-        Err(_) => return Applied::Conflict,
-    };
-    if identity
-        .is_some_and(|expected| current.as_ref().map(|file| &file.identity) != Some(expected))
-    {
+    let Ok(current) = capture(&parent.handle, &parent_path, leaf) else {
         return Applied::Conflict;
-    }
-    match (&current, expected) {
-        (None, None) => {}
-        (Some(file), Some(sha256)) => match read_all(&file.handle) {
-            Ok(bytes) if digest(&bytes) == sha256 => {}
-            _ => return Applied::Conflict,
-        },
+    };
+    let source = match (current, observed) {
+        (Some((source, file)), Some(previous))
+            if file.identity == previous.identity
+                && file.metadata == previous.metadata
+                && Some(source.content_sha256().as_str()) == expected =>
+        {
+            Some(source)
+        }
+        (None, None)
+            if expected.is_none()
+                && metadata
+                    .and_then(|bytes| serde_json::from_slice::<SnapshotAttributes>(bytes).ok())
+                    .is_some_and(|a| a.same_parent(&parent.handle)) =>
+        {
+            None
+        }
         _ => return Applied::Conflict,
+    };
+    let Some(content) = content else {
+        let Some(source) = source else {
+            return Applied::Conflict;
+        };
+        if source.revalidate().is_err() {
+            return Applied::Conflict;
+        }
+        if (publication.authorize)().is_err() {
+            return Applied::NotStarted;
+        }
+        return if delete_on_close(source.handle()).is_ok() {
+            Applied::Done
+        } else {
+            Applied::NotStarted
+        };
+    };
+    let plan = if let Some(source) = source.as_ref() {
+        desk_file_recovery::TransactionPlan::windows(&parent_path, &parent.handle, source.handle())
+    } else {
+        desk_file_recovery::TransactionPlan::windows_recreation(&parent_path, &parent.handle)
+    };
+    if plan
+        .and_then(|plan| {
+            publication.vault.plan_restore_stage(
+                publication.scope,
+                publication.id,
+                publication.member,
+                plan,
+            )
+        })
+        .is_err()
+    {
+        return Applied::NotStarted;
     }
-    let result = match (current, content) {
-        (Some(file), None) => delete_on_close(&file.handle).map_err(|_| Applied::NotStarted),
-        (None, Some(content)) => {
-            let Ok((staged, staged_id)) = stage(&parent_path, stage_name, content) else {
-                return Applied::NotStarted;
-            };
-            let result = moved(move_no_replace(
+    let Ok(stage) = PrivateDirectory::create_new(&parent.handle, stage_name) else {
+        return Applied::NotStarted;
+    };
+    let mut register = |file: Option<&File>| {
+        publication.vault.register_windows_transaction(
+            publication.scope,
+            publication.id,
+            &parent.handle,
+            stage.handle(),
+            file,
+        )
+    };
+    let result = (|| -> Result<(), Applied> {
+        register(None).map_err(|_| Applied::NotStarted)?;
+        if let Some(source) = source.as_ref() {
+            let staged = source
+                .prepare_replacement(&stage, content, |file| register(Some(file)))
+                .map_err(|_| Applied::NotStarted)?;
+            let stage_id = file_identity(stage.handle(), FileKind::Directory)
+                .map_err(|_| Applied::NotStarted)?;
+            source.revalidate().map_err(|_| Applied::Conflict)?;
+            staged
+                .verify_for_source(source)
+                .map_err(|_| Applied::Conflict)?;
+            (publication.authorize)().map_err(|_| Applied::NotStarted)?;
+            moved(move_no_replace(
+                source.handle(),
+                source.identity(),
+                stage.handle(),
+                stage_id,
+                "original",
+            ))?;
+            let publish = (publication.authorize)()
+                .map_err(|_| Applied::NotStarted)
+                .and_then(|_| {
+                    moved(move_no_replace(
+                        staged.handle(),
+                        staged.identity(),
+                        &parent.handle,
+                        parent_id,
+                        leaf,
+                    ))
+                });
+            if let Err(error) = publish {
+                if error == Applied::Unknown {
+                    return Err(error);
+                }
+                let _ = delete_on_close(staged.handle());
+                moved(move_no_replace(
+                    source.handle(),
+                    source.identity(),
+                    &parent.handle,
+                    parent_id,
+                    leaf,
+                ))
+                .map_err(|_| Applied::Unknown)?;
+                return Err(error);
+            }
+            source
+                .finish_replacement_metadata(&staged)
+                .map_err(|_| Applied::Unknown)?;
+            delete_on_close(source.handle()).map_err(|_| Applied::Unknown)?;
+        } else {
+            let mut staged = stage
+                .create_replacement()
+                .map_err(|_| Applied::NotStarted)?;
+            register(Some(&staged)).map_err(|_| Applied::NotStarted)?;
+            let staged_id =
+                file_identity(&staged, FileKind::File).map_err(|_| Applied::NotStarted)?;
+            staged
+                .write_all(content)
+                .and_then(|_| staged.sync_all())
+                .map_err(|_| Applied::NotStarted)?;
+            // Obtain the actual inherited descriptor on a zero-length sibling.
+            let sibling = OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .access_mode((FILE_GENERIC_READ | FILE_GENERIC_WRITE | DELETE).0)
+                .share_mode(0)
+                .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
+                .open(parent_path.join(format!(
+                    ".agent-restore-{}-0",
+                    &uuid::Uuid::new_v4().simple().to_string()[..16]
+                )))
+                .map_err(|_| Applied::NotStarted)?;
+            delete_on_close(&sibling).map_err(|_| Applied::NotStarted)?;
+            (publication.authorize)().map_err(|_| Applied::NotStarted)?;
+            if let Err(error) = moved(move_no_replace(
                 &staged,
                 staged_id,
                 &parent.handle,
                 parent_id,
                 leaf,
-            ));
-            if matches!(result, Err(Applied::NotStarted | Applied::Conflict)) {
-                let _ = delete_on_close(&staged);
+            )) {
+                if error != Applied::Unknown {
+                    let _ = delete_on_close(&staged);
+                }
+                return Err(error);
             }
-            result
+            inherit_from_sibling(&staged, &sibling)
+                .and_then(|_| staged.sync_all())
+                .map_err(|_| Applied::Unknown)?;
         }
-        (Some(file), Some(content)) => replace(
-            &parent,
-            parent_id,
-            &parent_path,
-            leaf,
-            file,
-            content,
-            stage_name,
-        ),
-        (None, None) => Err(Applied::NotStarted),
-    };
+        Ok(())
+    })();
+    drop(source);
+    if result != Err(Applied::Unknown) {
+        let _ = remove_empty_stage(&parent.handle, stage_name, stage);
+    }
     match result {
-        Ok(()) => {
-            if let Err(cause) = parent.handle.sync_all() {
-                tracing::warn!(error_kind = ?cause.kind(), "command restore succeeded but directory flush failed");
-            }
-            Applied::Done
-        }
-        Err(applied) => applied,
-    }
-}
-
-/// Move the verified file aside by its own handle, move the staged content to
-/// its name, then delete the old file. A failed second move puts the old file
-/// back.
-fn replace(
-    parent: &OpenedFile,
-    parent_id: NativeIdentity,
-    parent_path: &Path,
-    leaf: &str,
-    current: OpenedFile,
-    content: &[u8],
-    stage_name: &str,
-) -> Result<(), Applied> {
-    let current_id =
-        file_identity(&current.handle, FileKind::File).map_err(|_| Applied::Conflict)?;
-    let (staged, staged_id) =
-        stage(parent_path, stage_name, content).map_err(|_| Applied::NotStarted)?;
-    let aside = format!("{stage_name}-replaced");
-    if let Err(applied) = moved(move_no_replace(
-        &current.handle,
-        current_id,
-        &parent.handle,
-        parent_id,
-        &aside,
-    )) {
-        if matches!(applied, Applied::NotStarted | Applied::Conflict) {
-            let _ = delete_on_close(&staged);
-        }
-        return Err(applied);
-    }
-    match moved(move_no_replace(
-        &staged,
-        staged_id,
-        &parent.handle,
-        parent_id,
-        leaf,
-    )) {
-        Ok(()) => {
-            if delete_on_close(&current.handle).is_err() {
-                tracing::warn!("restored file's replaced version could not be removed");
-            }
-            Ok(())
-        }
-        Err(applied @ (Applied::NotStarted | Applied::Conflict)) => {
-            let _ = delete_on_close(&staged);
-            moved(move_no_replace(
-                &current.handle,
-                current_id,
-                &parent.handle,
-                parent_id,
-                leaf,
-            ))
-            .map_err(|_| Applied::Unknown)?;
-            Err(applied)
-        }
-        Err(applied) => Err(applied),
+        Ok(()) if parent.handle.sync_all().is_ok() => Applied::Done,
+        Ok(()) => Applied::Unknown,
+        Err(outcome) => outcome,
     }
 }

@@ -50,6 +50,7 @@ pub struct RemoteReadCompletedPayload {
 /// directly from a controller or a model argument.
 #[derive(Debug, Clone, Serialize, Deserialize, SchemaWrite, SchemaRead)]
 pub struct FileRecoveryExecutionContext {
+    pub snapshot_input: Option<desk_agent_protocol::authz::SnapshotInput>,
     pub execution_epoch: u64,
     pub os_user: String,
     pub authority: String,
@@ -312,6 +313,7 @@ pub struct FileRecoveryRequestPayload {
 }
 #[derive(Debug, Clone, Serialize, Deserialize, SchemaWrite, SchemaRead)]
 pub struct FileRecoveryReplyPayload {
+    pub snapshot_phase: Option<desk_agent_protocol::file_recovery::SnapshotPhase>,
     pub request_id: String,
     pub connection_id: Option<String>,
     pub reply: desk_agent_protocol::file_recovery::FileRecoveryReply,
@@ -342,6 +344,14 @@ pub struct FileRecoveryUsage {
 /// waits for the reply before releasing it.
 #[derive(Debug, Clone, Serialize, Deserialize, SchemaWrite, SchemaRead)]
 pub enum FileRecoveryQuotaCommand {
+    EnterWriter {
+        id: String,
+        roots: Vec<(String, Option<Vec<String>>)>,
+        restoring: bool,
+    },
+    FinishWriter {
+        id: String,
+    },
     /// Idempotent cumulative reservation of one operation; only grows.
     Reserve {
         identity: FileRecoveryQuotaIdentity,
@@ -383,6 +393,9 @@ pub struct FileRecoveryQuotaRequest {
 }
 #[derive(Debug, Clone, Serialize, Deserialize, SchemaWrite, SchemaRead)]
 pub enum FileRecoveryQuotaOutcome {
+    WriterFinished {
+        overlap: bool,
+    },
     Epoch {
         execution_epoch: u64,
         cleanup_pending: bool,

@@ -151,8 +151,8 @@ pub fn decide(
     }
 }
 
-/// Whether `message` sits at one of a command result's two positions: the
-/// original call, or a `stop_task` call naming the task, which records the
+/// Whether `message` sits at one of a command result's positions: the
+/// original call, or a stop or complete read naming the task, which records the
 /// task's terminal result when the stop observed it.
 pub fn at_result_position(
     session: &PersistedAgentSession,
@@ -190,13 +190,22 @@ pub fn at_result_position(
                 .find(|call| call.id == result_call)
         })
         .is_some_and(|call| {
-            call.name == desk_diagnose_core::wait_tools::STOP_TASK_TOOL_NAME
-                && desk_diagnose_core::wait_tools::parse_stop_task(&ToolCall {
-                    id: call.id.clone(),
-                    name: call.name.clone(),
-                    arguments_json: call.arguments_json.clone(),
-                })
-                .is_ok_and(|named| named == task_id)
+            use desk_diagnose_core::wait_tools::*;
+            let call = ToolCall {
+                id: call.id.clone(),
+                name: call.name.clone(),
+                arguments_json: call.arguments_json.clone(),
+            };
+            let named = match call.name.as_str() {
+                STOP_TASK_TOOL_NAME => parse_stop_task(&call),
+                READ_TASK_OUTPUT_TOOL_NAME => parse_read_task_output(&call).map(|req| req.task_id),
+                _ => return false,
+            };
+            named.is_ok_and(|name| {
+                session
+                    .ui_references
+                    .matches_background_task(&name, task_id)
+            })
         })
 }
 

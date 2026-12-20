@@ -1025,17 +1025,22 @@ pub enum WaitOutcome {
     Unknown,
 }
 
-/// What `read_task_output` returns: the task's status and output tail,
-/// rendered with [`crate::wait_tools::task_output_content`] by the host, and
-/// the host's label for it as device-produced data. When `settled_event_id` is
-/// present, the read returned the task's complete terminal output without
-/// file-change metadata, so the loop retires the pending execution and
-/// acknowledges that completion delivery after saving the tool group.
+/// A bounded read window with an optional verified original command receipt.
 #[derive(Debug, Clone)]
 pub struct TaskOutputRead {
     pub output: ToolRunOutput,
     pub data_envelope: Option<desk_agent_protocol::data_lineage::DataEnvelope>,
-    pub settled_event_id: Option<String>,
+    pub completion: Option<Box<CommandCompletion>>,
+}
+
+#[derive(Debug, Clone)]
+pub struct CommandCompletion {
+    pub action: crate::session::ActionIdentity,
+    pub original_call_id: String,
+    pub failed: bool,
+    pub output: ToolRunOutput,
+    pub event_id: String,
+    pub data_envelope: Option<desk_agent_protocol::data_lineage::DataEnvelope>,
 }
 
 /// The result of [`ToolSeam::stop_task`].
@@ -1971,6 +1976,22 @@ pub trait SessionSeam {
     ) -> Result<Option<u64>, AgentError> {
         let _ = conversation_id;
         Ok(None)
+    }
+
+    async fn project_input_snapshots(
+        &self,
+        _session: &mut crate::session::PersistedAgentSession,
+        _now: u64,
+    ) -> Result<bool, AgentError> {
+        Ok(false)
+    }
+
+    /// Check the same durable snapshot for supersession and directory revocation.
+    async fn model_input_revision(
+        &self,
+        expected: &crate::session::PersistedAgentSession,
+    ) -> Result<Option<u64>, AgentError> {
+        self.latest_input_revision(&expected.conversation_id).await
     }
 
     /// Settle an active read-only turn that was superseded by newer durable

@@ -257,7 +257,7 @@ impl Fixture {
         let store = SignalCapabilityGrantStore::new(db);
         store.issue(&permission).await.unwrap();
         let request = || PrepareCapabilityCall {
-            grant_id: "grant-1",
+            source: desk_diagnose_core::file_model_input::CallAuthority::Grant("grant-1".into()),
             call_id: &call_id,
             turn_id: &turn_id,
             input_revision: 1,
@@ -266,7 +266,7 @@ impl Fixture {
             canonical_input_json: evaluated.canonical_input_json(),
             call: authority.clone(),
             exemption: None,
-            directory_scope: None,
+            window_digest: None,
         };
         let prepared = store.prepare(request()).await.unwrap();
         let dispatch_id = if prepared_only {

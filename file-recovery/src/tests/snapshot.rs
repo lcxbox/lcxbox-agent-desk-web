@@ -52,6 +52,9 @@ pub(super) fn snapshot_request<'a>(
     limits: ScanLimits,
 ) -> SnapshotRequest<'a> {
     SnapshotRequest {
+        input_seq: None,
+        report_roots: None,
+        ancestors: Some(vec![]),
         scope: scope(),
         conversation,
         operation,
@@ -90,7 +93,9 @@ pub(super) fn begin(
 /// The completed record and its changes; no record when nothing changed.
 pub(super) fn finish(vault: &Vault, pending: PendingSnapshot) -> (Option<Record>, Vec<FileChange>) {
     match vault.finish_snapshot(pending, 2000, no_quota).unwrap().1 {
-        SnapshotFinish::Taken { record, changes } => (Some(record), changes),
+        SnapshotFinish::Taken {
+            record, changes, ..
+        } => (Some(record), changes),
         SnapshotFinish::Unchanged { .. } => (None, Vec::new()),
         SnapshotFinish::Skipped(reason) => panic!("snapshot skipped: {reason:?}"),
         SnapshotFinish::Discarded => panic!("snapshot discarded"),
@@ -362,11 +367,12 @@ fn scan_limits_skip_the_snapshot() {
     ));
     let records = v.list(&scope(), Some("c"));
     assert_eq!(records.len(), 3);
-    assert!(
-        records
-            .iter()
-            .all(|record| record.change == ChangeState::Aborted)
-    );
+    assert!(records.iter().all(|record| record.change
+        == if record.operation == "grows" {
+            ChangeState::OutcomeUnknown
+        } else {
+            ChangeState::Aborted
+        }));
     assert_eq!(v.latest_manifest_files(&scope(), "c", "root-1"), None);
 }
 
@@ -395,7 +401,10 @@ fn insufficient_quota_stores_no_after_objects_and_rereads_them_next_time() {
             }
         })
         .unwrap();
-    let SnapshotFinish::Taken { changes, record } = finished else {
+    let SnapshotFinish::Taken {
+        changes, record, ..
+    } = finished
+    else {
         panic!("snapshot not taken");
     };
     assert_eq!(
@@ -838,4 +847,450 @@ fn a_failed_publication_batch_renames_nothing_and_leaves_no_temporaries() {
     assert_eq!(objects(root.path(), &scope()).len(), 2);
     assert_eq!(v.ledger.namespaces[&namespace].objects, 2);
     assert_eq!(fs::read_dir(&temporary).unwrap().count(), 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn same_content_different_modes_and_parent_identities_are_not_shared() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_storage, vault) = fixture();
+    let executor = vault.start_executor().unwrap();
+    let tree = Tree::new();
+    let root = tree.handle();
+    for (path, mode) in [("a.txt", 0o600), ("dir/b.sh", 0o751)] {
+        tree.write(path, b"same");
+        fs::set_permissions(tree.path(path), fs::Permissions::from_mode(mode)).unwrap();
+    }
+    let first = begin(&vault, &executor, &root, "c", "mode");
+    fs::set_permissions(tree.path("a.txt"), fs::Permissions::from_mode(0o640)).unwrap();
+    assert!(finish(&vault, first).1.is_empty());
+    let pending = begin(&vault, &executor, &root, "c", "delete");
+    fs::remove_file(tree.path("a.txt")).unwrap();
+    fs::remove_file(tree.path("dir/b.sh")).unwrap();
+    let (record, changes) = finish(&vault, pending);
+    assert_eq!(changes.len(), 2);
+    let record = record.unwrap();
+    let locked = vault.lock().unwrap();
+    let get = |i| {
+        locked
+            .entry_material(&scope(), "c", &record.id, i, 2001)
+            .unwrap()
+    };
+    let (a, b) = (get(0), get(1));
+    assert_eq!(a.before, b.before);
+    let attr = |m: Vec<u8>| serde_json::from_slice::<SnapshotAttributes>(&m).unwrap();
+    let (a, b) = (attr(a.metadata.unwrap()), attr(b.metadata.unwrap()));
+    assert_eq!((a.mode, b.mode), (0o640, 0o751));
+    assert_ne!(a.parent, b.parent);
+    assert!(a.same_parent(&root));
+    assert_eq!(a.extended_acl, Some(false));
+}
+
+fn input_baseline(
+    vault: &Vault,
+    executor: &Executor,
+    root: &File,
+    operation: &str,
+    seq: u64,
+) -> io::Result<PendingSnapshot> {
+    let mut request = snapshot_request(
+        executor,
+        "c",
+        operation,
+        vec![SnapshotRoot {
+            directory: root,
+            directory_identity: "root-1",
+            display_path: None,
+        }],
+        ScanLimits::default(),
+    );
+    request.input_seq = Some(seq);
+    match vault.begin_snapshot(request, no_quota)? {
+        SnapshotBegin::Taken(pending) => Ok(pending),
+        SnapshotBegin::Skipped(reason) => panic!("unexpected skip {reason:?}"),
+    }
+}
+
+#[test]
+fn one_baseline_for_23_commands_and_no_net_change_after_reverting() {
+    let (_dir, vault) = fixture();
+    let executor = vault.start_executor().unwrap();
+    let tree = Tree::new();
+    let root = tree.handle();
+    tree.write("entry", b"initial");
+    let start = reads();
+    let pending = input_baseline(&vault, &executor, &root, "input-one", 1).unwrap();
+    assert_eq!(reads() - start, 1);
+    let id = pending.record_id();
+    for n in 0..23 {
+        let generation = format!("exec-{n}");
+        let mut v = vault.lock().unwrap();
+        assert!(
+            v.join_input(&scope(), id, &executor, &generation, 1001)
+                .unwrap()
+        );
+        assert!(
+            !v.join_input(&scope(), id, &executor, &generation, 1001)
+                .unwrap()
+        );
+        tree.write("entry", generation.as_bytes());
+        assert!(
+            !v.leave_input(&scope(), id, &executor, &generation, true)
+                .unwrap()
+        );
+    }
+    assert_eq!(reads() - start, 1);
+    tree.write("entry", b"initial");
+    assert_eq!(
+        vault
+            .lock()
+            .unwrap()
+            .seal_input(&scope(), "c", 1, 0)
+            .unwrap(),
+        [id]
+    );
+    assert!(
+        !vault
+            .lock()
+            .unwrap()
+            .join_input(&scope(), id, &executor, "exec-7", 1002)
+            .unwrap()
+    );
+    assert!(
+        vault
+            .lock()
+            .unwrap()
+            .join_input(&scope(), id, &executor, "late", 1002)
+            .is_err()
+    );
+    let (guard, result) = vault.finish_snapshot(pending, 2000, no_quota).unwrap();
+    assert!(matches!(
+        result,
+        SnapshotFinish::Unchanged {
+            net: WorkspaceDelta::Unchanged,
+            ..
+        }
+    ));
+    assert_eq!(reads() - start, 2);
+    drop(guard);
+    vault
+        .lock()
+        .unwrap()
+        .seal_input(&scope(), "c", 2, 0)
+        .unwrap();
+    assert!(input_baseline(&vault, &executor, &root, "late-prepare", 2).is_err());
+}
+
+#[test]
+fn crossed_input_writers_keep_both_baselines_but_neither_can_restore() {
+    let (_dir, vault) = fixture();
+    let executor = vault.start_executor().unwrap();
+    let tree = Tree::new();
+    let root = tree.handle();
+    tree.write("entry", b"v0");
+    let a = input_baseline(&vault, &executor, &root, "a", 1).unwrap();
+    vault
+        .lock()
+        .unwrap()
+        .join_input(&scope(), a.record_id(), &executor, "background", 1001)
+        .unwrap();
+    tree.write("entry", b"v1");
+    assert!(
+        vault
+            .lock()
+            .unwrap()
+            .seal_input(&scope(), "c", 1, 0)
+            .unwrap()
+            .is_empty()
+    );
+    let b = input_baseline(&vault, &executor, &root, "b", 2).unwrap();
+    vault
+        .lock()
+        .unwrap()
+        .join_input(&scope(), b.record_id(), &executor, "foreground", 1002)
+        .unwrap();
+    tree.write("entry", b"v2");
+    vault
+        .lock()
+        .unwrap()
+        .seal_input(&scope(), "c", 2, 0)
+        .unwrap();
+    tree.write("entry", b"v3");
+    for (pending, generation, original) in [(b, "foreground", b"v1"), (a, "background", b"v0")] {
+        assert!(
+            vault
+                .lock()
+                .unwrap()
+                .leave_input(&scope(), pending.record_id(), &executor, generation, true)
+                .unwrap()
+        );
+        let (v, result) = vault.finish_snapshot(pending, 2000, no_quota).unwrap();
+        let SnapshotFinish::Taken { record, net, .. } = result else {
+            panic!("lost input report")
+        };
+        assert_eq!(net, WorkspaceDelta::Changed);
+        assert!(
+            v.restore_targets(&scope(), "c", &record.id, None, 2001)
+                .is_err()
+        );
+        assert_eq!(
+            v.entry_material(&scope(), "c", &record.id, 0, 2001)
+                .unwrap()
+                .before
+                .unwrap(),
+            original
+        );
+    }
+}
+
+#[test]
+fn publication_clears_each_quota_stage_before_the_next_and_stops_on_lost_settlement() {
+    #[derive(Default)]
+    struct Stages {
+        active: bool,
+        stamps: Vec<u64>,
+        fail: bool,
+    }
+    impl SnapshotQuota for Stages {
+        fn reserve(&mut self, record: &Record, _bytes: u64) -> io::Result<()> {
+            assert!(!self.active);
+            self.active = true;
+            assert!(!self.stamps.contains(&record.revision));
+            self.stamps.push(record.revision);
+            Ok(())
+        }
+        fn published(&mut self, vault: &mut LockedVault) -> io::Result<bool> {
+            if self.fail {
+                return Err(io::Error::other("settlement lost"));
+            }
+            assert!(vault.usage_report().total() > 0);
+            self.active = false;
+            Ok(true)
+        }
+    }
+    let (_root, vault) = fixture();
+    let executor = vault.start_executor().unwrap();
+    let tree = Tree::new();
+    tree.write("a", b"before");
+    let directory = tree.handle();
+    let make = |op| {
+        snapshot_request(
+            &executor,
+            "chat",
+            op,
+            vec![SnapshotRoot {
+                directory: &directory,
+                directory_identity: "root",
+                display_path: None,
+            }],
+            ScanLimits::default(),
+        )
+    };
+    let mut stages = Stages::default();
+    let SnapshotBegin::Taken(first) = vault
+        .begin_snapshot_accounted(make("first"), &mut stages)
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert!(!stages.active);
+    assert!(stages.stamps.len() >= 2);
+    tree.write("a", b"after");
+    drop(
+        vault
+            .finish_snapshot_accounted(first, 2000, &mut stages)
+            .unwrap(),
+    );
+    assert!(!stages.active);
+    assert!(stages.stamps.len() >= 4);
+    tree.write("b", b"new file");
+    let mut failure = Stages {
+        fail: true,
+        ..Default::default()
+    };
+    assert!(
+        vault
+            .begin_snapshot_accounted(make("second"), &mut failure)
+            .is_err()
+    );
+    assert_eq!(failure.stamps.len(), 1);
+}
+
+#[test]
+fn ancestor_writer_blocks_restore_and_disjoint_writer_keeps_protection() {
+    let (_dir, vault) = fixture();
+    let executor = vault.start_executor().unwrap();
+    let tree = Tree::new();
+    let root = tree.handle();
+    tree.write("a", b"value");
+    let p = input_baseline(&vault, &executor, &root, "root", 1).unwrap();
+    let id = p.record_id();
+    let mut v = vault.lock().unwrap();
+    assert!(v.join_input(&scope(), id, &executor, "run", 1001).unwrap());
+    v.native_writer(&scope(), "other", None, "sibling", Some(&[]), true)
+        .unwrap();
+    assert!(
+        !v.record(&scope(), id)
+            .unwrap()
+            .participation()
+            .unwrap()
+            .overlap
+    );
+    let parents = vec!["root-1".to_owned()];
+    assert_eq!(
+        v.native_writer(&scope(), "other", None, "child", Some(&parents), true)
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::WouldBlock
+    );
+    v.native_writer(&scope(), "c", Some(1), "child", Some(&parents), false)
+        .unwrap();
+    assert!(
+        !v.record(&scope(), id)
+            .unwrap()
+            .participation()
+            .unwrap()
+            .overlap
+    );
+    v.native_writer(&scope(), "other", None, "child", Some(&parents), false)
+        .unwrap();
+    drop(v);
+    assert!(
+        vault
+            .lock()
+            .unwrap()
+            .record(&scope(), id)
+            .unwrap()
+            .participation()
+            .unwrap()
+            .overlap
+    );
+}
+
+#[test]
+fn command_reverting_native_edit_keeps_restore_diff_and_has_no_net_change() {
+    let (_dir, vault) = fixture();
+    let executor = vault.start_executor().unwrap();
+    let tree = Tree::new();
+    let root = tree.handle();
+    tree.write("a", b"v0");
+    let operations = vec!["edit".to_owned()];
+    {
+        let mut v = vault.lock().unwrap();
+        v.native_writer(&scope(), "c", Some(1), "root-1", Some(&[]), false)
+            .unwrap();
+        let mut req = edit("c", "edit", b"v0", b"v1");
+        req.directory_identity = "root-1";
+        req.entries[0].rel_path = "a";
+        let r = v.backup(req, 0, no_quota).unwrap();
+        tree.write("a", b"v1");
+        commit(&mut v, &r);
+        assert_eq!(
+            v.native_delta(&scope(), "c", 1, &operations).unwrap(),
+            Some(WorkspaceDelta::Changed)
+        );
+        assert_eq!(
+            v.native_delta(&scope(), "c", 2, &operations).unwrap(),
+            Some(WorkspaceDelta::Unknown)
+        );
+    }
+    let pending = input_baseline(&vault, &executor, &root, "shell", 1).unwrap();
+    {
+        let mut v = vault.lock().unwrap();
+        assert_eq!(v.native_delta(&scope(), "c", 1, &operations).unwrap(), None);
+        v.join_input(&scope(), pending.record_id(), &executor, "exe", 1001)
+            .unwrap();
+        v.seal_input(&scope(), "c", 1, 0).unwrap();
+        tree.write("a", b"v0");
+        v.leave_input(&scope(), pending.record_id(), &executor, "exe", true)
+            .unwrap();
+    }
+    let (guard, result) = vault.finish_snapshot(pending, 2000, no_quota).unwrap();
+    let SnapshotFinish::Taken { net, changes, .. } = result else {
+        panic!("missing shell diff")
+    };
+    assert_eq!(net, WorkspaceDelta::Unchanged);
+    assert_eq!(
+        changes[0].before_sha256.as_deref(),
+        Some(hash(b"v1").as_str())
+    );
+    assert_eq!(
+        guard.native_delta(&scope(), "c", 1, &operations).unwrap(),
+        Some(WorkspaceDelta::Unchanged)
+    );
+}
+
+#[test]
+fn skipped_writer_fences_both_earlier_and_later_inputs_until_confirmed_exit() {
+    let (_dir, vault) = fixture();
+    let executor = vault.start_executor().unwrap();
+    let tree = Tree::new();
+    let root = tree.handle();
+    tree.write("a", b"value");
+    let before = input_baseline(&vault, &executor, &root, "before", 1).unwrap();
+    let id = vault
+        .lock()
+        .unwrap()
+        .enter_unprotected(&scope().os_user, vec![])
+        .unwrap();
+    let mut v = vault.lock().unwrap();
+    assert!(
+        v.record(&scope(), before.record_id())
+            .unwrap()
+            .participation()
+            .unwrap()
+            .overlap
+    );
+    assert!(
+        v.native_writer(&scope(), "manual", None, "root-1", Some(&[]), true)
+            .is_err()
+    );
+    v.seal_input(&scope(), "c", 1, 0).unwrap();
+    drop(v);
+    vault.abandon_snapshot(before, false, 1100).unwrap();
+    let after = input_baseline(&vault, &executor, &root, "after", 2).unwrap();
+    let mut v = vault.lock().unwrap();
+    v.exit_unprotected(&id).unwrap();
+    v.native_writer(&scope(), "manual", None, "root-1", Some(&[]), true)
+        .unwrap();
+    assert!(
+        v.record(&scope(), after.record_id())
+            .unwrap()
+            .participation()
+            .unwrap()
+            .overlap
+    );
+}
+
+#[test]
+fn native_net_change_freezes_leaf_exclusion_without_skipping_the_backup() {
+    let (_dir, vault) = fixture();
+    let tree = Tree::new();
+    tree.write(".ignore", b"ignored.txt\n");
+    let root = tree.handle();
+    let mut v = vault.lock().unwrap();
+    let mut ops = vec![];
+    for op in ["first", "second"] {
+        v.native_writer(&scope(), "c", Some(1), "root-1", Some(&[]), false)
+            .unwrap();
+        v.observe_text_target(&scope(), "c", "root-1", &root, "ignored.txt");
+        let mut req = edit("c", op, b"old", b"new");
+        req.directory_identity = "root-1";
+        req.entries[0].rel_path = "ignored.txt";
+        let r = v.backup(req, 0, no_quota).unwrap();
+        commit(&mut v, &r);
+        assert_eq!(
+            v.entry_material(&scope(), "c", &r.id, 0, 2001)
+                .unwrap()
+                .before
+                .as_deref(),
+            Some(b"old".as_slice())
+        );
+        ops.push(op.to_string());
+        tree.write(".ignore", b"");
+    }
+    assert_eq!(
+        v.native_delta(&scope(), "c", 1, &ops).unwrap(),
+        Some(WorkspaceDelta::Unchanged)
+    );
 }

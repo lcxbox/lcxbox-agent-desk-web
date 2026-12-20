@@ -42,6 +42,7 @@ impl SignalAgentSessionStore {
             _ => None,
         };
         Ok(Some(SessionSnapshot {
+            input_reports: Vec::new(),
             steer_target: session.steer_target(),
             steering_members: session
                 .steering

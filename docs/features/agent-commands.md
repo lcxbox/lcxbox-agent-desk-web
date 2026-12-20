@@ -64,15 +64,17 @@ On the controlled device, **Settings → Local AI Policy → Command runtime lim
 
 ### Command file changes and restore {#command-file-changes}
 
-Before a command that may change files runs, the device takes a best-effort snapshot of the folders it is expected to write. Every command outside the template catalog counts as possibly modifying; read-only template commands and interactive commands that need elevation are not snapshotted. The snapshot covers the command's working directory or, when the working directory is omitted, every directory approved in this conversation on that device.
+For each input, the device tries to save each folder the first time an authorized command may write to it. Later commands for that input reuse the same snapshot. Every command outside the template catalog counts as possibly modifying; read-only template commands and interactive commands that need elevation are not snapshotted. The snapshot covers the command's working directory or, when the working directory is omitted, every directory approved in this conversation on that device.
 
 For a sandboxed command without a working directory, protected directories that cannot be sandbox write roots (such as your home directory or a system directory) are automatically excluded from its default write and snapshot roots, and the 32-directory limit applies to the remaining writable directories. Without any remaining folder, the command runs without a snapshot. If an applicable directory approval is added or removed after you approve a command that has no working directory, the command needs approval again.
 
 The approval card lists the snapshot folders, the excluded names, the limits and what stays unprotected. The scans take up to 20 seconds in total and do not count against the command's timeout.
 
-After the command ends, including after a timeout or cancellation, its result lists the files added, modified and deleted under those folders and marks which ones are protected, meaning they can be restored. The list contains every change in those folders while the command ran, including changes made by other programs or by you. A process that detaches from the command and writes after the final scan is not included. A long list is shortened and marked as truncated; only listed files can be restored.
+If you omit the working directory and the effective snapshot scope contains one approved folder, the command starts there. With several folders, none is selected automatically.
 
-When the final scan finds no change at all in the snapshot folders, the device keeps no snapshot: the result shows that no files changed, and backup management has no record of the command. When the list has files or is truncated, the command result on the Web device session page offers **View changes**, which opens the snapshot's [backup record details](/features/agent-files#file-backup-record-details).
+Scheduled tasks, background notifications and messages from other agents also start new intervals when they trigger work. When work ends or the next input arrives, the device waits for the commands using each folder to exit before comparing its contents. New work can start while an earlier background command runs. Overlapping writes to the same folder across inputs limit the affected backups to viewing or export.
+
+Open the conversation directories to see workspace changes. The comparison includes changes made by other programs between scans. A file changed and then reverted disappears from the list. Repeated edits share the initial version. No backup record remains when nothing changed. If the device cannot confirm that a command exited, the changes may remain unknown.
 
 | Content | Snapshot treatment |
 |---|---|
@@ -88,17 +90,17 @@ If backup capacity runs out during a scan, files that no longer fit are listed a
 
 If the device restarts or the command's worker stops while the command runs, the snapshot remains and can be exported from backup management, but it cannot be restored through the agent, because the device cannot tell which changes the command made.
 
-Ask the agent to undo a command’s file changes with `restore_changes`. One request can select protected files across the folders in the original record, up to 512 entries. A truncated report or a list too large for the approval card requires an explicit selection. The approval card lists each folder, path, action and requested overwrite. The list can include changes made by other programs while the command ran. Recovery works independently of the Computer Use switch.
+Ask the agent to use `restore_changes` and specify up to 512 files from a single folder snapshot. Check the input number, folder, paths, actions and overwrite warnings before approval. You can also choose the backup from an individual text edit. Recovery works independently of Computer Use.
 
 Each file is handled on its own:
 
 - A modified file gets its earlier content back, and an added file is deleted, only if the file still has the content the command left.
 - A changed file is skipped by default. To overwrite it, ask the agent to read the exact file again after the conflict and review the version shown on the new approval card. This requires a readable text file directly inside its original approved directory.
-- A deleted file is recreated when its path is still vacant, along with any missing parent folders.
+- A deleted file can be recreated only if its original parent still exists, the name is free and permissions allow it. Missing parent folders are skipped.
 
 Each file has its own result. A file can be restored, skipped after a conflict or revoked authorization, fail before the write, or have an unknown outcome after the write. At dispatch, each approved directory still needs its original authorization, and a command working directory still needs the device policy to permit modifying commands. Other authorized entries can proceed if one authorization was revoked. Only files confirmed as restored can be undone again. Undoing an overwrite brings back the content it actually replaced.
 
-Command snapshots preserve file content. On macOS and Linux a replaced file keeps its permission bits and a recreated file gets the current user's default permissions. On Windows restored files inherit the parent folder's permissions.
+Replacing an existing file keeps its supported current attributes and permissions. On macOS and Linux, recreation attempts to restore ordinary permission bits, including execute bits. Changed ownership, missing metadata or extended access controls can prevent recreation. On Windows a recreated file inherits permissions from its parent. Permission, timestamp and extended attribute changes alone cannot be undone.
 
 ### Command sandbox {#command-sandbox}
 
@@ -255,7 +257,7 @@ A [background service](#background-services) that the agent starts explicitly ha
 
 Per-command authorization, exclusive desktop/browser writer leases, and inspection guidance for inconclusive outcomes still apply.
 
-Background results are delivered automatically; polling and keeping the current AI turn open are unnecessary. In an interactive conversation, when no independent work remains, the agent should briefly report that the task is pending and end the turn. Ending the response neither cancels the background task nor means that it has completed; the agent continues any remaining work when the result arrives.
+Background results are delivered automatically; polling and keeping the current AI turn open are unnecessary. In an interactive conversation, when no independent work remains, the agent should briefly report that the task is pending and end the turn. Ending the response neither cancels the background task nor means that it has completed; the agent continues any remaining work when the result arrives. A result already read in full during the current work will not trigger another follow-up.
 
 The composer toolbar always includes **Background tasks**, with a count of running tasks (including cancellation in progress). Open the side panel to view commands and background tools in the current conversation. Unfinished tasks appear first, followed by up to 50 recent command records. Expand a command to read its saved result; long results are truncated for display only. **Cancel task** targets that task alone, and its final status comes from the device or Provider receipt.
 

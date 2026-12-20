@@ -1228,13 +1228,8 @@ pub(crate) fn project_model_message(
     if use_case == crate::model_profile::ModelUseCase::Approval {
         project_review_message(message, references, locators);
     }
-    let mode = message
-        .data_envelope
-        .as_ref()
-        .filter(|label| label.provenance.source_tool_name == crate::tool_names::READ_TEXT_FILE)
-        .and_then(|_| locators.iter().find(|l| l.message_id == message.message_id))
-        .and_then(|l| l.text_read);
-    project_result_view(message, references, mode);
+    let locator = locators.iter().find(|l| l.message_id == message.message_id);
+    project_result_view(message, references, locator);
     if let Some(references) = references {
         references.project_current_memories(message);
     }
@@ -1262,13 +1257,13 @@ pub(crate) fn project_model_message(
 pub(crate) fn project_result_view(
     message: &mut ChatMessage,
     references: Option<&crate::ui_references::UiReferenceState>,
-    mode: Option<crate::provider_preflight::text_file::read_window::ReadMode>,
+    locator: Option<&crate::result_model_ids::ResultLocator>,
 ) {
     crate::model_controls::project_message(message);
     project_tool_message(message, references);
     if let Some(references) = references {
         references.project_message(message);
-        references.project_file_message(message, mode);
+        references.project_file_message(message, locator);
         references.project_change_message(message);
     } else if crate::subagent::model_ids::is_runtime(message)
         || crate::subagent::model_ids::is_receipt(message)
@@ -1277,7 +1272,7 @@ pub(crate) fn project_result_view(
     } else if message.data_envelope.as_ref().is_some_and(|envelope| {
         crate::file_handles::file_tool(&envelope.provenance.source_tool_name)
     }) {
-        crate::ui_references::UiReferenceState::default().project_file_message(message, mode);
+        crate::ui_references::UiReferenceState::default().project_file_message(message, locator);
     }
 }
 
@@ -1409,11 +1404,10 @@ fn project_review_message(
                 project_tool_message(&mut projected, references);
                 if let Some(references) = references {
                     references.project_message(&mut projected);
-                    let mode = locators
+                    let locator = locators
                         .iter()
-                        .find(|l| l.review_evidence.as_deref() == Some(id))
-                        .and_then(|l| l.text_read);
-                    references.project_file_message(&mut projected, mode);
+                        .find(|l| l.review_evidence.as_deref() == Some(id));
+                    references.project_file_message(&mut projected, locator);
                     references.project_change_message(&mut projected);
                 }
                 project_review_evidence_json(&mut projected, references);

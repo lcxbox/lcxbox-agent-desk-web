@@ -105,9 +105,11 @@ pub(super) fn central_exec_reply_admitted(
 /// Requester-bound IPC frames cannot be completed by another worker instance.
 pub(super) fn requester_reply(message: &WorkerToService) -> Option<(&str, SignalingType, bool)> {
     let (id, kind, error) = match message {
-        WorkerToService::FileRecoveryManaged(p) if p.connection_id.is_none() => {
-            (&p.request_id, SignalingType::FileRecoveryManaged, false)
-        }
+        WorkerToService::FileRecoveryManaged(p) if p.connection_id.is_none() => (
+            &p.request_id,
+            desk_signal_facade::service::file_recovery::worker_reply_type(p.snapshot_phase),
+            false,
+        ),
         WorkerToService::RemoteReadCompleted(p) => {
             (&p.request_id, SignalingType::RemoteToolOutputUpdated, false)
         }

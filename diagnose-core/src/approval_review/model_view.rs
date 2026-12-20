@@ -114,10 +114,17 @@ fn permission_action(action: &mut Value) {
             "writable_roots": writable_roots,
             "implicit_writable": command["sandbox"]["implicit_writable"],
         });
+        let mut plan = command_plan(&command["plan"]);
+        if plan["cwd"].is_null()
+            && let [root] = snapshot_roots.as_slice()
+            && root["kind"] == "grant"
+        {
+            plan["cwd"] = root["path"].clone();
+        }
         *command = json!({
             "admission_policy": command["admission_policy"],
             "validation_input": command["validation_input"],
-            "plan": command_plan(&command["plan"]),
+            "plan": plan,
             "snapshot_roots": snapshot_roots,
             "sandbox": sandbox,
         });

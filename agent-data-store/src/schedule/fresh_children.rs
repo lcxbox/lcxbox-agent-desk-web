@@ -315,5 +315,7 @@ async fn persist_children_claim<C: ConnectionTrait, H: ScheduleHostStores<C>>(
     if after.provenance() != &frozen.provenance {
         return Err(ScheduleStoreError::Conflict);
     }
+    crate::snapshot_input::admit(txn, &session, "scheduled_children", &first.id.to_string())
+        .await?;
     Ok(*session)
 }

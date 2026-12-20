@@ -116,18 +116,18 @@ fn create_private(path: &Path) -> io::Result<File> {
 }
 /// Make the written data of several files durable with one barrier.
 #[cfg(target_os = "linux")]
-fn make_durable(files: &[File]) -> io::Result<()> {
+fn make_durable(files: &[&File]) -> io::Result<()> {
     use std::os::fd::AsRawFd;
     // syncfs writes back and waits for every dirty file of the filesystem.
     match files.first() {
         Some(file) if unsafe { libc::syncfs(file.as_raw_fd()) } == 0 => Ok(()),
-        Some(_) => files.iter().try_for_each(File::sync_all),
+        Some(_) => files.iter().try_for_each(|file| file.sync_all()),
         None => Ok(()),
     }
 }
 /// Make the written data of several files durable with one barrier.
 #[cfg(target_os = "macos")]
-fn make_durable(files: &[File]) -> io::Result<()> {
+fn make_durable(files: &[&File]) -> io::Result<()> {
     use std::os::fd::AsRawFd;
     // fsync hands each file's data to the drive; one F_FULLFSYNC then
     // flushes the drive cache, which holds all of it.
@@ -142,8 +142,8 @@ fn make_durable(files: &[File]) -> io::Result<()> {
     }
 }
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-fn make_durable(files: &[File]) -> io::Result<()> {
-    files.iter().try_for_each(File::sync_all)
+fn make_durable(files: &[&File]) -> io::Result<()> {
+    files.iter().try_for_each(|file| file.sync_all())
 }
 /// Write a new private file, flush it and rename it over `path`.
 fn rename_publish(temporary: &Path, path: &Path, bytes: &[u8]) -> io::Result<()> {
@@ -284,36 +284,55 @@ impl Locked {
         objects: &[(String, Vec<u8>)],
     ) -> io::Result<Vec<Option<u64>>> {
         let directory = self.namespace_dir(namespace, true)?;
-        let mut files = Vec::with_capacity(objects.len());
-        let mut staged: Vec<(PathBuf, PathBuf)> = Vec::with_capacity(objects.len());
-        let mut previous = Vec::with_capacity(objects.len());
-        let result = (|| {
-            for (name, bytes) in objects {
-                let path = directory.join(Self::object_name(name)?);
-                previous.push(match fs::symlink_metadata(&path) {
-                    Ok(metadata) if metadata.file_type().is_file() => Some(metadata.len()),
-                    Ok(_) => return Err(invalid("recovery object is not a regular file")),
-                    Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-                    Err(error) => return Err(error),
-                });
-                let temporary = directory.join(TEMPORARY).join(temporary_name(name));
-                let mut file = create_private(&temporary)?;
-                staged.push((temporary, path));
-                file.write_all(bytes)?;
-                files.push(file);
-            }
-            make_durable(&files)?;
-            for (temporary, path) in &staged {
-                fs::rename(temporary, path)?;
-            }
-            sync_directory(&directory)
-        })();
-        if result.is_err() {
-            for (temporary, _) in &staged {
-                let _ = fs::remove_file(temporary);
+        struct Staged<'a> {
+            temporary: PathBuf,
+            path: PathBuf,
+            bytes: &'a [u8],
+            file: Option<File>,
+            previous: Option<u64>,
+        }
+        impl Drop for Staged<'_> {
+            fn drop(&mut self) {
+                if self.file.take().is_some() {
+                    let _ = fs::remove_file(&self.temporary);
+                }
             }
         }
-        result.map(|()| previous)
+        let mut staged = objects
+            .iter()
+            .map(|(name, bytes)| {
+                Ok(Staged {
+                    path: directory.join(Self::object_name(name)?),
+                    temporary: directory.join(TEMPORARY).join(temporary_name(name)),
+                    bytes,
+                    file: None,
+                    previous: None,
+                })
+            })
+            .collect::<io::Result<Vec<_>>>()?;
+        crate::batch::apply(&mut staged, |item| {
+            item.previous = match fs::symlink_metadata(&item.path) {
+                Ok(m) if m.file_type().is_file() => Some(m.len()),
+                Ok(_) => return Err(invalid("recovery object is not a regular file")),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+                Err(e) => return Err(e),
+            };
+            item.file
+                .insert(create_private(&item.temporary)?)
+                .write_all(item.bytes)
+        })?;
+        let files = staged
+            .iter()
+            .map(|s| s.file.as_ref().expect("staged object"))
+            .collect::<Vec<_>>();
+        make_durable(&files)?;
+        crate::batch::apply(&mut staged, |item| {
+            fs::rename(&item.temporary, &item.path)?;
+            item.file = None;
+            Ok(())
+        })?;
+        sync_directory(&directory)?;
+        Ok(staged.iter().map(|s| s.previous).collect())
     }
     /// Whether a published object of this name exists; links do not count.
     pub fn object_exists(&self, namespace: &str, name: &str) -> io::Result<bool> {

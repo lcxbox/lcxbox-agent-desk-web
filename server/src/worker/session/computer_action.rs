@@ -881,6 +881,7 @@ impl Dispatch<'_> {
                     });
                 }
                 let recovery_context = crate::worker::agent::file_reference_store::text_mutation::RecoveryContext {
+        input_seq:binding.snapshot_input.as_ref().map(|input|input.seq),
                     #[cfg(test)]
                     _test_data: None,
                     execution_epoch: binding.execution_epoch,

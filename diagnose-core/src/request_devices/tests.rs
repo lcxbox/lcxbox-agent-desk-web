@@ -1816,30 +1816,31 @@ async fn selected_device_restore_changes_loads_command_policy_for_cwd_roots() {
         expires_at: "2099-01-01T00:00:00Z".into(),
     };
     let binding = json!({
-        "device_id": "a",
-        "recovery_id": "e".repeat(64),
-        "source_message_id": "source-receipt",
-        "source_call_id": "snapshot",
-        "source_envelope_id": "original-envelope",
-        "roots": [ExecFileChangeRoot {
-            root: ExecSnapshotRoot::Cwd { path: "/tmp/work".into() },
-            directory: cwd_dir,
-        }],
-        "entries": [ExecFileChange {
-            root: 0,
-            path: "notes.txt".into(),
-            kind: ExecFileChangeKind::Modified,
-            before_sha256: Some("a".repeat(64)),
-            after_sha256: Some("b".repeat(64)),
-            size_bytes: 2,
-            protected: true,
-        }],
-        "truncated": false,
-        "outcome_unknown": false,
-        "observed_restore_calls": [],
-        "conflicts": {},
-        "cwd_aliases": {"d7": 0}
-    });
+           "device_id": "a",
+           "recovery_id": "e".repeat(64),
+           "source_message_id": "source-receipt",
+           "source_call_id": "snapshot",
+           "source_envelope_id": "original-envelope",
+           "roots": [ExecFileChangeRoot {
+               root: ExecSnapshotRoot::Cwd { path: "/tmp/work".into() },
+               directory: cwd_dir,
+           }],
+           "entries": [ExecFileChange {
+    recreation: None,
+               root: 0,
+               path: "notes.txt".into(),
+               kind: ExecFileChangeKind::Modified,
+               before_sha256: Some("a".repeat(64)),
+               after_sha256: Some("b".repeat(64)),
+               size_bytes: 2,
+               protected: true,
+           }],
+           "truncated": false,
+           "outcome_unknown": false,
+           "observed_restore_calls": [],
+           "conflicts": {},
+           "cwd_aliases": {"d7": 0}
+       });
     session
         .ui_references
         .files

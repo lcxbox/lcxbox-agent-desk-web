@@ -190,6 +190,17 @@ fn mutate_with_submit(
         return Err(conflict());
     }
     let mut vault = context.open_vault()?;
+    let _writer = context.writer(
+        &mut vault,
+        &root.path,
+        &directory_identity(&parent.identity),
+        &parent.handle,
+        &file_name,
+        matches!(
+            &request.intent,
+            super::text_recovery_context::TextIntent::Restore { .. }
+        ),
+    )?;
     let location = Location {
         directory_identity: directory_identity(&parent.identity),
         root,

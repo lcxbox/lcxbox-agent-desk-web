@@ -27,6 +27,7 @@ fn identities_keep_their_platform_on_every_host() {
         ),
     ] {
         let tx = Transaction {
+            member: None,
             parent: "/fixture".into(),
             directory: ".agent-transaction-fixture".into(),
             identity,
@@ -45,6 +46,7 @@ fn windows_roundtrip_preserves_high_64_bits_and_all_object_ids() {
     second[15] = 2;
     first[8] = 3;
     let tx = Transaction {
+        member: None,
         parent: r"C:\fixture".into(),
         directory: ".agent-transaction-fixture".into(),
         identity: TransactionIdentity::Windows {
@@ -74,6 +76,7 @@ fn flat_or_unknown_identities_are_rejected() {
         "original_inode": 12, "staged_inode": 13});
     assert!(serde_json::from_value::<Transaction>(flat).is_err());
     let mut unknown = serde_json::to_value(Transaction {
+        member: None,
         parent: "/fixture".into(),
         directory: ".agent-transaction-fixture".into(),
         identity: TransactionIdentity::Unix { files: files() },

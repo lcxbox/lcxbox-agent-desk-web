@@ -52,7 +52,15 @@ impl LockedVault {
                 continue;
             }
             let record = self.ledger.records.get_mut(&id).unwrap();
-            record.change = ChangeState::OutcomeUnknown;
+            if record
+                .participation()
+                .is_some_and(|input| !input.ran && input.active.is_empty())
+            {
+                record.change = ChangeState::Aborted;
+                record.expires_at_ms = record.created_at_ms;
+            } else {
+                record.change = ChangeState::OutcomeUnknown;
+            }
             record.revision += 1;
             self.dirty = true;
         }

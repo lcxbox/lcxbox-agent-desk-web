@@ -33,6 +33,18 @@ mod platform;
 #[path = "command_changes_windows.rs"]
 mod platform;
 
+/// Compare parent and descendant grants without persisting their paths.
+pub(crate) fn ancestor_ids(path: &Path) -> Option<Vec<String>> {
+    path.ancestors()
+        .skip(1)
+        .map(|path| {
+            platform::open_directory(path)
+                .ok()
+                .map(|d| directory_identity(&d.identity))
+        })
+        .collect()
+}
+
 /// A snapshot root opened without following its final component.
 pub(crate) struct CommandDirectory {
     pub handle: File,
@@ -168,16 +180,51 @@ struct Matched<'a> {
     root: usize,
     entry: &'a RestoreChangeEntry,
     target: RestoreTarget,
-    current: Option<ObservedFile>,
-    restored: Option<Vec<u8>>,
-    restored_metadata: Option<Vec<u8>>,
-    overwrite_identity: Option<FileIdentity>,
+    identity: Option<FileIdentity>,
+    metadata_digest: Option<String>,
+    inverse_recreation: Option<desk_agent_protocol::exec::Recreation>,
+    size_bytes: u64,
 }
 
+impl Matched<'_> {
+    fn reopen(&self, root: &platform::Root) -> std::io::Result<Option<ObservedFile>> {
+        let current = platform::read(root, &self.entry.rel_path)?;
+        if current.as_ref().map(|f| &f.identity) != self.identity.as_ref()
+            || current.as_ref().map(|f| digest(&f.bytes)).as_deref() != self.entry.expected_sha256()
+            || current
+                .as_ref()
+                .and_then(|f| f.metadata.as_deref())
+                .map(digest)
+                != self.metadata_digest
+        {
+            return Err(std::io::Error::other(
+                "restore target changed during preparation",
+            ));
+        }
+        Ok(current)
+    }
+}
+
+struct Publication<'a> {
+    stage: &'a str,
+    vault: &'a mut desk_file_recovery::LockedVault,
+    scope: &'a desk_file_recovery::Scope,
+    id: &'a str,
+    member: usize,
+    authorize: &'a dyn Fn() -> Result<(), AgentError>,
+}
 struct ObservedFile {
     bytes: Vec<u8>,
     identity: FileIdentity,
     metadata: Option<Vec<u8>>,
+}
+
+fn recreation_for(metadata: Option<&[u8]>) -> desk_agent_protocol::exec::Recreation {
+    metadata
+        .and_then(|bytes| serde_json::from_slice(bytes).ok())
+        .as_ref()
+        .map(crate::worker::exec_snapshot::recreation)
+        .unwrap_or(desk_agent_protocol::exec::Recreation::MissingAttributes)
 }
 
 fn change_kind(kind: ExecFileChangeKind) -> ChangeKind {
@@ -251,6 +298,7 @@ fn restore_text(
         (
             Outcome::Restored,
             vec![ExecFileChange {
+                recreation: None,
                 root: 0,
                 path: entry.rel_path.clone(),
                 kind: entry.inverse_kind(),
@@ -333,6 +381,7 @@ pub(crate) fn restore(
     let mut roots: Vec<ExecFileChangeRoot> = Vec::new();
     let mut opened = Vec::new();
     let mut matched = Vec::new();
+    let mut selections = Vec::new();
     for (position, entry) in entries.iter().enumerate() {
         let root = roots
             .iter()
@@ -392,21 +441,18 @@ pub(crate) fn restore(
             results[position].outcome = Outcome::Conflict;
             continue;
         }
-        let overwrite_identity = if let Some(overwrite) = &entry.overwrite {
+        if let Some(overwrite) = &entry.overwrite {
             let reference = resolve(&overwrite.file).ok().filter(|stored| {
                 stored.path == directory.path.join(&entry.rel_path)
                     && current
                         .as_ref()
                         .is_some_and(|file| file.identity == stored.identity)
             });
-            let Some(stored) = reference else {
+            let Some(_) = reference else {
                 results[position].outcome = Outcome::Conflict;
                 continue;
             };
-            Some(stored.identity)
-        } else {
-            None
-        };
+        }
         let material = match vault.entry_material(
             &context.scope,
             &context.conversation_id,
@@ -417,19 +463,60 @@ pub(crate) fn restore(
             Ok(material) => material,
             Err(_) => continue,
         };
+        if entry.inverse_kind() == ExecFileChangeKind::Added {
+            let action = recreation_for(material.metadata.as_deref());
+            if !action.available() || entry.recreation != Some(action) {
+                results[position].outcome = Outcome::Conflict;
+                continue;
+            }
+        }
+        let metadata = current.as_ref().and_then(|v| v.metadata.as_deref());
+        let before = current.as_ref().map(|v| v.bytes.as_slice());
+        let restored = material.before.as_deref();
+        let selection = RestoreFile {
+            metadata,
+            index: target.index,
+            current: before,
+            restored,
+        }
+        .select()
+        .map_err(|e| io_error("prepare restore member", e))?;
+        selections.push(selection);
         matched.push(Matched {
             position,
             root,
             entry,
             target,
-            current,
-            restored: material.before,
-            restored_metadata: material.metadata,
-            overwrite_identity,
+            identity: current.as_ref().map(|v| v.identity.clone()),
+            metadata_digest: metadata.map(digest),
+            inverse_recreation: (entry.inverse_kind() == ExecFileChangeKind::Deleted)
+                .then(|| recreation_for(metadata)),
+            size_bytes: restored.or(before).map_or(0, |b| b.len() as u64),
         });
     }
     if matched.is_empty() {
         return Ok(unchanged(results, started_at));
+    }
+    let ranges = opened
+        .iter()
+        .flatten()
+        .map(|(_, directory)| (directory.identity.clone(), ancestor_ids(&directory.path)))
+        .collect::<Vec<_>>();
+    let _writer = crate::worker::session::NativeWriter(
+        crate::worker::session::DeviceWriter::enter(context.quota.as_ref(), ranges.clone(), true)
+            .map_err(|e| io_error("coordinate device restore", e))?,
+    );
+    for (directory, ancestors) in &ranges {
+        vault
+            .native_writer(
+                &context.scope,
+                &context.conversation_id,
+                context.input_seq,
+                directory,
+                ancestors.as_deref(),
+                true,
+            )
+            .map_err(|e| io_error("coordinate directory restore", e))?;
     }
     let request = RestoreRequest {
         scope: context.scope.clone(),
@@ -437,24 +524,25 @@ pub(crate) fn restore(
         operation: &context.operation_id,
         generation: &context.generation,
         source: recovery_id,
-        files: matched
-            .iter()
-            .map(|file| RestoreFile {
-                metadata: file.current.as_ref().and_then(|v| v.metadata.as_deref()),
-                index: file.target.index,
-                current: file.current.as_ref().map(|v| v.bytes.as_slice()),
-                restored: file.restored.as_deref(),
-            })
-            .collect(),
+        files: selections,
         now_ms: now_ms(),
     };
-    let begun = vault.begin_restore(
+    let begun = vault.begin_restore_streamed(
         request,
         context.execution_epoch,
         |record, bytes| match &context.quota {
             Some(quota) => quota.reserve(record, bytes),
             None if cfg!(test) => Ok(()),
             None => Err(std::io::Error::other("device backup quota is unavailable")),
+        },
+        |index| {
+            let file = &matched[index];
+            let (root, _) = opened[file.root].as_ref().expect("matched restore root");
+            let (current, metadata) = match file.reopen(root)? {
+                Some(observed) => (Some(observed.bytes), observed.metadata),
+                None => (None, None),
+            };
+            Ok(desk_file_recovery::RestoreContents { current, metadata })
         },
     );
     let record = match begun {
@@ -479,22 +567,69 @@ pub(crate) fn restore(
         return Ok(unchanged(results, started_at));
     }
     let mut applied = Vec::with_capacity(matched.len());
+    let mut stopped = false;
     for (index, file) in matched.iter().enumerate() {
-        let stage = format!(".agent-restore-{}-{index}", &record.id[..16]);
+        let stage = format!(".agent-transaction-{}", record.id);
         let (root, _) = opened[file.root].as_ref().expect("matched restore root");
-        let outcome = if commit_guard().is_err() {
-            Applied::NotStarted
-        } else {
-            platform::apply(
+        let outcome = (|| {
+            if stopped {
+                return Applied::NotStarted;
+            }
+            let Ok(current) = file.reopen(root) else {
+                return Applied::Conflict;
+            };
+            let Ok(material) = vault.entry_material(
+                &context.scope,
+                &context.conversation_id,
+                recovery_id,
+                file.target.index,
+                now_ms(),
+            ) else {
+                stopped = true;
+                return Applied::NotStarted;
+            };
+            if commit_guard().is_err()
+                || vault
+                    .record_restore_step(&context.scope, &record.id, index, None)
+                    .is_err()
+            {
+                stopped = true;
+                return Applied::NotStarted;
+            }
+            let outcome = platform::apply(
                 root,
                 &file.entry.rel_path,
                 file.entry.expected_sha256(),
-                file.overwrite_identity.as_ref(),
-                file.restored.as_deref(),
-                file.restored_metadata.as_deref(),
-                &stage,
-            )
-        };
+                current.as_ref(),
+                material.before.as_deref(),
+                material.metadata.as_deref(),
+                Publication {
+                    stage: &stage,
+                    vault: &mut vault,
+                    scope: &context.scope,
+                    id: &record.id,
+                    member: index,
+                    authorize: &commit_guard,
+                },
+            );
+            let result = match outcome {
+                Applied::Done => RestoreSettlement::Restored,
+                Applied::Conflict | Applied::NotStarted => RestoreSettlement::Unchanged,
+                Applied::Unknown => RestoreSettlement::Unknown,
+            };
+            if vault
+                .record_restore_step(&context.scope, &record.id, index, Some(result))
+                .is_err()
+            {
+                stopped = true;
+                return Applied::Unknown;
+            }
+            let clean = vault
+                .settle_transaction(&context.scope, &record.id)
+                .unwrap_or(false);
+            stopped = !clean || outcome == Applied::Unknown;
+            outcome
+        })();
         let (reported, settlement) = match outcome {
             Applied::Done => (Outcome::Restored, RestoreSettlement::Restored),
             Applied::Conflict => (Outcome::Conflict, RestoreSettlement::Unchanged),
@@ -530,16 +665,13 @@ pub(crate) fn restore(
         .iter()
         .filter(|file| results[file.position].outcome == Outcome::Restored)
         .map(|file| ExecFileChange {
+            recreation: file.inverse_recreation,
             path: file.entry.rel_path.clone(),
             root: file.root as u16,
             kind: file.entry.inverse_kind(),
             before_sha256: file.entry.expected_sha256().map(str::to_owned),
             after_sha256: file.entry.before_sha256.clone(),
-            size_bytes: file
-                .restored
-                .as_deref()
-                .or(file.current.as_ref().map(|v| v.bytes.as_slice()))
-                .map_or(0, |bytes| bytes.len() as u64),
+            size_bytes: file.size_bytes,
             protected: true,
         })
         .collect();
@@ -595,6 +727,7 @@ pub(super) fn restore_one(
         _ => None,
     };
     let entry = RestoreChangeEntry {
+        recreation: None,
         root: ExecSnapshotRoot::Grant {
             directory_request_id: "grant".into(),
             directory: directory.clone(),
@@ -662,6 +795,7 @@ fn uncertain_text_edit_requires_explicit_fresh_file_reference_even_when_hashes_m
         record
     };
     let entry = RestoreChangeEntry {
+        recreation: None,
         root: ExecSnapshotRoot::Grant {
             directory_request_id: "grant".into(),
             directory: directory.clone(),

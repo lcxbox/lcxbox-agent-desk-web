@@ -4,7 +4,7 @@ use crate::config::connection::DatabaseConnection;
 #[cfg(test)]
 use desk_agent_data_store::entity_table::EntityTableExt;
 mod concrete_review;
-pub(crate) mod directory_scope_grant;
+use desk_diagnose_core::file_model_input::CallAuthority;
 pub(crate) mod exemption_grant;
 mod task_authority;
 pub(crate) mod task_grant;
@@ -94,7 +94,8 @@ fn pause_crash_fixture_before_commit(phase: &str) {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PreparedCapabilityPayload {
     pub observed_authority: desk_diagnose_core::provider_preflight::ObservedCapabilityAuthority,
-    pub grant_id: String,
+    pub source: CallAuthority,
+    pub window_digest: Option<String>,
     pub reservation_id: String,
     pub call_id: String,
     pub generation: u64,
@@ -132,7 +133,8 @@ pub struct CapabilityDispatchPayload {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) command_export: Option<computer_export::ComputerExportContext>,
     pub dispatch_id: String,
-    pub grant_id: String,
+    pub source: CallAuthority,
+    pub window_digest: Option<String>,
     pub reservation_id: String,
     pub work_id: i64,
     pub call_id: String,
@@ -200,7 +202,7 @@ pub struct DispatchUnknownResult {
 
 #[derive(Debug, Clone)]
 pub struct PrepareCapabilityCall<'a> {
-    pub grant_id: &'a str,
+    pub source: CallAuthority,
     pub call_id: &'a str,
     pub turn_id: &'a str,
     pub input_revision: u64,
@@ -211,10 +213,50 @@ pub struct PrepareCapabilityCall<'a> {
     /// Set for a command call that needs no approval: the preparation issues
     /// the call's own one-shot grant (`grant_id`) before reserving it.
     pub exemption: Option<desk_agent_protocol::exec::ApprovalExemption>,
-    /// Set for a directory-scoped read call: preparation re-verifies the
-    /// live `file_scope` approval under the transaction and issues a per-call grant.
-    pub directory_scope:
-        Option<desk_agent_protocol::capability_grant::DirectoryScopeGrantProvenance>,
+    pub window_digest: Option<String>,
+}
+
+impl PrepareCapabilityCall<'_> {
+    fn require_grant(&self) -> Result<&str, DbErr> {
+        self.source.grant_id().ok_or_else(missing_grant)
+    }
+}
+impl PreparedCapabilityPayload {
+    fn require_grant(&self) -> Result<&str, DbErr> {
+        self.source.grant_id().ok_or_else(missing_grant)
+    }
+}
+impl CapabilityDispatchPayload {
+    pub(crate) fn require_grant(&self) -> Result<&str, DbErr> {
+        self.source.grant_id().ok_or_else(missing_grant)
+    }
+}
+fn missing_grant() -> DbErr {
+    DbErr::Custom("operation requires a capability grant".into())
+}
+
+async fn validate_directory_on(
+    txn: &crate::config::connection::DatabaseTransaction,
+    session: &PersistedAgentSession,
+    scope: &desk_diagnose_core::file_model_input::DirectoryReadAuthority,
+    call: &CapabilityGrantCall<'_>,
+) -> Result<(), DbErr> {
+    scope
+        .validate(session, call)
+        .map_err(|_| DbErr::Custom("directory consent is unavailable".into()))?;
+    check_child_on(txn, session).await
+}
+async fn check_child_on(
+    txn: &crate::config::connection::DatabaseTransaction,
+    session: &PersistedAgentSession,
+) -> Result<(), DbErr> {
+    if !session.agent_role.is_main() {
+        crate::agent_subagent_store::lock_child_source_on(txn, session).await?;
+        if !crate::agent_subagent_store::check_child_action_on(txn, session).await? {
+            return Err(DbErr::Custom("child source unavailable".into()));
+        }
+    }
+    Ok(())
 }
 
 pub enum CapabilityPreparation {
@@ -318,7 +360,7 @@ impl SignalCapabilityGrantStore {
     }
 
     /// The first of `grants` that admits this call. A text read repeating an
-    /// earlier unexpired use of a grant takes no use, so that grant stays a
+    /// previous use of a grant takes no use, so that grant stays a
     /// candidate after its uses are spent; Prepare decides again under its
     /// write transaction.
     pub async fn find_candidate<'a>(
@@ -327,12 +369,8 @@ impl SignalCapabilityGrantStore {
         call: &CapabilityGrantCall<'_>,
     ) -> Result<Option<&'a CapabilityGrant>, DbErr> {
         for grant in grants {
-            let earlier = reusable_read_origins_on(&self.db, grant, call.now_unix_ms).await?;
-            let consumes_use = desk_diagnose_core::capability_grant::reservation_consumes_use(
-                grant,
-                call.canonical_input_digest_sha256,
-                earlier.iter().map(|(digest, _, _)| digest.as_str()),
-            );
+            let consumes_use = grant.use_policy.consumes_uses()
+                && reusable_origin_on(&self.db, grant, call).await?.is_none();
             if !desk_diagnose_core::capability_grant::is_capability_grant_candidate_for_use(
                 grant,
                 call,
@@ -380,16 +418,29 @@ impl SignalCapabilityGrantStore {
     pub async fn reusable_read_grant_ids(
         &self,
         run_id: &str,
-        now_unix_ms: u64,
+        grants: &[CapabilityGrant],
     ) -> Result<std::collections::BTreeSet<String>, DbErr> {
-        let now = timestamp(now_unix_ms)?;
-        let rows = agent_grant_reservation::Entity::find()
-            .filter(agent_grant_reservation::Column::RunId.eq(run_id))
-            .filter(agent_grant_reservation::Column::State.ne(RESERVATION_STATUS_RELEASED))
-            .filter(agent_grant_reservation::Column::ReuseValidUntilAt.gt(now))
+        use agent_grant_reservation as uses;
+        use sea_orm::QuerySelect;
+        let ids: Vec<_> = grants
+            .iter()
+            .filter(|g| desk_diagnose_core::capability_grant::shares_read_use(g))
+            .map(|g| g.grant_id.as_str())
+            .collect();
+        if ids.is_empty() {
+            return Ok(Default::default());
+        }
+        let rows = uses::Entity::find()
+            .select_only()
+            .column(uses::Column::GrantId)
+            .distinct()
+            .filter(uses::Column::RunId.eq(run_id))
+            .filter(uses::Column::GrantId.is_in(ids))
+            .filter(uses::Column::State.ne(RESERVATION_STATUS_RELEASED))
+            .into_tuple::<String>()
             .all(&self.db)
             .await?;
-        Ok(rows.into_iter().map(|row| row.grant_id).collect())
+        Ok(rows.into_iter().collect())
     }
 
     pub async fn filter_live_ai_parents(
@@ -444,6 +495,18 @@ impl SignalCapabilityGrantStore {
     /// a safe pre-intent replay reuse the original reservation authority instead
     /// of minting a second policy-auto grant for the same stable call id.
     pub async fn prepared_grant_id(&self, call_id: &str) -> Result<Option<String>, DbErr> {
+        self.prepared_authority(call_id)
+            .await?
+            .map(|source| match source {
+                CallAuthority::Grant(id) => Ok(id),
+                CallAuthority::Directory(_) => {
+                    Err(DbErr::Custom("expected grant-backed work".into()))
+                }
+            })
+            .transpose()
+    }
+
+    pub async fn prepared_authority(&self, call_id: &str) -> Result<Option<CallAuthority>, DbErr> {
         let Some(work) = agent_action_item::Entity::find()
             .filter(agent_action_item::Column::Kind.eq(CAPABILITY_WORK_KIND))
             .filter(agent_action_item::Column::ActionRequestId.eq(call_id))
@@ -452,7 +515,7 @@ impl SignalCapabilityGrantStore {
         else {
             return Ok(None);
         };
-        Ok(Some(decode_prepared_payload(&work)?.grant_id))
+        Ok(Some(decode_prepared_payload(&work)?.source))
     }
 
     pub(crate) async fn prepared_has_dispatch_intent(
@@ -698,7 +761,7 @@ impl SignalCapabilityGrantStore {
                 .ok();
             return Ok(CapabilityPreparation::Ready(prepared));
         }
-        let mut directory_scope_ready = request.directory_scope.is_none();
+        let mut directory_scope_ready = request.source.grant_id().is_some();
         if let Some(row) = desk_diagnose_core::future::boxed(|| async {
             crate::schedule_store::lock_action_session(&txn, request.call.run_id).await
         })
@@ -711,18 +774,8 @@ impl SignalCapabilityGrantStore {
                     exemption_grant::issue_on(&txn, &session, &request, exemption).await
                 })
                 .await?;
-            } else if let Some(directory_scope) = &request.directory_scope {
-                desk_diagnose_core::future::boxed(|| async {
-                    directory_scope_grant::issue_on(
-                        &txn,
-                        &session,
-                        &request,
-                        directory_scope,
-                        registry,
-                    )
-                    .await
-                })
-                .await?;
+            } else if let CallAuthority::Directory(scope) = &request.source {
+                validate_directory_on(&txn, &session, scope, &request.call).await?;
                 directory_scope_ready = true;
             } else if session.trigger_origin
                 == desk_diagnose_core::session::TriggerOrigin::ScheduledTask
@@ -741,63 +794,92 @@ impl SignalCapabilityGrantStore {
                 .ok();
             return Err(DbErr::Custom("directory scope session missing".into()));
         }
-        let grant_row = desk_diagnose_core::future::boxed(|| async {
-            agent_capability_grant::Entity::find()
-                .filter(agent_capability_grant::Column::GrantId.eq(request.grant_id))
-                .one(&txn)
-                .await
-        })
-        .await?
-        .ok_or_else(|| DbErr::Custom("capability grant was not found".into()))?;
-        if grant_row.status != GRANT_STATUS_ACTIVE {
-            desk_diagnose_core::future::boxed(|| async { txn.rollback().await })
-                .await
-                .ok();
-            return Err(DbErr::Custom("capability grant is not active".into()));
-        }
-        let mut grant = decode_grant(&grant_row)?;
-        let earlier = desk_diagnose_core::future::boxed(|| async {
-            reusable_read_origins_on(&txn, &grant, request.call.now_unix_ms).await
-        })
-        .await?;
-        let consumes_use = desk_diagnose_core::capability_grant::reservation_consumes_use(
-            &grant,
-            request.call.canonical_input_digest_sha256,
-            earlier.iter().map(|(digest, _, _)| digest.as_str()),
-        );
-        let matched_origin = if !consumes_use && grant.use_policy.consumes_uses() {
-            earlier
-                .iter()
-                .find(|(digest, _, _)| digest == request.call.canonical_input_digest_sha256)
-                .map(|(_, origin_id, origin_until)| (origin_id.clone(), *origin_until))
+        let reservation_id = match &request.source {
+            CallAuthority::Directory(_) => stable_id("directory-read", request.call_id),
+            CallAuthority::Grant(id) => {
+                stable_id("reservation", &format!("{}:{}", id, request.call_id))
+            }
+        };
+        let origin_reservation_id = if let CallAuthority::Grant(grant_id) = &request.source {
+            let grant_row = desk_diagnose_core::future::boxed(|| async {
+                agent_capability_grant::Entity::find()
+                    .filter(agent_capability_grant::Column::GrantId.eq(grant_id))
+                    .one(&txn)
+                    .await
+            })
+            .await?
+            .ok_or_else(|| DbErr::Custom("capability grant was not found".into()))?;
+            if grant_row.status != GRANT_STATUS_ACTIVE {
+                desk_diagnose_core::future::boxed(|| async { txn.rollback().await })
+                    .await
+                    .ok();
+                return Err(DbErr::Custom("capability grant is not active".into()));
+            }
+            let mut grant = decode_grant(&grant_row)?;
+            let matched_origin = reusable_origin_on(&txn, &grant, &request.call).await?;
+            let consumes_use = grant.use_policy.consumes_uses() && matched_origin.is_none();
+            desk_diagnose_core::future::boxed(|| async {
+                task_authority::match_current_on(&txn, &grant, &request.call, !consumes_use).await
+            })
+            .await
+            .map_err(|reason| {
+                DbErr::Custom(format!("capability grant does not match call: {reason:?}"))
+            })?;
+            if consumes_use && (grant.remaining_uses == 0 || grant_row.remaining_uses <= 0) {
+                desk_diagnose_core::future::boxed(|| async { txn.rollback().await })
+                    .await
+                    .ok();
+                return Err(DbErr::Custom("capability grant is exhausted".into()));
+            }
+            let now = timestamp(request.call.now_unix_ms)?;
+            if consumes_use {
+                grant.remaining_uses -= 1;
+            }
+            let remaining = i32::try_from(grant.remaining_uses)
+                .map_err(|_| DbErr::Custom("grant uses exceed SQLite range".into()))?;
+            let updated = desk_diagnose_core::future::boxed(|| async {
+                agent_capability_grant::Entity::update_many()
+                    .col_expr(
+                        agent_capability_grant::Column::RemainingUses,
+                        Expr::value(remaining),
+                    )
+                    .col_expr(
+                        agent_capability_grant::Column::PayloadJson,
+                        Expr::value(serde_json::to_string(&grant).map_err(json_error)?),
+                    )
+                    .col_expr(
+                        agent_capability_grant::Column::Version,
+                        Expr::value(grant_row.version + 1),
+                    )
+                    .col_expr(agent_capability_grant::Column::UpdatedAt, Expr::value(now))
+                    .filter(agent_capability_grant::Column::Id.eq(grant_row.id))
+                    .filter(agent_capability_grant::Column::Version.eq(grant_row.version))
+                    .filter(
+                        agent_capability_grant::Column::RemainingUses.eq(grant_row.remaining_uses),
+                    )
+                    .exec(&txn)
+                    .await
+            })
+            .await?;
+            if updated.rows_affected != 1 {
+                desk_diagnose_core::future::boxed(|| async { txn.rollback().await })
+                    .await
+                    .ok();
+                return Err(DbErr::Custom(
+                    "capability grant reservation conflicted".into(),
+                ));
+            }
+            Some(matched_origin.unwrap_or_else(|| reservation_id.clone()))
         } else {
             None
         };
-        // A call repeating an earlier unexpired use of this grant is matched
-        // like that use's own reservation: it needs no remaining use.
-        let authority_valid_until = desk_diagnose_core::future::boxed(|| async {
-            task_authority::match_current_on(&txn, &grant, &request.call, !consumes_use).await
-        })
-        .await
-        .map_err(|reason| {
-            DbErr::Custom(format!("capability grant does not match call: {reason:?}"))
-        })?;
-        if consumes_use && (grant.remaining_uses == 0 || grant_row.remaining_uses <= 0) {
-            desk_diagnose_core::future::boxed(|| async { txn.rollback().await })
-                .await
-                .ok();
-            return Err(DbErr::Custom("capability grant is exhausted".into()));
-        }
-        let reservation_id = stable_id(
-            "reservation",
-            &format!("{}:{}", request.grant_id, request.call_id),
-        );
         let payload = PreparedCapabilityPayload {
             observed_authority:
                 desk_diagnose_core::provider_preflight::ObservedCapabilityAuthority::from_call(
                     &request.call,
                 ),
-            grant_id: request.grant_id.to_string(),
+            source: request.source.clone(),
+            window_digest: request.window_digest.clone(),
             reservation_id: reservation_id.clone(),
             call_id: request.call_id.to_string(),
             generation: request.generation,
@@ -830,7 +912,7 @@ impl SignalCapabilityGrantStore {
                 policy_revision: Set(request.call.policy_revision),
                 is_side_effecting: Set(request.call.effect.is_side_effecting()),
                 payload_json: Set(serde_json::to_string(&payload).map_err(json_error)?),
-                payload_schema_version: Set(1),
+                payload_schema_version: Set(2),
                 completion_event_id: Set(desk_diagnose_core::native_ids::capability_completion(
                     request.call_id,
                 )),
@@ -843,28 +925,11 @@ impl SignalCapabilityGrantStore {
             .await
         })
         .await?;
-        let (origin_reservation_id, reuse_valid_until_at) =
-            if desk_diagnose_core::capability_grant::shares_use_per_input(&grant.tool_name) {
-                let candidate_until_ms = request
-                    .call
-                    .now_unix_ms
-                    .saturating_add(120_000)
-                    .min(authority_valid_until.unwrap_or(u64::MAX));
-                let candidate_until = timestamp(candidate_until_ms)?;
-                match matched_origin {
-                    Some((origin_id, origin_until)) => {
-                        (origin_id, Some(origin_until.min(candidate_until)))
-                    }
-                    None => (reservation_id.clone(), Some(candidate_until)),
-                }
-            } else {
-                (reservation_id.clone(), None)
-            };
         desk_diagnose_core::future::boxed(|| async {
             agent_grant_reservation::ActiveModel {
                 reservation_id: Set(reservation_id.clone()),
                 origin_reservation_id: Set(origin_reservation_id),
-                grant_id: Set(request.grant_id.to_string()),
+                grant_id: Set(request.source.grant_id().map(str::to_owned)),
                 run_id: Set(request.call.run_id.to_string()),
                 call_id: Set(request.call_id.to_string()),
                 work_id: Set(work.id),
@@ -875,7 +940,6 @@ impl SignalCapabilityGrantStore {
                 state: Set(RESERVATION_STATUS_RESERVED.into()),
                 generation: Set(i64::try_from(request.generation)
                     .map_err(|_| DbErr::Custom("generation exceeds SQLite range".into()))?),
-                reuse_valid_until_at: Set(reuse_valid_until_at),
                 created_at: Set(now),
                 updated_at: Set(now),
                 ..Default::default()
@@ -884,41 +948,6 @@ impl SignalCapabilityGrantStore {
             .await
         })
         .await?;
-        if consumes_use {
-            grant.remaining_uses -= 1;
-        }
-        let remaining = i32::try_from(grant.remaining_uses)
-            .map_err(|_| DbErr::Custom("grant uses exceed SQLite range".into()))?;
-        let updated = desk_diagnose_core::future::boxed(|| async {
-            agent_capability_grant::Entity::update_many()
-                .col_expr(
-                    agent_capability_grant::Column::RemainingUses,
-                    Expr::value(remaining),
-                )
-                .col_expr(
-                    agent_capability_grant::Column::PayloadJson,
-                    Expr::value(serde_json::to_string(&grant).map_err(json_error)?),
-                )
-                .col_expr(
-                    agent_capability_grant::Column::Version,
-                    Expr::value(grant_row.version + 1),
-                )
-                .col_expr(agent_capability_grant::Column::UpdatedAt, Expr::value(now))
-                .filter(agent_capability_grant::Column::Id.eq(grant_row.id))
-                .filter(agent_capability_grant::Column::Version.eq(grant_row.version))
-                .filter(agent_capability_grant::Column::RemainingUses.eq(grant_row.remaining_uses))
-                .exec(&txn)
-                .await
-        })
-        .await?;
-        if updated.rows_affected != 1 {
-            desk_diagnose_core::future::boxed(|| async { txn.rollback().await })
-                .await
-                .ok();
-            return Err(DbErr::Custom(
-                "capability grant reservation conflicted".into(),
-            ));
-        }
         #[cfg(test)]
         pause_crash_fixture_before_commit("prepare_before_commit");
         desk_diagnose_core::future::boxed(|| async { txn.commit().await }).await?;
@@ -1069,80 +1098,100 @@ impl SignalCapabilityGrantStore {
             });
         }
 
-        let grant_row = desk_diagnose_core::future::boxed(|| async {
-            agent_capability_grant::Entity::find()
-                .filter(agent_capability_grant::Column::GrantId.eq(request.grant_id))
-                .one(&txn)
-                .await
-        })
-        .await?
-        .ok_or_else(|| DbErr::Custom("capability grant was not found".into()))?;
-        if grant_row.status != GRANT_STATUS_ACTIVE {
-            desk_diagnose_core::future::boxed(|| async {
+        let authorization = if let CallAuthority::Directory(scope) = &request.source {
+            if let Err(err) = validate_directory_on(&txn, &session, scope, &request.call).await {
                 release_before_intent(
                     &txn,
                     &reservation,
                     &work,
                     request.call.now_unix_ms,
                     CAPABILITY_WORK_REVOKED,
-                    "grant_revoked_before_dispatch_intent",
+                    "directory_revoked_before_intent",
+                )
+                .await?;
+                txn.commit().await?;
+                return Err(err);
+            }
+            Some(scope.authorization())
+        } else {
+            let grant_id = request.require_grant()?;
+            let grant_row = desk_diagnose_core::future::boxed(|| async {
+                agent_capability_grant::Entity::find()
+                    .filter(agent_capability_grant::Column::GrantId.eq(grant_id))
+                    .one(&txn)
+                    .await
+            })
+            .await?
+            .ok_or_else(|| DbErr::Custom("capability grant was not found".into()))?;
+            if grant_row.status != GRANT_STATUS_ACTIVE {
+                desk_diagnose_core::future::boxed(|| async {
+                    release_before_intent(
+                        &txn,
+                        &reservation,
+                        &work,
+                        request.call.now_unix_ms,
+                        CAPABILITY_WORK_REVOKED,
+                        "grant_revoked_before_dispatch_intent",
+                    )
+                    .await
+                })
+                .await?;
+                desk_diagnose_core::future::boxed(|| async { txn.commit().await }).await?;
+                return Ok(DispatchIntentResult::RevokedBeforeIntent {
+                    work_id: work.id,
+                    idempotent_replay: false,
+                });
+            }
+            let grant = decode_grant(&grant_row)?;
+            desk_diagnose_core::future::boxed(|| async {
+                task_authority::match_current_on(&txn, &grant, &request.call, true).await
+            })
+            .await
+            .map_err(|reason| {
+                DbErr::Custom(format!(
+                    "reserved capability grant no longer matches call: {reason:?}"
+                ))
+            })?;
+            let concrete_call_reviewed = desk_diagnose_core::future::boxed(|| async {
+                concrete_review::require_approved_on(
+                    &txn,
+                    &grant,
+                    request.call_id,
+                    &prepared_payload.canonical_input_json,
+                    request.call.now_unix_ms,
                 )
                 .await
             })
             .await?;
-            desk_diagnose_core::future::boxed(|| async { txn.commit().await }).await?;
-            return Ok(DispatchIntentResult::RevokedBeforeIntent {
-                work_id: work.id,
-                idempotent_replay: false,
-            });
-        }
-        let grant = decode_grant(&grant_row)?;
-        desk_diagnose_core::future::boxed(|| async {
-            task_authority::match_current_on(&txn, &grant, &request.call, true).await
-        })
-        .await
-        .map_err(|reason| {
-            DbErr::Custom(format!(
-                "reserved capability grant no longer matches call: {reason:?}"
-            ))
-        })?;
-        let concrete_call_reviewed = desk_diagnose_core::future::boxed(|| async {
-            concrete_review::require_approved_on(
-                &txn,
-                &grant,
-                request.call_id,
-                &prepared_payload.canonical_input_json,
+            desk_diagnose_core::file_scope::validate_device_artifact_scope(
+                &session,
+                request.call.target_device_id,
+                &grant.tool_name,
+                &grant.resource_scope,
                 request.call.now_unix_ms,
             )
-            .await
-        })
-        .await?;
-        desk_diagnose_core::file_scope::validate_device_artifact_scope(
-            &session,
-            request.call.target_device_id,
-            &grant.tool_name,
-            &grant.resource_scope,
-            request.call.now_unix_ms,
-        )
-        .map_err(|_| DbErr::Custom("conversation directory is no longer approved".into()))?;
+            .map_err(|_| DbErr::Custom("conversation directory is no longer approved".into()))?;
 
+            desk_diagnose_core::permission_grant::tool_authorization(
+                &session,
+                &grant,
+                concrete_call_reviewed,
+            )
+        };
         let dispatch_id = stable_id(
             "capability-dispatch",
             &format!("{}:{}", request.call_id, request.generation),
         );
         let dispatch_payload = CapabilityDispatchPayload {
-            authorization: desk_diagnose_core::permission_grant::tool_authorization(
-                &session,
-                &grant,
-                concrete_call_reviewed,
-            ),
+            authorization,
             observed_authority: prepared_payload.observed_authority,
             command_origin: None,
             command_receipt: None,
             command_export: None,
             command_snapshot_roots: Vec::new(),
             dispatch_id: dispatch_id.clone(),
-            grant_id: request.grant_id.to_string(),
+            source: request.source.clone(),
+            window_digest: request.window_digest.clone(),
             reservation_id: reservation.reservation_id.clone(),
             work_id: work.id,
             call_id: request.call_id.to_string(),
@@ -1166,7 +1215,7 @@ impl SignalCapabilityGrantStore {
                     .map_err(|_| DbErr::Custom("generation exceeds SQLite range".into()))?),
                 state: Set(DISPATCH_OUTBOX_PENDING.into()),
                 payload_json: Set(serde_json::to_string(&dispatch_payload).map_err(json_error)?),
-                payload_schema_version: Set(1),
+                payload_schema_version: Set(2),
                 created_at: Set(now),
                 updated_at: Set(now),
                 ..Default::default()
@@ -1327,17 +1376,41 @@ impl SignalCapabilityGrantStore {
         })
         .await?
         .ok_or_else(|| DbErr::Custom("capability dispatch work missing".into()))?;
-        desk_diagnose_core::future::boxed(|| async {
+        let locked = desk_diagnose_core::future::boxed(|| async {
             crate::schedule_store::lock_action_session(&txn, &work.conversation_id).await
         })
         .await?
         .ok_or_else(|| DbErr::Custom("capability dispatch session missing".into()))?;
-        if desk_diagnose_core::file_scope::requires_directory_scope(&payload.tool_name)
+        if let CallAuthority::Directory(scope) = &payload.source {
+            let session = PersistedAgentSession::decode_json(&locked.state_json)
+                .map_err(|_| DbErr::Custom("invalid directory session".into()))?;
+            if !desk_diagnose_core::file_model_input::is_directory_tree_read(&payload.tool_name)
+                || session.trigger_origin
+                    == desk_diagnose_core::session::TriggerOrigin::ScheduledTask
+                || session.input_revision != payload.input_revision
+                || session.latest_input_seq != payload.input_watermark
+                || session.policy_revision != work.policy_revision
+                || scope
+                    .check_session(
+                        &session,
+                        &work.actor_id,
+                        &work.conversation_id,
+                        &work.target_device_id,
+                        now_unix_ms,
+                    )
+                    .is_err()
+            {
+                return Err(DbErr::Custom(
+                    "directory authority changed before claim".into(),
+                ));
+            }
+            check_child_on(&txn, &session).await?;
+        } else if desk_diagnose_core::file_scope::requires_directory_scope(&payload.tool_name)
             || desk_diagnose_core::file_model_input::is_directory_tree_read(&payload.tool_name)
         {
             let grant_row = desk_diagnose_core::future::boxed(|| async {
                 agent_capability_grant::Entity::find()
-                    .filter(agent_capability_grant::Column::GrantId.eq(&payload.grant_id))
+                    .filter(agent_capability_grant::Column::GrantId.eq(payload.require_grant()?))
                     .one(&txn)
                     .await
             })
@@ -1379,12 +1452,7 @@ impl SignalCapabilityGrantStore {
             {
                 return Err(DbErr::Custom("file dispatch authority changed".into()));
             }
-            if matches!(
-                grant.issued_by,
-                desk_agent_protocol::capability_grant::CapabilityGrantIssuer::DirectoryScope(_)
-            ) {
-                directory_scope_grant::verify_session_on(&session, &grant, now_unix_ms)?;
-            } else if desk_diagnose_core::file_scope::requires_directory_scope(&payload.tool_name) {
+            if desk_diagnose_core::file_scope::requires_directory_scope(&payload.tool_name) {
                 desk_diagnose_core::file_scope::validate_device_artifact_scope(
                     &session,
                     &grant.target_device_id,
@@ -1594,6 +1662,21 @@ impl SignalCapabilityGrantStore {
         request: PrepareCapabilityCall<'_>,
         selected: Option<&desk_diagnose_core::action_turn_fence::AgentTurnFence>,
     ) -> Result<(CapabilityGrant, Option<u64>), DbErr> {
+        let (grant, expiry) = self
+            .validate_claimed_authority(dispatch_id, request, selected)
+            .await?;
+        Ok((
+            grant.ok_or_else(|| DbErr::Custom("expected grant-backed dispatch".into()))?,
+            expiry,
+        ))
+    }
+
+    pub(crate) async fn validate_claimed_authority(
+        &self,
+        dispatch_id: &str,
+        request: PrepareCapabilityCall<'_>,
+        selected: Option<&desk_diagnose_core::action_turn_fence::AgentTurnFence>,
+    ) -> Result<(Option<CapabilityGrant>, Option<u64>), DbErr> {
         validate_prepare(&request)?;
         // The scheduled-session fence below writes even though this check
         // ultimately rolls back. Reserve the WAL writer before reading the
@@ -1629,7 +1712,7 @@ impl SignalCapabilityGrantStore {
             let payload: CapabilityDispatchPayload =
                 serde_json::from_str(&outbox.payload_json).map_err(json_error)?;
             if payload.dispatch_id != dispatch_id
-                || payload.grant_id != request.grant_id
+                || payload.source != request.source
                 || payload.call_id != request.call_id
                 || payload.generation != request.generation
                 || payload.input_revision != request.input_revision
@@ -1678,8 +1761,12 @@ impl SignalCapabilityGrantStore {
                     "targetless dispatch lease is unavailable".into(),
                 ));
             }
+            if let CallAuthority::Directory(scope) = &request.source {
+                validate_directory_on(&txn, &session, scope, &request.call).await?;
+                return Ok((None, None));
+            }
             let row = agent_capability_grant::Entity::find()
-                .filter(agent_capability_grant::Column::GrantId.eq(request.grant_id))
+                .filter(agent_capability_grant::Column::GrantId.eq(request.require_grant()?))
                 .one(&txn)
                 .await?
                 .ok_or_else(|| DbErr::Custom("claimed dispatch grant is missing".into()))?;
@@ -1693,7 +1780,7 @@ impl SignalCapabilityGrantStore {
                     .map_err(|reason| {
                         DbErr::Custom(format!("claimed dispatch grant changed: {reason:?}"))
                     })?;
-            Ok((grant, authority_valid_until))
+            Ok((Some(grant), authority_valid_until))
         }
         .await;
         txn.rollback().await.ok();
@@ -2169,15 +2256,16 @@ async fn command_authority_current_on(
     request: &PrepareCapabilityCall<'_>,
     session: &PersistedAgentSession,
 ) -> Result<bool, DbErr> {
+    let grant_id = request.require_grant()?;
     let grant = agent_capability_grant::Entity::find()
-        .filter(agent_capability_grant::Column::GrantId.eq(request.grant_id))
+        .filter(agent_capability_grant::Column::GrantId.eq(grant_id))
         .one(txn)
         .await?
         .map(|row| decode_grant(&row))
         .transpose()?;
     Ok(match grant.map(|grant| grant.issued_by) {
         Some(desk_agent_protocol::capability_grant::CapabilityGrantIssuer::ApprovalExemption(_)) => {
-            request.grant_id == exemption_grant::identity(request.call.run_id, request.call_id)
+            grant_id == exemption_grant::identity(request.call.run_id, request.call_id)
         }
         Some(_) => {
             desk_diagnose_core::command_confirmation::CommandConfirmation::approved_request_for_call(
@@ -2199,28 +2287,6 @@ async fn release_before_intent<C: sea_orm::ConnectionTrait + crate::config::Conf
     work_status: &str,
     resolution: &str,
 ) -> Result<(), DbErr> {
-    let grant_row = agent_capability_grant::Entity::find()
-        .filter(agent_capability_grant::Column::GrantId.eq(&reservation.grant_id))
-        .one(db)
-        .await?
-        .ok_or_else(|| DbErr::Custom("reserved capability grant was not found".into()))?;
-    let mut grant = decode_grant(&grant_row)?;
-    // UntilRevoked never consumes or restores uses. For计次 grants, refund only
-    // when the last unreleased reservation in this exact consumption group is
-    // released (never filtering by reuse expiry, never mixing independent groups).
-    if grant.use_policy.consumes_uses() {
-        let others =
-            live_reservations_for_refund_on(db, &reservation.origin_reservation_id, reservation.id)
-                .await?;
-        if others.is_empty() {
-            if grant.remaining_uses >= grant.limits.max_calls {
-                return Err(DbErr::Custom(
-                    "released grant use would exceed its issued limit".into(),
-                ));
-            }
-            grant.remaining_uses += 1;
-        }
-    }
     let now = timestamp(now_unix_ms)?;
     let released = agent_grant_reservation::Entity::update_many()
         .col_expr(
@@ -2243,28 +2309,55 @@ async fn release_before_intent<C: sea_orm::ConnectionTrait + crate::config::Conf
         .filter(agent_action_item::Column::Status.eq(CAPABILITY_WORK_PREPARED))
         .exec(db)
         .await?;
-    let restored = agent_capability_grant::Entity::update_many()
-        .col_expr(
-            agent_capability_grant::Column::RemainingUses,
-            Expr::value(
-                i32::try_from(grant.remaining_uses)
-                    .map_err(|_| DbErr::Custom("grant uses exceed SQLite range".into()))?,
-            ),
-        )
-        .col_expr(
-            agent_capability_grant::Column::PayloadJson,
-            Expr::value(serde_json::to_string(&grant).map_err(json_error)?),
-        )
-        .col_expr(
-            agent_capability_grant::Column::Version,
-            Expr::value(grant_row.version + 1),
-        )
-        .col_expr(agent_capability_grant::Column::UpdatedAt, Expr::value(now))
-        .filter(agent_capability_grant::Column::Id.eq(grant_row.id))
-        .filter(agent_capability_grant::Column::Version.eq(grant_row.version))
-        .exec(db)
-        .await?;
-    if released.rows_affected != 1 || superseded.rows_affected != 1 || restored.rows_affected != 1 {
+    if let (Some(grant_id), Some(origin)) =
+        (&reservation.grant_id, &reservation.origin_reservation_id)
+    {
+        let grant_row = agent_capability_grant::Entity::find()
+            .filter(agent_capability_grant::Column::GrantId.eq(grant_id))
+            .one(db)
+            .await?
+            .ok_or_else(|| DbErr::Custom("reserved capability grant was not found".into()))?;
+        let mut grant = decode_grant(&grant_row)?;
+        // UntilRevoked never consumes or restores uses. For counted grants, refund only
+        // when the last unreleased reservation in this exact consumption group is
+        // released.
+        if grant.use_policy.consumes_uses() {
+            let others = live_reservations_for_refund_on(db, origin, reservation.id).await?;
+            if others.is_empty() {
+                if grant.remaining_uses >= grant.limits.max_calls {
+                    return Err(DbErr::Custom(
+                        "released grant use would exceed its issued limit".into(),
+                    ));
+                }
+                grant.remaining_uses += 1;
+            }
+        }
+        let restored = agent_capability_grant::Entity::update_many()
+            .col_expr(
+                agent_capability_grant::Column::RemainingUses,
+                Expr::value(
+                    i32::try_from(grant.remaining_uses)
+                        .map_err(|_| DbErr::Custom("grant uses exceed SQLite range".into()))?,
+                ),
+            )
+            .col_expr(
+                agent_capability_grant::Column::PayloadJson,
+                Expr::value(serde_json::to_string(&grant).map_err(json_error)?),
+            )
+            .col_expr(
+                agent_capability_grant::Column::Version,
+                Expr::value(grant_row.version + 1),
+            )
+            .col_expr(agent_capability_grant::Column::UpdatedAt, Expr::value(now))
+            .filter(agent_capability_grant::Column::Id.eq(grant_row.id))
+            .filter(agent_capability_grant::Column::Version.eq(grant_row.version))
+            .exec(db)
+            .await?;
+        if restored.rows_affected != 1 {
+            return Err(DbErr::Custom("grant refund conflicted".into()));
+        }
+    }
+    if released.rows_affected != 1 || superseded.rows_affected != 1 {
         return Err(DbErr::Custom(
             "capability pre-intent release conflicted".into(),
         ));
@@ -2272,49 +2365,30 @@ async fn release_before_intent<C: sea_orm::ConnectionTrait + crate::config::Conf
     Ok(())
 }
 
-/// Unexpired same-source read consumption origins for a grant whose calls
-/// share one use per canonical input. Uses the origin row's immutable
-/// `reuse_valid_until_at` so derived calls can never extend the window.
-async fn reusable_read_origins_on<C: sea_orm::ConnectionTrait + crate::config::ConfigConnection>(
+async fn reusable_origin_on<C: sea_orm::ConnectionTrait + crate::config::ConfigConnection>(
     db: &C,
     grant: &CapabilityGrant,
-    now_unix_ms: u64,
-) -> Result<Vec<(String, String, sea_orm::prelude::DateTimeUtc)>, DbErr> {
-    if !desk_diagnose_core::capability_grant::shares_use_per_input(&grant.tool_name) {
-        return Ok(Vec::new());
+    call: &CapabilityGrantCall<'_>,
+) -> Result<Option<String>, DbErr> {
+    use agent_grant_reservation as r;
+    use sea_orm::QuerySelect;
+    if !desk_diagnose_core::capability_grant::shares_read_use(grant)
+        || grant.tool_name != call.tool_name
+    {
+        return Ok(None);
     }
-    let now = timestamp(now_unix_ms)?;
-    let rows = agent_grant_reservation::Entity::find()
-        .filter(agent_grant_reservation::Column::GrantId.eq(&grant.grant_id))
-        .filter(agent_grant_reservation::Column::State.ne(RESERVATION_STATUS_RELEASED))
-        .filter(agent_grant_reservation::Column::ReuseValidUntilAt.gt(now))
-        .all(db)
-        .await?;
-    let mut origins: std::collections::BTreeMap<String, (String, sea_orm::prelude::DateTimeUtc)> =
-        std::collections::BTreeMap::new();
-    for row in rows {
-        let Some(until) = row.reuse_valid_until_at else {
-            continue;
-        };
-        origins
-            .entry(row.canonical_input_digest_sha256)
-            .and_modify(|entry| {
-                if until > entry.1 {
-                    *entry = (row.origin_reservation_id.clone(), until);
-                }
-            })
-            .or_insert((row.origin_reservation_id, until));
-    }
-    Ok(origins
-        .into_iter()
-        .map(|(digest, (origin_id, until))| (digest, origin_id, until))
-        .collect())
+    r::Entity::find()
+        .select_only()
+        .column(r::Column::OriginReservationId)
+        .filter(r::Column::RunId.eq(call.run_id))
+        .filter(r::Column::GrantId.eq(&grant.grant_id))
+        .filter(r::Column::CanonicalInputDigestSha256.eq(call.canonical_input_digest_sha256))
+        .filter(r::Column::State.ne(RESERVATION_STATUS_RELEASED))
+        .into_tuple::<String>()
+        .one(db)
+        .await
 }
 
-/// Other unreleased reservations belonging to the exact same actual consumption
-/// group (`origin_reservation_id`). Never filters by `reuse_valid_until_at` so an
-/// expired committed consumption still blocks refunding its own group while
-/// independent later consumptions of the same file refund cleanly.
 async fn live_reservations_for_refund_on<
     C: sea_orm::ConnectionTrait + crate::config::ConfigConnection,
 >(
@@ -2356,6 +2430,7 @@ fn validate_outbox_replay(
         || outbox.work_id != work.id
         || outbox.reservation_id != reservation.reservation_id
         || payload.dispatch_id != expected_dispatch_id
+        || payload.window_digest != request.window_digest
         || payload.canonical_input_json != request.canonical_input_json
         || payload.canonical_input_digest_sha256 != request.call.canonical_input_digest_sha256
     {
@@ -2395,7 +2470,8 @@ fn validate_replay(
         != desk_diagnose_core::provider_preflight::ObservedCapabilityAuthority::from_call(
             &request.call,
         )
-        || reservation.grant_id != request.grant_id
+        || reservation.grant_id.as_deref() != request.source.grant_id()
+        || payload.source != request.source
         || reservation.run_id != request.call.run_id
         || reservation.canonical_input_digest_sha256 != request.call.canonical_input_digest_sha256
         || reservation.generation
@@ -2403,6 +2479,7 @@ fn validate_replay(
                 .map_err(|_| DbErr::Custom("generation exceeds SQLite range".into()))?
         || payload.input_revision != request.input_revision
         || payload.input_watermark != request.input_watermark
+        || payload.window_digest != request.window_digest
         || payload.canonical_input_json != request.canonical_input_json
         || payload.provider_id != request.call.provider_id
         || payload.capability_id != request.call.capability_id
@@ -2422,11 +2499,10 @@ fn validate_replay(
 }
 
 fn validate_prepare(request: &PrepareCapabilityCall<'_>) -> Result<(), DbErr> {
-    for (field, value) in [
-        ("grant_id", request.grant_id),
-        ("call_id", request.call_id),
-        ("turn_id", request.turn_id),
-    ] {
+    for (field, value) in [("call_id", request.call_id), ("turn_id", request.turn_id)]
+        .into_iter()
+        .chain(request.source.grant_id().map(|id| ("grant_id", id)))
+    {
         if value.trim().is_empty() || value.len() > 256 || value.chars().any(char::is_control) {
             return Err(DbErr::Custom(format!("invalid {field}")));
         }
@@ -2440,7 +2516,7 @@ fn validate_prepare(request: &PrepareCapabilityCall<'_>) -> Result<(), DbErr> {
             "invalid prepare revision or generation".into(),
         ));
     }
-    if request.exemption.is_some() && request.directory_scope.is_some() {
+    if request.exemption.is_some() && request.source.grant_id().is_none() {
         return Err(DbErr::Custom(
             "capability prepare cannot carry both exemption and directory scope".into(),
         ));
@@ -2742,7 +2818,7 @@ mod tests {
         generation: u64,
     ) -> PrepareCapabilityCall<'a> {
         PrepareCapabilityCall {
-            grant_id: "grant-1",
+            source: CallAuthority::Grant("grant-1".into()),
             call_id,
             turn_id: "turn-1",
             input_revision: 1,
@@ -2774,7 +2850,7 @@ mod tests {
                 now_unix_ms: 500,
             },
             exemption: None,
-            directory_scope: None,
+            window_digest: None,
         }
     }
 
@@ -3813,6 +3889,25 @@ mod tests {
             .list_for_subject("run-1", "actor-1", "device-1")
             .await
             .unwrap();
+        for seconds in [119, 120, 121] {
+            let mut repeat = read("call-page-2", source_json, &source, &scope).call;
+            repeat.now_unix_ms += seconds * 1000;
+            let reopened = SignalCapabilityGrantStore::new(db.clone());
+            assert!(
+                reopened
+                    .find_candidate(&grants, &repeat)
+                    .await
+                    .unwrap()
+                    .is_some()
+            );
+            assert!(
+                reopened
+                    .reusable_read_grant_ids("run-1", &grants)
+                    .await
+                    .unwrap()
+                    .contains("grant-1")
+            );
+        }
         let repeat = read("call-page-2", source_json, &source, &scope).call;
         assert_eq!(
             store
@@ -4819,9 +4914,7 @@ mod tests {
 
     #[tokio::test]
     async fn directory_scope_grant_prepares_claims_and_blocks_revocation_at_every_stage() {
-        use desk_agent_protocol::capability_grant::{
-            DirectoryConsentAuthority, DirectoryScopeGrantProvenance,
-        };
+        use desk_agent_protocol::capability_grant::DirectoryConsentAuthority;
         use desk_agent_protocol::computer_use::{ObjectKind, ObjectRef};
         use desk_diagnose_core::file_scope::{DirectoryConsentSource, DirectoryProposal};
         use desk_diagnose_core::session::AgentSessionSurface;
@@ -4889,42 +4982,129 @@ mod tests {
             }
 
             let registry = desk_diagnose_core::ai_agent::ai_agent_provider_registry();
-            let canonical =
-                desk_diagnose_core::permission_tools::canonical_tool_permission_input_json(
-                    "search_text_files",
-                    serde_json::json!({
-                        "directory_request_id": "dir-root",
-                        "relative_path": "src",
-                        "query": "needle"
-                    }),
-                )
-                .unwrap();
-            let digest = format!("{:x}", Sha256::digest(canonical.as_bytes()));
-            let resources = vec!["root:selected".to_string()];
-            let operations = vec!["read_file".to_string()];
-            let call_id = "dir-search-call";
-            let grant_id = directory_scope_grant::identity("run-1", call_id);
-            let make_req = || {
-                let mut req = request(call_id, &canonical, &digest, &resources, &operations, 1);
-                req.grant_id = &grant_id;
-                req.call.provider_id = "file.text";
-                req.call.capability_id = "file.content.search";
-                req.call.tool_name = "search_text_files";
-                req.call.effect = CapabilityEffect::ReadFile;
-                req.call.risk_tier = CapabilityRiskTier::R1;
-                req.call.target_session_id = None;
-                req.call.byte_count = canonical.len() as u64;
-                req.directory_scope = Some(DirectoryScopeGrantProvenance {
-                    directory_request_id: "dir-root".into(),
-                    file_scope_revision: 1,
-                    consent_source: DirectoryConsentAuthority::OwnerSelection,
-                });
-                req
-            };
-
             let store = SignalCapabilityGrantStore::new(db.clone());
-            if stage == "revoke-before-prepare" {
-                assert!(store.prepare_outcome(make_req(), &registry).await.is_err());
+            let count = if stage == "approved" { 105 } else { 1 };
+            for index in 0..count {
+                let (name, provider, capability, input) = match index {
+                    0..7 => (
+                        "inspect_files",
+                        "file.workspace",
+                        "file.metadata.read",
+                        serde_json::json!({"directory_request_id":"dir-root","relative_path":format!("src/{index}")}),
+                    ),
+                    7..53 => (
+                        "search_text_files",
+                        "file.search",
+                        "file.content.search",
+                        serde_json::json!({"directory_request_id":"dir-root","relative_path":"src","query":format!("needle-{index}")}),
+                    ),
+                    _ => (
+                        "read_text_file",
+                        "file.content",
+                        "file.content.read",
+                        serde_json::json!({"directory_request_id":"dir-root","relative_path":format!("src/{index}.rs")}),
+                    ),
+                };
+                let canonical =
+                    desk_diagnose_core::permission_tools::canonical_tool_permission_input_json(
+                        name, input,
+                    )
+                    .unwrap();
+                let digest = format!("{:x}", Sha256::digest(canonical.as_bytes()));
+                let resources = vec!["root:selected".to_string()];
+                let operations = vec!["read_file".to_string()];
+                let id = format!("dir-read-{index}");
+                let call_id = id.as_str();
+
+                let make_req = || {
+                    let mut req = request(call_id, &canonical, &digest, &resources, &operations, 1);
+
+                    req.call.provider_id = provider;
+                    req.call.capability_id = capability;
+                    req.call.tool_name = name;
+                    req.call.effect = CapabilityEffect::ReadFile;
+                    req.call.risk_tier = CapabilityRiskTier::R1;
+                    req.call.target_session_id = None;
+                    req.call.byte_count = canonical.len() as u64;
+                    req.source = CallAuthority::Directory(
+                        desk_diagnose_core::file_model_input::DirectoryReadAuthority {
+                            directory_request_id: "dir-root".into(),
+                            file_scope_revision: 1,
+                            consent_source: DirectoryConsentAuthority::OwnerSelection,
+                        },
+                    );
+                    req
+                };
+
+                if stage == "revoke-before-prepare" {
+                    assert!(store.prepare_outcome(make_req(), &registry).await.is_err());
+                    assert_eq!(
+                        agent_capability_grant::Entity::find()
+                            .count(&db)
+                            .await
+                            .unwrap(),
+                        0
+                    );
+                    assert_eq!(
+                        agent_capability_dispatch_outbox::Entity::find()
+                            .count(&db)
+                            .await
+                            .unwrap(),
+                        0
+                    );
+                    break;
+                }
+
+                let CapabilityPreparation::Ready(prepared) =
+                    store.prepare_outcome(make_req(), &registry).await.unwrap()
+                else {
+                    panic!("approved directory scope read should be ready");
+                };
+                assert_eq!(
+                    store.prepared_authority(call_id).await.unwrap(),
+                    Some(make_req().source)
+                );
+                assert!(!prepared.idempotent_replay);
+
+                let DispatchIntentResult::Recorded { dispatch_id, .. } =
+                    store.record_dispatch_intent(make_req()).await.unwrap()
+                else {
+                    panic!("directory scope dispatch intent should record");
+                };
+
+                if stage == "revoke-before-claim" {
+                    set_dir(&db, true).await;
+                    assert!(store.claim_dispatch(&dispatch_id, 600).await.is_err());
+                    break;
+                }
+
+                assert!(matches!(
+                    store.claim_dispatch(&dispatch_id, 600).await.unwrap(),
+                    DispatchClaimResult::Claimed(_)
+                ));
+                let completion = CapabilityDispatchCompletion {
+                    dispatch_id,
+                    call_id: call_id.into(),
+                    generation: 1,
+                    outcome: CapabilityDispatchOutcome::Succeeded,
+                    result_digest_sha256: format!("{:x}", Sha256::digest(call_id.as_bytes())),
+                };
+                assert!(
+                    !store
+                        .record_dispatch_completion(&completion, 700)
+                        .await
+                        .unwrap()
+                        .idempotent_replay
+                );
+            }
+            if stage == "approved" {
+                assert_eq!(
+                    agent_capability_dispatch_outbox::Entity::find()
+                        .count(&db)
+                        .await
+                        .unwrap(),
+                    105
+                );
                 assert_eq!(
                     agent_capability_grant::Entity::find()
                         .count(&db)
@@ -4932,55 +5112,12 @@ mod tests {
                         .unwrap(),
                     0
                 );
-                assert_eq!(
-                    agent_capability_dispatch_outbox::Entity::find()
-                        .count(&db)
-                        .await
-                        .unwrap(),
-                    0
-                );
-                db.close().await.unwrap();
-                continue;
             }
-
-            let CapabilityPreparation::Ready(prepared) =
-                store.prepare_outcome(make_req(), &registry).await.unwrap()
-            else {
-                panic!("approved directory scope read should be ready");
-            };
-            assert_eq!(
-                store.prepared_grant_id(call_id).await.unwrap().as_deref(),
-                Some(grant_id.as_str())
-            );
-            assert!(!prepared.idempotent_replay);
-
-            let DispatchIntentResult::Recorded { dispatch_id, .. } =
-                store.record_dispatch_intent(make_req()).await.unwrap()
-            else {
-                panic!("directory scope dispatch intent should record");
-            };
-
-            if stage == "revoke-before-claim" {
-                set_dir(&db, true).await;
-                assert!(store.claim_dispatch(&dispatch_id, 600).await.is_err());
-                db.close().await.unwrap();
-                continue;
-            }
-
-            assert!(matches!(
-                store.claim_dispatch(&dispatch_id, 600).await.unwrap(),
-                DispatchClaimResult::Claimed(_)
-            ));
             let grants = store
                 .list_for_subject("run-1", "actor-1", "device-1")
                 .await
                 .unwrap();
-            assert_eq!(grants.len(), 1);
-            assert!(matches!(
-                grants[0].issued_by,
-                CapabilityGrantIssuer::DirectoryScope(_)
-            ));
-            assert_eq!(grants[0].remaining_uses, 0);
+            assert!(grants.is_empty());
             db.close().await.unwrap();
         }
     }

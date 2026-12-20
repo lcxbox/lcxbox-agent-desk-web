@@ -38,6 +38,10 @@ pub(crate) async fn save_child_session_with_event(
     if let Some(history) = &history {
         desk_diagnose_core::future::boxed(|| history.capture_on(&txn)).await?;
     }
+    desk_diagnose_core::future::boxed(|| {
+        desk_agent_data_store::snapshot_input::close(&txn, session)
+    })
+    .await?;
     desk_diagnose_core::future::boxed(|| async { txn.commit().await }).await?;
     session.version = version;
     Ok(())

@@ -73,6 +73,7 @@ fn mutate_text(
 /// A later operation of the same conversation and vault.
 fn next_operation(context: &RecoveryContext) -> RecoveryContext {
     RecoveryContext {
+        input_seq: None,
         data_root: context.data_root.clone(),
         execution_epoch: context.execution_epoch,
         quota: None,

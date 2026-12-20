@@ -89,11 +89,7 @@ catalog!(
     ("read_network_ports", "ReadContext.NetworkPorts", Inline),
     ("read_service_status", "ReadContext.ServiceStatus", Inline),
     ("read_container_list", "ReadContext.ContainerList", Inline),
-    (
-        "exec_command",
-        "ExecOutput / CommandReceipt",
-        InlineBackgroundOrAttachment
-    ),
+    ("exec_command", "ExecOutput", InlineBackgroundOrAttachment),
     (
         "read_terminal_output",
         "ReadContext.TerminalOutputInspect",

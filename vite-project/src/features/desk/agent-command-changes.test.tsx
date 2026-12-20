@@ -224,3 +224,13 @@ describe('command restore receipt', () => {
         expect(screen.getAllByTestId('command-restore-receipt')[1].textContent).not.toContain('commandRestore.undoable');
     });
 });
+
+it('keeps the input baseline distinct from a command result', () => {
+    const review = { ...restoreReview, sourceResultCallId: undefined, inputSnapshotSeq: 2 };
+    expect(validCommandRestoreReview(review)).toBe(true);
+    expect(validCommandRestoreReview({ ...review, sourceResultCallId: 'call' })).toBe(false);
+    expect(validCommandRestoreReview({ ...review, inputSnapshotSeq: 0 })).toBe(false);
+    render(<CommandRestoreConfirmationCard value={review} />);
+    expect(screen.getByText(/inputReport.baseline/)).toBeInTheDocument();
+    expect(screen.queryByText(/source_result_call_id/)).toBeNull();
+});

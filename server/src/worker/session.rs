@@ -157,7 +157,7 @@ pub(crate) use input_window_admission::tests::lock_parked_plan;
 mod unix_user_paths;
 #[cfg(windows)]
 mod windows_user_paths;
-pub(crate) use file_recovery_quota::QuotaClient;
+pub(crate) use file_recovery_quota::{DeviceWriter, NativeWriter, QuotaClient};
 mod initialization;
 mod outbound;
 mod runtime;

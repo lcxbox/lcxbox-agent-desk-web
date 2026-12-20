@@ -138,6 +138,8 @@ Undoing a restore covers only files confirmed changed by that restore.
 
 Identical content is stored only once, and successive versions of the same file are stored as compressed differences, so repeated small edits to a large file use little space. A backup record's size shows the bytes newly stored for that record. Records can share stored content, so discarding a record may free less space than its size suggests.
 
+Commands for one input share the initial backup of each directory. To undo one text edit, choose its own record. To return selected files to the initial state for the input, choose the directory snapshot. Backups affected by overlapping writes are available for viewing or export only.
+
 [Command snapshots](/features/agent-commands#command-file-changes) use the same recovery store, capacity and retention as text backups. The first snapshot of a folder stores all of its protected text files; later snapshots reuse files that have not changed, and identical content is stored once. Snapshots read files with the permissions of the account that runs commands and keep the copies in the device owner's private recovery store.
 
 Conversation deletion also warns about removing its backups. Cleanup remains queued and retries while the device is offline or cleanup is incomplete; backup management shows its progress. Screenshots and file backups are managed separately. A recovery package contains the original text and saved metadata; exporting it does not overwrite the current file.

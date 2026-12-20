@@ -6,7 +6,10 @@ use utoipa::ToSchema;
 #[derive(Debug, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct RestoreChangesConfirmationDto {
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub source_result_call_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input_snapshot_seq: Option<u64>,
     pub file_count: usize,
     pub files: Vec<RestoreChangeFileDto>,
     pub one_shot: bool,
@@ -19,6 +22,8 @@ pub struct RestoreChangeFileDto {
     pub authorization_source: RestoreAuthorizationSource,
     pub path: String,
     pub action: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recreation: Option<desk_agent_protocol::exec::Recreation>,
     pub overwrite: bool,
     pub read_call_id: Option<String>,
     pub expected_sha256: Option<String>,
@@ -48,6 +53,7 @@ pub(super) fn project(canonical: Option<&str>) -> Option<RestoreChangesConfirmat
                 authorization_source: entry.authorization_source,
                 path: entry.rel_path.clone(),
                 action,
+                recreation: entry.recreation.filter(|_| !overwrite),
                 overwrite,
                 read_call_id,
                 expected_sha256,
@@ -56,6 +62,7 @@ pub(super) fn project(canonical: Option<&str>) -> Option<RestoreChangesConfirmat
         .collect();
     Some(RestoreChangesConfirmationDto {
         source_result_call_id: review.source_result_call_id,
+        input_snapshot_seq: review.input_snapshot_seq,
         file_count,
         files,
         one_shot: true,

@@ -156,6 +156,7 @@ pub async fn claim_fresh_approval_on<C: ConnectionTrait, H: ScheduleHostStores<C
     if changed != 1 {
         return Err(ScheduleStoreError::Conflict);
     }
+    crate::snapshot_input::admit(txn, &session, "scheduled_decision", request_id).await?;
     lock_run_authority(
         txn,
         input.owner,

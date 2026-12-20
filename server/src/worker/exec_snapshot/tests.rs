@@ -81,6 +81,7 @@ impl Fixture {
 
     fn context(&self, operation: &str) -> RecoveryContext {
         RecoveryContext {
+            input_seq: None,
             _test_data: None,
             execution_epoch: 0,
             data_root: self.data.path().to_path_buf(),
@@ -218,6 +219,7 @@ impl Fixture {
 fn binding() -> ExecFileRecoveryBinding {
     ExecFileRecoveryBinding {
         recovery: FileRecoveryExecutionContext {
+            snapshot_input: None,
             execution_epoch: 0,
             os_user: crate::file_recovery_service::platform_user::current().unwrap(),
             authority: "test".into(),
@@ -242,6 +244,7 @@ fn restore_action(
         .map(|change| {
             let root = &report.roots[usize::from(change.root)];
             RestoreChangeEntry {
+                recreation: change.recreation,
                 root: root.root.clone(),
                 authorization_source: match &root.root {
                     ExecSnapshotRoot::Cwd { .. } => RestoreAuthorizationSource::CommandPolicy,
@@ -516,7 +519,7 @@ async fn a_plan_without_roots_or_binding_is_handled_without_storage() {
 }
 
 #[tokio::test]
-async fn restore_recreates_deleted_parents_and_can_itself_be_undone() {
+async fn restore_refuses_missing_parents_and_can_itself_be_undone() {
     let _store = file_store_test_lock();
     let fixture = Fixture::new();
     fixture.write("a.txt", "a 1\n");
@@ -530,16 +533,20 @@ async fn restore_recreates_deleted_parents_and_can_itself_be_undone() {
 
     let restored = fixture.restore(&command, "restore-1");
     assert!(
-        restored
-            .results
-            .iter()
-            .all(|result| result.outcome == CommandChangeRestoreOutcome::Restored),
+        restored.results.iter().all(|result| result.outcome
+            == if result.rel_path == "sub/dir/c.txt" {
+                CommandChangeRestoreOutcome::Conflict
+            } else {
+                CommandChangeRestoreOutcome::Restored
+            }),
         "{restored:?}"
     );
+    // A conflict is a definitive outcome for the missing parent.
     assert!(restored.verified());
+    assert_eq!(restored.results.len(), 4);
     assert_eq!(fixture.read("a.txt").as_deref(), Some("a 1\n"));
     assert_eq!(fixture.read("b.txt").as_deref(), Some("b 1\n"));
-    assert_eq!(fixture.read("sub/dir/c.txt").as_deref(), Some("c 1\n"));
+    assert_eq!(fixture.read("sub/dir/c.txt"), None);
     assert_eq!(fixture.read("d.txt"), None);
     assert_eq!(
         listed(&restored.file_changes),
@@ -547,7 +554,6 @@ async fn restore_recreates_deleted_parents_and_can_itself_be_undone() {
             ("a.txt", ExecFileChangeKind::Modified, true),
             ("b.txt", ExecFileChangeKind::Added, true),
             ("d.txt", ExecFileChangeKind::Deleted, true),
-            ("sub/dir/c.txt", ExecFileChangeKind::Added, true),
         ]
     );
 
@@ -739,6 +745,7 @@ fn the_report_is_bounded_and_marks_truncation() {
     }];
     let sha = "a".repeat(64);
     let change = |index: u64, path: String| desk_file_recovery::FileChange {
+        attributes: None,
         index,
         root: 0,
         path,
@@ -1274,4 +1281,230 @@ fn root_display_paths_drop_long_or_control_character_paths() {
     );
     assert!(root_display_path(Path::new(&longest)).is_some());
     assert_eq!(root_display_path(Path::new(&format!("{longest}d"))), None);
+}
+
+#[tokio::test]
+async fn single_grant_sets_working_directory_without_storage_or_explicit_cwd() {
+    let _guard = file_store_test_lock();
+    let fixture = Fixture::new();
+    let mut plan = fixture.plan("pwd -P", 10_000);
+    plan.cwd = None;
+    plan.snapshot_roots = vec![ExecSnapshotRoot::Grant {
+        directory_request_id: "approved".into(),
+        directory: crate::worker::agent::file_reference_store::issue(fixture.work.path()).unwrap(),
+    }];
+    for mode in [ExecSandboxMode::Unrestricted, ExecSandboxMode::Sandboxed] {
+        plan.sandbox_mode = mode;
+        let (result, _) = fixture.run_with(&plan, None, None).await;
+        assert!(result.succeeded(), "{result:?}");
+        let desk_agent_protocol::ExecOutputStreams::Split { stdout, .. } = result.streams else {
+            panic!()
+        };
+        assert_eq!(
+            std::path::Path::new(stdout.trim()),
+            fixture.work.path().canonicalize().unwrap()
+        );
+        assert!(plan.cwd.is_none());
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn restore_keeps_tightened_permissions_and_recreates_private_executable() {
+    use std::os::unix::fs::PermissionsExt;
+    let _guard = file_store_test_lock();
+    let fixture = Fixture::new();
+    for name in ["current", "script"] {
+        fixture.write(name, "original");
+        std::fs::set_permissions(
+            fixture.work.path().join(name),
+            std::fs::Permissions::from_mode(0o700),
+        )
+        .unwrap();
+    }
+    let plan = fixture.plan(
+        "printf changed > current && chmod 600 current && rm script",
+        10_000,
+    );
+    let report = changes_of(&fixture.run(&plan, None).await, &plan);
+    let script = report
+        .changes
+        .iter()
+        .find(|entry| entry.path == "script")
+        .unwrap();
+    assert_eq!(
+        script.recreation,
+        Some(desk_agent_protocol::exec::Recreation::Executable)
+    );
+    let mut stale = report.clone();
+    stale.changes.retain(|entry| entry.path == "script");
+    stale.changes[0].recreation = Some(desk_agent_protocol::exec::Recreation::BasicPermissions);
+    let refused = fixture.restore(&stale, "restore-wrong-mode");
+    assert_eq!(
+        refused.results[0].outcome,
+        CommandChangeRestoreOutcome::Conflict
+    );
+    assert!(fixture.read("script").is_none());
+    let restored = fixture.restore(&report, "restore-modes");
+    assert!(restored.verified(), "{restored:?}");
+    for (name, mode) in [("current", 0o600), ("script", 0o700)] {
+        assert_eq!(fixture.read(name).as_deref(), Some("original"));
+        assert_eq!(
+            std::fs::metadata(fixture.work.path().join(name))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o7777,
+            mode
+        );
+    }
+}
+
+#[tokio::test]
+async fn input_keeps_the_first_version_across_commands_and_rejects_late_starts() {
+    use desk_agent_protocol::exec::{InputSnapshotStatus as Status, WorkspaceDelta};
+    let _store = file_store_test_lock();
+    let fixture = Fixture::new();
+    fixture.write("a.txt", "original");
+    let mut auth = binding();
+    auth.recovery.snapshot_input = Some(desk_agent_protocol::authz::SnapshotInput {
+        seq: 1,
+        operations: vec!["one".into()],
+    });
+    let Availability::Enabled(owner) = &fixture.snapshots.0 else {
+        unreachable!()
+    };
+    let status = |seal| {
+        owner
+            .status(&Fixture::scope(), "conversation", 0, 1, "one", seal)
+            .unwrap()
+    };
+
+    for index in 0..23 {
+        let script = if index == 22 {
+            "printf final > a.txt"
+        } else {
+            "printf intermediate > a.txt"
+        };
+        let mut plan = fixture.plan(script, 10000);
+        if index == 0 {
+            plan.cwd = None;
+            plan.snapshot_roots = vec![ExecSnapshotRoot::Grant {
+                directory_request_id: "root".into(),
+                directory: crate::worker::agent::file_reference_store::issue(fixture.work.path())
+                    .unwrap(),
+            }];
+        } else {
+            auth.recovery.snapshot_input.as_mut().unwrap().operations = vec!["explicit".into()];
+        }
+        let (output, _) = fixture.run_with(&plan, Some(auth.clone()), None).await;
+        assert!(output.succeeded(), "{output:?}");
+        assert!(output.file_changes.is_none());
+        assert_eq!(status(false), Status::Pending);
+    }
+    {
+        let vault = Vault::open(fixture.data.path()).unwrap();
+        let v = vault.lock().unwrap();
+        let record = v
+            .operation_record(&Fixture::scope(), "conversation", "one")
+            .unwrap()
+            .unwrap();
+        assert_eq!(record.participation().unwrap().exited.len(), 23);
+        assert!(
+            v.operation_record(&Fixture::scope(), "conversation", "explicit")
+                .unwrap()
+                .is_none()
+        );
+    }
+    let settled = status(true);
+    assert_eq!(settled, status(false));
+    assert_eq!(
+        owner
+            .status(&Fixture::scope(), "conversation", 0, 1, "explicit", true)
+            .unwrap(),
+        Status::Abandoned
+    );
+    let restarted = vault::Enabled::for_test(
+        fixture.data.path().to_path_buf(),
+        ProtectedRoots::default(),
+        ScanLimits::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        settled,
+        restarted
+            .status(&Fixture::scope(), "conversation", 0, 1, "one", false)
+            .unwrap()
+    );
+    assert_eq!(
+        Status::Missing,
+        restarted
+            .status(&Fixture::scope(), "conversation", 0, 2, "one", false)
+            .unwrap()
+    );
+    let Status::Finished {
+        delta: WorkspaceDelta::Changed,
+        overlap: false,
+        report,
+    } = settled
+    else {
+        panic!("unexpected result {settled:?}")
+    };
+    assert_eq!(report.changes.len(), 1);
+    assert_eq!(
+        report.changes[0].before_sha256,
+        Some({
+            use sha2::{Digest, Sha256};
+            format!("{:x}", Sha256::digest(b"original"))
+        })
+    );
+    let late = fixture.plan("printf stale > a.txt", 10000);
+    assert!(owner.enter(&late, auth, None).is_err());
+    assert_eq!(fixture.read("a.txt").as_deref(), Some("final"));
+}
+
+#[tokio::test]
+async fn revoked_after_staging_leaves_original_bytes_and_no_inverse() {
+    let _guard = file_store_test_lock();
+    let fixture = Fixture::new();
+    fixture.write("a", "before");
+    let plan = fixture.plan("printf after > a", 10_000);
+    let report = changes_of(&fixture.run(&plan, None).await, &plan);
+    let (action, target) = restore_action(&report);
+    let revoked = std::cell::Cell::new(false);
+    let result = command_changes::restore(
+        &target,
+        &action,
+        &fixture.context("revoke-at-stage"),
+        || {
+            if std::fs::read_dir(fixture.work.path())
+                .unwrap()
+                .flatten()
+                .any(|e| {
+                    e.file_name()
+                        .to_string_lossy()
+                        .starts_with(".agent-transaction-")
+                })
+            {
+                revoked.set(true);
+                return Err(desk_agent_protocol::AgentError {
+                    kind: desk_agent_protocol::AgentErrorKind::PermissionDenied,
+                    message: "revoked".into(),
+                    retryable: false,
+                    safe_for_model: false,
+                    error_code: None,
+                });
+            }
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert!(revoked.get());
+    assert_eq!(
+        result.results[0].outcome,
+        CommandChangeRestoreOutcome::Failed
+    );
+    assert!(result.file_changes.changes.is_empty());
+    assert_eq!(fixture.read("a").as_deref(), Some("after"));
+    assert_eq!(std::fs::read_dir(fixture.work.path()).unwrap().count(), 1);
 }

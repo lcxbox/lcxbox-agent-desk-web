@@ -115,6 +115,7 @@ fn a_run_without_changes_leaves_no_record_and_rebases_the_next_scan() {
         })
         .unwrap();
     let SnapshotFinish::Unchanged {
+        net: WorkspaceDelta::Unchanged,
         id: unchanged,
         started_at_ms,
         finished_at_ms,
@@ -234,6 +235,7 @@ fn an_unconfirmed_pointer_reservation_keeps_the_previous_pointers() {
 fn fill_ledger(v: &mut LockedVault, target: usize) {
     let filler = |index: usize, length: usize| {
         let mut pointer = ManifestPointer {
+            observed_at_ns: 0,
             scope: scope(),
             conversation: format!("{index:08}{}", "f".repeat(length)),
             directory_identity: "filler".into(),

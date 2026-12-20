@@ -143,7 +143,9 @@ async fn manage(
 ) -> Result<FileRecoveryReply, ManageFailure> {
     if matches!(
         body.request.command,
-        FileRecoveryCommand::DeleteConversation { .. } | FileRecoveryCommand::Export { .. }
+        FileRecoveryCommand::InputSnapshot { .. }
+            | FileRecoveryCommand::DeleteConversation { .. }
+            | FileRecoveryCommand::Export { .. }
     ) {
         return Err(ManageFailure::precondition(
             FileRecoveryFailure::InvalidRequest,

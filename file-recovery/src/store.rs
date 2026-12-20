@@ -46,7 +46,7 @@ impl LockedVault {
             return Err(invalid("recovery record has no entry table"));
         };
         let raw = self.read_object(&record.namespace(), &ObjRef::full(sha256.clone()))?;
-        let table: EntryTable =
+        let mut table: EntryTable =
             serde_json::from_slice(&raw).map_err(|_| invalid("recovery entry table is corrupt"))?;
         if table.entries.len() as u64 != *count {
             return Err(invalid("recovery entry table is corrupt"));
@@ -56,6 +56,23 @@ impl LockedVault {
         }
         for object in &table.published {
             object.validate()?;
+        }
+        let states = record.restore_states();
+        if !states.is_empty() {
+            if states.len() != table.entries.len() {
+                return Err(invalid("invalid restore member count"));
+            }
+            let mut slots = states.iter();
+            table.entries.retain_mut(|entry| {
+                let state = slots.next().expect("one state per member");
+                if *state == restore::MemberState::Unchanged {
+                    return false;
+                }
+                if let Some(change) = entry.change.as_mut() {
+                    change.protected &= *state == restore::MemberState::Restored;
+                }
+                true
+            });
         }
         Ok(table)
     }
@@ -110,6 +127,15 @@ impl LockedVault {
     }
 
     pub(crate) fn entry(&self, record: &Record, index: u64) -> io::Result<Entry> {
+        if let Some((id, revision, entries)) = self.restore_source_table.get()
+            && id == &record.id
+            && *revision == record.revision
+        {
+            return entries
+                .get(index as usize)
+                .cloned()
+                .ok_or_else(|| invalid("recovery entry is unavailable"));
+        }
         match &record.entries {
             Entries::Inline { entry } if index == 0 => Ok(entry.clone()),
             Entries::Inline { .. } => Err(invalid("recovery entry is unavailable")),

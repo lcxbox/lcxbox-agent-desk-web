@@ -4,7 +4,40 @@
 //! confirmed members become targets of the next restore. A worker that exits
 //! after commit intent leaves its backup available for inspection.
 use super::*;
-use backup::Annotation;
+use backup::PreparedBackup;
+
+/// Fixed-width serialized slots are reserved before the first mutation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum MemberState {
+    #[serde(rename = "p")]
+    Prepared,
+    #[serde(rename = "i")]
+    Intent,
+    #[serde(rename = "r")]
+    Restored,
+    #[serde(rename = "u")]
+    Unchanged,
+    #[serde(rename = "x")]
+    Unknown,
+}
+
+impl From<RestoreSettlement> for MemberState {
+    fn from(value: RestoreSettlement) -> Self {
+        match value {
+            RestoreSettlement::Restored => Self::Restored,
+            RestoreSettlement::Unchanged => Self::Unchanged,
+            RestoreSettlement::Unknown => Self::Unknown,
+        }
+    }
+}
+
+impl Record {
+    pub(crate) fn restore_states(&self) -> &[MemberState] {
+        self.snapshot
+            .as_ref()
+            .map_or(&[], |s| s.restore_states.as_slice())
+    }
+}
 
 /// One restorable change of a record.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -24,7 +57,7 @@ pub struct RestoreTarget {
     pub restored_sha256: Option<String>,
 }
 
-pub struct RestoreRequest<'a> {
+pub struct RestoreRequest<'a, T = RestoreFile<'a>> {
     pub scope: Scope,
     pub conversation: &'a str,
     pub operation: &'a str,
@@ -32,8 +65,37 @@ pub struct RestoreRequest<'a> {
     /// The source record selected by this operation.
     pub source: &'a str,
     /// Files whose current state matched the approved expectation, in any order.
-    pub files: Vec<RestoreFile<'a>>,
+    pub files: Vec<T>,
     pub now_ms: u64,
+}
+
+/// Version and sizes retained between the selection and publication passes.
+pub struct RestoreSelection {
+    index: u64,
+    current: Option<String>,
+    restored: Option<String>,
+    metadata: Option<String>,
+    size: u64,
+}
+
+pub struct RestoreContents {
+    pub current: Option<Vec<u8>>,
+    pub metadata: Option<Vec<u8>>,
+}
+
+impl RestoreContents {
+    fn frame(&self, metadata: bool, expected: &str) -> io::Result<Vec<u8>> {
+        let raw = if metadata {
+            &self.metadata
+        } else {
+            &self.current
+        };
+        let raw = raw
+            .as_deref()
+            .filter(|bytes| hash(bytes) == expected)
+            .ok_or_else(|| invalid("file changed before backup"))?;
+        object::encode_full(raw)
+    }
 }
 
 pub struct RestoreFile<'a> {
@@ -47,6 +109,23 @@ pub struct RestoreFile<'a> {
     pub metadata: Option<&'a [u8]>,
 }
 
+impl RestoreFile<'_> {
+    pub fn select(&self) -> io::Result<RestoreSelection> {
+        if self.current.is_some_and(|b| b.len() > MAX_TEXT_BYTES)
+            || self.restored.is_some_and(|b| b.len() > MAX_TEXT_BYTES)
+            || self.metadata.is_some_and(|b| b.len() > MAX_METADATA_BYTES)
+        {
+            return Err(invalid("restore member too large"));
+        }
+        Ok(RestoreSelection {
+            index: self.index,
+            current: self.current.map(hash),
+            restored: self.restored.map(hash),
+            metadata: self.metadata.map(hash),
+            size: self.restored.or(self.current).map_or(0, |b| b.len() as u64),
+        })
+    }
+}
 fn change_kind(before: bool, after: bool) -> io::Result<ChangeKind> {
     match (before, after) {
         (true, true) => Ok(ChangeKind::Modified),
@@ -105,13 +184,40 @@ impl LockedVault {
                     ChangeState::OutcomeUnknown | ChangeState::CommitIntent
                 )
         );
-        if !restorable || record.expires_at_ms <= now_ms {
+        if record
+            .participation()
+            .is_some_and(|input| input.overlap || input.device_pending)
+            || !restorable
+            || (record.kind == RecordKind::CommandRestore
+                && record
+                    .snapshot
+                    .as_ref()
+                    .is_none_or(|s| s.finished_at_ms.is_none()))
+            || record.expires_at_ms <= now_ms
+        {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 "the selected changes cannot be restored",
             ));
         }
         Ok(record)
+    }
+
+    fn selected_table<'a>(&'a self, record: &Record) -> io::Result<std::borrow::Cow<'a, [Entry]>> {
+        if self.restore_source_table.get().is_none() {
+            let _ = self.restore_source_table.set((
+                record.id.clone(),
+                record.revision,
+                self.entry_table(record)?,
+            ));
+        }
+        if let Some((id, revision, entries)) = self.restore_source_table.get()
+            && id == &record.id
+            && *revision == record.revision
+        {
+            return Ok(std::borrow::Cow::Borrowed(entries));
+        }
+        self.entry_table(record).map(std::borrow::Cow::Owned)
     }
 
     /// Protected changes, limited to exact root/path pairs when supplied.
@@ -126,7 +232,7 @@ impl LockedVault {
         let record = self.restore_source(scope, conversation, id, now_ms)?;
         let roots = record.restore_roots();
         let mut targets = Vec::new();
-        for (index, entry) in self.entry_table(record)?.into_iter().enumerate() {
+        for (index, entry) in self.selected_table(record)?.iter().enumerate() {
             let selected = paths.is_none_or(|paths| {
                 paths
                     .iter()
@@ -146,10 +252,10 @@ impl LockedVault {
                 index: index as u64,
                 root: entry.root,
                 directory_identity: root.directory_identity.clone(),
-                path: entry.rel_path,
+                path: entry.rel_path.clone(),
                 kind,
-                expected_sha256: entry.after.map(|object| object.sha256),
-                restored_sha256: entry.before.map(|object| object.sha256),
+                expected_sha256: entry.after.as_ref().map(|object| object.sha256.clone()),
+                restored_sha256: entry.before.as_ref().map(|object| object.sha256.clone()),
                 requires_overwrite: record.kind.is_text()
                     && matches!(
                         record.change,
@@ -167,6 +273,47 @@ impl LockedVault {
         expected_epoch: u64,
         reserve: impl FnMut(&Record, u64) -> io::Result<()>,
     ) -> io::Result<Record> {
+        let files = request.files;
+        self.begin_restore_streamed(
+            RestoreRequest {
+                scope: request.scope,
+                conversation: request.conversation,
+                operation: request.operation,
+                generation: request.generation,
+                source: request.source,
+                now_ms: request.now_ms,
+                files: files
+                    .iter()
+                    .map(RestoreFile::select)
+                    .collect::<io::Result<_>>()?,
+            },
+            expected_epoch,
+            reserve,
+            |index| {
+                Ok(RestoreContents {
+                    current: files[index].current.map(<[u8]>::to_vec),
+                    metadata: files[index].metadata.map(<[u8]>::to_vec),
+                })
+            },
+        )
+    }
+
+    /// Reuse the source record's immutable before objects. Only new displaced
+    /// bytes and metadata are loaded, one member at a time under this lock.
+    pub fn begin_restore_streamed(
+        &mut self,
+        request: RestoreRequest<'_, RestoreSelection>,
+        expected_epoch: u64,
+        reserve: impl FnMut(&Record, u64) -> io::Result<()>,
+        mut load: impl FnMut(usize) -> io::Result<RestoreContents>,
+    ) -> io::Result<Record> {
+        use std::collections::HashSet;
+        self.require_execution_epoch(expected_epoch)?;
+        identity(request.generation)?;
+        identity(request.operation)?;
+        if request.files.is_empty() || request.files.len() > MAX_RECORD_ENTRIES {
+            return Err(invalid("invalid restore count"));
+        }
         let source = self.restore_source(
             &request.scope,
             request.conversation,
@@ -174,43 +321,75 @@ impl LockedVault {
             request.now_ms,
         )?;
         let roots = source.restore_roots();
-        let text = source.kind.is_text();
         let directory_identity = source.directory_identity.clone();
-        let table = self.entry_table(source)?;
-        let mut paths = Vec::with_capacity(request.files.len());
-        let mut annotations = Vec::with_capacity(request.files.len());
-        for file in &request.files {
+        let table = self.selected_table(source)?;
+        let namespace = request.scope.namespace();
+        let live = self.live_objects(&namespace, None)?;
+        let mut selected = HashSet::new();
+        let mut entries = Vec::with_capacity(request.files.len());
+        let mut pending = HashSet::new();
+        let mut planned_bytes = 0;
+        for (position, file) in request.files.iter().enumerate() {
             let entry = table
                 .get(file.index as usize)
-                .filter(|entry| {
-                    text || entry.change.as_ref().is_some_and(|change| change.protected)
-                })
-                .ok_or_else(|| invalid("recovery entry is unavailable"))?;
-            let kind = change_kind(file.current.is_some(), file.restored.is_some())?;
-            if file.restored.is_some() != entry.before.is_some()
-                || paths
-                    .iter()
-                    .any(|(root, path)| *root == entry.root && path == &entry.rel_path)
+                .filter(|e| source.kind.is_text() || e.change.as_ref().is_some_and(|c| c.protected))
+                .ok_or_else(|| invalid("recovery entry unavailable"))?;
+            if !selected.insert(file.index)
+                || entry.before.as_ref().map(|v| &v.sha256) != file.restored.as_ref()
             {
                 return Err(invalid("restore file does not match its recorded change"));
             }
-            let identity = &roots[entry.root as usize].directory_identity;
-            annotations.push((
-                entry.root,
-                lineage(identity, &entry.rel_path),
-                RecordedChange {
+            let kind = change_kind(file.current.is_some(), file.restored.is_some())?;
+            let mut bytes = None;
+            for (sha, metadata) in [(&file.current, false), (&file.metadata, true)] {
+                let Some(sha) = sha else { continue };
+                if live.contains_key(sha) || !pending.insert(sha.clone()) {
+                    continue;
+                }
+                if bytes.is_none() {
+                    bytes = Some(load(position)?)
+                }
+                let frame = bytes.as_ref().unwrap().frame(metadata, sha)?;
+                planned_bytes += round_block(frame.len() as u64);
+            }
+            entries.push(Entry {
+                root: entry.root,
+                rel_path: entry.rel_path.clone(),
+                attributes: None,
+                lineage: lineage(
+                    &roots[entry.root as usize].directory_identity,
+                    &entry.rel_path,
+                ),
+                before: file.current.as_ref().map(|sha| ObjRef {
+                    sha256: sha.clone(),
+                    bases: live.get(sha).cloned().unwrap_or_default(),
+                }),
+                after: entry.before.clone(),
+                metadata: file.metadata.clone(),
+                change: Some(RecordedChange {
                     kind,
-                    before_sha256: file.current.map(hash),
-                    after_sha256: file.restored.map(hash),
-                    size: file
-                        .restored
-                        .or(file.current)
-                        .map_or(0, |raw| raw.len() as u64),
+                    before_sha256: file.current.clone(),
+                    after_sha256: file.restored.clone(),
+                    size: file.size,
                     protected: true,
-                },
-            ));
-            paths.push((entry.root, entry.rel_path.clone()));
+                }),
+            });
         }
+        let snapshot = SnapshotState {
+            input: None,
+            restore_states: vec![MemberState::Prepared; entries.len()],
+            roots: roots
+                .into_iter()
+                .map(|r| SnapshotRootState {
+                    directory_identity: r.directory_identity,
+                    baseline: None,
+                    manifest: None,
+                })
+                .collect(),
+            batches: vec![],
+            started_at_ms: request.now_ms,
+            finished_at_ms: None,
+        };
         let backup = BackupRequest {
             scope: request.scope,
             conversation: request.conversation,
@@ -218,38 +397,73 @@ impl LockedVault {
             generation: request.generation,
             kind: RecordKind::CommandRestore,
             directory_identity: &directory_identity,
-            entries: request
-                .files
-                .iter()
-                .zip(&paths)
-                .map(|(file, (_, path))| EntryInput {
-                    rel_path: path,
-                    before: file.current,
-                    after: file.restored,
-                    metadata: file.metadata,
-                })
-                .collect(),
+            entries: vec![],
             transaction: None,
             now_ms: request.now_ms,
         };
-        let encoded = self.encode(&backup)?;
-        let annotation = Annotation {
-            snapshot: SnapshotState {
-                roots: roots
-                    .into_iter()
-                    .map(|root| SnapshotRootState {
-                        directory_identity: root.directory_identity,
-                        baseline: None,
-                        manifest: None,
-                    })
-                    .collect(),
-                batches: Vec::new(),
-                started_at_ms: request.now_ms,
-                finished_at_ms: None,
+        let (storage, table_frame) = Self::entries_storage(entries.clone())?;
+        self.commit_backup(
+            &backup,
+            PreparedBackup {
+                entries,
+                planned_bytes,
+                snapshot: Some(snapshot),
             },
-            entries: annotations,
+            reserve,
+            |vault, _, _, _| {
+                let mut total = 0;
+                for (position, file) in request.files.iter().enumerate() {
+                    let mut bytes = None;
+                    for (sha, metadata) in [(&file.current, false), (&file.metadata, true)] {
+                        let Some(sha) = sha else { continue };
+                        if !pending.remove(sha) {
+                            continue;
+                        }
+                        if bytes.is_none() {
+                            bytes = Some(load(position)?)
+                        }
+                        let frame = bytes.as_ref().unwrap().frame(metadata, sha)?;
+                        total += vault.publish(&namespace, sha, &frame)?;
+                    }
+                }
+                if let Some((sha, frame)) = table_frame {
+                    total += vault.publish(&namespace, &sha, &frame)?;
+                }
+                Ok((storage, total))
+            },
+        )
+    }
+
+    /// Persist the per-file boundary before and after its visible change.
+    pub fn record_restore_step(
+        &mut self,
+        scope: &Scope,
+        id: &str,
+        index: usize,
+        result: Option<RestoreSettlement>,
+    ) -> io::Result<()> {
+        let record = self
+            .ledger
+            .records
+            .get_mut(id)
+            .filter(|r| {
+                &r.scope == scope
+                    && r.change == ChangeState::CommitIntent
+                    && r.kind == RecordKind::CommandRestore
+            })
+            .ok_or_else(|| invalid("restore is not committing"))?;
+        let state = record
+            .snapshot
+            .as_mut()
+            .and_then(|s| s.restore_states.get_mut(index))
+            .ok_or_else(|| invalid("restore entry unavailable"))?;
+        *state = match (*state, result) {
+            (MemberState::Prepared, None) => MemberState::Intent,
+            (MemberState::Intent, Some(outcome)) => outcome.into(),
+            _ => return Err(invalid("restore member already committed")),
         };
-        self.backup_annotated(backup, encoded, expected_epoch, reserve, Some(annotation))
+        record.revision += 1;
+        self.persist()
     }
 
     /// Keep confirmed writes available for undo. Preserve the saved bytes of
@@ -272,25 +486,12 @@ impl LockedVault {
             })
             .ok_or_else(|| invalid("recovery operation unavailable"))?
             .clone();
-        let entries = self.entry_table(&record)?;
-        if entries.len() != applied.len() {
+        if record.restore_states().len() != applied.len() {
             return Err(invalid("restore results do not match the record"));
         }
         let has_unknown = applied.contains(&RestoreSettlement::Unknown);
         let confirmed = applied.contains(&RestoreSettlement::Restored);
-        let kept: Vec<Entry> = entries
-            .into_iter()
-            .zip(applied)
-            .filter_map(|(mut entry, applied)| match applied {
-                RestoreSettlement::Restored => Some(entry),
-                RestoreSettlement::Unchanged => None,
-                RestoreSettlement::Unknown => {
-                    entry.change.as_mut().expect("restore entry").protected = false;
-                    Some(entry)
-                }
-            })
-            .collect();
-        if kept.is_empty() {
+        if !confirmed && !has_unknown {
             let previous = self.ledger.records[id].clone();
             let record = self.ledger.records.get_mut(id).unwrap();
             record.expires_at_ms = now_ms.min(record.expires_at_ms);
@@ -301,20 +502,17 @@ impl LockedVault {
             return Ok(self.ledger.records[id].clone());
         }
         let previous = self.ledger.records[id].clone();
-        if kept.len() != applied.len() || has_unknown {
-            let (table, frame) = Self::table_storage(&EntryTable {
-                entries: kept,
-                ..EntryTable::default()
-            })?;
-            let (sha, frame) = frame.unwrap();
-            let namespace = record.namespace();
-            if self.stored_chain(&namespace, &sha)?.is_none() {
-                let written = self.publish(&namespace, &sha, &frame)?;
-                self.ledger.records.get_mut(id).unwrap().published_bytes += written;
-            }
-            self.ledger.records.get_mut(id).unwrap().entries = table;
-        }
         let record = self.ledger.records.get_mut(id).unwrap();
+        for (slot, outcome) in record
+            .snapshot
+            .as_mut()
+            .unwrap()
+            .restore_states
+            .iter_mut()
+            .zip(applied)
+        {
+            *slot = (*outcome).into();
+        }
         record.snapshot.as_mut().unwrap().finished_at_ms = Some(now_ms);
         if let Err(err) = Self::rebill(record) {
             self.ledger.records.insert(id.into(), previous);

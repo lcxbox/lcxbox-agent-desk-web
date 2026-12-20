@@ -1400,7 +1400,7 @@ impl<U: SignalingUser> SignalingHandler<U> {
                 }
             }
 
-            SignalingType::FileRecoveryManaged => {
+            SignalingType::InputSnapshotPrepared | SignalingType::InputSnapshotSealed | SignalingType::InputSnapshotQueried | SignalingType::FileRecoveryManaged => {
                 // Recovery material is consumed only by an authenticated central waiter.
                 // Never relay a device-provided destination to an arbitrary browser.
                 if let Some(observer) = self.file_recovery_observer.clone() {
@@ -1465,7 +1465,7 @@ impl<U: SignalingUser> SignalingHandler<U> {
             | SignalingType::SelectAiAgentSession
             | SignalingType::RequestDocumentPreviewPage
             | SignalingType::ManageScheduledTasks
-            | SignalingType::ManageFileRecovery
+            | SignalingType::PrepareInputSnapshot | SignalingType::SealInputSnapshot | SignalingType::QueryInputSnapshot | SignalingType::ManageFileRecovery
             | SignalingType::StageComputerActionPayload => {
                 let to_forward = if let Some(authorizer) = self.control_authorizer.clone() {
                     match authorizer

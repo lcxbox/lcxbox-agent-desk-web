@@ -126,6 +126,17 @@ fn apply(
             )
         };
         match command {
+            FileRecoveryQuotaCommand::EnterWriter {
+                id,
+                roots,
+                restoring,
+            } => {
+                quota.enter_writer(os_user, &id, roots, restoring)?;
+            }
+            FileRecoveryQuotaCommand::FinishWriter { id } => {
+                let overlap = quota.finish_writer(os_user, &id)?;
+                return Ok(FileRecoveryQuotaOutcome::WriterFinished { overlap });
+            }
             FileRecoveryQuotaCommand::BeginEpochCleanup { expected_epoch } => {
                 return Ok(epoch(quota.begin_epoch_cleanup(os_user, expected_epoch)?));
             }

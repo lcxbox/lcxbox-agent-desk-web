@@ -721,6 +721,7 @@ pub(super) async fn confirm_exec_device_switch_caps_manager_authorization() {
     ctx.settings.write().await.ai_policy.exec_enabled = false;
     // Manager authorization grants a far broader mode.
     ctx.inbound_authz = Some(AuthorizationBlock {
+        snapshot_input: None,
         file_recovery_registration: None,
         version: AUTHORIZATION_BLOCK_VERSION,
         scope: AgentScope {

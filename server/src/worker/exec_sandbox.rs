@@ -108,8 +108,9 @@ pub(crate) fn spawn_windows(
     parts: platform::LaunchParts,
     plan: &ExecPlan,
     job: usize,
+    cwd: Option<String>,
 ) -> SpawnOutcome {
-    platform::spawn(parts, plan, job)
+    platform::spawn(parts, plan, job, cwd)
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -308,6 +309,7 @@ pub(crate) struct SandboxRoots(Vec<SandboxRoot>);
 pub(crate) enum ExecLaunch {
     /// No write restriction: an unrestricted plan.
     Unrestricted,
+    InDirectory(Box<ExecLaunch>, Box<LaunchDirectory>),
     /// A sandboxed pipe execution with its restriction built.
     Sandboxed(PreparedSandbox),
     /// A sandboxed PTY execution: the roots are checked, and the restriction
@@ -322,9 +324,24 @@ pub(crate) enum ExecLaunch {
     Refused(SandboxError),
 }
 
+pub(crate) struct LaunchDirectory {
+    pub path: PathBuf,
+    pub handle: File,
+}
+
 impl ExecLaunch {
+    pub(crate) fn split_directory(self) -> (Self, Option<Box<LaunchDirectory>>) {
+        match self {
+            Self::InDirectory(launch, directory) => (*launch, Some(directory)),
+            other => (other, None),
+        }
+    }
+
     pub(crate) fn is_sandboxed(&self) -> bool {
-        !matches!(self, Self::Unrestricted)
+        match self {
+            Self::InDirectory(launch, _) => launch.is_sandboxed(),
+            _ => !matches!(self, Self::Unrestricted),
+        }
     }
 }
 

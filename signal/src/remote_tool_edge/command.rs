@@ -254,7 +254,7 @@ impl SignalAiAgentTools {
             }
         };
         let prepare = || PrepareCapabilityCall {
-            grant_id: &grant_id,
+            source: desk_diagnose_core::file_model_input::CallAuthority::Grant(grant_id.clone()),
             call_id: &server_call_id,
             turn_id: &self.turn_id,
             input_revision: session.input_revision,
@@ -263,7 +263,7 @@ impl SignalAiAgentTools {
             canonical_input_json: &canonical_input_json,
             call: call_authority.clone(),
             exemption,
-            directory_scope: None,
+            window_digest: None,
         };
         // The consumed grant names the call's authority source.
         let permission = if grant_id == exemption_grant_id {
@@ -424,41 +424,77 @@ impl SignalAiAgentTools {
         let result = match checked {
             Err(error) => Err(error),
             Ok(grant) => {
-                // Snapshots are best effort: without a backup namespace the
-                // device runs the command and reports the snapshot skipped.
-                let file_recovery = if confirmation.plan.snapshot_roots.is_empty() {
-                    None
-                } else {
-                    desk_diagnose_core::future::boxed(|| self.file_recovery_registration())
-                        .await
-                        .inspect_err(|error| {
-                            log::warn!(
-                                "[agent-exec] command snapshot has no backup namespace: {}",
-                                error.message
-                            );
+                desk_diagnose_core::future::boxed(|| async {
+                    // Snapshots are best effort: without a backup namespace the
+                    // device runs the command and reports the snapshot skipped.
+                    let file_recovery = if confirmation.plan.snapshot_roots.is_empty() {
+                        None
+                    } else {
+                        let registration =
+                            desk_diagnose_core::future::boxed(|| self.file_recovery_registration())
+                                .await
+                                .inspect_err(|error| {
+                                    log::warn!(
+                                        "[agent-exec] command snapshot has no backup namespace: {}",
+                                        error.message
+                                    );
+                                })
+                                .ok();
+                        let input = desk_diagnose_core::future::boxed(|| async {
+                            let tx = crate::db::begin_write(
+                                &self.db,
+                                crate::entity::agent_snapshot_input::Entity,
+                            )
+                            .await?;
+                            let input = desk_agent_data_store::snapshot_input::bind(
+                                &tx,
+                                desk_agent_data_store::snapshot_input::Dispatch {
+                                    conversation: &self.run_id,
+                                    actor: &self.actor_id,
+                                    device: &self.target_device_id,
+                                    lease: session.lease_token,
+                                    registration: registration.as_ref(),
+                                    roots: &confirmation.plan.snapshot_roots,
+                                    generation: &dispatch_id,
+                                },
+                            )
+                            .await?;
+                            tx.commit().await?;
+                            Ok::<_, sea_orm::DbErr>(input)
                         })
-                        .ok()
-                        .map(|registration| crate::agent_exec::ExecFileRecovery {
+                        .await
+                        .map_err(|_| {
+                            error(
+                                AgentErrorKind::PermissionDenied,
+                                "command input closed before dispatch",
+                                false,
+                                true,
+                            )
+                        })?;
+                        Some(crate::agent_exec::ExecFileRecovery {
                             conversation_id: self.run_id.clone(),
                             registration,
+                            input,
                         })
-                };
-                desk_diagnose_core::future::boxed(|| async {
-                    self.exec_tools
-                        .execute_preapproved(
-                            &session,
-                            file_recovery,
-                            validation_input,
-                            &confirmation,
-                            &canonical_input_json,
-                            ctx,
-                            ExecRequestId(server_call_id.clone()),
-                            dispatch_id.clone(),
-                            ApprovalId(grant_id),
-                            grant.issued_by.clone().into(),
-                            secret_release(&session, &grant.issued_by),
-                        )
-                        .await
+                    };
+                    desk_diagnose_core::future::boxed(|| async {
+                        self.exec_tools
+                            .execute_preapproved(
+                                &session,
+                                file_recovery,
+                                validation_input,
+                                &confirmation,
+                                &canonical_input_json,
+                                ctx,
+                                ExecRequestId(server_call_id.clone()),
+                                dispatch_id.clone(),
+                                ApprovalId(grant_id),
+                                grant.issued_by.clone().into(),
+                                secret_release(&session, &grant.issued_by),
+                            )
+                            .await
+                    })
+                    .await
                 })
                 .await
             }

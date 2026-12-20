@@ -210,6 +210,7 @@ fn build_wrapper_outcome(
         }
     }
     let authz = AuthorizationBlock {
+        snapshot_input: None,
         file_recovery_registration: None,
         version: AUTHORIZATION_BLOCK_VERSION,
         exec_admission_policy: if scope.granted.contains(&Capability::ShellExecConfirmed) {

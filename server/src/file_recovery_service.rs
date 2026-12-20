@@ -316,6 +316,7 @@ fn execute_locked(
     now: u64,
 ) -> Result<FileRecoveryOutcome, FileRecoveryFailure> {
     match command {
+        FileRecoveryCommand::InputSnapshot { .. } => Err(FileRecoveryFailure::InvalidRequest),
         FileRecoveryCommand::ConfirmClock {
             displayed_time_unix_ms,
             confirmed,

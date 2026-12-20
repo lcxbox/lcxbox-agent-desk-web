@@ -837,8 +837,7 @@ impl From<crate::capability_grant::CapabilityGrantIssuer> for ExecAuthorization 
             CapabilityGrantIssuer::PolicyAuto
             | CapabilityGrantIssuer::UserDecision
             | CapabilityGrantIssuer::ScheduledRun { .. }
-            | CapabilityGrantIssuer::ScheduledRunException(_)
-            | CapabilityGrantIssuer::DirectoryScope(_) => Self::PerAction,
+            | CapabilityGrantIssuer::ScheduledRunException(_) => Self::PerAction,
             CapabilityGrantIssuer::AiApproval(_) => Self::AiReviewed,
             CapabilityGrantIssuer::OwnerNoReview(authority) => Self::OwnerNoReview(authority),
             CapabilityGrantIssuer::ApprovalExemption(exemption) => {

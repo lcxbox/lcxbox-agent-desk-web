@@ -695,11 +695,7 @@ pub(crate) fn is_completed_history_receipt(
     let typed_completion =
         serde_json::from_str::<desk_agent_protocol::OperationOutput>(&message.text)
             .ok()
-            .is_some_and(|output| matches!(output, desk_agent_protocol::OperationOutput::Exec(_)))
-            || serde_json::from_str::<crate::conversation_attachment::command::CommandReceipt>(
-                &message.text,
-            )
-            .is_ok();
+            .is_some_and(|output| matches!(output, desk_agent_protocol::OperationOutput::Exec(_)));
     matches!(message.role, ChatRole::Tool | ChatRole::UntrustedOutput)
         && message.image_data_url.is_none()
         && message.attachment_read.is_none()
@@ -1334,18 +1330,27 @@ mod tests {
                 .contains("stdout")
         );
         let message = session.conversation.last_mut().unwrap();
-        message.text =
-            serde_json::to_string(&crate::conversation_attachment::command::CommandReceipt {
+        message.text = serde_json::to_string(&desk_agent_protocol::OperationOutput::Exec(
+            desk_agent_protocol::ExecOutput {
                 started: true,
                 exit_code: Some(0),
                 termination_signal: None,
                 failure: None,
                 diagnostics: vec![],
                 duration_ms: 5,
-                redactions_applied: false,
-                streams: vec![],
-            })
-            .unwrap();
+                redactions: vec![],
+                file_changes: None,
+                streams: desk_agent_protocol::ExecOutputStreams::Split {
+                    stdout: "ok".into(),
+                    stderr: String::new(),
+                    stdout_total_bytes: 2,
+                    stderr_total_bytes: 0,
+                    stdout_truncated: false,
+                    stderr_truncated: false,
+                },
+            },
+        ))
+        .unwrap();
         message.role = ChatRole::UntrustedOutput;
         message.background_task_id = Some("completed-work".into());
         message.data_envelope = Some(envelope_for(message, Sensitivity::Sensitive));

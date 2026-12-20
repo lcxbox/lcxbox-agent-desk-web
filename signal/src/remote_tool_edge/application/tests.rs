@@ -101,7 +101,14 @@ async fn application_catalog_passes_observation_gate_and_reaches_remote_dispatch
             name: "list_applications".into(),
             arguments_json: arguments.into(),
         };
-        let result = tools.invoke(&call, &grant, now + 60_000).await;
+        let result = tools
+            .invoke(
+                &call,
+                &grant.limits,
+                &desk_diagnose_core::file_model_input::CallAuthority::Grant(grant.grant_id.clone()),
+                now + 60_000,
+            )
+            .await;
         let Err(failure) = result else {
             panic!("offline target unexpectedly succeeded")
         };
@@ -118,7 +125,15 @@ async fn application_catalog_passes_observation_gate_and_reaches_remote_dispatch
         name: "list_applications".into(),
         arguments_json: "{}".into(),
     };
-    let Err(failure) = tools.invoke(&invalid, &grant, now + 60_000).await else {
+    let Err(failure) = tools
+        .invoke(
+            &invalid,
+            &grant.limits,
+            &desk_diagnose_core::file_model_input::CallAuthority::Grant(grant.grant_id.clone()),
+            now + 60_000,
+        )
+        .await
+    else {
         panic!("missing search accepted")
     };
     assert_eq!(failure.error.kind, AgentErrorKind::InvalidInput);

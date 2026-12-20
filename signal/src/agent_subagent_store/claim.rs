@@ -335,6 +335,10 @@ impl SubAgentStore {
             .map_err(|_| invalid())?;
         session.adopt_trigger(TriggerOrigin::SubAgentMailbox, &params.turn_id);
         if let Some(first) = entries.first() {
+            desk_agent_data_store::snapshot_input::claim(&txn, &session, &first.id.to_string())
+                .await?;
+        }
+        if let Some(first) = entries.first() {
             session.conversation.push(
                 mailbox::subagent_input(
                     &mailbox::claim_message_id(&session.conversation_id, first.id),

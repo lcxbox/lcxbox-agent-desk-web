@@ -1,0 +1,1 @@
+{"type":"string","description":"A non-sensitive summary of what the device can recreate after deletion.","enum":["basic_permissions","executable","inherit_parent","missing_attributes","restricted_access"],"x-readme-ref-name":"Recreation"}

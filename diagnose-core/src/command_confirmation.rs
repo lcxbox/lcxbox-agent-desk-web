@@ -989,6 +989,13 @@ pub fn interactive_approval(
 }
 
 impl CommandConfirmation {
+    pub fn displayed_cwd(&self) -> Option<&str> {
+        self.plan.cwd.as_deref().or_else(|| {
+            desk_agent_protocol::exec::implicit_working_directory(None, &self.plan.snapshot_roots)?;
+            Some(self.snapshot.as_ref()?.roots.first()?.path.as_str())
+        })
+    }
+
     pub fn target_connection_id(&self) -> &str {
         // Signaling connection IDs are UUIDs. Worker incarnation IDs can
         // themselves contain separators.

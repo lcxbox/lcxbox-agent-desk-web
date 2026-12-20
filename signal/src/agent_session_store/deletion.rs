@@ -175,6 +175,9 @@ async fn delete_live_session_on(
     now_ms: i64,
 ) -> Result<(PendingEnds, Option<String>), AgentError> {
     let id = row.conversation_id.as_str();
+    desk_agent_data_store::snapshot_input::reports::delete(txn, id)
+        .await
+        .map_err(save_backend)?;
     use desk_agent_data_store::entity::agent_owner_question;
     agent_owner_question::Entity::delete_many()
         .filter(agent_owner_question::Column::ConversationId.eq(id))

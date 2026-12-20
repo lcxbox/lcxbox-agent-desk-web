@@ -119,6 +119,13 @@ impl ScheduleStore {
         let session =
             Self::insert_fresh_session_on(&txn, &authority, input.policy_revision, input.scope)
                 .await?;
+        desk_agent_data_store::snapshot_input::admit(
+            &txn,
+            &session,
+            "scheduled_task",
+            input.run_id,
+        )
+        .await?;
         if target(connections, &task.target_device_id).await? != target_connection_id
             || gate.snapshot() != settings
         {

@@ -508,7 +508,7 @@ impl SignalCapabilityGrantStore {
                 && record.unknown.is_none()
             {
                 let grant = agent_capability_grant::Entity::find()
-                    .filter(agent_capability_grant::Column::GrantId.eq(&payload.grant_id))
+                    .filter(agent_capability_grant::Column::GrantId.eq(payload.require_grant()?))
                     .one(txn)
                     .await?;
                 grant

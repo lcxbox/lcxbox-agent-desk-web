@@ -3,7 +3,11 @@ use crate::provider_preflight::text_file::read_window::ReadMode;
 use serde_json::json;
 
 impl UiReferenceState {
-    pub(crate) fn project_file_message(&self, message: &mut ChatMessage, mode: Option<ReadMode>) {
+    pub(crate) fn project_file_message(
+        &self,
+        message: &mut ChatMessage,
+        locator: Option<&crate::result_model_ids::ResultLocator>,
+    ) {
         if !matches!(
             message.role,
             ChatRole::Tool | ChatRole::UntrustedOutput | ChatRole::SystemEvent
@@ -155,6 +159,22 @@ impl UiReferenceState {
             .and_then(Value::as_object_mut)
         {
             search.remove("directory_snapshot_id");
+            let mut hints = Vec::new();
+            if locator.is_some_and(|l| l.literal_pipe)
+                && search.get("files_matched").and_then(Value::as_u64) == Some(0)
+            {
+                hints.push("Use regex=true for alternatives separated by |.".to_owned());
+            }
+            if search.get("truncation_reason").and_then(Value::as_str) == Some("max_files")
+                && let Some(n) = search.get("files_scanned").and_then(Value::as_u64)
+            {
+                hints.push(format!(
+                    "Stopped after scanning {n} files. Narrow relative_path or file_extensions."
+                ));
+            }
+            if !hints.is_empty() {
+                search.insert("hint".into(), json!(hints.join(" ")));
+            }
             crate::result_model_ids::omit_null_fields(search, &["truncation_reason"]);
             if search.get("truncated").and_then(Value::as_bool) == Some(false) {
                 search.remove("truncated");
@@ -187,7 +207,7 @@ impl UiReferenceState {
             {
                 read.remove("display_name");
             }
-            project_text_window(read, mode);
+            project_text_window(read, locator.and_then(|l| l.text_read));
             if read.get("truncated").and_then(Value::as_bool) == Some(false) {
                 read.remove("truncated");
             }

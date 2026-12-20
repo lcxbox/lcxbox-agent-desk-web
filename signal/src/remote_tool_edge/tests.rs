@@ -1039,7 +1039,8 @@ async fn target_version_gates_block_all_edge_entries_and_allow_central_and_targe
                 name: "read_system_info".into(),
                 arguments_json: "{}".into(),
             },
-            &grant,
+            &grant.limits,
+            &desk_diagnose_core::file_model_input::CallAuthority::Grant(grant.grant_id.clone()),
             u64::MAX,
         )
         .await

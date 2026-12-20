@@ -57,6 +57,9 @@ pub fn signaling_role(t: SignalingType) -> SignalingRole {
         | SignalingType::QueryComputerActionTurn
         | SignalingType::ManageScheduledTasks
         | SignalingType::RequestDocumentPreviewPage
+        | SignalingType::PrepareInputSnapshot
+        | SignalingType::SealInputSnapshot
+        | SignalingType::QueryInputSnapshot
         | SignalingType::ManageFileRecovery
         | SignalingType::StageComputerActionPayload => Request,
 
@@ -97,6 +100,9 @@ pub fn signaling_role(t: SignalingType) -> SignalingRole {
         | SignalingType::ComputerActionTurnStatus
         | SignalingType::ScheduledTasksManaged
         | SignalingType::DocumentPreviewPageUpdated
+        | SignalingType::InputSnapshotPrepared
+        | SignalingType::InputSnapshotSealed
+        | SignalingType::InputSnapshotQueried
         | SignalingType::FileRecoveryManaged
         | SignalingType::ComputerActionPayloadStaged => Response,
 
@@ -139,6 +145,9 @@ pub fn signaling_role(t: SignalingType) -> SignalingRole {
 pub fn response_type_for_request(t: SignalingType) -> Option<SignalingType> {
     Some(match t {
         SignalingType::ManageScheduledTasks => SignalingType::ScheduledTasksManaged,
+        SignalingType::PrepareInputSnapshot => SignalingType::InputSnapshotPrepared,
+        SignalingType::SealInputSnapshot => SignalingType::InputSnapshotSealed,
+        SignalingType::QueryInputSnapshot => SignalingType::InputSnapshotQueried,
         SignalingType::ManageFileRecovery => SignalingType::FileRecoveryManaged,
         SignalingType::SendHeartbeat => SignalingType::HeartbeatAcknowledged,
         SignalingType::FetchConnections => SignalingType::ConnectionsFetched,
@@ -188,6 +197,9 @@ pub fn response_types_for_request(t: SignalingType) -> &'static [SignalingType] 
     use SignalingType::*;
     match t {
         ManageScheduledTasks => &[ScheduledTasksManaged],
+        PrepareInputSnapshot => &[InputSnapshotPrepared],
+        SealInputSnapshot => &[InputSnapshotSealed],
+        QueryInputSnapshot => &[InputSnapshotQueried],
         ManageFileRecovery => &[FileRecoveryManaged],
         SendHeartbeat => &[HeartbeatAcknowledged],
         FetchConnections => &[ConnectionsFetched],
@@ -406,6 +418,9 @@ pub fn is_control_authorizer_frame(t: SignalingType) -> bool {
             | SignalingType::SelectAiAgentSession
             | SignalingType::RequestDocumentPreviewPage
             | SignalingType::ManageScheduledTasks
+            | SignalingType::PrepareInputSnapshot
+            | SignalingType::SealInputSnapshot
+            | SignalingType::QueryInputSnapshot
             | SignalingType::ManageFileRecovery
             | SignalingType::StageComputerActionPayload
     )

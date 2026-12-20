@@ -29,9 +29,10 @@ export interface SnapshotNotice {
 }
 
 export interface CommandRestoreReview {
-    sourceResultCallId: string;
+    sourceResultCallId?: string;
+    inputSnapshotSeq?: number;
     fileCount: number;
-    files: { path: string; rootLabel: string; authorizationSource: 'directory_grant' | 'command_policy'; action: string;
+    files: { path: string; rootLabel: string; authorizationSource: 'directory_grant' | 'command_policy'; action: string; recreation?: string | null;
         overwrite: boolean; readCallId?: string | null; expectedSha256?: string | null }[];
     oneShot: boolean;
 }
@@ -75,11 +76,16 @@ export function validSnapshotNotice(input: unknown): input is SnapshotNotice {
 export function validCommandRestoreReview(input: unknown): input is CommandRestoreReview {
     if (!record(input)) return false;
     const v = input as unknown as CommandRestoreReview;
-    return text(v.sourceResultCallId) && v.oneShot === true && count(v.fileCount, 1)
+    const source = v.inputSnapshotSeq == null
+        ? text(v.sourceResultCallId)
+        : count(v.inputSnapshotSeq, 1) && v.sourceResultCallId == null;
+    return source && v.oneShot === true && count(v.fileCount, 1)
         && Array.isArray(v.files) && v.fileCount === v.files.length && v.files.every(file =>
             record(file) && text(file.path) && text(file.rootLabel)
             && ['command_policy', 'directory_grant'].includes(file.authorizationSource)
             && ['delete', 'rewrite_previous', 'recreate'].includes(file.action)
+            && (file.recreation == null || (file.action === 'recreate'
+                && ['basic_permissions', 'executable', 'inherit_parent'].includes(file.recreation)))
             && typeof file.overwrite === 'boolean' && (file.overwrite
                 ? file.authorizationSource === 'directory_grant' && text(file.readCallId) && sha256(file.expectedSha256)
                 : file.readCallId == null && file.expectedSha256 == null));
@@ -227,12 +233,15 @@ export function CommandRestoreConfirmationCard({ value }: { value: CommandRestor
             {value.files.map((file, index) => <li key={index} className="space-y-1">
                 <p className="break-all font-mono">{rootLabel(t, { kind: file.authorizationSource === 'command_policy' ? 'cwd' : 'grant', label: file.rootLabel })} · {file.path}</p>
                 <p>{t(`pages.aiAgent.commandRestore.action.${file.action}`)}</p>
+                {file.recreation && <p>{t('pages.aiAgent.commandRestore.' + file.recreation)}</p>}
                 {file.overwrite && <p role="alert" className={warning}>{t('pages.aiAgent.commandRestore.overwrite')} · {file.readCallId} · {file.expectedSha256}</p>}
             </li>)}
         </ul>
         <p>{t('pages.aiAgent.commandRestore.conflicts')}</p>
         <p>{t('pages.aiAgent.fileConfirmOneShot')}</p>
-        <p className="break-all">source_result_call_id: {value.sourceResultCallId}</p>
+        {value.inputSnapshotSeq != null
+            ? <p>{t('pages.aiAgent.inputReport.baseline', { seq: value.inputSnapshotSeq })}</p>
+            : <p className="break-all">source_result_call_id: {value.sourceResultCallId}</p>}
     </div>;
 }
 

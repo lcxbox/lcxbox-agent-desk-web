@@ -169,7 +169,10 @@ async fn prepare_on_inner(
     }
     let grant_row = desk_diagnose_core::future::boxed(|| async {
         agent_capability_grant::Entity::find()
-            .filter(agent_capability_grant::Column::GrantId.eq(&prepared.grant_id))
+            .filter(
+                agent_capability_grant::Column::GrantId
+                    .eq(prepared.source.grant_id().ok_or_else(invalid)?),
+            )
             .one(txn)
             .await
     })

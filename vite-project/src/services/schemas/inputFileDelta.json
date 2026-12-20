@@ -1,0 +1,1 @@
+{"type":"object","required":["path","kind","protected","restorable"],"properties":{"kind":{"type":"string","enum":["added","modified","deleted"],"x-readme-ref-name":"ExecFileChangeKind"},"path":{"type":"string"},"protected":{"type":"boolean"},"restorable":{"type":"boolean"}},"x-readme-ref-name":"InputFileDelta"}

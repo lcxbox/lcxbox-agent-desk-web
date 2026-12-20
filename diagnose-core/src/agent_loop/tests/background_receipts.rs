@@ -29,7 +29,11 @@ fn waiter() -> ScriptModel {
     ScriptModel {
         turns: RefCell::new(
             [
-                tool_use_args("c2", "wait_for_task", r#"{"task_id":"exec_task9"}"#),
+                tool_use_args(
+                    "c2",
+                    "wait_for_task",
+                    r#"{"background_task_id":"exec_task9"}"#,
+                ),
                 answer("done"),
             ]
             .into(),
@@ -59,7 +63,11 @@ fn failed_receipt() -> WaitOutcome {
 #[tokio::test]
 async fn failed_background_receipt_stops_open_group_then_delivers_original_failure() {
     let sess = original_task_session();
-    let mut first = tool_use_args("c2", "wait_for_task", r#"{"task_id":"exec_task9"}"#);
+    let mut first = tool_use_args(
+        "c2",
+        "wait_for_task",
+        r#"{"background_task_id":"exec_task9"}"#,
+    );
     first.tool_calls.push(ToolCall {
         id: "c3".into(),
         name: "exec_command".into(),
@@ -69,7 +77,11 @@ async fn failed_background_receipt_stops_open_group_then_delivers_original_failu
         turns: RefCell::new(
             [
                 first,
-                tool_use_args("c4", "wait_for_task", r#"{"task_id":"exec_task9"}"#),
+                tool_use_args(
+                    "c4",
+                    "wait_for_task",
+                    r#"{"background_task_id":"exec_task9"}"#,
+                ),
                 answer("failed"),
             ]
             .into(),
@@ -157,8 +169,16 @@ async fn unknown_then_late_failure_reconciles_original_anchor_without_new_execut
     let model = ScriptModel {
         turns: RefCell::new(
             [
-                tool_use_args("c2", "wait_for_task", r#"{"task_id":"exec_task9"}"#),
-                tool_use_args("c3", "wait_for_task", r#"{"task_id":"exec_task9"}"#),
+                tool_use_args(
+                    "c2",
+                    "wait_for_task",
+                    r#"{"background_task_id":"exec_task9"}"#,
+                ),
+                tool_use_args(
+                    "c3",
+                    "wait_for_task",
+                    r#"{"background_task_id":"exec_task9"}"#,
+                ),
                 answer("failed"),
             ]
             .into(),
@@ -272,11 +292,15 @@ async fn failed_background_receipt_rejects_invalid_data_and_save_failures_withou
 #[tokio::test]
 async fn background_receipt_wait_in_a_batch_does_not_split_or_ack_an_open_tool_group() {
     let sess = original_task_session();
-    let mut first = tool_use_args("c2", "wait_for_task", r#"{"task_id":"exec_task9"}"#);
+    let mut first = tool_use_args(
+        "c2",
+        "wait_for_task",
+        r#"{"background_task_id":"exec_task9"}"#,
+    );
     first.tool_calls.push(ToolCall {
         id: "c3".into(),
         name: "wait_for_task".into(),
-        arguments_json: r#"{"task_id":"exec_task9"}"#.into(),
+        arguments_json: r#"{"background_task_id":"exec_task9"}"#.into(),
     });
     let model = ScriptModel {
         turns: RefCell::new([first, answer("done")].into()),
@@ -486,8 +510,16 @@ async fn background_unknown_wait_retains_original_anchor_for_late_completion() {
     let model = ScriptModel {
         turns: RefCell::new(
             [
-                tool_use_args("c2", "wait_for_task", r#"{"task_id":"exec_task9"}"#),
-                tool_use_args("c3", "wait_for_task", r#"{"task_id":"exec_task9"}"#),
+                tool_use_args(
+                    "c2",
+                    "wait_for_task",
+                    r#"{"background_task_id":"exec_task9"}"#,
+                ),
+                tool_use_args(
+                    "c3",
+                    "wait_for_task",
+                    r#"{"background_task_id":"exec_task9"}"#,
+                ),
                 answer("done"),
             ]
             .into(),
@@ -836,7 +868,11 @@ async fn a_wait_reusing_the_command_s_call_id_gets_its_own_result() {
     let model = ScriptModel {
         turns: RefCell::new(
             [
-                tool_use_args("c1", "wait_for_task", r#"{"task_id":"exec_task9"}"#),
+                tool_use_args(
+                    "c1",
+                    "wait_for_task",
+                    r#"{"background_task_id":"exec_task9"}"#,
+                ),
                 answer("done"),
             ]
             .into(),
@@ -886,8 +922,16 @@ async fn reused_wait_ids_leave_the_command_s_receipt_the_anchor_of_an_unknown_ou
     let model = ScriptModel {
         turns: RefCell::new(
             [
-                tool_use_args("c1", "wait_for_task", r#"{"task_id":"exec_task9"}"#),
-                tool_use_args("c1", "wait_for_task", r#"{"task_id":"exec_task9"}"#),
+                tool_use_args(
+                    "c1",
+                    "wait_for_task",
+                    r#"{"background_task_id":"exec_task9"}"#,
+                ),
+                tool_use_args(
+                    "c1",
+                    "wait_for_task",
+                    r#"{"background_task_id":"exec_task9"}"#,
+                ),
                 answer("unknown"),
             ]
             .into(),

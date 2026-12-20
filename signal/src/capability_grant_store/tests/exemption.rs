@@ -69,7 +69,7 @@ fn command_request<'a>(
     operations: &'a [String],
 ) -> PrepareCapabilityCall<'a> {
     PrepareCapabilityCall {
-        grant_id,
+        source: desk_diagnose_core::file_model_input::CallAuthority::Grant(grant_id.into()),
         call_id,
         turn_id: "turn-1",
         input_revision: 1,
@@ -101,7 +101,7 @@ fn command_request<'a>(
             now_unix_ms: 500,
         },
         exemption: Some(ApprovalExemption::CommandTemplate),
-        directory_scope: None,
+        window_digest: None,
     }
 }
 

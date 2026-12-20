@@ -340,6 +340,7 @@ fn file_recovery_context(
         && !registration.os_user.chars().any(char::is_control))
     .then(
         || desk_ipc_protocol::message::FileRecoveryExecutionContext {
+            snapshot_input: authz.snapshot_input.clone(),
             execution_epoch: registration.execution_epoch,
             authority: authority.clone(),
             conversation_id: conversation_id.clone(),
@@ -830,19 +831,60 @@ async fn dispatch_root_edge_exec_pty(
     tokio::spawn(async move {
         let mut started = false;
         let (done_tx, done_rx) = tokio::sync::watch::channel(false);
-        let result = crate::daemon::linux_exec_pty::run_root_pty(
-            payload.clone(),
-            registration,
-            session_registry,
-            carrier.clone(),
-            control_rx,
-            Arc::clone(&task_ctx.exec_ledger),
-            |containment_identity| {
-                started = true;
-                start_root_pty_progress(&task_ctx, &task_request_id, containment_identity, done_rx);
-            },
-        )
+        let root = task_ctx
+            .settings
+            .read()
+            .await
+            .paths()
+            .data_root()
+            .to_owned();
+        let writer_id = uuid::Uuid::new_v4().to_string();
+        let admitted = tokio::task::spawn_blocking({
+            let root = root.clone();
+            let id = writer_id.clone();
+            move || {
+                crate::file_recovery_service::open_device_quota(&root)?
+                    .lock()?
+                    .enter_writer("daemon-root", &id, vec![], false)
+            }
+        })
         .await;
+        let result = if matches!(admitted, Ok(Ok(()))) {
+            let result = crate::daemon::linux_exec_pty::run_root_pty(
+                payload.clone(),
+                registration,
+                session_registry,
+                carrier.clone(),
+                control_rx,
+                Arc::clone(&task_ctx.exec_ledger),
+                |containment_identity| {
+                    started = true;
+                    start_root_pty_progress(
+                        &task_ctx,
+                        &task_request_id,
+                        containment_identity,
+                        done_rx,
+                    );
+                },
+            )
+            .await;
+            if !started
+                || matches!(&result,Ok(execution) if matches!(&execution.outcome,AgentOutcome::Ok(desk_agent_protocol::OperationOutput::Exec(output)) if !output.outcome_unknown()))
+            {
+                let retired = tokio::task::spawn_blocking(move || {
+                    crate::file_recovery_service::open_device_quota(&root)?
+                        .lock()?
+                        .finish_writer("daemon-root", &writer_id)
+                })
+                .await;
+                if !matches!(retired, Ok(Ok(_))) {
+                    log::warn!("root PTY file writer settlement pending");
+                }
+            }
+            result
+        } else {
+            Err("root PTY writer registration unavailable".into())
+        };
         done_tx.send_replace(true);
 
         let (outcome, spawn_failure) = match result {

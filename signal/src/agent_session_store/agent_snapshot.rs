@@ -139,6 +139,7 @@ impl SignalAgentSessionStore {
 
 /// One snapshot read inside a caller-owned transaction, before any write-back.
 struct LoadedSnapshot {
+    input_reports: Vec<desk_agent_protocol::exec::InputFileReport>,
     row: agent_session::Model,
     session: PersistedAgentSession,
     tasks: Vec<BackgroundTaskRecord>,
@@ -160,6 +161,7 @@ impl LoadedSnapshot {
         let mut snapshot = snapshot_from_session(self.row, self.session);
         snapshot.seq = self.seq;
         snapshot.subagents = self.subagents;
+        snapshot.input_reports = self.input_reports;
         AgentSnapshot {
             session: snapshot,
             background_tasks: self.tasks,
@@ -232,6 +234,8 @@ async fn load_snapshot_on(
     let goal = crate::agent_goal_store::load_latest_for_subject(txn, run, actor, device).await?;
     let pending_goal_open_request =
         crate::agent_goal_open_store::pending_for_subject(txn, run, actor, device).await?;
+    let input_reports =
+        desk_agent_data_store::snapshot_input::reports::visible(txn, &session, now).await?;
     let mut hasher = Sha256::new();
     hasher.update((row.state_json.len() as u64).to_le_bytes());
     hasher.update(row.state_json.as_bytes());
@@ -240,6 +244,7 @@ async fn load_snapshot_on(
         DigestWriter(&mut hasher),
         &(
             &tasks,
+            &input_reports,
             &grants,
             &subagents,
             &goal,
@@ -262,6 +267,7 @@ async fn load_snapshot_on(
             .ok_or_else(|| sea_orm::DbErr::Custom("Agent snapshot sequence exhausted".into()))?
     };
     Ok(Some(LoadedSnapshot {
+        input_reports,
         row,
         session,
         tasks,

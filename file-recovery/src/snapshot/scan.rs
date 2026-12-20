@@ -47,9 +47,15 @@ pub(crate) struct Rules {
     levels: HashMap<String, Gitignore>,
 }
 impl Rules {
+    pub(crate) fn includes(&self, path: &str) -> bool {
+        !path
+            .split('/')
+            .any(|name| internal_stage(name) || BUILTIN_EXCLUDES.contains(&name))
+            && !self.ignored(path, false)
+    }
     /// Read a directory's ignore files. Unreadable files and invalid lines
     /// add no rules.
-    fn load(&mut self, directory: &File, rel: &str) {
+    pub(crate) fn load(&mut self, directory: &File, rel: &str) {
         let mut builder = GitignoreBuilder::new(".");
         let mut lines = 0;
         for name in IGNORE_FILES {
@@ -125,7 +131,37 @@ pub(crate) struct Walk<'a> {
 /// Receives the parent handle, name, root-relative path and stat of a file.
 pub(crate) type Visit<'a> = dyn FnMut(&File, &str, String, Stat) -> Result<(), Stop> + 'a;
 
+fn internal_stage(name: &str) -> bool {
+    if let Some(id) = name.strip_prefix(".lad-artifact-") {
+        return id.len() == 36
+            && id.bytes().enumerate().all(|(i, c)| {
+                if matches!(i, 8 | 13 | 18 | 23) {
+                    c == b'-'
+                } else {
+                    c.is_ascii_hexdigit()
+                }
+            });
+    }
+    if name
+        .strip_prefix(".agent-restore-")
+        .is_some_and(crate::valid_id)
+    {
+        return true;
+    }
+    if let Some(id) = name.strip_prefix(".agent-transaction-") {
+        return crate::valid_id(id);
+    }
+    name.strip_prefix(".agent-restore-")
+        .and_then(|v| v.split_once('-'))
+        .is_some_and(|(prefix, index)| {
+            prefix.len() == 16
+                && prefix.bytes().all(|c| c.is_ascii_hexdigit())
+                && index.parse::<usize>().is_ok()
+        })
+}
+
 struct Level {
+    identity: String,
     directory: File,
     rel: String,
     names: std::vec::IntoIter<String>,
@@ -134,20 +170,28 @@ struct Level {
 /// Visit every included regular file of a root with its parent handle,
 /// name, root-relative path and stat.
 pub(crate) fn walk(root: &File, walk: Walk<'_>, visit: &mut Visit<'_>) -> Result<(), Stop> {
-    let device = scan_fs::stat(root)?.device;
-    let level = |directory: File, rel: String, rules: &mut Rules| -> io::Result<Level> {
-        if walk.load_rules {
-            rules.load(&directory, &rel);
-        }
-        let mut names = scan_fs::list(&directory)?;
-        names.sort();
-        Ok(Level {
-            directory,
-            rel,
-            names: names.into_iter(),
-        })
-    };
-    let mut stack = vec![level(root.try_clone()?, String::new(), walk.rules)?];
+    let root_stat = scan_fs::stat(root)?;
+    let device = root_stat.device;
+    let level =
+        |directory: File, rel: String, identity: String, rules: &mut Rules| -> io::Result<Level> {
+            if walk.load_rules {
+                rules.load(&directory, &rel);
+            }
+            let mut names = scan_fs::list(&directory)?;
+            names.sort();
+            Ok(Level {
+                identity,
+                directory,
+                rel,
+                names: names.into_iter(),
+            })
+        };
+    let mut stack = vec![level(
+        root.try_clone()?,
+        String::new(),
+        root_stat.file_id,
+        walk.rules,
+    )?];
     loop {
         let depth = stack.len();
         let Some(current) = stack.last_mut() else {
@@ -165,10 +209,13 @@ pub(crate) fn walk(root: &File, walk: Walk<'_>, visit: &mut Visit<'_>) -> Result
         } else {
             format!("{}/{name}", current.rel)
         };
-        if BUILTIN_EXCLUDES.contains(&name.as_str()) || validate_rel_path(&path, false).is_err() {
+        if internal_stage(&name)
+            || BUILTIN_EXCLUDES.contains(&name.as_str())
+            || validate_rel_path(&path, false).is_err()
+        {
             continue;
         }
-        let Some(stat) = scan_fs::stat_at(&current.directory, &name)? else {
+        let Some(mut stat) = scan_fs::stat_at(&current.directory, &name)? else {
             continue;
         };
         match stat.kind {
@@ -183,7 +230,7 @@ pub(crate) fn walk(root: &File, walk: Walk<'_>, visit: &mut Visit<'_>) -> Result
                 if scan_fs::stat(&directory)?.file_id != stat.file_id {
                     continue;
                 }
-                let Ok(next) = level(directory, path, walk.rules) else {
+                let Ok(next) = level(directory, path, stat.file_id, walk.rules) else {
                     continue;
                 };
                 stack.push(next);
@@ -196,6 +243,7 @@ pub(crate) fn walk(root: &File, walk: Walk<'_>, visit: &mut Visit<'_>) -> Result
                 if *walk.files > walk.max_files {
                     return Err(Stop::Skip(SkipReason::TooManyFiles));
                 }
+                stat.attributes.parent = current.identity.clone();
                 visit(&current.directory, &name, path, stat)?;
             }
             Kind::Other => (),
@@ -206,7 +254,7 @@ pub(crate) fn walk(root: &File, walk: Walk<'_>, visit: &mut Visit<'_>) -> Result
 
 /// Read a file's content up to the text bound. `None` when the file is
 /// larger than the bound.
-pub(crate) fn read_bounded(file: File) -> io::Result<Option<Vec<u8>>> {
+pub(crate) fn read_bounded(file: &File) -> io::Result<Option<Vec<u8>>> {
     #[cfg(test)]
     CONTENT_READS.with(|reads| reads.set(reads.get() + 1));
     let mut bytes = Vec::new();

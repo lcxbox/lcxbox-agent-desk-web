@@ -1138,7 +1138,6 @@ pub(super) async fn run<M: FnMut() -> String>(
                             call,
                             remaining,
                             &mut (state.mint),
-                            &mut state.deferred_acks,
                             sink,
                             &tool_observation,
                         )

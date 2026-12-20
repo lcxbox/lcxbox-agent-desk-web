@@ -41,6 +41,8 @@ pub mod agent_skill_proposal;
 pub mod agent_skill_scan;
 pub mod agent_skill_scope;
 pub mod agent_skill_version;
+pub mod agent_snapshot_input;
+pub mod agent_snapshot_root;
 pub mod agent_source_suppression;
 pub mod agent_source_use;
 pub mod agent_subagent;
@@ -72,6 +74,8 @@ pub fn register_schema(schema: sea_orm::SchemaBuilder) -> sea_orm::SchemaBuilder
         .register(agent_source_suppression::Entity)
         .register(agent_source_use::Entity)
         .register(agent_main_request::Entity)
+        .register(agent_snapshot_input::Entity)
+        .register(agent_snapshot_root::Entity)
         .register(agent_issue_reply::Entity)
         .register(agent_issue_subscription::Entity)
         .register(agent_issue_admission::Entity)

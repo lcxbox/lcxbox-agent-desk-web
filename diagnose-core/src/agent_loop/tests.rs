@@ -6122,7 +6122,11 @@ async fn wait_for_task_completes_clears_executing_and_acks() {
     let model = ScriptModel {
         turns: RefCell::new(
             [
-                tool_use_args("c2", "wait_for_task", r#"{"task_id":"exec_task9"}"#),
+                tool_use_args(
+                    "c2",
+                    "wait_for_task",
+                    r#"{"background_task_id":"exec_task9"}"#,
+                ),
                 answer("it finished"),
             ]
             .into(),
@@ -6185,7 +6189,11 @@ async fn wait_for_task_still_running_keeps_the_task() {
     let model = ScriptModel {
         turns: RefCell::new(
             [
-                tool_use_args("c2", "wait_for_task", r#"{"task_id":"exec_task9"}"#),
+                tool_use_args(
+                    "c2",
+                    "wait_for_task",
+                    r#"{"background_task_id":"exec_task9"}"#,
+                ),
                 answer("still going"),
             ]
             .into(),
@@ -6247,7 +6255,11 @@ async fn wait_for_task_unknown_degrades_to_outcome_unknown() {
     let model = ScriptModel {
         turns: RefCell::new(
             [
-                tool_use_args("c2", "wait_for_task", r#"{"task_id":"exec_task9"}"#),
+                tool_use_args(
+                    "c2",
+                    "wait_for_task",
+                    r#"{"background_task_id":"exec_task9"}"#,
+                ),
                 answer("its outcome is unknown"),
             ]
             .into(),
@@ -7998,7 +8010,7 @@ async fn unavailable_wait_result_image_fails_closed_clears_task_and_acks() {
             [tool_use_args(
                 "c2",
                 "wait_for_task",
-                r#"{"task_id":"exec_task9"}"#,
+                r#"{"background_task_id":"exec_task9"}"#,
             )]
             .into(),
         ),

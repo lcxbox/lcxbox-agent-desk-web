@@ -163,8 +163,16 @@ async fn waiting_for_a_service_is_refused_while_a_command_beside_it_is_awaited()
     let model = ScriptModel {
         turns: RefCell::new(
             [
-                tool_use_args("w1", "wait_for_task", r#"{"task_id":"exec_service"}"#),
-                tool_use_args("w2", "wait_for_task", r#"{"task_id":"exec_command_task"}"#),
+                tool_use_args(
+                    "w1",
+                    "wait_for_task",
+                    r#"{"background_task_id":"exec_service"}"#,
+                ),
+                tool_use_args(
+                    "w2",
+                    "wait_for_task",
+                    r#"{"background_task_id":"exec_command_task"}"#,
+                ),
                 answer("done"),
             ]
             .into(),
@@ -241,7 +249,7 @@ async fn read_task_output_records_the_device_output_as_the_call_result() {
         .push_back(crate::seam::TaskOutputRead {
             output: output(&content),
             data_envelope: None,
-            settled_event_id: None,
+            completion: None,
         });
     let reg = registry();
     let clock = || "t".to_string();
@@ -589,7 +597,7 @@ async fn the_next_turn_reads_the_output_of_a_finished_command() {
         .push_back(crate::seam::TaskOutputRead {
             output: output(&content),
             data_envelope: None,
-            settled_event_id: None,
+            completion: None,
         });
     let reg = registry();
     let clock = || "t".to_string();
@@ -686,7 +694,7 @@ async fn the_largest_read_is_delivered_whole_lines_first() {
                 document_preview: None,
             },
             data_envelope: None,
-            settled_event_id: None,
+            completion: None,
         });
     let reg = registry();
     let clock = || "2026-06-20T00:01:00Z".to_string();
@@ -724,7 +732,7 @@ async fn the_largest_read_is_delivered_whole_lines_first() {
 }
 
 #[tokio::test]
-async fn a_settled_read_retires_the_task_and_acks_after_the_whole_group() {
+async fn a_full_read_saves_the_original_receipt_before_acknowledging() {
     let sess = seeded(vec![]);
     let content = crate::wait_tools::task_output_content_with_meta(
         "exec_service",
@@ -761,7 +769,14 @@ async fn a_settled_read_retires_the_task_and_acks_after_the_whole_group() {
         .push_back(crate::seam::TaskOutputRead {
             output: output(&content),
             data_envelope: None,
-            settled_event_id: Some("work:8:done".into()),
+            completion: Some(Box::new(crate::seam::CommandCompletion {
+                action: service(),
+                original_call_id: "original".into(),
+                failed: true,
+                output: output("original command failure"),
+                event_id: "work:8:done".into(),
+                data_envelope: None,
+            })),
         });
     let reg = registry();
     let clock = || "t".to_string();
@@ -777,11 +792,8 @@ async fn a_settled_read_retires_the_task_and_acks_after_the_whole_group() {
     let saved = sess.inner.borrow();
     let saved = saved.as_ref().unwrap();
     let read = result(saved, "r1");
-    assert_ne!(
-        read.message_id, "work:8:done",
-        "read result keeps its own freshly minted message_id"
-    );
-    assert_eq!(read.text, content);
+    assert_eq!(read.message_id, "work:8:done");
+    assert_eq!(read.text, "original command failure");
     assert_eq!(saved.execution_state, ExecutionState::None);
     assert_eq!(*scripted.acks.borrow(), vec!["work:8:done".to_string()]);
 }

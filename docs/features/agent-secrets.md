@@ -36,7 +36,7 @@ A command that uses a secret always needs approval, even if it matches a command
 
 ### Command results
 
-Before command output leaves the device, real values in it are replaced with their placeholders again; file change entries whose path contains a real value are left out. Before anything is sent to a model, the signaling service also looks for this conversation's secret values of 8 bytes or more and replaces them.
+Before command output leaves the device, real values in it are replaced with their placeholders again. Before anything is sent to a model, the signaling service also looks for this conversation's secret values of 8 bytes or more and replaces them.
 
 This protection is best effort: values that are encoded (for example in base64), cut off, split or otherwise transformed, and short values, may not be recognized. Do not have commands print, encode or transform secrets.
 

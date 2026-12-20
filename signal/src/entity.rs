@@ -76,6 +76,8 @@ pub use desk_agent_data_store::entity::agent_model_input_item;
 pub use desk_agent_data_store::entity::agent_model_output;
 pub use desk_agent_data_store::entity::agent_read_projection;
 pub use desk_agent_data_store::entity::agent_retrieval_query;
+pub use desk_agent_data_store::entity::agent_snapshot_input;
+pub use desk_agent_data_store::entity::agent_snapshot_root;
 pub use desk_agent_data_store::entity::agent_source_suppression;
 pub use desk_agent_data_store::entity::{
     agent_issue_admission, agent_issue_event, agent_issue_reply, agent_issue_source,

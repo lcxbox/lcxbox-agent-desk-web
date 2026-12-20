@@ -46,6 +46,18 @@ pub async fn run(
             .collect();
         for (connection, device) in targets {
             let now = jiff::Timestamp::now().as_millisecond();
+            if let Err(error) = collect_snapshot(
+                &db,
+                &connections,
+                &connection,
+                &device,
+                SINGLE_ACCOUNT_USER_ID,
+                None,
+            )
+            .await
+            {
+                log::warn!("snapshot settlement deferred: {error}");
+            }
             let job = match store
                 .claim_for_device(&device, &SINGLE_ACCOUNT_USER_ID.to_string(), now)
                 .await
@@ -148,4 +160,42 @@ pub async fn run(
             }
         }
     }
+}
+
+async fn collect_snapshot(
+    db: &crate::config::connection::DatabaseConnection,
+    connections: &SharedConnectionMap,
+    connection: &str,
+    device: &str,
+    actor: i32,
+    device_id: Option<i32>,
+) -> Result<(), sea_orm::DbErr> {
+    use desk_agent_data_store::snapshot_input::reports;
+    let Some(job) = reports::claim_due(
+        db,
+        device,
+        &actor.to_string(),
+        jiff::Timestamp::now().as_millisecond(),
+    )
+    .await?
+    else {
+        return Ok(());
+    };
+    let Ok(reply) = request_authorized(
+        connections,
+        connection,
+        actor,
+        device_id,
+        reports::request(&job),
+    )
+    .await
+    else {
+        return Ok(());
+    };
+    let FileRecoveryOutcome::InputSnapshot { status, .. } = reply.outcome else {
+        return Ok(());
+    };
+    let txn = crate::db::begin_write(db, crate::entity::agent_snapshot_input::Entity).await?;
+    reports::accept(&txn, &job, &status, jiff::Timestamp::now().as_millisecond()).await?;
+    txn.commit().await
 }

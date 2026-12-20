@@ -1191,7 +1191,7 @@ impl ToolSeam for SignalAiAgentTools {
                 )
             })?;
         let reusable_read_grant_ids = grant_store
-            .reusable_read_grant_ids(&self.run_id, now_ms)
+            .reusable_read_grant_ids(&self.run_id, &grants)
             .await
             .map_err(|e| {
                 error(

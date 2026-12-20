@@ -515,6 +515,18 @@ pub enum SignalingType {
     #[wincode(tag = 655)]
     AiAgentProgressChanged = 655,
 
+    #[wincode(tag = 656)]
+    PrepareInputSnapshot = 656,
+    #[wincode(tag = 657)]
+    InputSnapshotPrepared = 657,
+    #[wincode(tag = 658)]
+    SealInputSnapshot = 658,
+    #[wincode(tag = 659)]
+    InputSnapshotSealed = 659,
+    #[wincode(tag = 660)]
+    QueryInputSnapshot = 660,
+    #[wincode(tag = 661)]
+    InputSnapshotQueried = 661,
     /// Error
     #[wincode(tag = -1)]
     Error = -1,

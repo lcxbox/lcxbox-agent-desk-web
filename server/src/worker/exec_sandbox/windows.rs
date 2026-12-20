@@ -269,7 +269,12 @@ impl LaunchParts {
 
 /// Start `plan` through the launcher inside `job` (the execution's
 /// containment job, as a raw handle value). Blocking.
-pub(crate) fn spawn(parts: LaunchParts, plan: &ExecPlan, job: usize) -> SpawnOutcome {
+pub(crate) fn spawn(
+    parts: LaunchParts,
+    plan: &ExecPlan,
+    job: usize,
+    cwd: Option<String>,
+) -> SpawnOutcome {
     let job = HANDLE(job as *mut c_void);
     let started = (|| -> io::Result<(OwnedHandle, PrivateDesktop)> {
         windows_spawn::restrict_ui(job)?;
@@ -283,8 +288,7 @@ pub(crate) fn spawn(parts: LaunchParts, plan: &ExecPlan, job: usize) -> SpawnOut
         Err(e) => return SpawnOutcome::NotStarted(e),
     };
     let env = windows_spawn::environment_block(&parts.environment);
-    let launcher_cwd = plan
-        .cwd
+    let launcher_cwd = cwd
         .as_deref()
         .map(PathBuf::from)
         .unwrap_or_else(|| parts.temp_dir.clone());
@@ -301,7 +305,7 @@ pub(crate) fn spawn(parts: LaunchParts, plan: &ExecPlan, job: usize) -> SpawnOut
             user: &parts.user,
         },
         argv,
-        plan.cwd.clone(),
+        cwd,
     )
 }
 

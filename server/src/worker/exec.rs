@@ -246,6 +246,7 @@ pub(crate) async fn execute_plan_with_output(
         }
     };
 
+    let (launch, directory) = launch.split_directory();
     // A refused or terminal launch never starts.
     if matches!(
         launch,
@@ -337,8 +338,20 @@ pub(crate) async fn execute_plan_with_output(
             let job = job.0 as usize;
             let mut sealed = plan.clone();
             sealed.argv = secret_launch.argv.clone();
+            let cwd = match directory.as_ref() {
+                Some(dir) => match dir.path.to_str() {
+                    Some(path) => Some(path.to_owned()),
+                    None => {
+                        return not_started(
+                            std::io::Error::other("invalid working directory"),
+                            &mut report,
+                        );
+                    }
+                },
+                None => plan.cwd.clone(),
+            };
             match tokio::task::spawn_blocking(move || {
-                crate::worker::exec_sandbox::spawn_windows(parts, &sealed, job)
+                crate::worker::exec_sandbox::spawn_windows(parts, &sealed, job, cwd)
             })
             .await
             {
@@ -382,7 +395,25 @@ pub(crate) async fn execute_plan_with_output(
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
                 .kill_on_drop(true);
-            if let Some(cwd) = &plan.cwd {
+            if let Some(directory) = &directory {
+                #[cfg(unix)]
+                {
+                    use std::os::fd::AsRawFd;
+                    let fd = directory.handle.as_raw_fd();
+                    // The launch owns the file until spawn returns. fchdir is async-signal-safe.
+                    unsafe {
+                        cmd.pre_exec(move || {
+                            if libc::fchdir(fd) == 0 {
+                                Ok(())
+                            } else {
+                                Err(std::io::Error::last_os_error())
+                            }
+                        });
+                    }
+                }
+                #[cfg(windows)]
+                cmd.current_dir(&directory.path);
+            } else if let Some(cwd) = &plan.cwd {
                 cmd.current_dir(cwd);
             }
             // Windows: created in the job, so it cannot escape before joining.

@@ -40,12 +40,21 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// Workspace content comparison before display or restore eligibility filtering.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkspaceDelta {
+    Unchanged,
+    Unknown,
+    Changed,
+}
+
 mod changes;
 mod manifest;
 pub(crate) use manifest::ManifestPointer;
 #[cfg(all(test, unix))]
 mod batch_tests;
-mod scan;
+pub(crate) mod scan;
 
 /// File contents read by snapshot scans on this thread.
 #[cfg(all(test, unix))]
@@ -130,6 +139,7 @@ impl RecordedChange {
 /// One entry of a change list, for the worker to map to its protocol.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileChange {
+    pub attributes: Option<SnapshotAttributes>,
     /// Index of the entry in the record, for export and restore.
     pub index: u64,
     pub root: u32,
@@ -146,6 +156,7 @@ impl FileChange {
         let change = entry.change.as_ref()?;
         Some(Self {
             index,
+            attributes: entry.attributes.clone(),
             root: entry.root,
             path: entry.rel_path.clone(),
             kind: change.kind,
@@ -162,6 +173,10 @@ impl FileChange {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SnapshotState {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input: Option<input::Participation>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) restore_states: Vec<restore::MemberState>,
     pub roots: Vec<SnapshotRootState>,
     /// Object lists of batches published by an unfinished scan.
     pub batches: Vec<String>,
@@ -214,6 +229,9 @@ pub struct SnapshotRoot<'a> {
 }
 
 pub struct SnapshotRequest<'a> {
+    pub input_seq: Option<u64>,
+    pub report_roots: Option<String>,
+    pub ancestors: Option<Vec<String>>,
     pub scope: Scope,
     pub conversation: &'a str,
     pub operation: &'a str,
@@ -244,6 +262,7 @@ pub enum SnapshotBegin {
 )]
 pub enum SnapshotFinish {
     Taken {
+        net: WorkspaceDelta,
         record: Record,
         /// Sorted by root and path.
         changes: Vec<FileChange>,
@@ -251,6 +270,7 @@ pub enum SnapshotFinish {
     /// Nothing under the roots changed: the record was removed. The caller
     /// settles the operation by its identity.
     Unchanged {
+        net: WorkspaceDelta,
         id: String,
         started_at_ms: u64,
         finished_at_ms: u64,
@@ -313,13 +333,29 @@ struct PendingObject {
     base: Option<ObjRef>,
 }
 
+/// One reservation is exchanged for actual usage while the vault is
+/// still locked. Each successful publication advances the stage identity.
+pub trait SnapshotQuota {
+    fn reserve(&mut self, record: &Record, bytes: u64) -> io::Result<()>;
+    fn published(&mut self, vault: &mut LockedVault) -> io::Result<bool>;
+}
+
+impl<T: FnMut(&Record, u64) -> io::Result<()>> SnapshotQuota for T {
+    fn reserve(&mut self, record: &Record, bytes: u64) -> io::Result<()> {
+        self(record, bytes)
+    }
+    fn published(&mut self, _vault: &mut LockedVault) -> io::Result<bool> {
+        Ok(false)
+    }
+}
+
 /// Publication state of one scan.
 struct Run<'a> {
     vault: &'a Vault,
     scope: &'a Scope,
     conversation: &'a str,
     id: &'a str,
-    reserve: &'a mut dyn FnMut(&Record, u64) -> io::Result<()>,
+    quota: &'a mut dyn SnapshotQuota,
     /// Cumulative reservation of the operation.
     reserved: u64,
     /// Quota was refused; later content of this scan is hashed only.
@@ -329,6 +365,12 @@ struct Run<'a> {
 }
 
 impl Run<'_> {
+    fn published(&mut self, locked: &mut LockedVault) -> io::Result<()> {
+        if self.quota.published(locked)? {
+            self.reserved = 0;
+        }
+        Ok(())
+    }
     /// Lock the vault while the record is still a pending snapshot of a live
     /// conversation.
     fn lock_pending(&self) -> Result<LockedVault, Stop> {
@@ -356,7 +398,7 @@ impl Run<'_> {
         } else {
             self.reserved + growth
         };
-        match (self.reserve)(record, total) {
+        match self.quota.reserve(record, total) {
             Ok(()) => {
                 self.reserved = total;
                 Ok(true)
@@ -414,8 +456,20 @@ impl Run<'_> {
         }
         let mut encoded: Vec<(String, ObjRef, Vec<u8>)> = Vec::new();
         let mut seen = std::collections::HashSet::new();
-        for object in &batch {
-            if !seen.insert(object.sha.as_str()) {
+        let mut unique = batch
+            .iter()
+            .filter(|o| seen.insert(o.sha.as_str()))
+            .map(|o| (o, Vec::new()))
+            .collect::<Vec<_>>();
+        if bases.is_empty() {
+            crate::batch::apply(&mut unique, |(object, frame)| {
+                *frame = object::encode_full(&object.raw)?;
+                Ok(())
+            })?;
+        }
+        for (object, full) in unique {
+            if !full.is_empty() {
+                encoded.push((object.sha.clone(), ObjRef::full(object.sha.clone()), full));
                 continue;
             }
             let delta = match object
@@ -491,8 +545,10 @@ impl Run<'_> {
         self.put(&mut locked, &list_sha, &object::encode_full(&raw)?)?;
         let record = locked.ledger.records.get_mut(self.id).unwrap();
         record.snapshot.as_mut().unwrap().batches.push(list_sha);
+        record.revision += 1;
         LockedVault::rebill(record)?;
         locked.persist()?;
+        self.published(&mut locked)?;
         drop(locked);
         for object in batch {
             files[object.file].content = Content::Text {
@@ -544,7 +600,17 @@ impl Run<'_> {
                     && prev.mtime_ns < racy
                     && prev.content.reusable()
                 {
-                    files.push(prev.clone());
+                    let mut reused = prev.clone();
+                    if matches!(prev.content, Content::Text { .. }) {
+                        let mut attributes = stat.attributes;
+                        #[cfg(unix)]
+                        {
+                            attributes.extended_acl =
+                                prev.attributes.as_ref().and_then(|a| a.extended_acl);
+                        }
+                        reused.attributes = Some(attributes);
+                    }
+                    files.push(reused);
                     return Ok(());
                 }
                 let stat_only =
@@ -557,18 +623,22 @@ impl Run<'_> {
                     Ok(file) => file,
                     Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
                     Err(_) => {
-                        files.push(stat_only(&stat));
+                        files.push(ManifestFile::new(path.clone(), &stat, Content::Unreadable));
                         return Ok(());
                     }
                 };
-                let opened = scan_fs::stat(&file)?;
+                let mut opened = scan_fs::stat(&file)?;
                 if opened.file_id != stat.file_id || opened.links != 1 {
                     return Ok(());
                 }
-                let bytes = match scan::read_bounded(file) {
+                let bytes = match scan::read_bounded(&file) {
                     Ok(Some(bytes)) => bytes,
                     Ok(None) | Err(_) => {
-                        files.push(stat_only(&opened));
+                        files.push(ManifestFile::new(
+                            path.clone(),
+                            &opened,
+                            Content::Unreadable,
+                        ));
                         return Ok(());
                     }
                 };
@@ -580,6 +650,15 @@ impl Run<'_> {
                         Content::Binary { sha256: sha },
                     ));
                     return Ok(());
+                }
+                let initial = opened.clone();
+                opened.attributes.parent = stat.attributes.parent;
+                opened.attributes.observe_acl(&file);
+                if scan_fs::stat(&file)? != initial {
+                    return Err(io::Error::other(
+                        "file changed while collecting snapshot attributes",
+                    )
+                    .into());
                 }
                 let prev_object = prev.and_then(|prev| prev.content.object());
                 if let Some(object) = prev_object.filter(|object| object.sha256 == sha) {
@@ -679,6 +758,14 @@ impl Vault {
         request: SnapshotRequest<'_>,
         mut reserve: impl FnMut(&Record, u64) -> io::Result<()>,
     ) -> io::Result<SnapshotBegin> {
+        self.begin_snapshot_accounted(request, &mut reserve)
+    }
+
+    pub fn begin_snapshot_accounted(
+        &self,
+        request: SnapshotRequest<'_>,
+        quota: &mut dyn SnapshotQuota,
+    ) -> io::Result<SnapshotBegin> {
         request.scope.validate()?;
         for value in [request.conversation, request.operation, request.generation] {
             identity(value)?;
@@ -702,6 +789,9 @@ impl Vault {
         {
             let mut locked = self.lock()?;
             locked.require_execution_epoch(request.expected_epoch)?;
+            if let Some(seq) = request.input_seq {
+                locked.require_open_input(&scope, request.conversation, seq)?;
+            }
             if locked.is_deleted(&scope, request.conversation) {
                 return Err(io::Error::new(
                     io::ErrorKind::PermissionDenied,
@@ -744,6 +834,7 @@ impl Vault {
                 baselines.push(baseline.map(|(_, manifest)| manifest));
             }
             let mut record = Record {
+                native_input: None,
                 id: id.clone(),
                 scope: scope.clone(),
                 conversation: request.conversation.into(),
@@ -771,12 +862,17 @@ impl Vault {
                 storage_epoch: locked.ledger.execution_epoch,
                 executor: Some(request.executor.id().to_owned()),
                 snapshot: Some(SnapshotState {
+                    input: request.input_seq.map(|seq| {
+                        input::Participation::new(seq, request.ancestors, request.report_roots)
+                    }),
+                    restore_states: Vec::new(),
                     roots,
                     batches: Vec::new(),
                     started_at_ms: request.now_ms,
                     finished_at_ms: None,
                 }),
             };
+            locked.observe_overlap(&mut record)?;
             LockedVault::rebill(&mut record)?;
             locked.ledger.sequence += 1;
             locked.ledger.records.insert(id.clone(), record);
@@ -787,7 +883,7 @@ impl Vault {
             scope: &scope,
             conversation: request.conversation,
             id: &id,
-            reserve: &mut reserve,
+            quota,
             reserved: 0,
             exhausted: false,
             published: Vec::new(),
@@ -816,7 +912,7 @@ impl Vault {
                     manifest,
                 });
             }
-            run.publish_pre_run(&runs)
+            run.publish_pre_run(&mut runs)
         })();
         match scanned {
             Ok(()) => Ok(SnapshotBegin::Taken(PendingSnapshot {
@@ -856,6 +952,15 @@ impl Vault {
         now_ms: u64,
         mut reserve: impl FnMut(&Record, u64) -> io::Result<()>,
     ) -> io::Result<(LockedVault, SnapshotFinish)> {
+        self.finish_snapshot_accounted(pending, now_ms, &mut reserve)
+    }
+
+    pub fn finish_snapshot_accounted(
+        &self,
+        pending: PendingSnapshot,
+        now_ms: u64,
+        quota: &mut dyn SnapshotQuota,
+    ) -> io::Result<(LockedVault, SnapshotFinish)> {
         let PendingSnapshot {
             scope,
             conversation,
@@ -871,11 +976,22 @@ impl Vault {
             scope: &scope,
             conversation: &conversation,
             id: &id,
-            reserve: &mut reserve,
+            quota,
             reserved,
             exhausted: false,
             published,
         };
+        {
+            let locked = run
+                .lock_pending()
+                .map_err(|_| invalid("snapshot no longer available"));
+            if let Ok(guard) = locked
+                && let Some(participation) = guard.ledger.records[&id].participation()
+                && (!participation.sealed || !participation.active.is_empty() || !participation.ran)
+            {
+                return Err(invalid("input snapshot is not ready for settlement"));
+            }
+        }
         let result = (|| -> Result<(LockedVault, SnapshotFinish), Stop> {
             let deadline = Instant::now() + limits.max_duration;
             let mut seen = 0;
@@ -898,7 +1014,7 @@ impl Vault {
             Ok(finished) => Ok(finished),
             Err(Stop::Skip(reason)) => {
                 let mut locked = self.lock()?;
-                locked.end_snapshot(&id, ChangeState::Aborted, now_ms)?;
+                locked.end_snapshot(&id, ChangeState::OutcomeUnknown, now_ms)?;
                 Ok((locked, SnapshotFinish::Skipped(reason)))
             }
             Err(Stop::Discarded) => Ok((self.lock()?, SnapshotFinish::Discarded)),
@@ -934,10 +1050,10 @@ impl Vault {
 impl Run<'_> {
     /// Publish the pre-run manifests; they replace the baselines and batches
     /// as the record's roots.
-    fn publish_pre_run(&mut self, roots: &[RootRun]) -> Result<(), Stop> {
-        let frames = roots
-            .iter()
-            .map(|root| manifest::encode(&root.manifest))
+    fn publish_pre_run(&mut self, roots: &mut [RootRun]) -> Result<(), Stop> {
+        let mut frames = roots
+            .iter_mut()
+            .map(|root| manifest::encode(&mut root.manifest))
             .collect::<Result<Vec<_>, Stop>>()?;
         let growth = frames
             .iter()
@@ -946,7 +1062,23 @@ impl Run<'_> {
             + RECORD_GROWTH;
         let mut locked = self.lock_pending()?;
         if !self.secure(&locked, growth)? {
-            return Err(Stop::Skip(SkipReason::StorageFull));
+            drop(locked);
+            for root in roots.iter_mut() {
+                root.manifest.strip_attributes();
+            }
+            frames = roots
+                .iter_mut()
+                .map(|r| manifest::encode(&mut r.manifest))
+                .collect::<Result<Vec<_>, _>>()?;
+            locked = self.lock_pending()?;
+            let reduced = frames
+                .iter()
+                .map(|(_, f)| round_block(f.len() as u64))
+                .sum::<u64>()
+                + RECORD_GROWTH;
+            if !self.secure(&locked, reduced)? {
+                return Err(Stop::Skip(SkipReason::StorageFull));
+            }
         }
         let mut shas = Vec::with_capacity(frames.len());
         for (sha, frame) in frames {
@@ -965,8 +1097,10 @@ impl Run<'_> {
         }
         snapshot.batches.clear();
         record.entries = Entries::PreRun { count };
+        record.revision += 1;
         LockedVault::rebill(record)?;
         locked.persist()?;
+        self.published(&mut locked)?;
         Ok(())
     }
 
@@ -974,22 +1108,32 @@ impl Run<'_> {
     fn publish_post_run(
         &mut self,
         roots: &[RootRun],
-        after: Vec<Manifest>,
+        mut after: Vec<Manifest>,
         now_ms: u64,
     ) -> Result<(LockedVault, SnapshotFinish), Stop> {
         let mut entries = Vec::new();
+        let mut net = WorkspaceDelta::Unchanged;
+        let mut covered = vec![];
+        let locked = self.lock_pending()?;
         for (index, (root, manifest)) in roots.iter().zip(&after).enumerate() {
+            let mut observed = locked.before_native(self.id, &root.identity)?;
+            observed.prior.retain(|path, _| root.rules.includes(path));
+            covered.extend(observed.covered);
             entries.extend(changes::changes(
                 index as u32,
                 &root.identity,
                 &root.manifest.files,
                 &manifest.files,
+                &mut net,
+                &observed.prior,
             ));
         }
         if entries.is_empty() {
-            let locked = self.lock_pending()?;
-            return self.publish_unchanged(locked, roots, now_ms);
+            let mut locked = locked;
+            locked.mark_covered(&covered);
+            return self.publish_unchanged(locked, roots, now_ms, net);
         }
+        drop(locked);
         if entries.len() > MAX_RECORD_ENTRIES {
             return Err(Stop::Skip(SkipReason::TooManyFiles));
         }
@@ -1011,19 +1155,24 @@ impl Run<'_> {
             Err(error) if error.kind() == io::ErrorKind::InvalidInput => Ok(None),
             Err(error) => Err(Stop::Io(error)),
         };
-        let (mut storage, mut table_frame) = match encode_table(&table)? {
-            Some(encoded) => encoded,
-            None if !table.root_paths.is_empty() => {
-                table.root_paths.clear();
-                encode_table(&table)?.ok_or(Stop::Skip(SkipReason::ManifestTooLarge))?
+        let mut encoded = encode_table(&table)?;
+        if encoded.is_none() {
+            table.root_paths.clear();
+            encoded = encode_table(&table)?;
+        }
+        if encoded.is_none() {
+            for entry in &mut table.entries {
+                entry.attributes = None;
             }
-            None => return Err(Stop::Skip(SkipReason::ManifestTooLarge)),
-        };
-        let frames = after
-            .iter()
+            encoded = encode_table(&table)?;
+        }
+        let (mut storage, mut table_frame) =
+            encoded.ok_or(Stop::Skip(SkipReason::ManifestTooLarge))?;
+        let mut frames = after
+            .iter_mut()
             .map(manifest::encode)
             .collect::<Result<Vec<_>, Stop>>()?;
-        let growth = |table_frame: &backup::Frame| {
+        let growth = |frames: &[backup::Frame], table_frame: &backup::Frame| {
             frames
                 .iter()
                 .chain(std::iter::once(table_frame))
@@ -1033,14 +1182,21 @@ impl Run<'_> {
         };
         // The tombstone check of `lock_pending` precedes any publication.
         let mut locked = self.lock_pending()?;
-        if !self.secure(&locked, growth(&table_frame))? {
-            if table.root_paths.is_empty() {
-                return Err(Stop::Skip(SkipReason::StorageFull));
-            }
+        if !self.secure(&locked, growth(&frames, &table_frame))? {
             table.root_paths.clear();
+            for entry in &mut table.entries {
+                entry.attributes = None;
+            }
+            for manifest in &mut after {
+                manifest.strip_attributes();
+            }
+            frames = after
+                .iter_mut()
+                .map(manifest::encode)
+                .collect::<Result<Vec<_>, Stop>>()?;
             (storage, table_frame) =
                 encode_table(&table)?.ok_or(Stop::Skip(SkipReason::ManifestTooLarge))?;
-            if !self.secure(&locked, growth(&table_frame))? {
+            if !self.secure(&locked, growth(&frames, &table_frame))? {
                 return Err(Stop::Skip(SkipReason::StorageFull));
             }
         }
@@ -1056,12 +1212,20 @@ impl Run<'_> {
                 directory_identity: root.identity.clone(),
                 sha256: sha,
                 files: manifest.files.len() as u64,
+                observed_at_ns: manifest.scanned_at_ns,
                 updated_at_ms: now_ms,
                 expires_at_ms: now_ms.saturating_add(retention),
                 serialized_bytes: 0,
             };
             pointer.rebill()?;
-            locked.ledger.manifests.insert(pointer.key(), pointer);
+            if locked
+                .ledger
+                .manifests
+                .get(&pointer.key())
+                .is_none_or(|old| old.observed_at_ns <= pointer.observed_at_ns)
+            {
+                locked.ledger.manifests.insert(pointer.key(), pointer);
+            }
         }
         let record = locked.ledger.records.get_mut(self.id).unwrap();
         record.entries = storage;
@@ -1074,16 +1238,23 @@ impl Run<'_> {
         }
         snapshot.batches.clear();
         snapshot.finished_at_ms = Some(now_ms);
+        if let Some(input) = snapshot.input.as_mut() {
+            input.net = Some(net);
+        }
         LockedVault::rebill(record)?;
+        locked.mark_covered(&covered);
         locked.persist()?;
+        self.published(&mut locked)?;
         let record = locked.ledger.records[self.id].clone();
-        let changes = locked
-            .entry_table(&record)?
-            .iter()
-            .enumerate()
-            .filter_map(|(index, entry)| FileChange::from_entry(index as u64, entry))
-            .collect();
-        Ok((locked, SnapshotFinish::Taken { record, changes }))
+        let changes = locked.snapshot_changes(&record)?;
+        Ok((
+            locked,
+            SnapshotFinish::Taken {
+                record,
+                changes,
+                net,
+            },
+        ))
     }
 
     /// Remove the record of a run without changes. Its pre-run manifests
@@ -1095,6 +1266,7 @@ impl Run<'_> {
         mut locked: LockedVault,
         roots: &[RootRun],
         now_ms: u64,
+        net: WorkspaceDelta,
     ) -> Result<(LockedVault, SnapshotFinish), Stop> {
         let snapshot = locked.ledger.records[self.id].snapshot.clone().unwrap();
         let retention = u64::from(locked.ledger.policy.retention_days) * 86_400_000;
@@ -1109,12 +1281,20 @@ impl Run<'_> {
                     .clone()
                     .expect("the pre-run manifest is published before the command"),
                 files: root.manifest.files.len() as u64,
+                observed_at_ns: root.manifest.scanned_at_ns,
                 updated_at_ms: now_ms,
                 expires_at_ms: now_ms.saturating_add(retention),
                 serialized_bytes: 0,
             };
             pointer.rebill()?;
-            pointers.push(pointer);
+            if locked
+                .ledger
+                .manifests
+                .get(&pointer.key())
+                .is_none_or(|old| old.observed_at_ns <= pointer.observed_at_ns)
+            {
+                pointers.push(pointer);
+            }
         }
         let growth: u64 = pointers
             .iter()
@@ -1153,9 +1333,11 @@ impl Run<'_> {
             }
             locked.persist()?;
         }
+        self.published(&mut locked)?;
         Ok((
             locked,
             SnapshotFinish::Unchanged {
+                net,
                 id: self.id.to_owned(),
                 started_at_ms: snapshot.started_at_ms,
                 finished_at_ms: now_ms,

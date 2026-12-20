@@ -1939,6 +1939,10 @@ impl UiReferenceState {
     }
 
     /// The unique alias of a bare native id among the given prefixes.
+    pub fn matches_background_task(&self, name: &str, task_id: &str) -> bool {
+        name == task_id || self.unique_alias(&["j"], task_id) == Some(name)
+    }
+
     pub(crate) fn unique_alias(&self, prefixes: &[&str], native_id: &str) -> Option<&str> {
         let mut aliases = prefixes
             .iter()

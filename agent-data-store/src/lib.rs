@@ -39,6 +39,7 @@ pub mod secret_store;
 pub mod session_projection;
 pub mod skill_package;
 pub mod skill_store;
+pub mod snapshot_input;
 pub mod source_lifecycle;
 pub mod source_rows;
 pub mod subagent_store;

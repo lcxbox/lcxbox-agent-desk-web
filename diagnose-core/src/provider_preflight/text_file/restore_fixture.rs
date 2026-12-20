@@ -63,6 +63,7 @@ pub fn restored(plan: &SealedComputerActionPlan) -> ComputerActionOutput {
                 directory: entry.target.clone(),
             }],
             changes: vec![ExecFileChange {
+                recreation: None,
                 root: 0,
                 path: entry.rel_path.clone(),
                 kind: ExecFileChangeKind::Deleted,

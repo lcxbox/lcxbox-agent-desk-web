@@ -18,6 +18,7 @@ pub(crate) enum Kind {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Stat {
+    pub attributes: crate::SnapshotAttributes,
     pub kind: Kind,
     pub size: u64,
     pub mtime_ns: i64,
@@ -48,6 +49,13 @@ fn from_stat(stat: &libc::stat) -> Stat {
     let ns = |seconds: i64, nanos: i64| seconds.saturating_mul(1_000_000_000).saturating_add(nanos);
     Stat {
         kind,
+        attributes: crate::SnapshotAttributes {
+            parent: String::new(),
+            mode: stat.st_mode as u32 & 0o777,
+            uid: stat.st_uid,
+            gid: stat.st_gid,
+            extended_acl: None,
+        },
         size: stat.st_size as u64,
         mtime_ns: ns(stat.st_mtime as i64, stat.st_mtime_nsec as i64),
         ctime_ns: ns(stat.st_ctime as i64, stat.st_ctime_nsec as i64),
@@ -205,4 +213,29 @@ pub fn create_directories(root: &File, path: &str) -> io::Result<File> {
         }
     }
     Ok(current)
+}
+
+impl crate::SnapshotAttributes {
+    pub(crate) fn observe_acl(&mut self, _file: &File) {
+        #[cfg(target_os = "macos")]
+        {
+            self.extended_acl = crate::macos::extended_acl(_file);
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let n = unsafe {
+                libc::fgetxattr(
+                    _file.as_raw_fd(),
+                    c"system.posix_acl_access".as_ptr(),
+                    std::ptr::null_mut(),
+                    0,
+                )
+            };
+            self.extended_acl = if n >= 0 {
+                Some(true)
+            } else {
+                (io::Error::last_os_error().raw_os_error() == Some(libc::ENODATA)).then_some(false)
+            };
+        }
+    }
 }

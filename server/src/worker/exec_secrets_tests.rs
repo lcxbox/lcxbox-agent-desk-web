@@ -181,6 +181,7 @@ fn an_incomplete_capture_drops_only_a_trailing_partial_value() {
 
 fn change(path: &str) -> ExecFileChange {
     ExecFileChange {
+        recreation: None,
         path: path.into(),
         root: 0,
         kind: ExecFileChangeKind::Added,

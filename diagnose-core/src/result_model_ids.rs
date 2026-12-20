@@ -18,6 +18,7 @@ pub struct ResultLocator {
     pub message_id: String,
     pub call_id: String,
     pub handoff_id: Option<String>,
+    pub(crate) literal_pipe: bool,
     pub(crate) text_read: Option<crate::provider_preflight::text_file::read_window::ReadMode>,
     pub(crate) review_evidence: Option<String>,
     pub web_source_ordinals: Vec<(String, String)>,
@@ -54,6 +55,10 @@ pub fn locators(history: &[ChatMessage]) -> Vec<ResultLocator> {
             Some(ResultLocator {
                 message_id: message.message_id.clone(),
                 call_id: call.id.clone(),
+                literal_pipe: call.name == crate::tool_names::SEARCH_TEXT_FILES
+                    && serde_json::from_str::<Value>(&call.arguments_json).is_ok_and(|v| {
+                        v["regex"] != true && v["query"].as_str().is_some_and(|q| q.contains('|'))
+                    }),
                 text_read: crate::provider_preflight::text_file::read_window::ReadMode::from_call(
                     call,
                 ),
@@ -705,6 +710,54 @@ pub(crate) fn project_runtime_registry(
     message.replace_identifiers(format!("{PREFIX}{value}"));
 }
 
+fn compact_command(value: &mut Value) -> Option<Value> {
+    let command = value.get_mut("Exec")?.as_object_mut()?;
+    let streams = command.get("streams")?.as_object()?;
+    let mut compact = serde_json::Map::new();
+    match streams.get("type")?.as_str()? {
+        "split" => {
+            for name in ["stdout", "stderr"] {
+                let text = streams.get(name)?.as_str()?;
+                let cut = streams.get(&format!("{name}_truncated"))?.as_bool()?;
+                let total = streams.get(&format!("{name}_total_bytes"))?.as_u64()?;
+                if !text.is_empty() {
+                    compact.insert(name.into(), json!(text));
+                }
+                if cut {
+                    compact.insert(format!("{name}_truncated"), json!(true));
+                }
+                if cut || total != text.len() as u64 {
+                    compact.insert(format!("{name}_total_bytes"), json!(total));
+                }
+            }
+        }
+        "pty_combined" => {
+            compact.insert("terminal".into(), streams.get("terminal")?.clone());
+            compact.insert("truncated".into(), streams.get("truncated")?.clone());
+        }
+        _ => return None,
+    }
+    command.remove("streams");
+    omit_null_fields(command, &["failure", "termination_signal"]);
+    for field in ["diagnostics", "redactions"] {
+        if command
+            .get(field)
+            .and_then(Value::as_array)
+            .is_some_and(Vec::is_empty)
+        {
+            command.remove(field);
+        }
+    }
+    if let Some(err) = command.get_mut("failure")
+        && err["safe_for_model"] != true
+        && let Some(object) = err.as_object_mut()
+    {
+        object.remove("message");
+    }
+    compact.append(command);
+    Some(Value::Object(compact))
+}
+
 pub(crate) fn project_result_message(
     message: &mut ChatMessage,
     references: Option<&crate::ui_references::UiReferenceState>,
@@ -845,6 +898,20 @@ pub(crate) fn project_result_message(
             | crate::provider_preflight::text_file::RESTORE_CHANGES_TOOL
     ) {
         crate::change_handles::project_report(&mut value, references);
+    }
+    if matches!(
+        source.as_str(),
+        crate::exec_tools::EXEC_TOOL_NAME | crate::wait_tools::WAIT_TOOL_NAME
+    ) {
+        if let Some(command) = compact_command(&mut value) {
+            value = command;
+        } else if message.background_task_id.is_some()
+            && value["status"] == crate::chat::BACKGROUND_TASK_RUNNING_STATUS
+            && let Some(receipt) = value.as_object_mut()
+        {
+            receipt.remove("next_step");
+            receipt.remove("polling_required");
+        }
     }
     project_file_nulls_and_times(source, &mut value);
     omit_null_pagination(&mut value);

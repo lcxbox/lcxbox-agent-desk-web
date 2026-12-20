@@ -29,6 +29,7 @@ fn change(path: &str, kind: ExecFileChangeKind) -> ExecFileChange {
         ExecFileChangeKind::Deleted => (Some(sha('a')), None),
     };
     ExecFileChange {
+        recreation: None,
         path: path.into(),
         root: 0,
         kind,
@@ -281,6 +282,7 @@ fn entry(root: &ExecSnapshotRoot, change: ExecFileChange) -> RestoreChangeEntry 
         panic!()
     };
     RestoreChangeEntry {
+        recreation: change.recreation,
         root: root.clone(),
         authorization_source: RestoreAuthorizationSource::DirectoryGrant,
         target: directory.clone(),

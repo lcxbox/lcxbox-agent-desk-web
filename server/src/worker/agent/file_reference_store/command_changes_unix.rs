@@ -9,7 +9,7 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
-pub(super) struct Root(File);
+pub(super) struct Root(File, PathBuf);
 
 pub(super) fn open_directory(path: &Path) -> Result<OpenedFile, AgentError> {
     open_verified(path)
@@ -19,7 +19,7 @@ pub(super) fn open_root(directory: &super::CommandDirectory) -> Result<Root, Age
     directory
         .handle
         .try_clone()
-        .map(Root)
+        .map(|file| Root(file, directory.path.clone()))
         .map_err(|cause| io_error("open the snapshot root", cause))
 }
 
@@ -49,25 +49,18 @@ fn open_at(directory: &File, part: &str, flags: i32) -> std::io::Result<File> {
     Ok(unsafe { File::from_raw_fd(fd) })
 }
 
-/// The parent directory of `path` and its leaf name. Missing directories are
-/// created (without following links) only when `create` is set.
-fn parent<'a>(root: &Root, path: &'a str, create: bool) -> std::io::Result<(File, &'a str)> {
+/// Open the existing parent without following links or creating missing components.
+fn parent_of<'a>(root: &Root, path: &'a str) -> std::io::Result<(File, &'a str)> {
     let Some((directory, leaf)) = path.rsplit_once('/') else {
         return Ok((root.0.try_clone()?, path));
     };
-    if create {
-        return Ok((
-            desk_file_recovery::create_directories(&root.0, directory)?,
-            leaf,
-        ));
-    }
     #[cfg(target_os = "linux")]
     {
         return Ok((
             desk_file_recovery::linux::open_beneath(
                 &root.0,
                 std::path::Path::new(directory),
-                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
+                true,
             )?,
             leaf,
         ));
@@ -124,7 +117,7 @@ fn read_all(file: &File) -> std::io::Result<Vec<u8>> {
 
 /// Current content of `path` beneath the root; `None` when it is absent.
 pub(super) fn read(root: &Root, path: &str) -> std::io::Result<Option<ObservedFile>> {
-    let (parent, leaf) = match parent(root, path, false) {
+    let (parent, leaf) = match parent_of(root, path) {
         Ok(found) => found,
         Err(cause) if cause.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(cause) => return Err(cause),
@@ -132,13 +125,25 @@ pub(super) fn read(root: &Root, path: &str) -> std::io::Result<Option<ObservedFi
     open_leaf(&parent, leaf)?
         .map(|file| {
             let stat = file.metadata()?;
-            Ok(ObservedFile {
+            #[cfg(target_os = "linux")]
+            desk_file_recovery::linux::validate_source(&file)?;
+            let mut metadata = serde_json::to_value(
+                desk_file_recovery::SnapshotAttributes::capture(&parent, &file)?,
+            )?;
+            #[cfg(target_os = "linux")]
+            let native = desk_file_recovery::linux::capture_metadata(&file, path)?;
+            #[cfg(target_os = "macos")]
+            let native = desk_file_recovery::macos::capture_metadata(&file, path)?;
+            metadata["native"] = serde_json::from_slice(&native)?;
+            let observed = ObservedFile {
                 bytes: read_all(&file)?,
                 identity: identity_from_metadata(&stat),
-                metadata: Some(serde_json::to_vec(
-                    &serde_json::json!({"mode": stat.mode() & 0o777}),
-                )?),
-            })
+                metadata: Some(serde_json::to_vec(&metadata)?),
+            };
+            if observed.identity != unix_file_identity(&file)? {
+                return Err(std::io::Error::other("restore source changed"));
+            }
+            Ok(observed)
         })
         .transpose()
 }
@@ -154,148 +159,301 @@ fn names(parent: &File, leaf: &str, file: &File) -> bool {
     }
 }
 
-fn unlink(parent: &File, leaf: &str) -> std::io::Result<()> {
-    let leaf = name(leaf)?;
-    if unsafe { libc::unlinkat(parent.as_raw_fd(), leaf.as_ptr(), 0) } != 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    Ok(())
+fn parent_version(directory: &File) -> std::io::Result<(u64, u64, u32, u32, u32, i64, i64)> {
+    let m = directory.metadata()?;
+    Ok((
+        m.dev(),
+        m.ino(),
+        m.uid(),
+        m.gid(),
+        m.mode(),
+        m.ctime(),
+        m.ctime_nsec(),
+    ))
 }
 
-fn rename_replace(parent: &File, from: &str, to: &str) -> std::io::Result<()> {
-    let (from, to) = (name(from)?, name(to)?);
-    let fd = parent.as_raw_fd();
-    if unsafe { libc::renameat(fd, from.as_ptr(), fd, to.as_ptr()) } != 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    Ok(())
+struct Stage<'a> {
+    parent: &'a File,
+    directory: File,
 }
 
-#[cfg(target_os = "linux")]
-fn rename_no_replace(parent: &File, from: &str, to: &str) -> std::io::Result<()> {
-    desk_file_recovery::linux::move_no_replace(parent, from, to)
-}
-
-#[cfg(target_os = "macos")]
-fn rename_no_replace(parent: &File, from: &str, to: &str) -> std::io::Result<()> {
-    let (from, to) = (name(from)?, name(to)?);
-    let fd = parent.as_raw_fd();
-    if unsafe { libc::renameatx_np(fd, from.as_ptr(), fd, to.as_ptr(), libc::RENAME_EXCL) } != 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    Ok(())
-}
-
-/// Write `content` to a new file named `stage` beside the target. A replaced
-/// file keeps its permission bits; a recreated one gets the default
-/// permissions of a new file.
-fn stage(parent: &File, stage: &str, content: &[u8], mode: Option<u32>) -> std::io::Result<()> {
-    let leaf = name(stage)?;
-    let fd = unsafe {
-        libc::openat(
-            parent.as_raw_fd(),
-            leaf.as_ptr(),
-            libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-            0o666 as libc::c_uint,
-        )
-    };
-    if fd < 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    let mut file = unsafe { File::from_raw_fd(fd) };
-    let written = (|| {
-        if let Some(mode) = mode {
-            file.set_permissions(std::fs::Permissions::from_mode(mode))?;
+impl<'a> Stage<'a> {
+    fn create(
+        parent: &'a File,
+        path: &Path,
+        source: Option<&File>,
+        publication: &mut super::Publication<'_>,
+    ) -> std::io::Result<Self> {
+        let component = publication.stage;
+        let stat = parent.metadata()?;
+        let original = source
+            .map(File::metadata)
+            .transpose()?
+            .map_or(0, |m| m.ino());
+        let plan = desk_file_recovery::TransactionPlan::unix(
+            path.to_str()
+                .ok_or_else(|| std::io::Error::other("unsupported parent path"))?,
+            stat.dev(),
+            stat.ino(),
+            original,
+        )?;
+        publication.vault.plan_restore_stage(
+            publication.scope,
+            publication.id,
+            publication.member,
+            plan,
+        )?;
+        let part = name(component)?;
+        if unsafe { libc::mkdirat(parent.as_raw_fd(), part.as_ptr(), 0o700) } != 0 {
+            return Err(std::io::Error::last_os_error());
         }
-        file.write_all(content)?;
-        file.sync_all()
-    })();
-    if written.is_err() {
-        let _ = unlink(parent, stage);
+        let directory = open_at(parent, component, libc::O_RDONLY | libc::O_DIRECTORY)?;
+        publication.vault.register_transaction(
+            publication.scope,
+            publication.id,
+            directory.metadata()?.ino(),
+            None,
+        )?;
+        let stage = Self { parent, directory };
+        let attrs = desk_file_recovery::SnapshotAttributes::capture(parent, &stage.directory)?;
+        if attrs.mode != 0o700
+            || attrs.uid != unsafe { libc::geteuid() }
+            || attrs.extended_acl != Some(false)
+        {
+            return Err(std::io::Error::other("cannot isolate staged content"));
+        }
+        Ok(stage)
     }
-    written
+
+    fn write(
+        &self,
+        content: &[u8],
+        source: Option<&File>,
+        saved: Option<&desk_file_recovery::SnapshotAttributes>,
+        publication: &mut super::Publication<'_>,
+    ) -> std::io::Result<File> {
+        let fd = unsafe {
+            libc::openat(
+                self.directory.as_raw_fd(),
+                c"replacement".as_ptr(),
+                libc::O_RDWR | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                0o600 as libc::c_uint,
+            )
+        };
+        if fd < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let mut staged = unsafe { File::from_raw_fd(fd) };
+        publication.vault.register_transaction(
+            publication.scope,
+            publication.id,
+            self.directory.metadata()?.ino(),
+            Some(staged.metadata()?.ino()),
+        )?;
+        staged.write_all(content)?;
+        match source {
+            Some(file) => {
+                #[cfg(target_os = "linux")]
+                desk_file_recovery::linux::copy_metadata(file, &staged)?;
+                #[cfg(target_os = "macos")]
+                {
+                    if unsafe {
+                        libc::fcopyfile(
+                            file.as_raw_fd(),
+                            fd,
+                            std::ptr::null_mut(),
+                            libc::COPYFILE_METADATA,
+                        )
+                    } != 0
+                    {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    staged.set_modified(std::time::SystemTime::now())?;
+                    let stat = file.metadata()?;
+                    if stat.mode() & 0o7000 != 0
+                        || staged.metadata()?.uid() != stat.uid()
+                        || staged.metadata()?.gid() != stat.gid()
+                    {
+                        return Err(std::io::Error::other("cannot preserve current permissions"));
+                    }
+                }
+            }
+            None => {
+                let saved = saved.ok_or_else(|| std::io::Error::other("missing permissions"))?;
+                let observed =
+                    desk_file_recovery::SnapshotAttributes::capture(self.parent, &staged)?;
+                if saved.extended_acl != Some(false)
+                    || observed.extended_acl != Some(false)
+                    || saved.uid != observed.uid
+                    || saved.gid != observed.gid
+                {
+                    return Err(std::io::Error::other("cannot recreate protected file"));
+                }
+                staged.set_permissions(std::fs::Permissions::from_mode(saved.mode & 0o777))?;
+                if &desk_file_recovery::SnapshotAttributes::capture(self.parent, &staged)? != saved
+                {
+                    return Err(std::io::Error::other("recreated permissions differ"));
+                }
+            }
+        }
+        staged.sync_all()?;
+        Ok(staged)
+    }
+
+    fn publish(&self, leaf: &str, replace: bool) -> std::io::Result<()> {
+        let to = name(leaf)?;
+        let from = c"replacement".as_ptr();
+        let src = self.directory.as_raw_fd();
+        let dst = self.parent.as_raw_fd();
+        let result = unsafe {
+            if replace {
+                #[cfg(target_os = "macos")]
+                {
+                    libc::renameatx_np(src, from, dst, to.as_ptr(), libc::RENAME_SWAP)
+                }
+                #[cfg(target_os = "linux")]
+                {
+                    libc::renameat2(src, from, dst, to.as_ptr(), libc::RENAME_EXCHANGE)
+                }
+            } else {
+                #[cfg(target_os = "macos")]
+                {
+                    libc::renameatx_np(src, from, dst, to.as_ptr(), libc::RENAME_EXCL)
+                }
+                #[cfg(target_os = "linux")]
+                {
+                    libc::renameat2(src, from, dst, to.as_ptr(), libc::RENAME_NOREPLACE)
+                }
+            }
+        };
+        if result == 0 {
+            Ok(())
+        } else {
+            Err(std::io::Error::last_os_error())
+        }
+    }
 }
 
-/// Restore one file: replace (`expected` and `content`), remove (`expected`
-/// only) or recreate (`content` only). The expected state is checked again
-/// right before the change.
 pub(super) fn apply(
     root: &Root,
     path: &str,
     expected: Option<&str>,
-    identity: Option<&FileIdentity>,
+    observed: Option<&ObservedFile>,
     content: Option<&[u8]>,
     metadata: Option<&[u8]>,
-    stage_name: &str,
+    mut publication: super::Publication<'_>,
 ) -> Applied {
-    let (parent, leaf) = match parent(root, path, expected.is_none()) {
-        Ok(found) => found,
-        Err(cause) if cause.kind() == std::io::ErrorKind::NotFound => return Applied::Conflict,
-        Err(_) => return Applied::NotStarted,
+    let Ok((parent, leaf)) = parent_of(root, path) else {
+        return Applied::Conflict;
     };
-    let current = match open_leaf(&parent, leaf) {
-        Ok(current) => current,
-        Err(_) => return Applied::Conflict,
+    let Ok(current) = open_leaf(&parent, leaf) else {
+        return Applied::Conflict;
     };
     if current.is_some() != expected.is_some() {
         return Applied::Conflict;
     }
+    let saved = metadata
+        .and_then(|v| serde_json::from_slice::<desk_file_recovery::SnapshotAttributes>(v).ok());
+    if current.is_none()
+        && !saved
+            .as_ref()
+            .is_some_and(|s| s.same_parent(&parent) && s.extended_acl == Some(false))
+    {
+        return Applied::Conflict;
+    }
     let matches_approved = |file: &File| {
-        identity.is_none_or(|id| unix_file_identity(file).as_ref().ok() == Some(id))
-            && read_all(file).is_ok_and(|bytes| Some(digest(&bytes).as_str()) == expected)
+        read_all(file).is_ok_and(|bytes| Some(digest(&bytes).as_str()) == expected)
+            && observed.is_some_and(|v| unix_file_identity(file).as_ref().ok() == Some(&v.identity))
             && names(&parent, leaf, file)
     };
-    let applied = match (current, content) {
-        (Some(file), None) => {
-            if !matches_approved(&file) {
-                return Applied::Conflict;
-            }
-            unlink(&parent, leaf)
-        }
-        (Some(file), Some(content)) => {
-            let mode = match file.metadata() {
-                Ok(metadata) => metadata.mode() & 0o777,
-                Err(_) => return Applied::NotStarted,
-            };
-            if stage(&parent, stage_name, content, Some(mode)).is_err() {
-                return Applied::NotStarted;
-            }
-            if !matches_approved(&file) {
-                let _ = unlink(&parent, stage_name);
-                return Applied::Conflict;
-            }
-            rename_replace(&parent, stage_name, leaf)
-        }
-        (None, Some(content)) => {
-            if stage(
-                &parent,
-                stage_name,
-                content,
-                metadata
-                    .map(|value| super::super::text_recovery_context::recreated_mode(Some(value))),
-            )
-            .is_err()
-            {
-                return Applied::NotStarted;
-            }
-            match rename_no_replace(&parent, stage_name, leaf) {
-                Err(cause) if cause.kind() == std::io::ErrorKind::AlreadyExists => {
-                    let _ = unlink(&parent, stage_name);
-                    return Applied::Conflict;
-                }
-                other => other,
-            }
-        }
-        (None, None) => return Applied::NotStarted,
+    let destination = root.1.join(path);
+    let Some(location) = destination.parent() else {
+        return Applied::Conflict;
     };
-    if applied.is_err() {
-        // A failed rename or unlink changed nothing; only the staged copy is
-        // left to remove.
-        let _ = unlink(&parent, stage_name);
+    let Ok(stage) = Stage::create(&parent, location, current.as_ref(), &mut publication) else {
         return Applied::NotStarted;
+    };
+    let applied = if let Some(content) = content {
+        let Ok(version) = parent_version(&parent) else {
+            return Applied::NotStarted;
+        };
+        let Ok(staged) = stage.write(content, current.as_ref(), saved.as_ref(), &mut publication)
+        else {
+            return Applied::NotStarted;
+        };
+        if current.as_ref().is_some_and(|file| !matches_approved(file))
+            || !names(&stage.directory, "replacement", &staged)
+            || parent_of(root, path)
+                .and_then(|(dir, _)| parent_version(&dir))
+                .ok()
+                != Some(version)
+        {
+            return Applied::Conflict;
+        }
+        if (publication.authorize)().is_err() {
+            return Applied::NotStarted;
+        }
+        stage.publish(leaf, current.is_some())
+    } else if current.as_ref().is_some_and(matches_approved) {
+        if (publication.authorize)().is_err() {
+            return Applied::NotStarted;
+        }
+        let Ok(leaf) = name(leaf) else {
+            return Applied::Conflict;
+        };
+        let source = parent.as_raw_fd();
+        let target = stage.directory.as_raw_fd();
+        let moved = unsafe {
+            #[cfg(target_os = "macos")]
+            {
+                libc::renameatx_np(
+                    source,
+                    leaf.as_ptr(),
+                    target,
+                    c"original".as_ptr(),
+                    libc::RENAME_EXCL,
+                )
+            }
+            #[cfg(target_os = "linux")]
+            {
+                libc::renameat2(
+                    source,
+                    leaf.as_ptr(),
+                    target,
+                    c"original".as_ptr(),
+                    libc::RENAME_NOREPLACE,
+                )
+            }
+        };
+        if moved == 0 {
+            Ok(())
+        } else {
+            Err(std::io::Error::last_os_error())
+        }
+    } else {
+        return Applied::Conflict;
+    };
+    match applied {
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Applied::Conflict,
+        Err(_) => Applied::NotStarted,
+        Ok(())
+            if current.as_ref().is_some_and(|file| {
+                !names(
+                    &stage.directory,
+                    if content.is_some() {
+                        "replacement"
+                    } else {
+                        "original"
+                    },
+                    file,
+                )
+            }) =>
+        {
+            Applied::Unknown
+        }
+        Ok(()) if parent.sync_all().is_err() || stage.directory.sync_all().is_err() => {
+            Applied::Unknown
+        }
+        Ok(()) => Applied::Done,
     }
-    if let Err(cause) = parent.sync_all() {
-        tracing::warn!(error_kind = ?cause.kind(), "command restore succeeded but directory sync failed");
-    }
-    Applied::Done
 }

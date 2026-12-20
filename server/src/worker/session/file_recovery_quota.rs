@@ -104,12 +104,12 @@ impl QuotaClient {
         outcome: FileRecoveryQuotaOutcome,
     ) -> io::Result<(desk_file_recovery::Policy, u64, u64)> {
         match outcome {
-            FileRecoveryQuotaOutcome::Epoch { .. } | FileRecoveryQuotaOutcome::Settled { .. } => {
-                Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "unexpected quota reply",
-                ))
-            }
+            FileRecoveryQuotaOutcome::WriterFinished { .. }
+            | FileRecoveryQuotaOutcome::Epoch { .. }
+            | FileRecoveryQuotaOutcome::Settled { .. } => Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "unexpected quota reply",
+            )),
             FileRecoveryQuotaOutcome::Applied {
                 retention_days,
                 max_bytes,
@@ -526,5 +526,52 @@ impl desk_file_recovery::EpochCoordinator for QuotaClient {
                 revision: request.vault.revision,
             },
         )
+    }
+}
+
+/// Commands explicitly finish only after process-tree exit. Native operations
+/// run synchronously and finish at the end of the publication scope.
+pub(crate) struct DeviceWriter {
+    client: QuotaClient,
+    id: String,
+}
+impl DeviceWriter {
+    pub(crate) fn enter(
+        client: Option<&QuotaClient>,
+        roots: Vec<(String, Option<Vec<String>>)>,
+        restoring: bool,
+    ) -> io::Result<Option<Self>> {
+        let Some(client) = client else {
+            return Ok(None);
+        };
+        let id = uuid::Uuid::new_v4().to_string();
+        client.request(FileRecoveryQuotaCommand::EnterWriter {
+            id: id.clone(),
+            roots,
+            restoring,
+        })?;
+        Ok(Some(Self {
+            client: client.clone(),
+            id,
+        }))
+    }
+    pub(crate) fn finish(self) -> io::Result<bool> {
+        match self.client.raw_request_with_timeout(
+            FileRecoveryQuotaCommand::FinishWriter { id: self.id },
+            Duration::from_secs(10),
+        )? {
+            FileRecoveryQuotaOutcome::WriterFinished { overlap } => Ok(overlap),
+            _ => Err(io::Error::other("device writer outcome unavailable")),
+        }
+    }
+}
+pub(crate) struct NativeWriter(pub(crate) Option<DeviceWriter>);
+impl Drop for NativeWriter {
+    fn drop(&mut self) {
+        if let Some(writer) = self.0.take()
+            && let Err(error) = writer.finish()
+        {
+            log::warn!("native device writer settlement failed: {:?}", error.kind());
+        }
     }
 }

@@ -40,6 +40,11 @@ pub(crate) struct Ledger {
     /// The latest command snapshot manifest of each (conversation, root),
     /// owned by its conversation.
     pub manifests: BTreeMap<String, snapshot::ManifestPointer>,
+    /// Last sealed input per recovery scope and conversation, including empty seals.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub sealed_inputs: BTreeMap<String, u64>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub outside_writers: BTreeMap<String, input::OutsideWriter>,
     /// Absolute counts, recomputed from directory listings by every sweep.
     pub namespaces: BTreeMap<String, NamespaceUsage>,
     pub last_cleanup_at_ms: u64,
@@ -80,6 +85,8 @@ impl Ledger {
             records: BTreeMap::new(),
             deleted_conversations: BTreeMap::new(),
             manifests: BTreeMap::new(),
+            sealed_inputs: BTreeMap::new(),
+            outside_writers: Default::default(),
             namespaces: BTreeMap::new(),
             last_cleanup_at_ms: 0,
             last_sweep_at_ms: 0,
@@ -205,6 +212,8 @@ impl LockedVault {
         };
         ledger.validate()?;
         let mut locked = LockedVault {
+            native_input: None,
+            restore_source_table: Default::default(),
             storage,
             ledger,
             ledger_bytes,

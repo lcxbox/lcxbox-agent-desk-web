@@ -153,3 +153,14 @@ impl WindowsIdentity {
 #[cfg(test)]
 #[path = "windows_tests.rs"]
 mod tests;
+
+/// The empty sibling was created with normal parent inheritance. Only the
+/// private replacement contains user data.
+pub fn inherit_from_sibling(target: &File, sibling: &File) -> io::Result<()> {
+    security::apply_owner_group_dacl(target, &security::capture_owner_group_dacl(sibling)?)
+}
+
+/// Remove only the empty directory opened for this transaction.
+pub fn remove_empty_stage(parent: &File, name: &str, stage: PrivateDirectory) -> io::Result<()> {
+    private::remove_empty_stage(parent, name, stage)
+}

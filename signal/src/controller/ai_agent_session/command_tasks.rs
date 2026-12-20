@@ -317,7 +317,8 @@ mod tests {
             command_export: None,
             command_snapshot_roots: Vec::new(),
             dispatch_id: "service-generation".into(),
-            grant_id: "grant".into(),
+            source: desk_diagnose_core::file_model_input::CallAuthority::Grant("grant".into()),
+            window_digest: None,
             reservation_id: "reservation".into(),
             work_id: 1,
             call_id: "service".into(),
@@ -338,7 +339,7 @@ mod tests {
             generation: Set(1),
             state: Set("sending".into()),
             payload_json: Set(serde_json::to_string(&payload).unwrap()),
-            payload_schema_version: Set(1),
+            payload_schema_version: Set(2),
             created_at: Set(now),
             updated_at: Set(now),
             ..Default::default()

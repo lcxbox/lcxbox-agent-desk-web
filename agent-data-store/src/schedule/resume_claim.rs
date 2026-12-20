@@ -196,6 +196,12 @@ pub async fn claim_continuation_on<C: ConnectionTrait, H: ScheduleHostStores<C>>
         session.suspend_owner_request();
     }
     session.adopt_trigger(TriggerOrigin::ScheduledContinuation, &turn_id);
+    if let Some(receipt) = permission {
+        crate::snapshot_input::admit(txn, session, "scheduled_decision", receipt.request_id)
+            .await?;
+    } else {
+        crate::snapshot_input::claim(txn, session, &work.run_id).await?;
+    }
     session.scheduled_request = Some(Box::new(consent.request_binding(&work.run_id)));
     if permission.is_none() {
         session.scheduled_owner_group_id = session.delegation_group_id.clone();

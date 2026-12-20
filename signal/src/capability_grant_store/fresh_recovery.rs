@@ -125,7 +125,7 @@ pub(crate) async fn restore_completed_calls(
         }
         let payload = decode_prepared_payload(row)?;
         let grant_row = agent_capability_grant::Entity::find()
-            .filter(agent_capability_grant::Column::GrantId.eq(&payload.grant_id))
+            .filter(agent_capability_grant::Column::GrantId.eq(payload.require_grant()?))
             .one(txn)
             .await?
             .ok_or_else(invalid)?;

@@ -322,6 +322,11 @@ impl SignalAgentSessionStore {
             {
                 return Err(ClaimError::Busy);
             }
+            if result.rows_affected == 1 {
+                desk_agent_data_store::snapshot_input::claim(&txn, &session, message_id)
+                    .await
+                    .map_err(|e| ClaimError::Backend(internal(e.to_string())))?;
+            }
             txn.commit()
                 .await
                 .map_err(|error| ClaimError::Backend(internal(error.to_string())))?;
@@ -363,6 +368,11 @@ impl SignalAgentSessionStore {
             if result.rows_affected != 1 {
                 return Err(ClaimError::Busy);
             }
+            if result.rows_affected == 1 {
+                desk_agent_data_store::snapshot_input::claim(&txn, &session, request_id)
+                    .await
+                    .map_err(|e| ClaimError::Backend(internal(e.to_string())))?;
+            }
             txn.commit()
                 .await
                 .map_err(|error| ClaimError::Backend(internal(error.to_string())))?;
@@ -373,10 +383,27 @@ impl SignalAgentSessionStore {
             })
             .await?
         } else {
-            update
-                .exec(&self.db)
+            let txn = crate::db::begin_write(&self.db, agent_session::Entity)
                 .await
-                .map_err(|e| ClaimError::Backend(internal(format!("claim agent session: {e}"))))?
+                .map_err(|e| ClaimError::Backend(internal(e.to_string())))?;
+            let result = update
+                .exec(&txn)
+                .await
+                .map_err(|e| ClaimError::Backend(internal(e.to_string())))?;
+            if result.rows_affected == 1 {
+                let event = self
+                    .work_event
+                    .as_deref()
+                    .or(params.request_id.as_deref())
+                    .unwrap_or(&params.turn_id);
+                desk_agent_data_store::snapshot_input::claim(&txn, &session, event)
+                    .await
+                    .map_err(|e| ClaimError::Backend(internal(e.to_string())))?;
+            }
+            txn.commit()
+                .await
+                .map_err(|e| ClaimError::Backend(internal(e.to_string())))?;
+            result
         };
         if result.rows_affected == 1 {
             if !pending_wait_ends.is_empty() {
@@ -441,6 +468,11 @@ impl SignalAgentSessionStore {
             .exec(&txn)
             .await
             .map_err(|error| ClaimError::Backend(internal(error.to_string())))?;
+        if result.rows_affected == 1 {
+            desk_agent_data_store::snapshot_input::claim(&txn, session, event_id)
+                .await
+                .map_err(|e| ClaimError::Backend(internal(e.to_string())))?;
+        }
         txn.commit()
             .await
             .map_err(|error| ClaimError::Backend(internal(error.to_string())))?;
@@ -552,6 +584,13 @@ impl SignalAgentSessionStore {
         let inserted = active.insert(&txn).await;
         let inserted = match inserted {
             Ok(value) => {
+                desk_agent_data_store::snapshot_input::claim(
+                    &txn,
+                    &session,
+                    params.request_id.as_deref().unwrap_or(&params.turn_id),
+                )
+                .await
+                .map_err(|e| ClaimError::Backend(internal(e.to_string())))?;
                 txn.commit().await.map_err(|error| {
                     ClaimError::Backend(internal(format!("create conversation: {error}")))
                 })?;

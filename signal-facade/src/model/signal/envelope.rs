@@ -56,6 +56,12 @@ fn data_is_private(signaling_type: SignalingType) -> bool {
         signaling_type,
         SignalingType::ExecuteEdgePlan
             | SignalingType::AskAiAgent
+            | SignalingType::PrepareInputSnapshot
+            | SignalingType::SealInputSnapshot
+            | SignalingType::QueryInputSnapshot
+            | SignalingType::InputSnapshotPrepared
+            | SignalingType::InputSnapshotSealed
+            | SignalingType::InputSnapshotQueried
             | SignalingType::ManageFileRecovery
             | SignalingType::FileRecoveryManaged
             | SignalingType::StageComputerActionPayload

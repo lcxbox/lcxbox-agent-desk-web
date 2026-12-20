@@ -64,6 +64,17 @@ pub enum ExecSnapshotRoot {
     },
 }
 
+/// Only the filtered roots of the frozen plan participate in this decision.
+pub fn implicit_working_directory<'a>(
+    cwd: Option<&str>,
+    roots: &'a [ExecSnapshotRoot],
+) -> Option<&'a ExecSnapshotRoot> {
+    match (cwd, roots) {
+        (None, [root @ ExecSnapshotRoot::Grant { .. }]) => Some(root),
+        _ => None,
+    }
+}
+
 impl ExecSnapshotRoot {
     pub fn validate(&self) -> Result<(), CommandContractError> {
         match self {
@@ -291,11 +302,31 @@ pub enum ExecFileChangeKind {
     Deleted,
 }
 
+/// A non-sensitive summary of what the device can recreate after deletion.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum Recreation {
+    BasicPermissions,
+    Executable,
+    InheritParent,
+    MissingAttributes,
+    RestrictedAccess,
+}
+impl Recreation {
+    pub fn available(self) -> bool {
+        !matches!(self, Self::MissingAttributes | Self::RestrictedAccess)
+    }
+}
+
 /// One file that differs between the scans before and after the command.
 #[derive(
     Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
 )]
 pub struct ExecFileChange {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recreation: Option<Recreation>,
     /// Relative to its root, `/`-separated.
     pub path: String,
     /// Index into [`ExecFileChanges::roots`].
@@ -307,11 +338,15 @@ pub struct ExecFileChange {
     pub after_sha256: Option<String>,
     /// Size after the command, or before it for a deleted file.
     pub size_bytes: u64,
-    /// The previous state is kept and can be restored.
+    /// Content was saved. Recreating the path may still be restricted.
     pub protected: bool,
 }
 
 impl ExecFileChange {
+    pub fn restorable(&self) -> bool {
+        self.protected && self.recreation.is_none_or(Recreation::available)
+    }
+
     fn validate(&self, root_count: usize) -> bool {
         let sha_ok = |sha: &Option<String>| sha.as_deref().is_none_or(is_sha256);
         let shape = match self.kind {
@@ -351,6 +386,34 @@ pub struct ExecFileChanges {
     pub changes: Vec<ExecFileChange>,
     /// More changes happened than the report holds.
     pub truncated: bool,
+}
+
+/// Independent of a command receipt. Only a settled report may grant
+/// access to a recovery record.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SchemaRead, SchemaWrite)]
+#[serde(rename_all = "snake_case", tag = "state")]
+pub enum InputSnapshotStatus {
+    Observed {
+        delta: WorkspaceDelta,
+    },
+    Pending,
+    Missing,
+    Skipped {
+        reason: ExecSnapshotSkipReason,
+    },
+    Abandoned,
+    Finished {
+        delta: WorkspaceDelta,
+        overlap: bool,
+        report: Box<ExecFileChanges>,
+    },
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, SchemaRead, SchemaWrite)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkspaceDelta {
+    Unknown,
+    Unchanged,
+    Changed,
 }
 
 impl ExecFileChanges {
@@ -406,7 +469,7 @@ impl ExecFileChanges {
     pub fn protected_entries(&self, root: u16) -> impl Iterator<Item = &ExecFileChange> {
         self.changes
             .iter()
-            .filter(move |change| change.root == root && change.protected)
+            .filter(move |change| change.root == root && change.restorable())
     }
 }
 
@@ -438,6 +501,8 @@ pub struct RestoreOverwrite {
 )]
 #[serde(deny_unknown_fields)]
 pub struct RestoreChangeEntry {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recreation: Option<Recreation>,
     pub root: ExecSnapshotRoot,
     pub authorization_source: RestoreAuthorizationSource,
     pub target: ObjectRef,
@@ -491,6 +556,8 @@ impl RestoreChangeEntry {
         self.root.validate().is_ok()
             && authorized
             && overwrite_valid
+            && (self.recreation.is_none() || self.kind == ExecFileChangeKind::Deleted)
+            && (self.overwrite.is_some() || self.recreation.is_none_or(Recreation::available))
             && is_snapshot_relative_path(&self.rel_path)
             && match self.kind {
                 ExecFileChangeKind::Added => {
@@ -634,3 +701,23 @@ impl RestoreChangesOutput {
 
 #[cfg(test)]
 mod tests;
+
+/// Bounded owner projection. Directory references and recovery IDs remain private.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct InputFileReport {
+    pub input_seq: u64,
+    pub state: String,
+    pub started_at_ms: Option<u64>,
+    pub finished_at_ms: Option<u64>,
+    pub files: Vec<InputFileDelta>,
+    pub truncated: bool,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct InputFileDelta {
+    pub path: String,
+    pub kind: ExecFileChangeKind,
+    pub protected: bool,
+    pub restorable: bool,
+}

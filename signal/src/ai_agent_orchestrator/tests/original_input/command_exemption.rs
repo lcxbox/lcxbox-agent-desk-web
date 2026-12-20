@@ -617,9 +617,14 @@ async fn a_template_command_after_a_free_one_runs_exempt_after_the_decision() {
     let _fixture = HOST_FIXTURE.lock().await;
     let device_id = "mixed-selected";
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let db = crate::config::test_support::Database::connect("sqlite::memory:")
-        .await
-        .unwrap();
+    // The live turn, observer and snapshot reader may use different connections.
+    let directory = tempfile::tempdir().unwrap();
+    let db = crate::config::test_support::Database::connect(format!(
+        "sqlite://{}?mode=rwc",
+        directory.path().join("mixed.db").display()
+    ))
+    .await
+    .unwrap();
     crate::db::initialize_schema(&db).await.unwrap();
     crate::ai_agent_gate::enable_test_host();
     crate::model_provider::save(

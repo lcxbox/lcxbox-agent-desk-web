@@ -121,6 +121,7 @@ async fn read_action_permission_reasons(
     use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
     let rows = reservation::Entity::find()
         .filter(reservation::Column::RunId.eq(run))
+        .filter(reservation::Column::GrantId.is_not_null())
         .all(db)
         .await?;
     Ok(rows
@@ -129,7 +130,7 @@ async fn read_action_permission_reasons(
             desk_diagnose_core::permission_grant::permission_reason_for_grant(
                 run,
                 requests,
-                &row.grant_id,
+                row.grant_id.as_deref()?,
             )
             .map(|reason| (row.work_id.to_string(), reason.to_owned()))
         })
@@ -670,7 +671,8 @@ pub async fn get_ai_agent_session(
                 device_aliases,
                 file_scope: FileScopeDto::with_device_refs(&snapshot.file_scope, |id| {
                     Some(id.into())
-                }),
+                })
+                .with_input_reports(snapshot.input_reports),
                 terminal_error: snapshot.terminal_error,
                 goal: goal.as_ref().map(AiAgentGoalDto::from),
                 pending_goal_open_request: pending_goal_open_request

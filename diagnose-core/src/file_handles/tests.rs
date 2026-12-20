@@ -458,6 +458,7 @@ fn change_handles_survive_storage_and_only_cover_reported_protected_files() {
             .is_none()
     );
     let entry = ExecFileChange {
+        recreation: None,
         path: "a.txt".into(),
         root: 0,
         kind: ExecFileChangeKind::Added,
@@ -469,6 +470,7 @@ fn change_handles_survive_storage_and_only_cover_reported_protected_files() {
     report.changes.extend([
         entry.clone(),
         ExecFileChange {
+            recreation: None,
             path: "large.bin".into(),
             protected: false,
             ..entry
@@ -782,3 +784,42 @@ fn materialize_skill_bundle_assigns_single_subdirectory_handle_and_avoids_256_ha
 }
 
 mod text_projection;
+
+#[test]
+fn search_hint_depends_on_accepted_query_and_actual_scan_limit() {
+    for (i, (query, regex, limited)) in [
+        ("a|b", false, true),
+        ("a|b", true, true),
+        ("a|b", false, false),
+        ("word", false, false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut s = session();
+        let root = crate::file_model_input::tests::approve_directory(&mut s, "root-grant");
+        let mut receipt = observed(
+            &mut s,
+            "search_text_files",
+            &format!("search-{i}"),
+            json!({"directory":"d1","query":query,"regex":regex}),
+            json!({"directory_request_id":"root-grant","query":query,"regex":regex}),
+            json!({"ReadContext":{"FileContentSearch":{"directory_snapshot_id":root.snapshot_id,"files":[],"files_scanned":37,"files_matched":0,"skipped_credential_files":0,"skipped_binary_or_large_files":0,"truncated":limited,"truncation_reason":limited.then_some("max_files")}}}),
+        );
+        let locators = crate::result_model_ids::locators(&s.conversation);
+        crate::ui_model_ids::project_result_view(
+            &mut receipt,
+            Some(&s.ui_references),
+            locators.first(),
+        );
+        let result: Value = serde_json::from_str(&receipt.text).unwrap();
+        let hint = result["hint"].as_str().unwrap_or_default();
+        assert_eq!(
+            hint.contains("regex=true"),
+            !regex && query.contains('|'),
+            "{result}"
+        );
+        assert_eq!(hint.contains("37 files"), limited, "{result}");
+        assert_eq!(result["files_scanned"], 37);
+    }
+}

@@ -49,7 +49,7 @@ Model results retain business text, outcomes, times, coverage and usable referen
 | `read_network_ports` | `ReadContext.NetworkPorts` | 1 | inline |
 | `read_service_status` | `ReadContext.ServiceStatus` | 1 | inline |
 | `read_container_list` | `ReadContext.ContainerList` | 1 | inline |
-| `exec_command` | `ExecOutput / CommandReceipt` | 1 | inline | background_completion | externalized_attachment |
+| `exec_command` | `ExecOutput` | 1 | inline | background_completion | externalized_attachment |
 | `read_terminal_output` | `ReadContext.TerminalOutputInspect` | 1 | inline | externalized_attachment |
 | `list_applications` | `ApplicationCatalogPage` | 1 | inline |
 | `launch_application` | `ComputerActionCompleted<LaunchApplicationResult>` | 1 | inline | background_completion | externalized_attachment |

@@ -34,18 +34,18 @@ pub(in crate::capability_grant_store) async fn close_on(
         })
         || payload.call_id != work.action_request_id
         || payload.call_id != work.tool_call_id
-        || payload.grant_id != reservation.grant_id
+        || payload.source.grant_id() != reservation.grant_id.as_deref()
         || payload.reservation_id != reservation.reservation_id
         || payload.reservation_id
             != stable_id(
                 "reservation",
-                &format!("{}:{}", payload.grant_id, payload.call_id),
+                &format!("{}:{}", payload.require_grant()?, payload.call_id),
             )
         || reservation.run_id != session.conversation_id
         || reservation.generation != i64::try_from(payload.generation).map_err(|_| invalid())?
         || reservation.canonical_input_digest_sha256 != payload.canonical_input_digest_sha256
         || work.draft_hash != payload.canonical_input_digest_sha256
-        || work.payload_schema_version != 1
+        || work.payload_schema_version != 2
         || work.execution_id.as_deref()
             != Some(format!("capability:{}:{}", payload.call_id, payload.generation).as_str())
         || work.attempt != 0
@@ -62,7 +62,7 @@ pub(in crate::capability_grant_store) async fn close_on(
         return Err(invalid());
     }
     let grant_row = agent_capability_grant::Entity::find()
-        .filter(agent_capability_grant::Column::GrantId.eq(&payload.grant_id))
+        .filter(agent_capability_grant::Column::GrantId.eq(payload.require_grant()?))
         .one(txn)
         .await?
         .ok_or_else(invalid)?;

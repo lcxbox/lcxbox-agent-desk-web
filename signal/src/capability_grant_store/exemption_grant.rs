@@ -48,13 +48,13 @@ pub(super) async fn issue_on(
     if !recorded
         || session.actor_id != call.actor_id
         || session.input_revision != request.input_revision
-        || request.grant_id != identity(&session.conversation_id, request.call_id)
+        || request.require_grant()? != identity(&session.conversation_id, request.call_id)
     {
         return Err(invalid());
     }
     let grant = CapabilityGrant {
         schema_version: CAPABILITY_GRANT_SCHEMA_VERSION,
-        grant_id: request.grant_id.into(),
+        grant_id: request.require_grant()?.into(),
         actor_id: call.actor_id.into(),
         run_id: call.run_id.into(),
         input_revision: call.input_revision,

@@ -177,6 +177,19 @@ impl LockedVault {
                     self.dirty = true;
                 }
                 ChangeState::CommitIntent => {
+                    if record.kind == RecordKind::CommandRestore
+                        && let Some(snapshot) = record.snapshot.as_mut()
+                    {
+                        for slot in &mut snapshot.restore_states {
+                            use restore::MemberState;
+                            *slot = match *slot {
+                                MemberState::Prepared => MemberState::Unchanged,
+                                MemberState::Intent => MemberState::Unknown,
+                                other => other,
+                            };
+                        }
+                        snapshot.finished_at_ms = Some(now_ms);
+                    }
                     record.change = ChangeState::OutcomeUnknown;
                     record.revision += 1;
                     self.dirty = true;
@@ -230,6 +243,9 @@ impl LockedVault {
                 r.material != MaterialState::Purged
                     && (r.discard_requested
                         || self.is_deleted(&r.scope, &r.conversation)
+                        || (r.kind == RecordKind::CommandSnapshot
+                            && r.change == ChangeState::OutcomeUnknown
+                            && r.expires_at_ms <= now_ms)
                         || (r.expires_at_ms <= now_ms
                             && matches!(
                                 r.change,

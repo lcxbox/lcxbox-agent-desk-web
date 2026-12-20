@@ -22,6 +22,7 @@ fn fixture() -> PersistedAgentSession {
         ..root.clone()
     };
     let change = |root, path: &str| ExecFileChange {
+        recreation: None,
         root,
         path: path.into(),
         kind: ExecFileChangeKind::Modified,
@@ -275,6 +276,7 @@ fn truncated_or_unverifiable_selections_fail_before_approval() {
     let template = oversized[0].clone();
     for i in 0..160 {
         oversized.push(RestoreChangeEntry {
+            recreation: None,
             rel_path: format!("long-entry-{i}"),
             ..template.clone()
         });
@@ -786,5 +788,48 @@ fn unknown_file_outcome_clears_single_file_call_so_replay_preserves_later_read()
             .as_ref()
             .map(|v| v.message_id.as_str()),
         Some("receipt-read-2")
+    );
+}
+
+#[test]
+fn input_snapshot_requires_explicit_files_and_freezes_the_real_report() {
+    let mut s = fixture();
+    let binding = s.ui_references.files.changes.get_mut("c1").unwrap();
+    binding.source_call_id.clear();
+    binding.input_report = Some(crate::change_handles::InputReportSource {
+        event_id: "event".into(),
+        input_seq: 2,
+        started_at_ms: 5,
+        finished_at_ms: 8,
+    });
+    assert!(freeze(&s, json!({"change":"c1"})).is_err());
+    let call = freeze(
+        &s,
+        json!({"change":"c1","files":[{"directory":"d1","path":"notes.txt"}]}),
+    )
+    .unwrap();
+    let review = review_restore_input(Some(&call.arguments_json)).unwrap();
+    assert_eq!(review.input_snapshot_seq, Some(2));
+    assert!(review.source_result_call_id.is_empty());
+    assert_eq!(review.entries.len(), 1);
+    s.ui_references
+        .files
+        .changes
+        .get_mut("c1")
+        .unwrap()
+        .input_report
+        .as_mut()
+        .unwrap()
+        .event_id = "another".into();
+    assert!(
+        TextMutationPreflight::restore_changes(
+            &s,
+            "device",
+            ProductSurface::OssPersonalOwner,
+            &call,
+            true,
+            NOW
+        )
+        .is_err()
     );
 }

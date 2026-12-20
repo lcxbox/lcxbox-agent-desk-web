@@ -275,6 +275,8 @@ pub(crate) mod tests {
         .await
         .unwrap();
         for mut table in [
+            schema.entity_table(desk_agent_data_store::entity::agent_snapshot_input::Entity),
+            schema.entity_table(desk_agent_data_store::entity::agent_snapshot_root::Entity),
             schema.entity_table(entity::Entity),
             schema.entity_table(crate::entity::agent_schedule_run::Entity),
             schema.entity_table(crate::entity::agent_task_budget_reservation::Entity),
@@ -344,6 +346,16 @@ pub(crate) mod tests {
             .await
             .unwrap();
         let schema = Schema::new(db.get_database_backend());
+        db.execute(
+            &schema.entity_table(desk_agent_data_store::entity::agent_snapshot_input::Entity),
+        )
+        .await
+        .unwrap();
+        db.execute(
+            &schema.entity_table(desk_agent_data_store::entity::agent_snapshot_root::Entity),
+        )
+        .await
+        .unwrap();
         db.execute(&schema.entity_table(crate::entity::agent_runtime::Entity))
             .await
             .unwrap();

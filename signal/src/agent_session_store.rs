@@ -325,6 +325,7 @@ impl CompletionInput {
 
 #[derive(Debug, Clone)]
 pub struct SessionSnapshot {
+    pub input_reports: Vec<desk_agent_protocol::exec::InputFileReport>,
     pub steer_target: Option<desk_agent_protocol::ai_agent::SteerTarget>,
     pub steering_members: Vec<desk_agent_protocol::ai_agent::SteerMember>,
     pub temporary_conversation: Option<bool>,
@@ -395,6 +396,7 @@ fn snapshot_from_session(
             .unwrap_or_default(),
         control_revision: session.control_revision,
         main_stopped: session.main_stopped,
+        input_reports: Vec::new(),
         subagents: Default::default(),
         decision_pause: session.decision_pause.clone(),
         file_scope: session.file_scope,
@@ -1739,15 +1741,31 @@ impl SessionSeam for SignalAgentSessionStore {
         &self,
         conversation_id: &str,
     ) -> Result<Option<u64>, AgentError> {
-        let Some(row) = find(&self.db, conversation_id)
+        Ok(self
+            .latest_input_state(conversation_id)
+            .await?
+            .map(|s| s.input_revision))
+    }
+
+    async fn project_input_snapshots(
+        &self,
+        session: &mut PersistedAgentSession,
+        now: u64,
+    ) -> Result<bool, AgentError> {
+        desk_agent_data_store::snapshot_input::reports::project(&self.db, session, now)
             .await
-            .map_err(|error| internal(format!("load current input revision: {error}")))?
-        else {
+            .map_err(|e| internal(e.to_string()))
+    }
+
+    async fn model_input_revision(
+        &self,
+        expected: &PersistedAgentSession,
+    ) -> Result<Option<u64>, AgentError> {
+        let Some(current) = self.latest_input_state(&expected.conversation_id).await? else {
             return Ok(None);
         };
-        let session = PersistedAgentSession::decode_json(&row.state_json)
-            .map_err(|error| internal(format!("decode current input revision: {error}")))?;
-        Ok(Some(session.input_revision))
+        desk_diagnose_core::grant_disclosure::check_file_scope(expected, &current)?;
+        Ok(Some(current.input_revision))
     }
 
     async fn settle_superseded(
@@ -2097,3 +2115,20 @@ fn superseded_tool_result(
 
 #[cfg(test)]
 mod tests;
+
+impl SignalAgentSessionStore {
+    async fn latest_input_state(
+        &self,
+        conversation_id: &str,
+    ) -> Result<Option<PersistedAgentSession>, AgentError> {
+        let Some(row) = find(&self.db, conversation_id)
+            .await
+            .map_err(|error| internal(format!("load current input revision: {error}")))?
+        else {
+            return Ok(None);
+        };
+        let session = PersistedAgentSession::decode_json(&row.state_json)
+            .map_err(|error| internal(format!("decode current input revision: {error}")))?;
+        Ok(Some(session))
+    }
+}

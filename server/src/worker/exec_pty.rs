@@ -514,10 +514,11 @@ mod platform {
         live_tx: mpsc::Sender<WorkerToService>,
         on_spawn: impl FnOnce(ExecSpawnReport),
     ) -> AgentOutcome {
+        let (launch, directory) = launch.split_directory();
         let sandbox = match launch {
             ExecLaunch::Unrestricted => None,
             ExecLaunch::SandboxedTerminal { sandbox, roots } => Some((sandbox, roots)),
-            ExecLaunch::Sandboxed(_) | ExecLaunch::Refused(_) => {
+            ExecLaunch::InDirectory(..) | ExecLaunch::Sandboxed(_) | ExecLaunch::Refused(_) => {
                 let reason = match launch {
                     ExecLaunch::Refused(error) => {
                         format!("the command sandbox is unavailable: {error}")
@@ -669,7 +670,9 @@ mod platform {
         let mut command = CommandBuilder::new(&plan.program);
         command.args(&plan.argv);
         command.env("TERM", "xterm-256color");
-        if let Some(cwd) = &plan.cwd {
+        if let Some(dir) = &directory {
+            command.cwd(&dir.path);
+        } else if let Some(cwd) = &plan.cwd {
             command.cwd(cwd);
         }
         let started = Instant::now();

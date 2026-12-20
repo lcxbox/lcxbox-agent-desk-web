@@ -8,6 +8,14 @@ import type { DecisionPauseDto } from '@/services/types';
 
 export type AgentFileScopeView = {
     revision: number;
+    inputReports?: {
+        inputSeq: number;
+        state: string;
+        startedAtMs?: number | null;
+        finishedAtMs?: number | null;
+        truncated: boolean;
+        files: { path: string; kind: string; protected: boolean; restorable: boolean }[];
+    }[];
     directories: {
         requestId: string;
         deviceRef?: string | null;
@@ -85,6 +93,26 @@ export function AgentFileScope({ scope, open, onOpenChange, disabled, onUpdate, 
                         purpose: t('pages.aiAgent.directories.manualPurpose'), expected_revision: scope.revision }, browsingDevice)}
                     onCancel={() => setBrowsing(false)} />}
             </div>
+            {!!scope.inputReports?.length && <section className="space-y-2 px-4 text-sm">
+                <h3 className="font-medium">{t('pages.aiAgent.inputReport.title')}</h3>
+                <p className="text-xs text-muted-foreground">{t('pages.aiAgent.inputReport.hint')}</p>
+                {scope.inputReports.map((report, index) => <details key={index} className="border-b py-2">
+                    <summary className="cursor-pointer">
+                        {t('pages.aiAgent.inputReport.input', { seq: report.inputSeq })} · {t('pages.aiAgent.inputReport.' + report.state)}
+                    </summary>
+                    {report.startedAtMs != null && report.finishedAtMs != null && <p className="mt-1 text-xs text-muted-foreground">
+                        {new Date(report.startedAtMs).toLocaleString()} – {new Date(report.finishedAtMs).toLocaleString()}
+                    </p>}
+                    <ul className="mt-2 max-h-56 space-y-1 overflow-auto">
+                        {report.files.map(file => <li key={file.path} className="break-all">
+                            <span className="font-mono">{file.path}</span> · {t('pages.aiAgent.inputReport.' + file.kind)}
+                            {!file.restorable && <span className="text-muted-foreground"> · {t(file.protected
+                                ? 'pages.aiAgent.inputReport.inspect' : 'pages.aiAgent.inputReport.unprotected')}</span>}
+                        </li>)}
+                    </ul>
+                    {report.truncated && <p>{t('pages.aiAgent.inputReport.truncated')}</p>}
+                </details>)}
+            </section>}
             <div className="space-y-3 px-4 pb-4">
                 {!scope.directories.length && <p className="text-sm text-muted-foreground">{t('pages.aiAgent.directories.empty')}</p>}
                 {scope.directories.map(directory => {

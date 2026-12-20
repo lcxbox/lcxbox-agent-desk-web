@@ -60,7 +60,8 @@ async fn fixture() -> (DatabaseConnection, i64) {
     };
     let prepared = PreparedCapabilityPayload {
         observed_authority: authority.clone(),
-        grant_id: "grant".into(),
+        source: desk_diagnose_core::file_model_input::CallAuthority::Grant("grant".into()),
+        window_digest: None,
         reservation_id: "reservation".into(),
         call_id: "exec-request".into(),
         generation: 1,
@@ -90,7 +91,7 @@ async fn fixture() -> (DatabaseConnection, i64) {
         policy_revision: Set(1),
         is_side_effecting: Set(true),
         payload_json: Set(serde_json::to_string(&prepared).unwrap()),
-        payload_schema_version: Set(1),
+        payload_schema_version: Set(2),
         completion_event_id: Set("completion".into()),
         completion_delivery_state: Set("pending".into()),
         created_at: Set(now),
@@ -108,7 +109,8 @@ async fn fixture() -> (DatabaseConnection, i64) {
         command_export: None,
         command_snapshot_roots: Vec::new(),
         dispatch_id: generation.into(),
-        grant_id: prepared.grant_id.clone(),
+        source: prepared.source.clone(),
+        window_digest: None,
         reservation_id: prepared.reservation_id.clone(),
         work_id: work.id,
         call_id: prepared.call_id.clone(),
@@ -129,7 +131,7 @@ async fn fixture() -> (DatabaseConnection, i64) {
         generation: Set(1),
         state: Set("sending".into()),
         payload_json: Set(serde_json::to_string(&payload).unwrap()),
-        payload_schema_version: Set(1),
+        payload_schema_version: Set(2),
         created_at: Set(now),
         updated_at: Set(now),
         ..Default::default()
@@ -139,8 +141,8 @@ async fn fixture() -> (DatabaseConnection, i64) {
     .unwrap();
     reservation::ActiveModel {
         reservation_id: Set(prepared.reservation_id.clone()),
-        origin_reservation_id: Set(prepared.reservation_id.clone()),
-        grant_id: Set(prepared.grant_id),
+        origin_reservation_id: Set(Some(prepared.reservation_id.clone())),
+        grant_id: Set(prepared.source.grant_id().map(str::to_owned)),
         run_id: Set("child".into()),
         call_id: Set(prepared.call_id),
         work_id: Set(work.id),

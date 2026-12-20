@@ -9,6 +9,7 @@ const CRASH_EXIT: i32 = 86;
 
 fn context(root: &Path) -> RecoveryContext {
     RecoveryContext {
+        input_seq: None,
         data_root: root.join("data"),
         execution_epoch: 0,
         quota: None,

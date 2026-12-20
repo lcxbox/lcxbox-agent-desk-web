@@ -64,10 +64,7 @@ fn checked_envelope(
     }
 }
 
-/// Run a `read_task_output` call. The output is device-produced data and is
-/// recorded under the runtime's label like any read result. When the runtime
-/// reports a complete terminal output (`settled_event_id`), retire the task from
-/// `execution_state` and acknowledge its delivery once the group saves.
+/// A complete read occupies the original command event's unique delivery position.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn run_read<F: FnMut() -> String>(
     deps: &LoopDeps<'_>,
@@ -75,7 +72,6 @@ pub(super) async fn run_read<F: FnMut() -> String>(
     call: &crate::chat::ToolCall,
     remaining_calls: &[crate::chat::ToolCall],
     mint: &mut F,
-    deferred_acks: &mut Vec<String>,
     sink: &mut dyn TurnSink,
     observation: &crate::model_observability::tool::ToolObservation,
 ) -> Result<Option<LoopOutcome>, AgentError> {
@@ -105,8 +101,61 @@ pub(super) async fn run_read<F: FnMut() -> String>(
         Ok(crate::seam::TaskOutputRead {
             output,
             data_envelope,
-            settled_event_id,
+            completion,
         }) => {
+            if let Some(completion) = completion
+                && let Some(active) = session.execution_state.task(&request.task_id)
+            {
+                if *active != completion.action
+                    || completion.action.action_request_id != request.task_id
+                {
+                    return Err(invalid_original_result());
+                }
+                let crate::seam::CommandCompletion {
+                    action,
+                    original_call_id,
+                    failed,
+                    mut output,
+                    event_id,
+                    data_envelope,
+                } = *completion;
+                let label = checked_envelope(deps, call, &output, data_envelope)?;
+                let status = crate::chat::device_result_status(
+                    crate::command_confirmation::COMMAND_TOOL,
+                    &output.content,
+                    failed,
+                );
+                let authorization = output.authorization.take();
+                append_reviewed_tool_result(
+                    deps,
+                    session,
+                    event_id.clone(),
+                    &call.id,
+                    output,
+                    label,
+                )
+                .await?;
+                let message = session
+                    .conversation
+                    .last_mut()
+                    .ok_or_else(invalid_original_result)?;
+                if message.raw_result.as_ref().is_some_and(|r| !r.restorable) {
+                    message.message_id = mint();
+                    finish_tool(session, &call.id, false, sink);
+                    deps.session_seam.save(session).await?;
+                    return Ok(None);
+                }
+                if let Some(anchor) = session.action_anchor(&action, &original_call_id) {
+                    let original = &mut session.conversation[anchor];
+                    original.tool_status = Some(status);
+                    original.authorization = authorization.or(original.authorization);
+                }
+                session.execution_state.remove(&action);
+                finish_tool(session, &call.id, true, sink);
+                deps.session_seam.save(session).await?;
+                let _ = deps.tools.ack_delivery(&event_id).await;
+                return Ok(None);
+            }
             let data_envelope = checked_envelope(deps, call, &output, data_envelope)?;
             let failure =
                 append_reviewed_tool_result(deps, session, mint(), &call.id, output, data_envelope)
@@ -123,12 +172,6 @@ pub(super) async fn run_read<F: FnMut() -> String>(
                 )
                 .await
                 .map(Some);
-            }
-            if let Some(event_id) = settled_event_id {
-                if let Some(action) = session.execution_state.task(&request.task_id).cloned() {
-                    session.execution_state.remove(&action);
-                }
-                deferred_acks.push(event_id);
             }
             finish_tool(session, &call.id, true, sink);
         }

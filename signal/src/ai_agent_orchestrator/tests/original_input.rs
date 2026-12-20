@@ -4239,7 +4239,7 @@ async fn targetless_web_decision_resumes_the_original_model_turn_without_a_host(
         .unwrap()
         .pop()
         .unwrap();
-    assert_eq!(payload.grant_id, grant.grant_id);
+    assert_eq!(payload.source.grant_id(), Some(grant.grant_id.as_str()));
     assert!(grant.target_device_id.is_empty());
 }
 

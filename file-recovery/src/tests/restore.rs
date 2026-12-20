@@ -434,3 +434,133 @@ fn unknown_text_changes_require_overwrite_and_unknown_creation_is_ineligible() {
     assert!(!page.entries[0].protected);
     assert!(!page.entries[0].diff_available);
 }
+
+#[test]
+fn changed_displaced_content_aborts_the_batch_before_commit_intent() {
+    let (_dir, vault) = fixture();
+    let mut v = vault.lock().unwrap();
+    let original = v
+        .backup(
+            request(
+                "c",
+                "remove",
+                RecordKind::TextDelete,
+                vec![entry("a", Some(b"A"), None)],
+            ),
+            0,
+            no_quota,
+        )
+        .unwrap();
+    commit(&mut v, &original);
+    let selected = RestoreFile {
+        index: 0,
+        current: Some(b"B"),
+        restored: Some(b"A"),
+        metadata: None,
+    }
+    .select()
+    .unwrap();
+    let mut reads = 0;
+    let reserved = std::cell::Cell::new(false);
+    let result = v.begin_restore_streamed(
+        RestoreRequest {
+            scope: scope(),
+            conversation: "c",
+            operation: "retry",
+            generation: "generation",
+            source: &original.id,
+            files: vec![selected],
+            now_ms: 3001,
+        },
+        0,
+        |record, bytes| {
+            assert_eq!(record.change, ChangeState::Preparing);
+            assert!(bytes > 0);
+            reserved.set(true);
+            Ok(())
+        },
+        |position| {
+            assert_eq!(position, 0);
+            reads += 1;
+            Ok(RestoreContents {
+                current: Some(if reserved.get() {
+                    b"C".to_vec()
+                } else {
+                    b"B".to_vec()
+                }),
+                metadata: None,
+            })
+        },
+    );
+    assert!(result.is_err());
+    assert_eq!(reads, 2);
+    assert_eq!(
+        v.operation_record(&scope(), "c", "retry")
+            .unwrap()
+            .unwrap()
+            .change,
+        ChangeState::Aborted
+    );
+    assert_eq!(
+        v.entry_material(&scope(), "c", &original.id, 0, 3002)
+            .unwrap()
+            .before
+            .unwrap(),
+        b"A"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn interrupted_restore_cleans_only_registered_stage_and_keeps_prior_member() {
+    use std::os::unix::fs::MetadataExt;
+    let (_dir, vault) = fixture();
+    let tree = tempfile::tempdir().unwrap();
+    let mut v = vault.lock().unwrap();
+    let batch = multi(
+        &mut v,
+        "c",
+        "stage-restore",
+        vec![
+            entry("one", Some(b"a"), None),
+            entry("two", Some(b"b"), None),
+            entry("three", Some(b"c"), None),
+        ],
+    );
+    let id = &batch.id;
+    v.transition(&scope(), id, ChangeState::CommitIntent)
+        .unwrap();
+    v.record_restore_step(&scope(), id, 0, None).unwrap();
+    v.record_restore_step(&scope(), id, 0, Some(RestoreSettlement::Restored))
+        .unwrap();
+    v.record_restore_step(&scope(), id, 1, None).unwrap();
+    let stat = tree.path().metadata().unwrap();
+    let tx =
+        TransactionPlan::unix(tree.path().to_str().unwrap(), stat.dev(), stat.ino(), 0).unwrap();
+    v.plan_restore_stage(&scope(), id, 1, tx).unwrap();
+    let stage = tree
+        .path()
+        .join(v.transaction_directory(&scope(), id).unwrap());
+    fs::create_dir(&stage).unwrap();
+    let file = stage.join("replacement");
+    fs::write(&file, b"private").unwrap();
+    v.register_transaction(
+        &scope(),
+        id,
+        stage.metadata().unwrap().ino(),
+        Some(file.metadata().unwrap().ino()),
+    )
+    .unwrap();
+    drop(v);
+    let mut v = vault.lock().unwrap();
+    v.recover_interrupted(3000).unwrap();
+    assert!(!stage.exists());
+    let record = v.record(&scope(), id).unwrap();
+    assert!(record.transaction.is_none());
+    assert_eq!(record.entry_count(), 2);
+    assert_eq!(record.change, ChangeState::OutcomeUnknown);
+    let targets = v.restore_targets(&scope(), "c", id, None, 3001).unwrap();
+    assert_eq!(targets.len(), 1);
+    assert_eq!(targets[0].path, "one");
+    assert!(v.record_restore_step(&scope(), id, 1, None).is_err());
+}

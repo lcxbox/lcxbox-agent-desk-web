@@ -102,6 +102,10 @@ async fn deliver_on<C: ConnectionTrait>(
         desk_diagnose_core::subagent::wait::resolve(session, status).map_err(|_| invalid())?;
     }
     if let Some(first) = entries.first() {
+        if session.trigger_origin == TriggerOrigin::SubAgentCompletion {
+            desk_agent_data_store::snapshot_input::claim(db, session, &first.id.to_string())
+                .await?;
+        }
         session.append_subagent_notification(
             mailbox::main_notification(
                 &mailbox::claim_message_id(&session.conversation_id, first.id),

@@ -3,6 +3,66 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use wincode::{SchemaRead, SchemaWrite};
 
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, SchemaRead, SchemaWrite, ToSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum SnapshotPhase {
+    Prepare,
+    Seal,
+    Query,
+}
+
+/// Wire payloads reserved for the central-to-device snapshot controls.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SnapshotProbe {
+    pub authority: String,
+    pub os_user: String,
+    pub conversation_id: String,
+    pub seq: u64,
+    pub epoch: u64,
+    pub operation_id: String,
+    pub native_operations: Vec<String>,
+    pub phase: SnapshotPhase,
+}
+impl From<SnapshotProbe> for FileRecoveryRequest {
+    fn from(p: SnapshotProbe) -> Self {
+        Self {
+            expected_authority: Some(p.authority),
+            expected_os_user: Some(p.os_user),
+            command: FileRecoveryCommand::InputSnapshot {
+                conversation_id: p.conversation_id,
+                seq: p.seq,
+                epoch: p.epoch,
+                operation_id: p.operation_id,
+                native_operations: p.native_operations,
+                phase: p.phase,
+            },
+        }
+    }
+}
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SnapshotReport {
+    pub authority: String,
+    pub os_user: String,
+    pub operation_id: String,
+    pub status: Box<crate::exec::InputSnapshotStatus>,
+}
+impl From<SnapshotReport> for FileRecoveryReply {
+    fn from(r: SnapshotReport) -> Self {
+        Self {
+            authority: r.authority,
+            os_user: r.os_user,
+            outcome: FileRecoveryOutcome::InputSnapshot {
+                operation_id: r.operation_id,
+                status: r.status,
+            },
+        }
+    }
+}
+
 pub const MANAGEMENT_GRANT: &str = "file.recovery.manage";
 /// Most raw bytes of one export chunk; its base64 form stays well inside one
 /// signaling frame.
@@ -23,6 +83,16 @@ pub const MAX_ENTRY_DIFF_LINES: usize = 2 * 2048 + 4;
 #[derive(Debug, Clone, Serialize, Deserialize, SchemaRead, SchemaWrite, ToSchema)]
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
 pub enum FileRecoveryCommand {
+    /// Internal host request, rejected by both HTTP controllers.
+    #[serde(skip)]
+    InputSnapshot {
+        conversation_id: String,
+        seq: u64,
+        epoch: u64,
+        operation_id: String,
+        native_operations: Vec<String>,
+        phase: SnapshotPhase,
+    },
     Query {
         conversation_id: Option<String>,
         after: Option<String>,
@@ -65,13 +135,22 @@ pub enum FileRecoveryCommand {
     },
 }
 impl FileRecoveryCommand {
+    pub fn snapshot_phase(&self) -> Option<SnapshotPhase> {
+        match self {
+            Self::InputSnapshot { phase, .. } => Some(*phase),
+            _ => None,
+        }
+    }
     /// The conversation whose material the command reads or changes.
     pub fn conversation_id(&self) -> Option<&str> {
         match self {
             Self::Query {
                 conversation_id, ..
             } => conversation_id.as_deref(),
-            Self::DeleteConversation { conversation_id }
+            Self::InputSnapshot {
+                conversation_id, ..
+            }
+            | Self::DeleteConversation { conversation_id }
             | Self::Discard {
                 conversation_id, ..
             }
@@ -99,6 +178,19 @@ impl FileRecoveryCommand {
                     .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
         }
         let valid = match self {
+            Self::InputSnapshot {
+                conversation_id,
+                seq,
+                operation_id,
+                native_operations,
+                ..
+            } => {
+                identity(conversation_id)
+                    && *seq > 0
+                    && identity(operation_id)
+                    && native_operations.len() <= 1024
+                    && native_operations.iter().all(|op| identity(op))
+            }
             Self::Query {
                 conversation_id,
                 after,
@@ -315,6 +407,11 @@ pub struct FileRecoveryCleanupDto {
 #[derive(Clone, Serialize, Deserialize, SchemaRead, SchemaWrite, ToSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum FileRecoveryOutcome {
+    #[serde(skip)]
+    InputSnapshot {
+        operation_id: String,
+        status: Box<crate::exec::InputSnapshotStatus>,
+    },
     Page {
         page: FileRecoveryPageDto,
     },
@@ -373,6 +470,7 @@ pub struct FileRecoveryReply {
 impl std::fmt::Debug for FileRecoveryOutcome {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
+            Self::InputSnapshot { .. } => "InputSnapshot(<private>)",
             Self::Page { .. } => "FileRecoveryPage(<private>)",
             Self::Policy { .. } => "FileRecoveryPolicy",
             Self::Cleanup { .. } => "FileRecoveryCleanup",

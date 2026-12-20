@@ -1140,7 +1140,9 @@ impl SignalAiAgentTools {
                 }
             };
             let prepare = || PrepareCapabilityCall {
-                grant_id: &grant_id,
+                source: desk_diagnose_core::file_model_input::CallAuthority::Grant(
+                    grant_id.clone(),
+                ),
                 call_id: &server_call_id,
                 turn_id: &self.turn_id,
                 input_revision: session.input_revision,
@@ -1149,7 +1151,7 @@ impl SignalAiAgentTools {
                 canonical_input_json: &canonical_input_json,
                 call: call_authority.clone(),
                 exemption: None,
-                directory_scope: None,
+                window_digest: None,
             };
             let prepared = desk_diagnose_core::future::boxed(|| async {
                 store
@@ -1306,7 +1308,9 @@ impl SignalAiAgentTools {
             let mut dispatch_call_authority = call_authority.clone();
             dispatch_call_authority.now_unix_ms = dispatch_now_unix_ms;
             let prepare_dispatch = || PrepareCapabilityCall {
-                grant_id: &grant_id,
+                source: desk_diagnose_core::file_model_input::CallAuthority::Grant(
+                    grant_id.clone(),
+                ),
                 call_id: &server_call_id,
                 turn_id: &self.turn_id,
                 input_revision: session.input_revision,
@@ -1315,7 +1319,7 @@ impl SignalAiAgentTools {
                 canonical_input_json: &canonical_input_json,
                 call: dispatch_call_authority.clone(),
                 exemption: None,
-                directory_scope: None,
+                window_digest: None,
             };
             let dispatch_id = match desk_diagnose_core::future::boxed(|| async {
                 store
@@ -1587,7 +1591,20 @@ impl SignalAiAgentTools {
             })
             .await?;
         }
+        let snapshot_input = if let (Some(reg), Some(_)) = (&registration, &plan.turn_scope) {
+            let input = desk_diagnose_core::future::boxed(|| {
+                desk_agent_data_store::snapshot_input::native_writer(
+                    &self.db, &self.actor_id, &plan, reg,
+                )
+            })
+            .await
+            .map_err(|_| error(AgentErrorKind::PermissionDenied, "file input closed before dispatch", false, true))?;
+            Some(input)
+        } else {
+            None
+        };
         let authz = AuthorizationBlock {
+            snapshot_input,
             file_recovery_registration: registration,
             version: AUTHORIZATION_BLOCK_VERSION,
             exec_admission_policy: ExecAdmissionPolicy::OwnerInteractive,

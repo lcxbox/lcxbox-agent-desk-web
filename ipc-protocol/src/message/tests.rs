@@ -2884,6 +2884,7 @@ fn exec_snapshot_binding_and_file_changes_round_trip_wincode() {
     plan.snapshot_roots = vec![root.clone()];
     let binding = ExecFileRecoveryBinding {
         recovery: FileRecoveryExecutionContext {
+            snapshot_input: None,
             execution_epoch: 3,
             os_user: "user".into(),
             authority: "authority".into(),
@@ -2935,6 +2936,7 @@ fn exec_snapshot_binding_and_file_changes_round_trip_wincode() {
         finished_at_unix_ms: 20,
         roots: vec![ExecFileChangeRoot { root, directory }],
         changes: vec![ExecFileChange {
+            recreation: None,
             path: "src/main.rs".into(),
             root: 0,
             kind: ExecFileChangeKind::Modified,
@@ -3378,6 +3380,7 @@ fn file_recovery_ipc_carries_only_daemon_bound_owner_context() {
         matches!(wincode_round_trip(&request), ServiceToWorker::ManageFileRecovery(p) if p.actor_id == "1" && p.authority == "a".repeat(64))
     );
     let reply = WorkerToService::FileRecoveryManaged(FileRecoveryReplyPayload {
+        snapshot_phase: None,
         request_id: "request".into(),
         connection_id: None,
         reply: FileRecoveryReply {

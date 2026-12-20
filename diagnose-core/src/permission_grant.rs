@@ -1069,7 +1069,6 @@ pub fn tool_authorization(
         Issuer::PolicyAuto => Source::PolicyAuto,
         Issuer::ScheduledRun { .. } | Issuer::ScheduledRunException(_) => Source::ScheduledRun,
         Issuer::ApprovalExemption(_) => Source::CommandTemplate,
-        Issuer::DirectoryScope(_) => Source::DirectoryScope,
         Issuer::AiApproval(_) => Source::AiApproval,
         Issuer::OwnerNoReview(_) => Source::OwnerNoReview,
         Issuer::UserDecision => {

@@ -2908,11 +2908,77 @@ export type DirectoryConsentDto = {
     state: string;
 };
 
+export const execFileChangeKindEnum = {
+    added: "added",
+    modified: "modified",
+    deleted: "deleted"
+} as const;
+
+export type ExecFileChangeKindEnumKey = (typeof execFileChangeKindEnum)[keyof typeof execFileChangeKindEnum];
+
+export type ExecFileChangeKind = ExecFileChangeKindEnumKey;
+
+export type InputFileDelta = {
+    /**
+     * @type string
+    */
+    kind: ExecFileChangeKind;
+    /**
+     * @type string
+    */
+    path: string;
+    /**
+     * @type boolean
+    */
+    protected: boolean;
+    /**
+     * @type boolean
+    */
+    restorable: boolean;
+};
+
+/**
+ * @description Bounded owner projection. Directory references and recovery IDs remain private.
+*/
+export type InputFileReport = {
+    /**
+     * @type array
+    */
+    files: InputFileDelta[];
+    /**
+     * @minLength 0
+     * @type integer,null, int64
+    */
+    finishedAtMs?: number | null;
+    /**
+     * @minLength 0
+     * @type integer, int64
+    */
+    inputSeq: number;
+    /**
+     * @minLength 0
+     * @type integer,null, int64
+    */
+    startedAtMs?: number | null;
+    /**
+     * @type string
+    */
+    state: string;
+    /**
+     * @type boolean
+    */
+    truncated: boolean;
+};
+
 export type FileScopeDto = {
     /**
      * @type array
     */
     directories: DirectoryConsentDto[];
+    /**
+     * @type array | undefined
+    */
+    inputReports?: InputFileReport[];
     /**
      * @minLength 0
      * @type integer, int64
@@ -3748,6 +3814,21 @@ export type RestoreAuthorizationSourceEnumKey = (typeof restoreAuthorizationSour
 */
 export type RestoreAuthorizationSource = RestoreAuthorizationSourceEnumKey;
 
+export const recreationEnum = {
+    basic_permissions: "basic_permissions",
+    executable: "executable",
+    inherit_parent: "inherit_parent",
+    missing_attributes: "missing_attributes",
+    restricted_access: "restricted_access"
+} as const;
+
+export type RecreationEnumKey = (typeof recreationEnum)[keyof typeof recreationEnum];
+
+/**
+ * @description A non-sensitive summary of what the device can recreate after deletion.
+*/
+export type Recreation = RecreationEnumKey;
+
 export type RestoreChangeFileDto = {
     /**
      * @type string
@@ -3774,6 +3855,7 @@ export type RestoreChangeFileDto = {
      * @type string,null
     */
     readCallId?: string | null;
+    recreation?: (null | Recreation);
     /**
      * @type string
     */
@@ -3791,13 +3873,18 @@ export type RestoreChangesConfirmationDto = {
     */
     files: RestoreChangeFileDto[];
     /**
+     * @minLength 0
+     * @type integer,null, int64
+    */
+    inputSnapshotSeq?: number | null;
+    /**
      * @type boolean
     */
     oneShot: boolean;
     /**
-     * @type string
+     * @type string | undefined
     */
-    sourceResultCallId: string;
+    sourceResultCallId?: string;
 };
 
 export type SkillBundleMaterializeConfirmationDto = {

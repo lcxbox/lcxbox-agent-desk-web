@@ -177,7 +177,9 @@ impl ExportCache {
 }
 
 fn expired(record: &Record, now_ms: u64) -> bool {
-    record.expires_at_ms <= now_ms && record.change != ChangeState::OutcomeUnknown
+    record.expires_at_ms <= now_ms
+        && (record.kind == RecordKind::CommandSnapshot
+            || record.change != ChangeState::OutcomeUnknown)
 }
 
 impl LockedVault {
@@ -325,6 +327,14 @@ impl LockedVault {
             .as_ref()
             .map(|sha| self.read_object(&namespace, &ObjRef::full(sha.clone())))
             .transpose()?;
+        let metadata = match metadata {
+            None => entry
+                .attributes
+                .as_ref()
+                .map(serde_json::to_vec)
+                .transpose()?,
+            some => some,
+        };
         Ok(EntryMaterial {
             record: record.clone(),
             entry,
@@ -547,7 +557,7 @@ impl LockedVault {
                 serde_json::from_slice(&self.read_object(&namespace, &ObjRef::full(sha.clone()))?)
                     .map_err(|_| invalid("backup metadata is unavailable"))?
             }
-            None => serde_json::Value::Null,
+            None => serde_json::to_value(&entry.attributes)?,
         };
         let manifest = serde_json::json!({
             "recovery_id": record.id,

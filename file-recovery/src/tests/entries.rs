@@ -286,9 +286,18 @@ fn restore_records_expose_diffs_only_for_confirmed_changes() {
     assert_eq!(reason(&busy), Some(ExportError::Preparing));
     v.transition(&scope(), &restore.id, ChangeState::CommitIntent)
         .unwrap();
+    v.record_restore_step(&scope(), &restore.id, 0, None)
+        .unwrap();
     v.recover_interrupted(NOW).unwrap();
     let unknown = page(&v, &restore).unwrap();
     assert_eq!(unknown.record_state, ChangeState::OutcomeUnknown);
+    assert_eq!(unknown.entries.len(), 1);
+    assert_eq!(unknown.entries[0].rel_path, "a.txt");
+    assert!(
+        v.restore_targets(&scope(), "c", &restore.id, None, NOW)
+            .unwrap()
+            .is_empty()
+    );
     let applied = multi(
         &mut v,
         "c",

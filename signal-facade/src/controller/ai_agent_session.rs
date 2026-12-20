@@ -1353,6 +1353,8 @@ impl From<&desk_diagnose_core::goal::GoalRun> for AiAgentGoalDto {
 #[derive(Debug, Default, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct FileScopeDto {
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub input_reports: Vec<desk_agent_protocol::exec::InputFileReport>,
     pub revision: u64,
     pub directories: Vec<DirectoryConsentDto>,
 }
@@ -1373,12 +1375,20 @@ pub struct DirectoryConsentDto {
 }
 
 impl FileScopeDto {
+    pub fn with_input_reports(
+        mut self,
+        reports: Vec<desk_agent_protocol::exec::InputFileReport>,
+    ) -> Self {
+        self.input_reports = reports;
+        self
+    }
     pub fn with_device_refs(
         scope: &desk_diagnose_core::file_scope::SessionFileScope,
         device_ref: impl Fn(&str) -> Option<String>,
     ) -> Self {
         use desk_diagnose_core::file_scope::{DirectoryConsentSource, DirectoryConsentState};
         Self {
+            input_reports:vec![],
             revision: scope.revision(),
             directories: scope
                 .records()
@@ -2595,7 +2605,7 @@ impl PermissionRequestDto {
                             .map(|confirmation| CommandConfirmationDto {
                                 command: confirmation.proposal.command.clone(),
                                 shell: confirmation.proposal.shell.clone(),
-                                cwd: confirmation.plan.cwd.clone(),
+                                cwd: confirmation.displayed_cwd().map(str::to_owned),
                                 target_device_id: confirmation.target_device_id.clone(),
                                 target_session_id: confirmation.target_session_id.clone(),
                                 timeout_ms: confirmation.plan.timeout_ms,

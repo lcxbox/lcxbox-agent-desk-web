@@ -215,7 +215,7 @@ pub fn classify(signaling_type: SignalingType) -> RouteOwnership {
         | SignalingType::ComputerActionCompleted
         | SignalingType::ComputerActionStateReported
         | SignalingType::ComputerUseReadinessUpdated
-        | SignalingType::FileRecoveryManaged
+        | SignalingType::InputSnapshotPrepared | SignalingType::InputSnapshotSealed | SignalingType::InputSnapshotQueried | SignalingType::FileRecoveryManaged
         | SignalingType::QueryComputerActionTurn
         | SignalingType::ComputerActionTurnStatus => RouteOwnership::Daemon,
 
@@ -250,7 +250,7 @@ pub fn classify(signaling_type: SignalingType) -> RouteOwnership {
         | SignalingType::ComputerActionPayloadStaged
         | SignalingType::CancelComputerAction
         | SignalingType::QueryComputerActionState
-        | SignalingType::ManageFileRecovery => RouteOwnership::Daemon,
+        | SignalingType::PrepareInputSnapshot | SignalingType::SealInputSnapshot | SignalingType::QueryInputSnapshot | SignalingType::ManageFileRecovery => RouteOwnership::Daemon,
 
         // Daemon-emitted notifications. Browsers don't send these
         // back at us, but if they did the daemon should swallow them
@@ -1285,7 +1285,7 @@ pub async fn route(model: &SignalingModel, ctx: &RouterContext) -> Result<(), Ro
         // `ExecutionCompleted` land with the worker executor in a later step.
         SignalingType::ResolveExecution => handle_resolve_exec_inbound(ctx, model).await,
         SignalingType::ControlExecution => handle_exec_control_inbound(ctx, model).await,
-        SignalingType::ManageFileRecovery => file_recovery::handle(ctx, model).await,
+        SignalingType::PrepareInputSnapshot | SignalingType::SealInputSnapshot | SignalingType::QueryInputSnapshot | SignalingType::ManageFileRecovery => file_recovery::handle(ctx, model).await,
         SignalingType::StageComputerActionPayload => {
             handle_stage_computer_action_payload_inbound(ctx, model).await
         }
@@ -1305,7 +1305,7 @@ pub async fn route(model: &SignalingModel, ctx: &RouterContext) -> Result<(), Ro
         | SignalingType::ComputerActionStateReported
         | SignalingType::ComputerActionPayloadStaged
         | SignalingType::ComputerUseReadinessUpdated
-        | SignalingType::FileRecoveryManaged
+        | SignalingType::InputSnapshotPrepared | SignalingType::InputSnapshotSealed | SignalingType::InputSnapshotQueried | SignalingType::FileRecoveryManaged
         | SignalingType::QueryComputerActionTurn => Ok(()),
         SignalingType::ComputerActionTurnStatus => {
             #[cfg(target_os = "linux")]
@@ -1792,11 +1792,17 @@ pub(super) fn register_central_reply(
 /// refused with its own typed failure, which its waiter consumes, and only to
 /// the asking connection; anything else gets the generic error response.
 fn refuse_request(ctx: &RouterContext, model: &SignalingModel, code: DeskErrorCode, message: &str) {
-    if model.signaling_type == SignalingType::ManageFileRecovery {
+    if matches!(
+        model.signaling_type,
+        SignalingType::PrepareInputSnapshot
+            | SignalingType::SealInputSnapshot
+            | SignalingType::QueryInputSnapshot
+            | SignalingType::ManageFileRecovery
+    ) {
         if ctx.connection_tx.as_ref().is_some_and(|connection| {
             ctx.worker_mgr.reply_routes().awaiting_on(
                 &model.request_id,
-                SignalingType::FileRecoveryManaged,
+                desk_signal_facade::service::file_recovery::reply_type(model.signaling_type),
                 connection,
             )
         }) {

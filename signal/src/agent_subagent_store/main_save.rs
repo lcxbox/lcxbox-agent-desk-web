@@ -65,6 +65,8 @@ pub(crate) async fn save_main_delegation_session_with_event(
         }
         version
     };
+    desk_diagnose_core::future::boxed(|| desk_agent_data_store::snapshot_input::close(&txn, held))
+        .await?;
     desk_diagnose_core::future::boxed(|| async { txn.commit().await }).await?;
     held.version = version;
     Ok(())

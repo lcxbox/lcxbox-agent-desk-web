@@ -50,6 +50,15 @@ pub struct AuthzDevice {
     pub device_id: Option<i32>,
 }
 
+/// Assigned by the owning host. Operations follow the frozen root order.
+#[derive(
+    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, wincode::SchemaRead, wincode::SchemaWrite,
+)]
+pub struct SnapshotInput {
+    pub seq: u64,
+    pub operations: Vec<String>,
+}
+
 /// The authorization decision the manager (PDP) injects for the daemon (PEP).
 /// Central persistence acknowledgment, frozen to the worker's private vault.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -81,6 +90,8 @@ pub struct AuthorizationBlock {
     pub request_id: String,
     /// Optional session correlation.
     pub session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snapshot_input: Option<SnapshotInput>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file_recovery_registration: Option<FileRecoveryRegistration>,
     /// RFC3339 expiry; the daemon rejects an expired block.
@@ -160,6 +171,7 @@ mod tests {
 
     fn block() -> AuthorizationBlock {
         AuthorizationBlock {
+            snapshot_input: None,
             file_recovery_registration: None,
             version: AUTHORIZATION_BLOCK_VERSION,
             scope: AgentScope {

@@ -17,6 +17,7 @@ use desk_file_recovery::{
 };
 
 pub(crate) struct RecoveryContext {
+    pub input_seq: Option<u64>,
     pub data_root: PathBuf,
     pub execution_epoch: u64,
     pub quota: Option<crate::worker::session::QuotaClient>,
@@ -207,6 +208,39 @@ impl RecoveryContext {
                 })
             }
         }
+    }
+
+    pub(super) fn writer(
+        &self,
+        vault: &mut LockedVault,
+        path: &Path,
+        identity: &str,
+        parent: &std::fs::File,
+        name: &str,
+        restore: bool,
+    ) -> Result<crate::worker::session::NativeWriter, AgentError> {
+        use crate::worker::session::{DeviceWriter, NativeWriter};
+        let parents = super::command_changes::ancestor_ids(path);
+        let writer = NativeWriter(
+            DeviceWriter::enter(
+                self.quota.as_ref(),
+                vec![(identity.to_owned(), parents.clone())],
+                restore,
+            )
+            .map_err(|e| io_error("coordinate device file change", e))?,
+        );
+        vault
+            .native_writer(
+                &self.scope,
+                &self.conversation_id,
+                self.input_seq,
+                identity,
+                parents.as_deref(),
+                restore,
+            )
+            .map_err(|e| io_error("coordinate native file change", e))?;
+        vault.observe_text_target(&self.scope, &self.conversation_id, identity, parent, name);
+        Ok(writer)
     }
 
     /// Steps 1-4: durable Preparing record, quota reservation, object
@@ -415,6 +449,7 @@ pub(super) fn test_context() -> RecoveryContext {
     let fixture = std::sync::Arc::new(tempfile::tempdir().unwrap());
     let data_root = fixture.path().to_path_buf();
     RecoveryContext {
+        input_seq: None,
         _test_data: Some(fixture),
         execution_epoch: 0,
         data_root,

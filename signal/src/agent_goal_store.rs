@@ -1961,6 +1961,7 @@ pub fn claim_slice<'a>(
                 )
             })
             .await?;
+            desk_diagnose_core::future::boxed(||desk_agent_data_store::snapshot_input::claim_goal(&txn,&session,&mut goal)).await?;
             session.last_event_seq = session.last_event_seq.checked_add(1).ok_or_else(invalid)?;
             Ok::<_, DbErr>(pre_begin_turn.retain_closed(&closed_in_begin_turn))
         })
@@ -2518,6 +2519,12 @@ async fn settle_slice_afterimage(
     .await?;
     if let Some(history) = &history {
         desk_diagnose_core::future::boxed(|| history.capture_on(&txn)).await?;
+    }
+    if goal.state.is_terminal() {
+        desk_diagnose_core::future::boxed(|| {
+            desk_agent_data_store::snapshot_input::close(&txn, session)
+        })
+        .await?;
     }
     txn.commit().await?;
     Ok(goal)

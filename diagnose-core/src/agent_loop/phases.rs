@@ -1029,6 +1029,15 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
         }
         deps.session_seam.save(session).await?;
     }
+    if session.surface == crate::session::AgentSessionSurface::AiAgent
+        && deps.model.command_completion_event_id().is_none()
+        && deps
+            .session_seam
+            .project_input_snapshots(session, current_unix_ms(deps.clock)?)
+            .await?
+    {
+        deps.session_seam.save(session).await?;
+    }
     let specs = exposed
         .iter()
         .map(|tool| tool.spec.clone())
@@ -1090,6 +1099,12 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                 current_unix_ms(deps.clock)?,
             );
             shown_directories = shown;
+            if deps.model.command_completion_event_id().is_none() {
+                crate::runtime_context::append(
+                    &mut system_prompt,
+                    &session.snapshot_prompt(current_unix_ms(deps.clock)?),
+                );
+            }
             crate::runtime_context::append(&mut system_prompt, &directory_scope);
         }
         if exposed
@@ -2242,7 +2257,11 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                         )),
                     });
 
-                if let Some(current_input_revision) = input_revision_advanced(deps, session).await?
+                if let Some(current_input_revision) = deps
+                    .session_seam
+                    .model_input_revision(session)
+                    .await?
+                    .filter(|rev| *rev > session.input_revision)
                 {
                     return Ok(PhaseResult::Complete(Some(LoopOutcome::Superseded {
                         previous_input_revision: session.input_revision,

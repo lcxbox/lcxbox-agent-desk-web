@@ -29,8 +29,21 @@ pub(super) async fn handle(ctx: &RouterContext, model: &SignalingModel) -> Resul
         reject(FileRecoveryFailure::IdentityChanged);
         return Ok(());
     };
-    let request = match model.get_data::<FileRecoveryRequest>() {
-        Ok(request) if request.command.validate().is_ok() => request,
+    let decoded = if model.signaling_type == SignalingType::ManageFileRecovery {
+        model.get_data::<FileRecoveryRequest>()
+    } else {
+        model
+            .get_data::<desk_agent_protocol::file_recovery::SnapshotProbe>()
+            .map(Into::into)
+    };
+    let request = match decoded {
+        Ok(request)
+            if request.command.validate().is_ok()
+                && desk_signal_facade::service::file_recovery::request_type(&request.command)
+                    == model.signaling_type =>
+        {
+            request
+        }
         _ => {
             reject(FileRecoveryFailure::InvalidRequest);
             return Ok(());
@@ -46,7 +59,7 @@ pub(super) async fn handle(ctx: &RouterContext, model: &SignalingModel) -> Resul
     let dispatch_id = match ctx.worker_mgr.reply_routes().register(
         &model.request_id,
         connection,
-        SignalingType::FileRecoveryManaged,
+        desk_signal_facade::service::file_recovery::reply_type(model.signaling_type),
         worker_lost,
     ) {
         Ok(dispatch_id) => dispatch_id,
@@ -101,7 +114,7 @@ fn failure_text(
     };
     let frame = SignalingModel::success_response(
         &model.request_id,
-        SignalingType::FileRecoveryManaged,
+        desk_signal_facade::service::file_recovery::reply_type(model.signaling_type),
         None,
         None,
         Some(&reply),

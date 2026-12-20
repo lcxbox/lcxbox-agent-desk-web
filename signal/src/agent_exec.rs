@@ -44,7 +44,8 @@ const RESULT_SLACK: Duration = Duration::from_secs(30);
 /// with snapshot roots stores its snapshot in.
 pub(crate) struct ExecFileRecovery {
     pub conversation_id: String,
-    pub registration: desk_agent_protocol::authz::FileRecoveryRegistration,
+    pub registration: Option<desk_agent_protocol::authz::FileRecoveryRegistration>,
+    pub input: desk_agent_protocol::authz::SnapshotInput,
 }
 
 /// How long a command may take to report, excluding transport slack: its own
@@ -575,10 +576,17 @@ fn build_exec_frame(
             )
         })?;
     let request_id = plan.execution_generation.clone();
-    let (session_id, file_recovery_registration) = file_recovery
-        .map(|recovery| (Some(recovery.conversation_id), Some(recovery.registration)))
+    let (session_id, file_recovery_registration, snapshot_input) = file_recovery
+        .map(|recovery| {
+            (
+                Some(recovery.conversation_id),
+                recovery.registration,
+                Some(recovery.input),
+            )
+        })
         .unwrap_or_default();
     let authz = AuthorizationBlock {
+        snapshot_input,
         file_recovery_registration,
         version: AUTHORIZATION_BLOCK_VERSION,
         exec_admission_policy: admission_policy,
@@ -2145,11 +2153,15 @@ mod tests {
     fn recovery() -> ExecFileRecovery {
         ExecFileRecovery {
             conversation_id: "conversation".into(),
-            registration: desk_agent_protocol::authz::FileRecoveryRegistration {
+            input: desk_agent_protocol::authz::SnapshotInput {
+                seq: 1,
+                operations: vec!["op".into()],
+            },
+            registration: Some(desk_agent_protocol::authz::FileRecoveryRegistration {
                 execution_epoch: 3,
                 authority: "a".repeat(64),
                 os_user: "owner".into(),
-            },
+            }),
         }
     }
 
@@ -2158,10 +2170,7 @@ mod tests {
         let (plan, authz) = command_authz("bash", "touch notes.txt", Some(recovery())).await;
         assert!(!plan.snapshot_roots.is_empty());
         assert_eq!(authz.session_id.as_deref(), Some("conversation"));
-        assert_eq!(
-            authz.file_recovery_registration,
-            Some(recovery().registration)
-        );
+        assert_eq!(authz.file_recovery_registration, recovery().registration);
         assert_eq!(authz.actor.user_id, Some(1));
     }
 

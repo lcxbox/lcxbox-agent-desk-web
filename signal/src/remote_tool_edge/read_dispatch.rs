@@ -233,6 +233,52 @@ impl SignalAiAgentTools {
             now_unix_ms,
         };
         let store = SignalCapabilityGrantStore::new(self.db.clone());
+        use desk_diagnose_core::file_model_input::CallAuthority;
+        let readback = desk_diagnose_core::permission_tools::is_toggle_readback(call);
+        let window_digest = if call.name == desk_diagnose_core::tool_names::READ_TEXT_FILE {
+            let window=desk_diagnose_core::provider_preflight::text_file::read_window::selection_with_max_bytes(call)?;
+            Some(format!(
+                "{:x}",
+                Sha256::digest(serde_json::json!(window).to_string().as_bytes())
+            ))
+        } else {
+            None
+        };
+        let directory_scope = if capability.wire.effect
+            == desk_agent_protocol::capability_provider::CapabilityEffect::ReadFile
+        {
+            desk_diagnose_core::file_model_input::directory_read_authority(
+                &session,
+                &self.target_device_id,
+                call,
+                now_unix_ms,
+            )?
+        } else {
+            None
+        };
+        desk_diagnose_core::future::phase(|| async {
+            let source = if let Some(existing) = desk_diagnose_core::future::boxed(|| async {
+                store.prepared_authority(&server_call_id).await
+            })
+            .await
+            .map_err(|db_error| {
+                error(
+                    AgentErrorKind::Internal,
+                    format!("failed to load prepared Provider authority: {db_error}"),
+                    false,
+                    false,
+                )
+            })? {
+                if let CallAuthority::Directory(scope)=&existing && !directory_scope.as_ref().is_some_and(|current|scope.matches(current)){
+                    return Err(error(AgentErrorKind::PermissionDenied,"Directory read authority changed",false,true))
+                }
+                existing
+            } else if session.trigger_origin==desk_diagnose_core::session::TriggerOrigin::ScheduledTask {
+                if desk_diagnose_core::permission_tools::is_toggle_readback(call) {return Ok(ReadOutcome::GrantRequired{input_mismatch:false});}
+                CallAuthority::Grant(crate::capability_grant_store::task_grant::identity(&self.run_id,&server_call_id))
+            } else if let Some(scope)=directory_scope {
+                CallAuthority::Directory(scope)
+            } else {
         let mut available_grants = desk_diagnose_core::future::boxed(|| async {
             store
                 .list_for_subject(&self.run_id, &self.actor_id, &self.target_device_id)
@@ -247,7 +293,7 @@ impl SignalAiAgentTools {
                 false,
             )
         })?;
-        let readback = desk_diagnose_core::permission_tools::is_toggle_readback(call);
+
         if readback {
             available_grants.retain(|grant| {
                 grant.canonical_input_digest_sha256.as_ref() == Some(&canonical_input_digest_sha256)
@@ -261,44 +307,7 @@ impl SignalAiAgentTools {
                 });
             }
         }
-        let directory_scope = if capability.wire.effect
-            == desk_agent_protocol::capability_provider::CapabilityEffect::ReadFile
-        {
-            desk_diagnose_core::file_model_input::directory_read_authority(
-                &session,
-                &self.target_device_id,
-                call,
-                now_unix_ms,
-            )?
-            .map(|authority| {
-                desk_agent_protocol::capability_grant::DirectoryScopeGrantProvenance {
-                    directory_request_id: authority.directory_request_id,
-                    file_scope_revision: authority.file_scope_revision,
-                    consent_source: authority.consent_source,
-                }
-            })
-        } else {
-            None
-        };
-        desk_diagnose_core::future::phase(|| async {
-            let grant_id = if let Some(existing) = desk_diagnose_core::future::boxed(|| async {
-                store.prepared_grant_id(&server_call_id).await
-            })
-            .await
-            .map_err(|db_error| {
-                error(
-                    AgentErrorKind::Internal,
-                    format!("failed to load prepared Provider authority: {db_error}"),
-                    false,
-                    false,
-                )
-            })? {
-                existing
-            } else if session.trigger_origin
-                == desk_diagnose_core::session::TriggerOrigin::ScheduledTask
-            {
-                crate::capability_grant_store::task_grant::identity(&self.run_id, &server_call_id)
-            } else if let Some(grant) = desk_diagnose_core::future::boxed(|| async {
+        let grant_id=if let Some(grant) = desk_diagnose_core::future::boxed(|| async {
                 store
                     .find_candidate(&available_grants, &call_authority)
                     .await
@@ -315,11 +324,6 @@ impl SignalAiAgentTools {
                 grant.grant_id.clone()
             } else if readback {
                 return Ok(ReadOutcome::GrantRequired { input_mismatch:false });
-            } else if directory_scope.is_some() {
-                crate::capability_grant_store::directory_scope_grant::identity(
-                    &self.run_id,
-                    &server_call_id,
-                )
             } else if risk_tier == CapabilityRiskTier::R0 {
                 if !targetless && capability.wire.execution_locality != ExecutionLocality::Central {
                     desk_diagnose_core::future::boxed(|| {
@@ -402,12 +406,14 @@ impl SignalAiAgentTools {
                 ));
             };
 
+        CallAuthority::Grant(grant_id)
+        };
             desk_diagnose_core::future::phase(|| async {
         let prepare = |now_unix_ms| {
             let mut current = call_authority.clone();
             current.now_unix_ms = now_unix_ms;
             PrepareCapabilityCall {
-                grant_id: &grant_id,
+                source:source.clone(),
                 call_id: &server_call_id,
                 turn_id: &self.turn_id,
                 input_revision: session.input_revision,
@@ -416,7 +422,7 @@ impl SignalAiAgentTools {
                 canonical_input_json: &canonical_input_json,
                 call: current,
                 exemption: None,
-                directory_scope: directory_scope.clone(),
+                window_digest:window_digest.clone(),
             }
         };
         let preparation = desk_diagnose_core::future::boxed(|| async {
@@ -526,7 +532,7 @@ impl SignalAiAgentTools {
         };
         let (grant, authority_valid_until) = desk_diagnose_core::future::boxed(|| async {
             store
-                .validate_claimed_dispatch_for_target_with_deadline(&dispatch_id, prepare(current_time()?), self.selected_device_fence.as_ref())
+                .validate_claimed_authority(&dispatch_id, prepare(current_time()?), self.selected_device_fence.as_ref())
                 .await
                 .map_err(|db_error| {
                     error(
@@ -538,6 +544,7 @@ impl SignalAiAgentTools {
                 })
         })
         .await?;
+        let limits=grant.as_ref().map(|g|g.limits.clone()).unwrap_or_else(||desk_diagnose_core::provider_preflight::read::limits::descriptor_limits(capability));
         let authority_expiry = authority_valid_until
             .unwrap_or(u64::MAX)
             .min(
@@ -561,7 +568,7 @@ impl SignalAiAgentTools {
                     .map_err(Into::into)
             } else {
                 desk_diagnose_core::future::boxed(|| async {
-                    self.invoke(call, &grant, authority_expiry).await
+                    self.invoke(call, &limits, &source, authority_expiry).await
                 })
                 .await
             };
@@ -571,7 +578,7 @@ impl SignalAiAgentTools {
                 let post_authority = async {
                     let post_grant = desk_diagnose_core::future::boxed(|| async {
                         store
-                            .validate_claimed_dispatch_for_target(&dispatch_id, prepare(post_now), self.selected_device_fence.as_ref())
+                            .validate_claimed_authority(&dispatch_id, prepare(post_now), self.selected_device_fence.as_ref())
                             .await
                     })
                     .await
@@ -599,7 +606,7 @@ impl SignalAiAgentTools {
                         &self.provider_registry,
                         call,
                         &output,
-                        &grant.limits,
+                        &limits,
                     )?;
                     if desk_diagnose_core::provider_preflight::text_file::uses_session_file_read(
                         call,
@@ -617,7 +624,7 @@ impl SignalAiAgentTools {
                         )?
                         .validate_output(&output)?;
                     }
-                    Ok::<_, AgentError>(post_grant)
+                    Ok::<_, AgentError>(post_grant.0)
                 }
                 .await;
                 let (_, result_digest_sha256) = tool_output_fingerprint(&output)?;
@@ -675,7 +682,10 @@ impl SignalAiAgentTools {
                         },
                     );
                 let mut output = output;
-                output.authorization = desk_diagnose_core::permission_grant::tool_authorization(&session, &grant, false);
+                output.authorization=match &source {
+                    CallAuthority::Directory(scope)=>Some(scope.authorization()),
+                    CallAuthority::Grant(_)=>grant.as_ref().and_then(|g|desk_diagnose_core::permission_grant::tool_authorization(&session,g,false))
+                };
                 Ok(ReadOutcome::Completed {
                     output,
                     ok: true,
@@ -684,7 +694,13 @@ impl SignalAiAgentTools {
                     background_task: None,
                 })
             }
-            Err(provider_error) => {
+            Err(mut provider_error) => {
+                let now=current_time()?;
+                if now>=authority_expiry || store.validate_claimed_authority(&dispatch_id,prepare(now),self.selected_device_fence.as_ref()).await.is_err()
+                    || (capability.wire.execution_locality==ExecutionLocality::Edge && self.verify_current_readiness(capability).await.is_err())
+                    || self.validate_original_objects().await.is_err() {
+                    provider_error.error=error(AgentErrorKind::PermissionDenied,"Provider result authority changed or expired",false,true);
+                }
                 if let Some((outcome, result_digest_sha256)) = provider_error.known_completion {
                     let completion = CapabilityDispatchCompletion {
                         dispatch_id: dispatch_id.clone(),

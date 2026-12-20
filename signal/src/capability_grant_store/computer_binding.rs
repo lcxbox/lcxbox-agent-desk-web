@@ -75,8 +75,8 @@ pub(crate) async fn original_on<C: sea_orm::ConnectionTrait + crate::config::Con
         .ok_or_else(invalid)?;
     let prepared: PreparedCapabilityPayload =
         serde_json::from_str(&work.payload_json).map_err(|_| invalid())?;
-    if outbox.payload_schema_version != 1
-        || work.payload_schema_version != 1
+    if outbox.payload_schema_version != 2
+        || work.payload_schema_version != 2
         || work.kind != CAPABILITY_WORK_KIND
         || outbox.dispatch_id != payload.dispatch_id
         || payload.dispatch_id != generation
@@ -93,7 +93,8 @@ pub(crate) async fn original_on<C: sea_orm::ConnectionTrait + crate::config::Con
         || work.dispatch_intent_at.is_none()
         || work.execution_id.as_deref()
             != Some(format!("capability:{}:{}", payload.call_id, payload.generation).as_str())
-        || prepared.grant_id != payload.grant_id
+        || prepared.source != payload.source
+        || prepared.window_digest != payload.window_digest
         || prepared.reservation_id != payload.reservation_id
         || prepared.call_id != payload.call_id
         || prepared.generation != payload.generation
@@ -115,7 +116,7 @@ pub(crate) async fn original_on<C: sea_orm::ConnectionTrait + crate::config::Con
     if reservation.work_id != work.id
         || reservation.call_id != payload.call_id
         || reservation.run_id != work.conversation_id
-        || reservation.grant_id != payload.grant_id
+        || reservation.grant_id.as_deref() != payload.source.grant_id()
         || reservation.canonical_input_digest_sha256 != payload.canonical_input_digest_sha256
         || reservation.state != RESERVATION_STATUS_COMMITTED
         || u64::try_from(reservation.generation).ok() != Some(payload.generation)
@@ -171,7 +172,7 @@ pub(super) fn validate_binding(
         || plan.execution_generation != outbox.dispatch_id
         || plan.device_id != work.target_device_id
         || plan.approved_actor_id != work.actor_id
-        || plan.approval_id != payload.grant_id
+        || plan.approval_id != payload.require_grant()?
         || plan.draft_hash != payload.canonical_input_digest_sha256
         || origin.turn_fence.conversation_id != work.conversation_id
         || origin.turn_fence.turn_id != work.turn_id

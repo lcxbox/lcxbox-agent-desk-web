@@ -42,7 +42,10 @@ struct Selection {
 struct FrozenRecord {
     device: String,
     recovery_id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     source_result_call_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    input_report: Option<crate::change_handles::InputReportSource>,
     source_envelope_id: String,
     overwrite_sources: Vec<OverwriteSources>,
     grant_paths: BTreeMap<String, String>,
@@ -60,6 +63,7 @@ struct OverwriteSources {
 pub struct RestoreChangesReview {
     pub change: String,
     pub source_result_call_id: String,
+    pub input_snapshot_seq: Option<u64>,
     pub entries: Vec<RestoreChangeEntry>,
     root_paths: Vec<String>,
 }
@@ -83,6 +87,7 @@ impl RestoreChangesReview {
                         ExecFileChangeKind::Deleted => "delete",
                     },
                     "overwrite":entry.overwrite.is_some(),
+                    "recreation":entry.recreation.filter(|_|entry.overwrite.is_none()),
                 })
             }).collect::<Vec<_>>()
         })
@@ -386,14 +391,18 @@ pub(crate) fn freeze_restore_input(
     };
     let selected = if let Some(files) = &selection.files {
         resolve_list("files", files, None)?
-    } else if !binding.truncated {
+    } else if !binding.truncated && binding.input_report.is_none() {
         (0..binding.entries.len()).collect()
     } else {
         return Err(crate::result_candidates::format_field_error(
             session,
             Some(device),
             "files",
-            "The change report was truncated. Select the protected files to restore explicitly.",
+            if binding.input_report.is_some() {
+                "Select the files to restore from this input explicitly."
+            } else {
+                "The change report was truncated. Select the protected files to restore explicitly."
+            },
             crate::result_candidates::CandidateScope::RestoreFile {
                 change: change_alias,
             },
@@ -456,6 +465,7 @@ pub(crate) fn freeze_restore_input(
             }
         };
         entries.push(RestoreChangeEntry {
+            recreation: change.recreation,
             target: root.directory.clone(),
             root: root.root.clone(),
             authorization_source,
@@ -490,6 +500,7 @@ pub(crate) fn freeze_restore_input(
         device: device.into(),
         recovery_id: binding.recovery_id.clone(),
         source_result_call_id: binding.source_call_id.clone(),
+        input_report: binding.input_report.clone(),
         source_envelope_id: binding.source_envelope_id.clone(),
         overwrite_sources,
         grant_paths,
@@ -530,6 +541,7 @@ fn check_restore_budget(
                 index
             });
         changes.push(ExecFileChange {
+            recreation: Some(desk_agent_protocol::exec::Recreation::MissingAttributes),
             path: entry.rel_path.clone(),
             root: root as u16,
             kind: entry.inverse_kind(),
@@ -613,6 +625,7 @@ pub fn review_restore_input(canonical: Option<&str>) -> Option<RestoreChangesRev
         change,
         root_paths,
         source_result_call_id: record.source_result_call_id,
+        input_snapshot_seq: record.input_report.map(|source| source.input_seq),
         entries: record.entries,
     })
 }
@@ -678,6 +691,8 @@ pub(super) fn build(
     if record.device != device
         || record.recovery_id != binding.recovery_id
         || record.source_result_call_id != binding.source_call_id
+        || record.input_report != binding.input_report
+        || record.source_envelope_id != binding.source_envelope_id
     {
         return Err(unavailable());
     }

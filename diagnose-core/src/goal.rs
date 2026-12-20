@@ -1145,6 +1145,10 @@ impl GoalControl {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GoalRun {
+    /// A transition out of an external wait consumes one durable group.
+    /// Device/model retries and internal planning slices retain the interval.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snapshot_wake: Option<(GoalWaitReason, u64)>,
     pub schema_version: u16,
     pub goal_id: String,
     pub conversation_id: String,
@@ -1468,6 +1472,7 @@ impl GoalRun {
             input_revision,
             goal_revision: 1,
             user_reply_floor_revision: None,
+            snapshot_wake: None,
             state: GoalState::Queued,
             state_version: 1,
             slice_seq: 0,
@@ -2552,6 +2557,9 @@ impl GoalRun {
             .state_version
             .checked_add(1)
             .ok_or(GoalError::ArithmeticOverflow)?;
+        if !matches!(reason, GoalWaitReason::Device | GoalWaitReason::Model) {
+            self.snapshot_wake = Some((reason, self.state_version));
+        }
         self.next_attempt_unix_ms = None;
         if reason == GoalWaitReason::Device {
             self.device_wait_attempts = 0;
@@ -3689,6 +3697,7 @@ mod tests {
         assert!(!goal.device_unavailable_exceeded(38_001, 40_000));
         assert!(goal.device_unavailable_exceeded(38_000, 40_000));
         goal.wake_from(GoalWaitReason::Device, 50_000).unwrap();
+        assert!(goal.snapshot_wake.is_none());
         assert_eq!(goal.device_unavailable_since_unix_ms, None);
         goal.wait_for_device(60_000).unwrap();
         assert_eq!(goal.device_unavailable_since_unix_ms, Some(60_000));
@@ -3825,6 +3834,10 @@ mod tests {
         assert_eq!(goal.used, used);
         assert_eq!(goal.stalled_slices, 0);
         goal.wake_from(GoalWaitReason::Work, 6_003).unwrap();
+        assert_eq!(
+            goal.snapshot_wake,
+            Some((GoalWaitReason::Work, goal.state_version))
+        );
         assert_eq!(goal.state, GoalState::Queued);
         assert_eq!(goal.claim_slice(6_004), Ok((2, 2)));
     }

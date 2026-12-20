@@ -5,7 +5,7 @@
 //! delivery does not require calling this tool. Exposure is gated by
 //! [`ToolEffect::WaitTask`](crate::registry::ToolEffect::WaitTask) (offered only
 //! while the session has a task it waits for); the loop validates the requested
-//! `task_id` against the session's own execution identity before calling
+//! `background_task_id` against the session's own execution identity before calling
 //! [`ToolSeam::wait_for_task`](crate::seam::ToolSeam::wait_for_task), so a control
 //! end can never steer it at another session's work.
 //!
@@ -44,7 +44,7 @@ struct WaitTaskParams {
     /// The id of the background task to wait on — the `background_task_id` field
     /// returned by the dispatch tool result.
     #[serde(default)]
-    task_id: String,
+    background_task_id: String,
 }
 
 /// `read_task_output` arguments.
@@ -160,7 +160,7 @@ fn wait_tool() -> RegisteredTool {
         spec: ToolSpec {
             name: WAIT_TOOL_NAME.to_string(),
             description: "Wait up to 30 seconds for a previously dispatched background \
-                command to finish and return its result. Use {\"task_id\":\"<background_task_id from the dispatch result>\"}. \
+                command to finish and return its result. Use {\"background_task_id\":\"<background_task_id from the dispatch result>\"}. \
                 Completion results are delivered automatically; polling is not required. \
                 Continue independent work first so tasks run concurrently. Use this only \
                 when no independent work remains and the next step depends on the result, \
@@ -171,14 +171,9 @@ fn wait_tool() -> RegisteredTool {
             parameters_schema: json!({
                 "type": "object",
                 "properties": {
-                    "task_id": {
-                        "type": "string",
-                        "minLength": 1,
-                        "maxLength": 256,
-                        "description": "The background task id to wait on."
-                    }
+                    "background_task_id": task_id_schema()
                 },
-                "required": ["task_id"],
+                "required": ["background_task_id"],
                 "additionalProperties": false
             }),
         },
@@ -188,7 +183,7 @@ fn wait_tool() -> RegisteredTool {
 }
 
 /// Parse the requested task id from a wait tool call. Rejects a wrong tool name or a
-/// missing / blank `task_id` as a model-safe error.
+/// missing / blank `background_task_id` as a model-safe error.
 pub fn parse_wait_task_id(call: &ToolCall) -> Result<String, AgentError> {
     if call.name != WAIT_TOOL_NAME {
         return Err(AgentError {
@@ -205,7 +200,11 @@ pub fn parse_wait_task_id(call: &ToolCall) -> Result<String, AgentError> {
     } else {
         serde_json::from_str(trimmed).map_err(|e| bad_arguments(WAIT_TOOL_NAME, e))?
     };
-    valid_task_id(WAIT_TOOL_NAME, "task_id", &params.task_id)
+    valid_task_id(
+        WAIT_TOOL_NAME,
+        "background_task_id",
+        &params.background_task_id,
+    )
 }
 
 fn valid_task_id(tool: &str, field: &str, value: &str) -> Result<String, AgentError> {
@@ -315,7 +314,7 @@ pub struct TaskTerminalMeta {
 pub struct StoredTaskOutput {
     pub tail: ExecOutputTail,
     pub terminal: Option<TaskTerminalMeta>,
-    pub complete_without_file_changes: bool,
+    pub complete_streams: bool,
 }
 
 /// The model-facing `read_task_output` result both runtimes return, so the
@@ -373,6 +372,12 @@ pub fn task_output_content_with_meta(
         let content = serde_json::Value::Object(object).to_string();
         if content.len() <= crate::conversation_attachment::MAX_JSON_BYTES {
             return (content, trimmed);
+        }
+        if tail.stdout.is_empty() && tail.stderr.is_empty() {
+            return (
+                json!({"error":"Task metadata exceeds the output limit"}).to_string(),
+                true,
+            );
         }
         trimmed = true;
         let (text, truncated) = if tail.stdout.len() >= tail.stderr.len() {
@@ -479,18 +484,21 @@ pub fn stored_task_output(
                     exit_code: output.exit_code,
                     termination_signal: output.termination_signal,
                 }),
-                complete_without_file_changes: !cut_by_read
-                    && output.file_changes.is_none()
-                    && output.failure.is_none(),
+                complete_streams: !cut_by_read,
             }
         }
         _ => {
+            let result_text = match outcome {
+                Some(AgentOutcome::Err(err)) if !err.safe_for_model => "The command failed.",
+                _ => result_text,
+            };
             (result.stderr, result.stderr_truncated) = tail_of(result_text, false);
             result.stderr_total_bytes = result_text.len() as u64;
             StoredTaskOutput {
                 tail: result,
                 terminal: None,
-                complete_without_file_changes: false,
+                complete_streams: !cut_by_read
+                    && matches!(outcome,Some(AgentOutcome::Err(e)) if e.safe_for_model),
             }
         }
     }
@@ -666,7 +674,7 @@ pub fn task_output_read_with_meta(
                 document_preview: None,
             },
             data_envelope: Some(exported),
-            settled_event_id: None,
+            completion: None,
         },
         trimmed,
     ))
@@ -854,7 +862,12 @@ mod tests {
     /// A populated call yields the requested task id.
     #[test]
     fn parses_the_task_id() {
-        let id = parse_wait_task_id(&call(WAIT_TOOL_NAME, r#"{"task_id":"exec_ab12"}"#)).unwrap();
+        assert!(parse_wait_task_id(&call(WAIT_TOOL_NAME, r#"{"task_id":"exec_ab12"}"#)).is_err());
+        let id = parse_wait_task_id(&call(
+            WAIT_TOOL_NAME,
+            r#"{"background_task_id":"exec_ab12"}"#,
+        ))
+        .unwrap();
         assert_eq!(id, "exec_ab12");
     }
 
@@ -863,7 +876,9 @@ mod tests {
     #[test]
     fn rejects_bad_input() {
         assert!(parse_wait_task_id(&call(WAIT_TOOL_NAME, "{}")).is_err());
-        assert!(parse_wait_task_id(&call(WAIT_TOOL_NAME, r#"{"task_id":"  "}"#)).is_err());
+        assert!(
+            parse_wait_task_id(&call(WAIT_TOOL_NAME, r#"{"background_task_id":"  "}"#)).is_err()
+        );
         assert!(parse_wait_task_id(&call(WAIT_TOOL_NAME, "{not json")).is_err());
         assert!(parse_wait_task_id(&call("read_system_info", r#"{"task_id":"x"}"#)).is_err());
         assert!(
@@ -876,7 +891,7 @@ mod tests {
         assert!(
             parse_wait_task_id(&call(
                 WAIT_TOOL_NAME,
-                &json!({"task_id":"x".repeat(257)}).to_string()
+                &json!({"background_task_id":"x".repeat(257)}).to_string()
             ))
             .is_err()
         );
@@ -909,7 +924,7 @@ mod tests {
             }))
         };
         let full = stored_task_output(Some(&base(None, None)), "", 1024);
-        assert!(full.complete_without_file_changes);
+        assert!(full.complete_streams);
         assert_eq!(
             full.terminal,
             Some(TaskTerminalMeta {
@@ -929,7 +944,7 @@ mod tests {
         assert!(parsed.get("termination_signal").is_none());
 
         let cut = stored_task_output(Some(&base(None, None)), "", 6);
-        assert!(!cut.complete_without_file_changes);
+        assert!(!cut.complete_streams);
 
         let with_changes = stored_task_output(
             Some(&base(
@@ -947,7 +962,7 @@ mod tests {
             "",
             1024,
         );
-        assert!(!with_changes.complete_without_file_changes);
+        assert!(with_changes.complete_streams);
 
         let with_failure = stored_task_output(
             Some(&base(
@@ -963,6 +978,6 @@ mod tests {
             "",
             1024,
         );
-        assert!(!with_failure.complete_without_file_changes);
+        assert!(with_failure.complete_streams);
     }
 }

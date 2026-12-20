@@ -22,12 +22,13 @@ use crate::worker::agent::file_reference_store::text_mutation::RecoveryContext;
 use crate::worker::session::QuotaClient;
 
 pub(super) struct Enabled {
-    data_root: PathBuf,
+    pub(super) data_root: PathBuf,
     /// Always present outside unit tests.
-    quota: Option<QuotaClient>,
-    executor: Executor,
+    pub(super) quota: Option<QuotaClient>,
+    pub(super) executor: Executor,
     protected: ProtectedRoots,
-    limits: ScanLimits,
+    pub(super) limits: ScanLimits,
+    pub(super) inputs: super::interval::Intervals,
 }
 
 /// A snapshot taken before the spawn, waiting for the command to end.
@@ -38,11 +39,45 @@ pub(crate) struct Pending {
     roots: Vec<ExecFileChangeRoot>,
 }
 
-fn reserve(quota: &Option<QuotaClient>, record: &Record, bytes: u64) -> io::Result<()> {
-    match quota {
-        Some(quota) => quota.reserve(record, bytes),
-        None if cfg!(test) => Ok(()),
-        None => Err(io::Error::other("device backup quota is unavailable")),
+/// A fresh operation key per independently durable publication. A delayed
+/// settlement can only clear its own reservation, never a later batch.
+struct StageQuota<'a> {
+    client: Option<&'a QuotaClient>,
+    stage: Option<Record>,
+}
+impl<'a> StageQuota<'a> {
+    fn new(client: Option<&'a QuotaClient>) -> Self {
+        Self {
+            client,
+            stage: None,
+        }
+    }
+}
+impl desk_file_recovery::SnapshotQuota for StageQuota<'_> {
+    fn reserve(&mut self, record: &Record, bytes: u64) -> io::Result<()> {
+        let Some(client) = self.client else {
+            if cfg!(test) {
+                return Ok(());
+            }
+            return Err(io::Error::other("device backup quota is unavailable"));
+        };
+        let stage = self.stage.get_or_insert_with(|| {
+            let mut stage = record.clone();
+            stage.operation = format!("snapshot-{}-{}", record.id, record.revision);
+            stage
+        });
+        client.reserve(stage, bytes)
+    }
+    fn published(&mut self, vault: &mut desk_file_recovery::LockedVault) -> io::Result<bool> {
+        if let Some(client) = self.client {
+            let usage = vault.usage_report();
+            if !client.settle(self.stage.as_ref(), &usage)? {
+                return Err(io::Error::other("snapshot quota revision not accepted"));
+            }
+            vault.acknowledge_settlement(&usage)?;
+        }
+        self.stage = None;
+        Ok(true)
     }
 }
 
@@ -71,6 +106,7 @@ impl Enabled {
             executor,
             protected,
             limits: ScanLimits::default(),
+            inputs: Default::default(),
         })
     }
 
@@ -92,6 +128,16 @@ impl Enabled {
         plan: &ExecPlan,
         binding: Option<ExecFileRecoveryBinding>,
         opened: Option<Vec<CommandDirectory>>,
+    ) -> Result<Pending, ExecSnapshotSkipReason> {
+        self.prepare_limited(plan, binding, opened, self.limits)
+    }
+
+    pub(super) fn prepare_limited(
+        &self,
+        plan: &ExecPlan,
+        binding: Option<ExecFileRecoveryBinding>,
+        opened: Option<Vec<CommandDirectory>>,
+        limits: ScanLimits,
     ) -> Result<Pending, ExecSnapshotSkipReason> {
         let binding = binding.ok_or(ExecSnapshotSkipReason::StorageUnavailable)?;
         let os_user = crate::file_recovery_service::platform_user::current()
@@ -121,7 +167,9 @@ impl Enabled {
             }
             directories.push(directory);
         }
+        let input = binding.recovery.snapshot_input;
         let context = RecoveryContext {
+            input_seq: input.as_ref().map(|i| i.seq),
             #[cfg(test)]
             _test_data: None,
             execution_epoch: binding.recovery.execution_epoch,
@@ -134,7 +182,11 @@ impl Enabled {
                 os_user,
             },
             conversation_id: binding.recovery.conversation_id,
-            operation_id: plan.execution_generation.clone(),
+            operation_id: input
+                .as_ref()
+                .and_then(|i| i.operations.first())
+                .cloned()
+                .unwrap_or_else(|| plan.execution_generation.clone()),
             generation: plan.execution_generation.clone(),
         };
         // Clock, policy and resumable epoch maintenance, under its own guard.
@@ -150,7 +202,29 @@ impl Enabled {
             .iter()
             .map(|directory| root_display_path(&directory.path))
             .collect();
+        let roots: Vec<_> = plan
+            .snapshot_roots
+            .iter()
+            .cloned()
+            .zip(&directories)
+            .map(|(root, directory)| ExecFileChangeRoot {
+                root,
+                directory: directory.reference.clone(),
+            })
+            .collect();
         let request = SnapshotRequest {
+            report_roots: input
+                .as_ref()
+                .map(|_| serde_json::to_string(&roots).expect("command roots")),
+            ancestors: directories.iter().try_fold(Vec::new(), |mut ids, dir| {
+                ids.extend(
+                    crate::worker::agent::file_reference_store::command_changes::ancestor_ids(
+                        &dir.path,
+                    )?,
+                );
+                Some(ids)
+            }),
+            input_seq: input.as_ref().map(|i| i.seq),
             scope: context.scope.clone(),
             conversation: &context.conversation_id,
             operation: &context.operation_id,
@@ -168,22 +242,13 @@ impl Enabled {
                 .collect(),
             expected_epoch: context.execution_epoch,
             now_ms: now_ms(),
-            limits: self.limits,
+            limits,
         };
         let begun =
-            vault.begin_snapshot(request, |record, bytes| reserve(&self.quota, record, bytes));
+            vault.begin_snapshot_accounted(request, &mut StageQuota::new(self.quota.as_ref()));
         match begun {
             Ok(SnapshotBegin::Taken(pending)) => Ok(Pending {
-                roots: plan
-                    .snapshot_roots
-                    .iter()
-                    .cloned()
-                    .zip(directories)
-                    .map(|(root, directory)| ExecFileChangeRoot {
-                        root,
-                        directory: directory.reference,
-                    })
-                    .collect(),
+                roots,
                 vault,
                 context,
                 pending,
@@ -205,7 +270,10 @@ impl Enabled {
 }
 
 impl Pending {
-    #[cfg(test)]
+    pub(super) fn file_count(&self) -> usize {
+        self.pending.files().into_iter().sum::<u64>() as usize
+    }
+
     pub(super) fn recovery_id(&self) -> &str {
         self.pending.record_id()
     }
@@ -213,6 +281,14 @@ impl Pending {
     /// Rescan after the command ended (`ran`) and build its report, or
     /// abandon the snapshot of a command that never started. Blocking.
     pub(super) fn finish(self, ran: bool) -> Option<desk_agent_protocol::exec::ExecFileChanges> {
+        self.settle(ran, &mut desk_file_recovery::WorkspaceDelta::Unknown)
+    }
+
+    pub(super) fn settle(
+        self,
+        ran: bool,
+        delta: &mut desk_file_recovery::WorkspaceDelta,
+    ) -> Option<desk_agent_protocol::exec::ExecFileChanges> {
         let Self {
             vault,
             context,
@@ -228,13 +304,20 @@ impl Pending {
             return None;
         }
         let quota = context.quota.clone();
-        match vault.finish_snapshot(pending, now_ms(), |record, bytes| {
-            reserve(&quota, record, bytes)
-        }) {
+        match vault.finish_snapshot_accounted(
+            pending,
+            now_ms(),
+            &mut StageQuota::new(quota.as_ref()),
+        ) {
             Ok((mut locked, finish)) => {
                 context.settle_operation(&mut locked);
                 Some(match finish {
-                    SnapshotFinish::Taken { record, changes } => {
+                    SnapshotFinish::Taken {
+                        record,
+                        changes,
+                        net,
+                    } => {
+                        *delta = net;
                         let (started, finished) =
                             record
                                 .snapshot
@@ -248,10 +331,14 @@ impl Pending {
                         taken(record.id, started, finished, roots, changes)
                     }
                     SnapshotFinish::Unchanged {
+                        net,
                         id,
                         started_at_ms,
                         finished_at_ms,
-                    } => taken(id, started_at_ms, finished_at_ms, roots, Vec::new()),
+                    } => {
+                        *delta = net;
+                        taken(id, started_at_ms, finished_at_ms, roots, Vec::new())
+                    }
                     SnapshotFinish::Skipped(reason) => skipped(skip_reason(reason), started_at),
                     SnapshotFinish::Discarded => {
                         skipped(ExecSnapshotSkipReason::StorageUnavailable, started_at)

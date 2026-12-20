@@ -58,6 +58,7 @@ fn dispatch_stamp(
     plan: &SealedComputerActionPlan,
 ) -> desk_agent_protocol::authz::AuthorizationBlock {
     desk_agent_protocol::authz::AuthorizationBlock {
+        snapshot_input: None,
         file_recovery_registration: None,
         version: desk_agent_protocol::authz::AUTHORIZATION_BLOCK_VERSION,
         scope: AgentScope {
@@ -286,6 +287,7 @@ async fn central_stop_preserves_identity_without_renewing_action_authority() {
             None,
         );
         let stamp = AuthorizationBlock {
+            snapshot_input: None,
             file_recovery_registration: None,
             version: AUTHORIZATION_BLOCK_VERSION,
             scope: AgentScope {
@@ -457,6 +459,7 @@ async fn stage_computer_action_payload_requires_authz_and_registers_central_repl
 
     // Authorized request forwards chunk to central worker and registers reply route.
     let stamp = AuthorizationBlock {
+        snapshot_input: None,
         file_recovery_registration: None,
         version: AUTHORIZATION_BLOCK_VERSION,
         scope: AgentScope {

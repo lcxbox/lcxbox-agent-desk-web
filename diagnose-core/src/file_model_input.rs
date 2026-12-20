@@ -27,7 +27,94 @@ pub fn is_read(tool: &str) -> bool {
             && tool != crate::tool_names::CONVERT_DOCUMENT)
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum CallAuthority {
+    Grant(String),
+    Directory(DirectoryReadAuthority),
+}
+
+impl CallAuthority {
+    pub fn grant_id(&self) -> Option<&str> {
+        match self {
+            Self::Grant(id) => Some(id),
+            Self::Directory(_) => None,
+        }
+    }
+}
+
+impl DirectoryReadAuthority {
+    pub fn matches(&self, current: &Self) -> bool {
+        self.directory_request_id == current.directory_request_id
+            && self.consent_source == current.consent_source
+            && current.file_scope_revision >= self.file_scope_revision
+    }
+
+    pub fn authorization(&self) -> desk_agent_protocol::agent_event::ToolAuthorization {
+        use desk_agent_protocol::agent_event::{ToolAuthority, ToolAuthorization};
+        ToolAuthorization {
+            authority: ToolAuthority::DirectoryScope,
+            concrete_call_reviewed: false,
+        }
+    }
+
+    pub fn validate(
+        &self,
+        session: &PersistedAgentSession,
+        call: &crate::capability_grant::CapabilityGrantCall<'_>,
+    ) -> Result<(), AgentError> {
+        use desk_agent_protocol::capability_provider::{CapabilityEffect, ProductSurface};
+        if !matches!(
+            call.surface,
+            ProductSurface::OssPersonalOwner | ProductSurface::ManagerPersonalOwner
+        ) || !is_directory_tree_read(call.tool_name)
+            || call.target_device_id.is_empty()
+            || call.target_session_id.is_some()
+            || call.effect != CapabilityEffect::ReadFile
+            || call.risk_tier != desk_agent_protocol::capability_grant::CapabilityRiskTier::R1
+            || !call.export_destinations.is_empty()
+            || session.trigger_origin == crate::session::TriggerOrigin::ScheduledTask
+            || session.input_revision != call.input_revision
+            || session.policy_revision != call.policy_revision
+        {
+            return Err(directory_revoked_error());
+        }
+        self.check_session(
+            session,
+            call.actor_id,
+            call.run_id,
+            call.target_device_id,
+            call.now_unix_ms,
+        )
+    }
+
+    pub fn check_session(
+        &self,
+        session: &PersistedAgentSession,
+        actor: &str,
+        run: &str,
+        device: &str,
+        now: u64,
+    ) -> Result<(), AgentError> {
+        let subject = session
+            .file_scope_subject(actor, device, run)
+            .map_err(|_| directory_revoked_error())?;
+        let (_, source, _) = session
+            .file_scope
+            .live_approved_directory_authority(
+                &subject,
+                self.file_scope_revision,
+                &self.directory_request_id,
+                now,
+            )
+            .map_err(|_| directory_revoked_error())?;
+        if source != self.consent_source {
+            return Err(directory_revoked_error());
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct DirectoryReadAuthority {
     pub directory_request_id: String,
     pub file_scope_revision: u64,
@@ -1043,6 +1130,12 @@ pub fn directory_read_authority(
         _ => None,
     };
     let Some(dir_id) = dir_id else {
+        if native_call.name != crate::tool_names::READ_TEXT_FILE
+            || value.get("relative_path").is_some()
+            || value.get("directory_request_id").is_some()
+        {
+            return Err(directory_revoked_error());
+        }
         return Ok(None);
     };
     match session
@@ -1054,22 +1147,7 @@ pub fn directory_read_authority(
             file_scope_revision,
             consent_source,
         })),
-        Err(_) => {
-            let known_revoked = session.file_scope.records().iter().any(|r| {
-                r.device_id == device_id
-                    && r.proposal.request_id == dir_id
-                    && matches!(
-                        r.state,
-                        crate::file_scope::DirectoryConsentState::Revoked
-                            | crate::file_scope::DirectoryConsentState::Rejected
-                    )
-            });
-            if known_revoked {
-                Err(directory_revoked_error())
-            } else {
-                Ok(None)
-            }
-        }
+        Err(_) => Err(directory_revoked_error()),
     }
 }
 

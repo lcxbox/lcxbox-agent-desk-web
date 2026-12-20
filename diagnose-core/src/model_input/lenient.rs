@@ -459,7 +459,7 @@ fn builtin_effects() -> &'static std::collections::BTreeMap<String, crate::regis
             .chain(crate::conversation_history::conversation_history_tool_registry())
             .chain(crate::wait_tools::wait_tool_registry())
             .chain(crate::read_tools::read_tool_registry())
-            .chain(crate::exec_tools::exec_tool_registry())
+            .chain(std::iter::once(crate::ai_agent::exec_command_tool()))
             .map(|tool| (tool.spec.name.clone(), tool.effect))
             .collect()
     })

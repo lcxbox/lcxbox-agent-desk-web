@@ -54,19 +54,19 @@ pub(super) fn observed(call: &ToolCall, recorder: Arc<Recorder>, spec: ToolSpec)
 async fn wait_observes_the_real_reference_check_and_never_dispatches_another_operation() {
     for (arguments, conclusion, issue, wait_count) in [
         (
-            r#"{"task_id":""}"#,
+            r#"{"background_task_id":""}"#,
             InputConclusion::Rejected,
             InputIssue::Semantic,
             0,
         ),
         (
-            r#"{"task_id":"other-task"}"#,
+            r#"{"background_task_id":"other-task"}"#,
             InputConclusion::Rejected,
             InputIssue::UnknownReference,
             0,
         ),
         (
-            r#"{"task_id":"exec_task9"}"#,
+            r#"{"background_task_id":"exec_task9"}"#,
             InputConclusion::Accepted,
             InputIssue::None,
             1,

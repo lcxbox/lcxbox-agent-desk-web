@@ -2113,12 +2113,15 @@ impl WorkerSession {
                                     });
                                 }
                                 ServiceToWorker::ManageFileRecovery(payload) => {
+                                    let snapshots=exec_snapshots.clone();
                                     let quota = file_recovery_quota.clone();
                                     let root = worker_data_dir.clone();
                                     let reply_tx = writer_tx.clone();
                                     tokio::spawn(async move {
                                         let reply = file_recovery_answer(payload, move |request| {
-                                            crate::file_recovery_service::execute(root.as_deref(), request, Some(&quota))
+                                            if request.request.command.snapshot_phase().is_some(){
+                                                snapshots.control(request)
+                                            }else{crate::file_recovery_service::execute(root.as_deref(), request, Some(&quota))}
                                         }).await;
                                         let _ = reply_tx.send(WorkerToService::FileRecoveryManaged(reply));
                                     });
@@ -2886,6 +2889,7 @@ pub(super) async fn file_recovery_answer(
     let request_id = request.request_id.clone();
     let connection_id = request.connection_id.clone();
     let authority = request.authority.clone();
+    let snapshot_phase = request.request.command.snapshot_phase();
     let reply = tokio::task::spawn_blocking(move || execute(&request))
         .await
         .unwrap_or_else(|error| {
@@ -2902,6 +2906,7 @@ pub(super) async fn file_recovery_answer(
             }
         });
     desk_ipc_protocol::message::FileRecoveryReplyPayload {
+        snapshot_phase,
         request_id,
         connection_id,
         reply,
@@ -2917,6 +2922,7 @@ pub(super) fn reject_locked_central_request(
     let reply = match msg {
         ServiceToWorker::ManageFileRecovery(payload) => WorkerToService::FileRecoveryManaged(
             desk_ipc_protocol::message::FileRecoveryReplyPayload {
+                snapshot_phase: payload.request.command.snapshot_phase(),
                 request_id: payload.request_id.clone(),
                 connection_id: payload.connection_id.clone(),
                 reply: desk_agent_protocol::file_recovery::FileRecoveryReply {

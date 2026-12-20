@@ -2,7 +2,7 @@
 //! shared by both runtimes so they can never drift.
 //!
 //! The agent loop offers one mutating tool — [`EXEC_TOOL_NAME`] — gated (for
-//! exposure) behind [`Capability::ShellExecConfirmed`] and a confirm-or-higher
+//! exposure) behind [`desk_agent_protocol::Capability::ShellExecConfirmed`] and a confirm-or-higher
 //! mode. [`build_exec_input`] turns a tool call into the neutral
 //! [`OperationInput::Exec`] the runtime then classifies + approves + executes. The
 //! tool's *real* required capability (`shell.exec.readonly` vs
@@ -12,15 +12,12 @@
 //! authz decision.
 
 use desk_agent_protocol::exec::ExecIoMode;
-use desk_agent_protocol::{
-    AgentError, AgentErrorKind, Capability, ExecInput, ExecTarget, OperationInput,
-};
+use desk_agent_protocol::{AgentError, AgentErrorKind, ExecInput, ExecTarget, OperationInput};
 use desk_utils::error::DeskErrorCode;
 use serde::Deserialize;
 use serde_json::json;
 
-use crate::chat::{ToolCall, ToolSpec};
-use crate::registry::{RegisteredTool, ToolEffect};
+use crate::chat::ToolCall;
 
 /// The single mutating exec tool the agent loop exposes.
 pub const EXEC_TOOL_NAME: &str = "exec_command";
@@ -30,13 +27,6 @@ pub const EXEC_TOOL_NAME: &str = "exec_command";
 /// mode used by sealed templates, not a model-selectable interpreter.
 pub const SUPPORTED_EXEC_SHELLS: &[&str] = &["powershell", "pwsh", "bash", "sh"];
 
-/// Default execution limits applied when the model omits them. Concrete values are
-/// tuned against M1a measurement; the contract is that the model never sets
-/// unbounded limits.
-// The agent loop stops waiting after its much shorter foreground threshold and
-// tracks the command in the background. The wall-time limit remains finite and
-// defaults to ten minutes unless the target advertises a narrower local ceiling.
-const DEFAULT_EXEC_TIMEOUT_MS: u32 = desk_agent_protocol::exec_policy::DEFAULT_TIMEOUT_MS;
 pub(crate) const DEFAULT_EXEC_MAX_STDOUT_BYTES: u32 = 65_536;
 pub(crate) const DEFAULT_EXEC_MAX_STDERR_BYTES: u32 = 65_536;
 /// Requested shell family when the model does not specify one; the server's
@@ -72,107 +62,6 @@ fn bad_arguments(detail: impl std::fmt::Display) -> AgentError {
         safe_for_model: true,
         error_code: None,
     }
-}
-
-/// The mutating tools the agent loop exposes (subject to scope/mode filtering and
-/// the no-mutation-while-unknown rule). One tool today: [`EXEC_TOOL_NAME`].
-pub fn exec_tool_registry() -> Vec<RegisteredTool> {
-    exec_tool_registry_for_shells(
-        &SUPPORTED_EXEC_SHELLS
-            .iter()
-            .map(|shell| (*shell).to_string())
-            .collect::<Vec<_>>(),
-    )
-}
-
-/// Build the exec tool with a target-specific shell enum.
-///
-/// Constraining the JSON schema keeps the model from spending tool calls trying
-/// interpreters that cannot run on the target. The execution seam still
-/// revalidates the choice authoritatively.
-pub fn exec_tool_registry_for_shells(available_shells: &[String]) -> Vec<RegisteredTool> {
-    exec_tool_registry_for_shells_with_timeout(available_shells, DEFAULT_EXEC_TIMEOUT_MS)
-}
-
-/// Build the exec tool with the target's local command-runtime ceiling.
-pub fn exec_tool_registry_for_shells_with_timeout(
-    available_shells: &[String],
-    max_runtime_ms: u32,
-) -> Vec<RegisteredTool> {
-    let available_shells = sanitize_available_exec_shells(available_shells);
-    let max_runtime_ms = max_runtime_ms.clamp(
-        desk_agent_protocol::exec_policy::MIN_TIMEOUT_MS,
-        desk_agent_protocol::exec_policy::MAX_TIMEOUT_MS,
-    );
-    let shell_description = if available_shells.is_empty() {
-        "No AI execution shell is currently available on the target device.".to_string()
-    } else {
-        format!(
-            "Shell verified as available on the target device. Choose one of: {}. \
-             Prefer {} unless the command specifically requires another listed shell.",
-            available_shells.join(", "),
-            available_shells[0]
-        )
-    };
-    let preferred_shell = available_shells.first().cloned();
-    vec![RegisteredTool {
-        spec: ToolSpec {
-            name: EXEC_TOOL_NAME.to_string(),
-            description: "Run a shell command on the device. Requires explicit \
-                operator approval before it executes. Commands outside a known \
-                template are admitted only for the authenticated device owner, are \
-                always classified Critical, and still pass the server blocklist."
-                .to_string(),
-            parameters_schema: json!({
-                "type": "object",
-                "properties": {
-                    "command": {"type": "string", "description": "The command to run."},
-                    "shell": {
-                        "type": "string",
-                        "enum": available_shells,
-                        "default": preferred_shell,
-                        "description": shell_description
-                    },
-                    "cwd": {"type": "string"},
-                    "timeout_ms": {
-                        "type": "integer",
-                        "minimum": 0,
-                        "maximum": max_runtime_ms,
-                        "default": max_runtime_ms,
-                        "description": format!(
-                            "Command wall-time limit in milliseconds. Defaults to the target device ceiling of {max_runtime_ms}; set it explicitly only when a shorter limit is required."
-                        )
-                    },
-                    "io_mode": {
-                        "oneOf": [
-                            {
-                                "type": "object",
-                                "properties": {"type": {"const": "non_interactive"}},
-                                "required": ["type"],
-                                "additionalProperties": false
-                            },
-                            {
-                                "type": "object",
-                                "properties": {
-                                    "type": {"const": "pty"},
-                                    "initial_rows": {"type": "integer", "minimum": 1, "maximum": 500},
-                                    "initial_cols": {"type": "integer", "minimum": 1, "maximum": 500}
-                                },
-                                "required": ["type", "initial_rows", "initial_cols"],
-                                "additionalProperties": false
-                            }
-                        ],
-                        "description": "Use PTY only for commands requiring a TTY or live standard input. Never request credentials in chat; wait for the owner to type in the dedicated PTY panel."
-                    },
-                    "reason": {"type": "string", "description": "Why this command is needed."}
-                },
-                "required": ["command", "shell", "io_mode"]
-            }),
-        },
-        // Exposure gate only; the real authz capability is decided by classification.
-        required_device_capability: Some(Capability::ShellExecConfirmed),
-        effect: ToolEffect::Mutating,
-    }]
 }
 
 /// Apply the target device's local wall-time ceiling before classification.
@@ -353,7 +242,7 @@ mod tests {
     #[test]
     fn read_and_exec_registries_combine() {
         let mut reg = crate::read_tools::read_tool_registry();
-        reg.extend(exec_tool_registry());
+        reg.push(crate::ai_agent::exec_command_tool());
         let names: Vec<_> = reg.iter().map(|t| t.name().to_string()).collect();
         assert!(names.contains(&"exec_command".to_string()));
         assert!(names.contains(&"read_system_info".to_string()));
@@ -363,13 +252,13 @@ mod tests {
     /// capability.
     #[test]
     fn registry_is_one_mutating_tool() {
-        let reg = exec_tool_registry();
+        let reg = [crate::ai_agent::exec_command_tool()];
         assert_eq!(reg.len(), 1);
         assert_eq!(reg[0].name(), EXEC_TOOL_NAME);
-        assert_eq!(reg[0].effect, ToolEffect::Mutating);
+        assert_eq!(reg[0].effect, crate::registry::ToolEffect::Mutating);
         assert_eq!(
             reg[0].required_device_capability,
-            Some(Capability::ShellExecConfirmed)
+            Some(desk_agent_protocol::Capability::ShellExecConfirmed)
         );
         assert_eq!(
             reg[0].spec.parameters_schema["properties"]["shell"]["enum"],
@@ -377,16 +266,15 @@ mod tests {
         );
         assert_eq!(
             reg[0].spec.parameters_schema["required"],
-            json!(["command", "shell", "io_mode"])
+            json!(["schema_version", "shell", "command"])
         );
         let io_description = reg[0].spec.parameters_schema["properties"]["io_mode"]["description"]
             .as_str()
             .unwrap();
-        assert!(io_description.contains("live standard input"));
-        assert!(io_description.contains("Never request credentials in chat"));
+        assert!(io_description.contains("owner answers password prompts"));
         assert_eq!(
-            reg[0].spec.parameters_schema["properties"]["shell"]["default"],
-            json!("powershell")
+            reg[0].spec.parameters_schema["properties"]["io_mode"]["default"],
+            "non_interactive"
         );
     }
 
@@ -403,12 +291,11 @@ mod tests {
 
     #[test]
     fn target_runtime_ceiling_is_advertised_and_applied() {
-        let registry = exec_tool_registry_for_shells_with_timeout(&["powershell".into()], 120_000);
+        let spec = crate::ai_agent::exec_command_tool().spec;
         assert_eq!(
-            registry[0].spec.parameters_schema["properties"]["timeout_ms"]["maximum"],
-            json!(120_000)
+            spec.parameters_schema["properties"]["timeout_ms"]["maximum"],
+            7200000
         );
-
         let mut input = match build_exec_input(&call(
             r#"{"command":"Get-Process","shell":"powershell","timeout_ms":900000,"io_mode":{"type":"non_interactive"}}"#,
         ))

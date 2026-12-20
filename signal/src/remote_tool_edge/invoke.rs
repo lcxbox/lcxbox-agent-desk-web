@@ -14,18 +14,20 @@ impl SignalAiAgentTools {
     pub(super) fn invoke<'a>(
         &'a self,
         call: &'a ToolCall,
-        grant: &'a CapabilityGrant,
+        limits: &'a CapabilityGrantLimits,
+        source: &'a desk_diagnose_core::file_model_input::CallAuthority,
         authority_expiry: u64,
     ) -> std::pin::Pin<
         Box<impl std::future::Future<Output = Result<ToolRunOutput, ProviderInvokeError>> + 'a>,
     > {
-        Box::pin(self.invoke_inner(call, grant, authority_expiry))
+        Box::pin(self.invoke_inner(call, limits, source, authority_expiry))
     }
 
     pub(super) async fn invoke_inner(
         &self,
         call: &ToolCall,
-        grant: &CapabilityGrant,
+        limits: &CapabilityGrantLimits,
+        source: &desk_diagnose_core::file_model_input::CallAuthority,
         authority_expiry: u64,
     ) -> Result<ToolRunOutput, ProviderInvokeError> {
         if call.name == WEB_FETCH_TOOL_NAME {
@@ -113,12 +115,23 @@ impl SignalAiAgentTools {
                 })
                 .await?;
                 let binding = self.object_binding()?;
-                let result =
-                    desk_diagnose_core::provider_preflight::text_file::ResultFileRead::build_for_device(
-                        &desk_diagnose_core::future::boxed(|| async {
-                            self.authoritative_session().await
-                        })
-                        .await?,
+                let session =
+                    desk_diagnose_core::future::boxed(|| self.authoritative_session()).await?;
+                if let desk_diagnose_core::file_model_input::CallAuthority::Directory(scope) =
+                    source
+                {
+                    let current = desk_diagnose_core::file_model_input::directory_read_authority(
+                        &session,
+                        binding.device_id,
+                        call,
+                        binding.now_unix_ms,
+                    )?;
+                    if !current.as_ref().is_some_and(|c| scope.matches(c)) {
+                        return Err(desk_diagnose_core::directory_tools::unavailable().into());
+                    }
+                }
+                let result=desk_diagnose_core::provider_preflight::text_file::ResultFileRead::build_for_device(
+                        &session,
                         binding.device_id,
                         call,
                         binding.destination,
@@ -172,7 +185,7 @@ impl SignalAiAgentTools {
             &self.provider_registry,
             call,
             &mut input,
-            &grant.limits,
+            limits,
         )?;
         let envelope_expiry = object_expiry
             .and_then(|expiry| {
@@ -370,7 +383,7 @@ impl SignalAiAgentTools {
             AgentOutcome::Ok(_) => CapabilityDispatchOutcome::Succeeded,
             AgentOutcome::Err(_) => CapabilityDispatchOutcome::Failed,
         };
-        if encoded_output.len() as u64 > grant.limits.max_bytes_per_call.min(descriptor_limit) {
+        if encoded_output.len() as u64 > limits.max_bytes_per_call.min(descriptor_limit) {
             return Err(ProviderInvokeError::known(
                 error(
                     AgentErrorKind::PermissionDenied,
@@ -407,7 +420,7 @@ impl SignalAiAgentTools {
                     &self.provider_registry,
                     call,
                     &output,
-                    &grant.limits,
+                    limits,
                 )
                 .map_err(|error| {
                     ProviderInvokeError::known(

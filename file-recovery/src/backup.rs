@@ -89,6 +89,11 @@ impl Annotation {
     }
 }
 
+pub(crate) struct PreparedBackup {
+    pub entries: Vec<Entry>,
+    pub planned_bytes: u64,
+    pub snapshot: Option<SnapshotState>,
+}
 #[cfg(test)]
 thread_local! {
     /// The entry table bound of this thread; tests lower it instead of
@@ -393,7 +398,7 @@ impl LockedVault {
         request: BackupRequest<'_>,
         encoded: EncodedBackup,
         expected_epoch: u64,
-        mut reserve: impl FnMut(&Record, u64) -> io::Result<()>,
+        reserve: impl FnMut(&Record, u64) -> io::Result<()>,
         annotation: Option<Annotation>,
     ) -> io::Result<Record> {
         self.require_execution_epoch(expected_epoch)?;
@@ -410,6 +415,79 @@ impl LockedVault {
         if encoded.namespace != namespace || encoded.entries.len() != request.entries.len() {
             return Err(invalid("encoded backup does not match its request"));
         }
+        let mut entries = self.entries_of(&request, &encoded.entries);
+        if let Some(annotation) = &annotation {
+            annotation.apply(&mut entries)
+        }
+        let planned_bytes = encoded
+            .entries
+            .iter()
+            .flat_map(|entry| [&entry.before, &entry.after, &entry.metadata])
+            .flatten()
+            .map(Planned::frame_bytes)
+            .sum::<u64>();
+        self.commit_backup(
+            &request,
+            PreparedBackup {
+                entries,
+                planned_bytes,
+                snapshot: annotation.as_ref().map(|a| a.snapshot.clone()),
+            },
+            reserve,
+            |vault, id, reserved, reserve| {
+                let namespace = request.scope.namespace();
+                let receipt_bytes = if request.kind == RecordKind::TextCreate {
+                    MAX_CREATION_RECEIPT_BYTES
+                } else {
+                    0
+                };
+                let (mut entries, frames) = vault.finalize(id, &request, encoded)?;
+                if let Some(annotation) = &annotation {
+                    annotation.apply(&mut entries)
+                }
+                let (record_entries, table_frame) = Self::entries_storage(entries)?;
+                let mut publish: Vec<Frame> = frames;
+                if let (Entries::Table { sha256, .. }, Some((_, frame))) =
+                    (&record_entries, table_frame)
+                {
+                    publish.push((sha256.clone(), frame));
+                }
+                let total = publish
+                    .iter()
+                    .map(|(_, frame)| round_block(frame.len() as u64))
+                    .sum::<u64>()
+                    + vault.ledger.records[id].serialized_bytes
+                    + receipt_bytes;
+                if total > *reserved {
+                    *reserved = total;
+                    reserve(&vault.ledger.records[id], *reserved)?;
+                }
+                let mut published = 0;
+                for (sha, frame) in &publish {
+                    published += vault.publish(&namespace, sha, frame)?;
+                }
+                Ok((record_entries, published))
+            },
+        )
+    }
+
+    pub(crate) fn commit_backup(
+        &mut self,
+        request: &BackupRequest<'_>,
+        prepared: PreparedBackup,
+        mut reserve: impl FnMut(&Record, u64) -> io::Result<()>,
+        publish: impl FnOnce(
+            &mut Self,
+            &str,
+            &mut u64,
+            &mut dyn FnMut(&Record, u64) -> io::Result<()>,
+        ) -> io::Result<(Entries, u64)>,
+    ) -> io::Result<Record> {
+        let PreparedBackup {
+            entries,
+            planned_bytes,
+            snapshot,
+        } = prepared;
         if self.is_deleted(&request.scope, request.conversation) {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
@@ -435,12 +513,9 @@ impl LockedVault {
             .clone()
             .map(|plan| plan.into_transaction(&id))
             .transpose()?;
-        let mut entries = self.entries_of(&request, &encoded.entries);
-        if let Some(annotation) = &annotation {
-            annotation.apply(&mut entries);
-        }
         let (record_entries, table_frame) = Self::entries_storage(entries)?;
         let mut record = Record {
+            native_input: self.native_input.take(),
             id: id.clone(),
             scope: request.scope.clone(),
             conversation: request.conversation.into(),
@@ -467,23 +542,19 @@ impl LockedVault {
             clock_generation: self.ledger.clock_generation,
             storage_epoch: self.ledger.execution_epoch,
             executor: None,
-            snapshot: annotation
-                .as_ref()
-                .map(|annotation| annotation.snapshot.clone()),
+            snapshot,
         };
         Self::rebill(&mut record)?;
-        let planned_bytes = encoded
-            .entries
-            .iter()
-            .flat_map(|entry| [&entry.before, &entry.after, &entry.metadata])
-            .flatten()
-            .map(Planned::frame_bytes)
-            .sum::<u64>()
+        let planned_bytes = planned_bytes
             + table_frame
                 .as_ref()
                 .map_or(0, |(_, frame)| round_block(frame.len() as u64));
         let receipt_bytes = if request.kind == RecordKind::TextCreate {
             MAX_CREATION_RECEIPT_BYTES
+        } else if request.kind == RecordKind::CommandRestore {
+            // One live stage with at most 4096 bytes of path, JSON escaping
+            // and native directory and file identities.
+            10 * 1024
         } else {
             0
         };
@@ -502,32 +573,7 @@ impl LockedVault {
         let result = (|| {
             // Step 2.
             reserve(&self.ledger.records[&id], reserved)?;
-            // Step 3.
-            let (mut entries, frames) = self.finalize(&id, &request, encoded)?;
-            if let Some(annotation) = &annotation {
-                annotation.apply(&mut entries);
-            }
-            let (record_entries, table_frame) = Self::entries_storage(entries)?;
-            let mut publish: Vec<Frame> = frames;
-            if let (Entries::Table { sha256, .. }, Some((_, frame))) =
-                (&record_entries, table_frame)
-            {
-                publish.push((sha256.clone(), frame));
-            }
-            let total = publish
-                .iter()
-                .map(|(_, frame)| round_block(frame.len() as u64))
-                .sum::<u64>()
-                + self.ledger.records[&id].serialized_bytes
-                + receipt_bytes;
-            if total > reserved {
-                reserved = total;
-                reserve(&self.ledger.records[&id], reserved)?;
-            }
-            let mut published = 0;
-            for (sha, frame) in &publish {
-                published += self.publish(&namespace, sha, frame)?;
-            }
+            let (record_entries, published) = publish(self, &id, &mut reserved, &mut reserve)?;
             // Step 4.
             let record = self.ledger.records.get_mut(&id).unwrap();
             record.entries = record_entries;
@@ -557,6 +603,7 @@ impl LockedVault {
             .iter()
             .zip(encoded)
             .map(|(input, planned)| Entry {
+                attributes: None,
                 rel_path: input.rel_path.into(),
                 before: planned.before.as_ref().map(|p| p.object().clone()),
                 after: planned.after.as_ref().map(|p| p.object().clone()),
@@ -694,6 +741,7 @@ impl LockedVault {
             let after = settle(planned.after, input.after)?;
             let metadata = settle(planned.metadata, input.metadata)?.map(|object| object.sha256);
             entries.push(Entry {
+                attributes: None,
                 rel_path: input.rel_path.into(),
                 before,
                 after,

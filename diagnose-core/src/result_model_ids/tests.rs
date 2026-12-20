@@ -966,3 +966,31 @@ fn b2_b3_projection_strips_snapshot_times_truncates_modified_at_and_omits_nullab
             .is_none()
     );
 }
+
+#[test]
+fn compact_command_preserves_outcome_and_opaque_streams() {
+    use serde_json::json;
+    let mut original = json!({"Exec":{"started":true,"duration_ms":23,"exit_code":0,"termination_signal":null,"failure":null,"diagnostics":[],"redactions":[],"streams":{"type":"split","stdout":"hello\n","stdout_total_bytes":6,"stdout_truncated":false,"stderr":"","stderr_total_bytes":0,"stderr_truncated":false}}});
+    let mut sample = original.clone();
+    let reduced = super::compact_command(&mut sample).unwrap();
+    assert_eq!(
+        reduced,
+        json!({"started":true,"exit_code":0,"stdout":"hello\n","duration_ms":23})
+    );
+    assert!(reduced.to_string().len() < original.to_string().len());
+    let command = &mut original["Exec"];
+    command["exit_code"] = json!(null);
+    command["streams"]["stderr_total_bytes"] = json!(4096);
+    command["streams"]["stderr_truncated"] = json!(true);
+    command["failure"] = json!({"safe_for_model":false,"message":"hidden"});
+    let reduced = super::compact_command(&mut original.clone()).unwrap();
+    assert!(reduced.get("exit_code").unwrap().is_null());
+    assert_eq!(reduced["stderr_total_bytes"], 4096);
+    assert_eq!(reduced["stderr_truncated"], true);
+    assert!(!reduced.to_string().contains("hidden"));
+    original["Exec"]["streams"] =
+        json!({"type":"pty_combined","terminal":"{\"exit_code\":1}","truncated":true});
+    let reduced = super::compact_command(&mut original).unwrap();
+    assert_eq!(reduced["terminal"], "{\"exit_code\":1}");
+    assert_eq!(reduced["truncated"], true);
+}

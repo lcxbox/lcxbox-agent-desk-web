@@ -40,7 +40,7 @@ pub fn matches_original(
     envelope: Option<&DataEnvelope>,
 ) -> bool {
     if let Some(raw) = &message.raw_result {
-        raw.original_envelope.as_ref() == envelope
+        raw.original_envelope.as_ref() == envelope && raw.original_sha256 == digest(text.as_bytes())
     } else {
         message.text == text && message.data_envelope.as_ref() == envelope
     }

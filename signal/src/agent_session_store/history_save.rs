@@ -53,6 +53,9 @@ pub(super) async fn with_history(
         txn.rollback().await.map_err(history_error)?;
         return Ok(result);
     }
+    desk_agent_data_store::snapshot_input::close(&txn, session)
+        .await
+        .map_err(history_error)?;
     if let Some(update) = task_status_event {
         super::insert_task_status_event_on(&txn, session, update).await?;
     }

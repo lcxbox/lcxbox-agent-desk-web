@@ -50,10 +50,39 @@ struct Pending {
 
 /// Whether `outcome` is the result of `command`: its own result variant (a
 /// diff of the same entry), or a refusal.
+pub fn request_type(command: &FileRecoveryCommand) -> SignalingType {
+    match command {
+        FileRecoveryCommand::InputSnapshot { phase, .. } => match phase {
+            SnapshotPhase::Prepare => SignalingType::PrepareInputSnapshot,
+            SnapshotPhase::Seal => SignalingType::SealInputSnapshot,
+            SnapshotPhase::Query => SignalingType::QueryInputSnapshot,
+        },
+        _ => SignalingType::ManageFileRecovery,
+    }
+}
+
+pub fn worker_reply_type(phase: Option<SnapshotPhase>) -> SignalingType {
+    match phase {
+        Some(SnapshotPhase::Prepare) => SignalingType::InputSnapshotPrepared,
+        Some(SnapshotPhase::Seal) => SignalingType::InputSnapshotSealed,
+        Some(SnapshotPhase::Query) => SignalingType::InputSnapshotQueried,
+        None => SignalingType::FileRecoveryManaged,
+    }
+}
+
+pub fn reply_type(request: SignalingType) -> SignalingType {
+    super::contracts::response_type_for_request(request).expect("recovery request")
+}
 fn answers(command: &FileRecoveryCommand, outcome: &FileRecoveryOutcome) -> bool {
     use FileRecoveryCommand as C;
     use FileRecoveryOutcome as O;
     match (command, outcome) {
+        (
+            C::InputSnapshot { operation_id, .. },
+            O::InputSnapshot {
+                operation_id: id, ..
+            },
+        ) => operation_id == id,
         (_, O::Unavailable { .. })
         | (C::Query { .. }, O::Page { .. })
         | (C::SetPolicy { .. }, O::Policy { .. })
@@ -113,12 +142,23 @@ impl FileRecoveryHub {
     }
     /// Complete the request `id` sent on `connection` with its result. A
     /// reply of another type or for another entry leaves it waiting.
+    #[cfg(test)]
     fn complete(&self, connection: &str, id: &str, reply: FileRecoveryReply) {
+        self.complete_as(connection, id, SignalingType::FileRecoveryManaged, reply);
+    }
+    fn complete_as(
+        &self,
+        connection: &str,
+        id: &str,
+        kind: SignalingType,
+        reply: FileRecoveryReply,
+    ) {
         let mut pending = self.pending.lock().unwrap();
-        if pending
-            .get(id)
-            .is_none_or(|p| p.connection != connection || !answers(&p.command, &reply.outcome))
-        {
+        if pending.get(id).is_none_or(|p| {
+            p.connection != connection
+                || reply_type(request_type(&p.command)) != kind
+                || !answers(&p.command, &reply.outcome)
+        }) {
             return;
         }
         if let Some(p) = pending.remove(id) {
@@ -129,8 +169,13 @@ impl FileRecoveryHub {
 /// The device reply a `FileRecoveryManaged` frame carries, if its shape and
 /// size are within the protocol bounds.
 fn bounded_reply(model: &SignalingModel) -> Option<FileRecoveryReply> {
-    if model.signaling_type != SignalingType::FileRecoveryManaged
-        || model.to_connection_id.is_some()
+    if !matches!(
+        model.signaling_type,
+        SignalingType::InputSnapshotPrepared
+            | SignalingType::InputSnapshotSealed
+            | SignalingType::InputSnapshotQueried
+            | SignalingType::FileRecoveryManaged
+    ) || model.to_connection_id.is_some()
         || model
             .response_state
             .as_ref()
@@ -138,7 +183,17 @@ fn bounded_reply(model: &SignalingModel) -> Option<FileRecoveryReply> {
     {
         return None;
     }
-    let reply = model.get_data::<FileRecoveryReply>().ok()?;
+    let reply = if model.signaling_type == SignalingType::FileRecoveryManaged {
+        model.get_data::<FileRecoveryReply>().ok()?
+    } else if let Ok(report) = model.get_data::<SnapshotReport>() {
+        report.into()
+    } else {
+        let failure = model.get_data::<FileRecoveryReply>().ok()?;
+        if !matches!(failure.outcome, FileRecoveryOutcome::Unavailable { .. }) {
+            return None;
+        }
+        failure
+    };
     if reply.authority.len() != 64 || reply.os_user.len() > 128 {
         return None;
     }
@@ -180,7 +235,12 @@ impl FileRecoveryObserver for FileRecoveryHub {
                 return;
             }
             if let Some(reply) = bounded_reply(model) {
-                self.complete(&source.model.connection_id, &model.request_id, reply);
+                self.complete_as(
+                    &source.model.connection_id,
+                    &model.request_id,
+                    model.signaling_type,
+                    reply,
+                );
             }
         })
     }
@@ -230,9 +290,11 @@ pub async fn request_authorized(
         desk_utils::datetime::rfc3339(jiff::Timestamp::now() + jiff::SignedDuration::from_secs(30));
     let expected_authority = request.expected_authority.clone();
     let expected_os_user = request.expected_os_user.clone();
+    let kind = request_type(&request.command);
     let wrapper = AuthorizedControlPayload {
         inner: request,
         authz: AuthorizationBlock {
+            snapshot_input: None,
             file_recovery_registration: None,
             version: AUTHORIZATION_BLOCK_VERSION,
             scope: AgentScope {
@@ -255,14 +317,40 @@ pub async fn request_authorized(
             signature: None,
         },
     };
-    let frame = SignalingModel::new(
-        &registration.id,
-        SignalingType::ManageFileRecovery,
-        None,
-        None,
-        Some(serde_json::to_value(wrapper).map_err(|_| RecoveryRequestError::InvalidRequest)?),
-        None,
-    );
+    let data = if let FileRecoveryCommand::InputSnapshot {
+        conversation_id,
+        seq,
+        epoch,
+        operation_id,
+        native_operations,
+        phase,
+    } = wrapper.inner.command
+    {
+        let inner = SnapshotProbe {
+            authority: wrapper
+                .inner
+                .expected_authority
+                .ok_or(RecoveryRequestError::InvalidRequest)?,
+            os_user: wrapper
+                .inner
+                .expected_os_user
+                .ok_or(RecoveryRequestError::InvalidRequest)?,
+            conversation_id,
+            seq,
+            epoch,
+            operation_id,
+            native_operations,
+            phase,
+        };
+        serde_json::to_value(AuthorizedControlPayload {
+            inner,
+            authz: wrapper.authz,
+        })
+    } else {
+        serde_json::to_value(wrapper)
+    }
+    .map_err(|_| RecoveryRequestError::InvalidRequest)?;
+    let frame = SignalingModel::new(&registration.id, kind, None, None, Some(data), None);
     let body = serde_json::to_string(&frame).map_err(|_| RecoveryRequestError::InvalidRequest)?;
     tokio::time::timeout(Duration::from_secs(5), async {
         target.session.write().await.text(body).await

@@ -41,6 +41,7 @@ pub(crate) enum Kind {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Stat {
+    pub attributes: crate::SnapshotAttributes,
     pub kind: Kind,
     pub size: u64,
     pub mtime_ns: i64,
@@ -84,6 +85,12 @@ pub(crate) fn stat(file: &File) -> io::Result<Stat> {
     };
     Ok(Stat {
         kind,
+        attributes: crate::SnapshotAttributes {
+            parent: String::new(),
+            attributes: basic.FileAttributes,
+            creation_time: basic.CreationTime,
+            last_write_time: basic.LastWriteTime,
+        },
         size: u64::try_from(standard.EndOfFile).unwrap_or(0),
         mtime_ns: unix_ns(basic.LastWriteTime),
         ctime_ns: unix_ns(basic.ChangeTime),
@@ -256,4 +263,8 @@ pub fn create_directories(root: &File, path: &str) -> io::Result<File> {
         current = next;
     }
     Ok(current)
+}
+
+impl crate::SnapshotAttributes {
+    pub(crate) fn observe_acl(&mut self, _file: &File) {}
 }

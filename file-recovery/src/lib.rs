@@ -25,6 +25,7 @@ pub mod macos;
 pub mod windows;
 
 mod backup;
+mod batch;
 pub use backup::{BackupRequest, EncodedBackup, EntryInput};
 mod clock_guard;
 mod epoch_cleanup;
@@ -36,13 +37,17 @@ pub use export::{
 };
 mod executor;
 pub use executor::Executor;
+pub mod input;
 mod ledger;
 use ledger::Ledger;
 mod lifecycle;
 mod object;
 pub mod quota;
 mod restore;
-pub use restore::{RestoreFile, RestoreRequest, RestoreSettlement, RestoreTarget};
+pub use restore::{
+    RestoreContents, RestoreFile, RestoreRequest, RestoreSelection, RestoreSettlement,
+    RestoreTarget,
+};
 #[cfg(unix)]
 #[path = "scan_unix.rs"]
 mod scan_fs;
@@ -55,8 +60,8 @@ pub use scan_fs::create_new_directory;
 mod snapshot;
 pub use snapshot::{
     ChangeKind, FileChange, MAX_COMMAND_BYTES, MAX_ROOT_PATH_BYTES, PendingSnapshot,
-    RecordedChange, ScanLimits, SkipReason, SnapshotBegin, SnapshotFinish, SnapshotRequest,
-    SnapshotRoot, SnapshotRootState, SnapshotState,
+    RecordedChange, ScanLimits, SkipReason, SnapshotBegin, SnapshotFinish, SnapshotQuota,
+    SnapshotRequest, SnapshotRoot, SnapshotRootState, SnapshotState, WorkspaceDelta,
 };
 mod store;
 use store::EntryTable;
@@ -221,9 +226,43 @@ impl ObjRef {
     }
 }
 
+/// Per-path attributes of a specific version. Never shared by content hash.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct SnapshotAttributes {
+    pub parent: String,
+    #[cfg(unix)]
+    pub mode: u32,
+    #[cfg(unix)]
+    pub uid: u32,
+    #[cfg(unix)]
+    pub gid: u32,
+    #[cfg(unix)]
+    pub extended_acl: Option<bool>,
+    #[cfg(windows)]
+    pub attributes: u32,
+    #[cfg(windows)]
+    pub creation_time: i64,
+    #[cfg(windows)]
+    pub last_write_time: i64,
+}
+
+impl SnapshotAttributes {
+    pub fn capture(parent: &std::fs::File, file: &std::fs::File) -> std::io::Result<Self> {
+        let mut basic = scan_fs::stat(file)?.attributes;
+        basic.parent = scan_fs::stat(parent)?.file_id;
+        basic.observe_acl(file);
+        Ok(basic)
+    }
+    pub fn same_parent(&self, parent: &std::fs::File) -> bool {
+        scan_fs::stat(parent).is_ok_and(|stat| stat.file_id == self.parent)
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Entry {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attributes: Option<SnapshotAttributes>,
     /// File name for text records; a root-relative path for command snapshots.
     pub rel_path: String,
     pub before: Option<ObjRef>,
@@ -297,6 +336,8 @@ const MAX_CREATION_RECEIPT_BYTES: u64 = 1024;
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Record {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) native_input: Option<input::NativeInput>,
     pub id: String,
     pub scope: Scope,
     pub conversation: String,
@@ -342,6 +383,13 @@ pub struct Record {
 }
 impl Record {
     pub fn entry_count(&self) -> u64 {
+        if !self.restore_states().is_empty() {
+            return self
+                .restore_states()
+                .iter()
+                .filter(|s| **s != restore::MemberState::Unchanged)
+                .count() as u64;
+        }
         match &self.entries {
             Entries::Inline { .. } => 1,
             Entries::Table { count, .. } | Entries::PreRun { count } => *count,
@@ -395,6 +443,9 @@ pub struct Vault {
 }
 /// The OS lock fences other workers, exports and cleanup until this guard drops.
 pub struct LockedVault {
+    native_input: Option<input::NativeInput>,
+    /// Decoded source held only while this vault is locked for a restore.
+    restore_source_table: std::sync::OnceLock<(String, u64, Vec<Entry>)>,
     storage: storage::Locked,
     ledger: Ledger,
     /// Size of the last persisted `index.json`.

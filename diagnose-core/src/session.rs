@@ -460,6 +460,25 @@ pub enum AgentSessionSurface {
 }
 
 impl TriggerOrigin {
+    /// Source family only. The consuming host supplies the durable occurrence
+    /// or decision id. A goal slice alone is not a new input.
+    pub fn snapshot_trigger_kind(self) -> Option<&'static str> {
+        Some(match self {
+            Self::User => "user",
+            Self::IssueSubscription => "issue",
+            Self::PermissionDecision => "permission",
+            Self::ProposalDecision => "proposal",
+            Self::ScheduledContinuation => "scheduled_continuation",
+            Self::ScheduledTask => "scheduled_task",
+            Self::GoalContinuation => return None,
+            Self::SubAgentMailbox => "mailbox",
+            Self::SubAgentCompletion => "subagent_update",
+            Self::WorkContinuation | Self::ExecCompletion | Self::WorkCompletion { .. } => {
+                "work_notification"
+            }
+        })
+    }
+
     pub fn is_request_input(self) -> bool {
         matches!(self, Self::User | Self::IssueSubscription)
     }

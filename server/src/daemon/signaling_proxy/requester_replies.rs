@@ -16,12 +16,34 @@ pub(super) fn relay_file_recovery_managed(route: Option<Route>, payload: FileRec
         debug!("[SignalingProxy] dropping a recovery reply nobody waits for");
         return;
     };
-    if let Some(text) = typed_signaling_text(
-        &route.request_id,
-        SignalingType::FileRecoveryManaged,
-        payload.connection_id,
-        &payload.reply,
-    ) && route.connection.send(text).is_err()
+    let kind =
+        desk_signal_facade::service::file_recovery::worker_reply_type(payload.snapshot_phase);
+    let body = if let desk_agent_protocol::file_recovery::FileRecoveryOutcome::InputSnapshot {
+        operation_id,
+        status,
+    } = payload.reply.outcome
+    {
+        typed_signaling_text(
+            &route.request_id,
+            kind,
+            payload.connection_id,
+            &desk_agent_protocol::file_recovery::SnapshotReport {
+                authority: payload.reply.authority,
+                os_user: payload.reply.os_user,
+                operation_id,
+                status,
+            },
+        )
+    } else {
+        typed_signaling_text(
+            &route.request_id,
+            kind,
+            payload.connection_id,
+            &payload.reply,
+        )
+    };
+    if let Some(text) = body
+        && route.connection.send(text).is_err()
     {
         debug!(
             "[SignalingProxy] dropping a recovery reply for an ended connection: request_id={}",

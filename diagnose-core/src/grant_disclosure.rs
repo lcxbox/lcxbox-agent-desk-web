@@ -6,6 +6,22 @@ use crate::{provider_registry::ProviderRegistry, session::PersistedAgentSession}
 
 use desk_agent_protocol::{capability_grant::CapabilityGrant, capability_provider::ProductSurface};
 
+pub fn check_file_scope(
+    expected: &PersistedAgentSession,
+    current: &PersistedAgentSession,
+) -> Result<(), desk_agent_protocol::AgentError> {
+    if current.input_revision == expected.input_revision
+        && current.file_scope.revision() != expected.file_scope.revision()
+    {
+        return Err(desk_agent_protocol::AgentError{
+            kind:desk_agent_protocol::AgentErrorKind::PermissionDenied,
+            message:"Conversation directories changed while preparing model context. Retry with current permissions.".into(),
+            retryable:true,safe_for_model:true,error_code:None
+        });
+    }
+    Ok(())
+}
+
 #[derive(Clone, PartialEq, Eq)]
 pub struct GrantDisclosureSnapshot {
     pub grants: Vec<CapabilityGrant>,
@@ -14,7 +30,7 @@ pub struct GrantDisclosureSnapshot {
     pub ready_capabilities: Vec<desk_agent_protocol::Capability>,
     /// Existing runtime-specific read policy, still checked against real input.
     pub policy_read_capabilities: Vec<desk_agent_protocol::Capability>,
-    /// Exhausted read grants that still hold an unexpired original use receipt
+    /// Counted text grants with a recorded use
     /// supporting same-source free reuse (and revocation must trigger rebuild).
     pub reusable_read_grant_ids: BTreeSet<String>,
 }
@@ -208,10 +224,18 @@ pub(crate) mod tests {
         ProviderRegistry,
         GrantDisclosureSnapshot,
     ) {
+        fixture_for(crate::tool_names::INSPECT_DESKTOP_SESSION)
+    }
+
+    pub(crate) fn fixture_for(
+        tool: &str,
+    ) -> (
+        PersistedAgentSession,
+        ProviderRegistry,
+        GrantDisclosureSnapshot,
+    ) {
         let registry = crate::ai_agent::ai_agent_provider_registry();
-        let capability = registry
-            .capability_for_tool(crate::tool_names::INSPECT_DESKTOP_SESSION)
-            .unwrap();
+        let capability = registry.capability_for_tool(tool).unwrap();
         let scope = desk_agent_protocol::AgentScope {
             granted: vec![capability.required_capability],
             expires_at: None,
@@ -237,7 +261,7 @@ pub(crate) mod tests {
                 .provider_id
                 .clone(),
             capability_id: capability.wire.capability_id.clone(),
-            tool_name: crate::tool_names::INSPECT_DESKTOP_SESSION.into(),
+            tool_name: tool.into(),
             tool_schema_version: capability.wire.input_schema_version,
             effect: capability.wire.effect,
             risk_tier: CapabilityRiskTier::R1,
@@ -334,8 +358,13 @@ pub(crate) mod tests {
 
     #[test]
     fn effective_disclosure_respects_reusable_read_grants_and_revocation() {
-        let (session, registry, mut before) = fixture();
-        before.grants[0].remaining_uses = 0;
+        let (session, registry, mut before) = fixture_for(crate::tool_names::READ_TEXT_FILE);
+        let grant = &mut before.grants[0];
+        grant.resource_scope = vec!["root:selected".into()];
+        grant.operation_scope = vec!["read_file".into()];
+        grant.validate().unwrap();
+        assert!(crate::capability_grant::shares_read_use(grant));
+        grant.remaining_uses = 0;
         let mut after = before.clone();
         // Zero remaining uses without reuse eligibility means inactive on both sides.
         assert!(!effective_disclosure_changed(
@@ -347,7 +376,7 @@ pub(crate) mod tests {
             600,
         ));
 
-        // Grant becomes reusable under an unexpired read window -> effective change.
+        // Grant acquires an unreleased same-source use -> effective change.
         after
             .reusable_read_grant_ids
             .insert(after.grants[0].grant_id.clone());
@@ -360,7 +389,7 @@ pub(crate) mod tests {
             600,
         ));
 
-        // While reusable read window is live, identical snapshot shows no change.
+        // While the use is recorded, identical snapshot shows no change.
         let mut still_live = after.clone();
         assert!(!effective_disclosure_changed(
             Some(&after),
@@ -371,6 +400,24 @@ pub(crate) mod tests {
             600,
         ));
 
+        for elapsed in [119_000, 120_000, 121_000, 86_400_000] {
+            assert!(!effective_disclosure_changed(
+                Some(&after),
+                Some(&still_live),
+                &session,
+                &registry,
+                500,
+                500 + elapsed
+            ));
+        }
+        assert!(effective_disclosure_changed(
+            Some(&after),
+            Some(&before),
+            &session,
+            &registry,
+            500,
+            121_000
+        ));
         // Revoking even with reusable_read_grant_ids set invalidates disclosure.
         still_live.grants[0].revoked_at_unix_ms = Some(100);
         still_live.grants[0].revoked_reason = Some("owner".into());

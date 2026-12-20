@@ -202,6 +202,8 @@ impl UserQuota {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Ledger {
+    #[serde(default)]
+    writers: BTreeMap<String, DeviceWriter>,
     format_version: u32,
     max_bytes: u64,
     retention_days: u32,
@@ -210,6 +212,7 @@ struct Ledger {
 impl Default for Ledger {
     fn default() -> Self {
         Self {
+            writers: BTreeMap::new(),
             format_version: FORMAT_VERSION,
             max_bytes: super::Policy::default().max_bytes,
             retention_days: super::Policy::default().retention_days,
@@ -584,3 +587,97 @@ impl LockedDeviceQuota {
 #[cfg(test)]
 #[path = "quota_tests.rs"]
 mod tests;
+
+/// The local vault coordinates writers of the same OS user. This device
+/// ledger covers other users and root PTYs with no user vault.
+#[derive(Clone, Serialize, Deserialize)]
+struct DeviceWriter {
+    user: String,
+    roots: Vec<(String, Option<Vec<String>>)>,
+    restoring: bool,
+    overlap: bool,
+}
+
+impl DeviceWriter {
+    fn intersects(&self, other: &Self) -> bool {
+        self.user != other.user
+            && (self.roots.is_empty()
+                || other.roots.is_empty()
+                || self.roots.iter().any(|(a, parents)| {
+                    other.roots.iter().any(|(b, ancestors)| {
+                        a == b
+                            || parents.as_ref().is_none_or(|ids| ids.contains(b))
+                            || ancestors.as_ref().is_none_or(|ids| ids.contains(a))
+                    })
+                }))
+    }
+}
+
+impl LockedDeviceQuota {
+    pub fn enter_writer(
+        &mut self,
+        user: &str,
+        id: &str,
+        roots: Vec<(String, Option<Vec<String>>)>,
+        restoring: bool,
+    ) -> io::Result<()> {
+        let mut writer = DeviceWriter {
+            user: user.to_owned(),
+            roots,
+            restoring,
+            overlap: false,
+        };
+        let mut ledger = self.ledger.clone();
+        if ledger.writers.contains_key(id) || ledger.writers.len() >= MAX_ENTRIES {
+            return Err(invalid("device writer unavailable"));
+        }
+        for active in ledger
+            .writers
+            .values_mut()
+            .filter(|w| w.intersects(&writer))
+        {
+            if restoring || active.restoring {
+                return Err(io::Error::new(
+                    io::ErrorKind::WouldBlock,
+                    "restore conflicts with a device writer",
+                ));
+            }
+            active.overlap = true;
+        }
+        writer.overlap = ledger.writers.values().any(|w| w.intersects(&writer));
+        ledger.writers.insert(id.to_owned(), writer);
+        self.persist(ledger)
+    }
+
+    pub fn finish_writer(&mut self, user: &str, id: &str) -> io::Result<bool> {
+        let mut ledger = self.ledger.clone();
+        let writer = ledger
+            .writers
+            .remove(id)
+            .filter(|w| w.user == user)
+            .ok_or_else(|| invalid("unknown device writer"))?;
+        self.persist(ledger)?;
+        Ok(writer.overlap)
+    }
+}
+
+#[test]
+fn device_writers_survive_reopen_and_exclude_conflicting_restores() {
+    let root = tempfile::tempdir().unwrap();
+    let quota = DeviceQuota::open(root.path()).unwrap();
+    let path = |id: &str| vec![(id.to_owned(), Some(vec!["root".to_owned()]))];
+    {
+        let mut q = quota.lock().unwrap();
+        q.enter_writer("alice", "a", path("dir"), false).unwrap();
+        q.enter_writer("bob", "b", path("other"), true).unwrap();
+        assert!(q.enter_writer("root", "pty", vec![], false).is_err());
+        assert!(!q.finish_writer("bob", "b").unwrap());
+        q.enter_writer("root", "pty", vec![], false).unwrap();
+        assert!(q.finish_writer("bob", "pty").is_err());
+        assert!(q.finish_writer("root", "pty").unwrap());
+    }
+    let mut q = quota.lock().unwrap();
+    assert!(q.enter_writer("bob", "restore", path("dir"), true).is_err());
+    assert!(q.finish_writer("alice", "a").unwrap());
+    q.enter_writer("bob", "restore", path("dir"), true).unwrap();
+}

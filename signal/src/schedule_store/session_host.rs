@@ -973,7 +973,8 @@ mod tests {
             command_export: None,
             command_snapshot_roots: Vec::new(),
             dispatch_id: dispatch.into(),
-            grant_id: "grant".into(),
+            source: desk_diagnose_core::file_model_input::CallAuthority::Grant("grant".into()),
+            window_digest: None,
             reservation_id: "reservation".into(),
             work_id: payload_work,
             call_id: "call".into(),
@@ -995,7 +996,7 @@ mod tests {
             generation: Set(1),
             state: Set(state.into()),
             payload_json: Set(serde_json::to_string(&payload).unwrap()),
-            payload_schema_version: Set(1),
+            payload_schema_version: Set(2),
             created_at: Set(now),
             updated_at: Set(now),
             ..Default::default()

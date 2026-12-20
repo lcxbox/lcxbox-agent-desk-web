@@ -426,6 +426,7 @@ fn manage_recovery(request_id: &str, audience: &str, grants: &[&str]) -> String 
             },
         },
         authz: AuthorizationBlock {
+            snapshot_input: None,
             file_recovery_registration: None,
             version: desk_agent_protocol::authz::AUTHORIZATION_BLOCK_VERSION,
             scope: desk_agent_protocol::AgentScope {
@@ -464,6 +465,7 @@ fn recovery_reply(
     marker: &str,
 ) -> desk_ipc_protocol::message::FileRecoveryReplyPayload {
     desk_ipc_protocol::message::FileRecoveryReplyPayload {
+        snapshot_phase: None,
         request_id: request_id.to_string(),
         connection_id: None,
         reply: FileRecoveryReply {

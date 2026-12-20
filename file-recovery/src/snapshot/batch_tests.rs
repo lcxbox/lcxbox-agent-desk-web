@@ -28,6 +28,9 @@ fn a_sweep_between_batches_keeps_published_batch_objects() {
     std::fs::write(tree.path().join("a.txt"), &base).unwrap();
     let root = File::open(tree.path()).unwrap();
     let request = SnapshotRequest {
+        input_seq: None,
+        report_roots: None,
+        ancestors: Some(vec![]),
         scope: scope(),
         conversation: "c",
         operation: "op",
@@ -51,6 +54,7 @@ fn a_sweep_between_batches_keeps_published_batch_objects() {
     changed[10..14].copy_from_slice(b"EDIT");
     let sha = hash(&changed);
     let mut files = vec![ManifestFile {
+        attributes: None,
         content: Content::Text {
             sha256: sha.clone(),
             object: None,
@@ -63,7 +67,7 @@ fn a_sweep_between_batches_keeps_published_batch_objects() {
         scope: &pending.scope,
         conversation: &pending.conversation,
         id: &pending.id,
-        reserve: &mut reserve,
+        quota: &mut reserve,
         reserved: pending.reserved,
         exhausted: false,
         published: Vec::new(),

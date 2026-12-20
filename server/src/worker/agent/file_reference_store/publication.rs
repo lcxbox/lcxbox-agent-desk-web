@@ -320,6 +320,14 @@ pub(crate) fn create_recoverable(
         .into());
     }
     let root = super::command_changes::open_reference(directory)?;
+    let _writer = context.writer(
+        &mut vault,
+        &root.path,
+        &root.identity,
+        &root.handle,
+        name,
+        false,
+    )?;
     let record = context.backup(
         &mut vault,
         RecordKind::TextCreate,

@@ -196,6 +196,7 @@ fn sweep_lock_time_for_a_large_object_set_is_measured() {
             let sha = hash(format!("live {index}").as_bytes());
             fs::write(directory.join(&sha), b"x").unwrap();
             Entry {
+                attributes: None,
                 rel_path: format!("tree/{index}"),
                 before: Some(ObjRef::full(sha)),
                 after: None,
@@ -209,7 +210,10 @@ fn sweep_lock_time_for_a_large_object_set_is_measured() {
     let (table, frame) = LockedVault::entries_storage(entries).unwrap();
     let (sha, frame) = frame.unwrap();
     v.publish(&scope().namespace(), &sha, &frame).unwrap();
-    v.ledger.records.get_mut(&record.id).unwrap().entries = table;
+    let fixture = v.ledger.records.get_mut(&record.id).unwrap();
+    fixture.entries = table;
+    fixture.snapshot.as_mut().unwrap().restore_states =
+        vec![crate::restore::MemberState::Restored; LIVE];
     for index in 0..ORPHANS {
         fs::write(
             directory.join(hash(format!("orphan {index}").as_bytes())),

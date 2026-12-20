@@ -44,7 +44,7 @@ async fn candidate(db: &DatabaseConnection, id: i64) -> Result<Option<Candidate>
     let (original, work, payload) = computer_original.as_ref();
     let origin = payload.command_origin.as_ref().ok_or_else(unavailable)?;
     origin.validate().map_err(|_| unavailable())?;
-    if original.payload_schema_version != 1
+    if original.payload_schema_version != 2
         || payload.work_id != work.id
         || original.work_id != payload.work_id
         || original.call_id != payload.call_id

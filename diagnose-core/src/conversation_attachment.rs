@@ -4,7 +4,6 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 pub mod batch;
-pub mod command;
 pub mod delivery;
 pub mod model_read;
 pub mod read;

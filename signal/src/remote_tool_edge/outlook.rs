@@ -325,7 +325,7 @@ impl SignalAiAgentTools {
         }
 
         let prepare = || PrepareCapabilityCall {
-            grant_id: &grant_id,
+            source: desk_diagnose_core::file_model_input::CallAuthority::Grant(grant_id.clone()),
             call_id: &server_call_id,
             turn_id: &self.turn_id,
             input_revision: session.input_revision,
@@ -334,7 +334,7 @@ impl SignalAiAgentTools {
             canonical_input_json: &canonical_input_json,
             call: call_authority.clone(),
             exemption: None,
-            directory_scope: None,
+            window_digest: None,
         };
         let prepared = desk_diagnose_core::future::boxed(|| async {
             store
@@ -459,6 +459,7 @@ impl SignalAiAgentTools {
             )
         })?;
         let authz = AuthorizationBlock {
+            snapshot_input: None,
             file_recovery_registration: None,
             version: AUTHORIZATION_BLOCK_VERSION,
             exec_admission_policy: ExecAdmissionPolicy::OwnerInteractive,

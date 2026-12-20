@@ -85,6 +85,8 @@ pub(super) fn multi(
     let request = request(conversation, operation, RecordKind::CommandRestore, entries);
     let annotation = backup::Annotation {
         snapshot: SnapshotState {
+            input: None,
+            restore_states: vec![crate::restore::MemberState::Prepared; request.entries.len()],
             roots: vec![SnapshotRootState {
                 directory_identity: "directory-1".into(),
                 baseline: None,
@@ -128,6 +130,12 @@ pub(super) fn save(v: &mut LockedVault, conversation: &str, operation: &str) -> 
 pub(super) fn commit(v: &mut LockedVault, record: &Record) {
     v.transition(&record.scope, &record.id, ChangeState::CommitIntent)
         .unwrap();
+    if record.kind == RecordKind::CommandRestore {
+        let states = vec![RestoreSettlement::Restored; record.entry_count() as usize];
+        v.finish_restore(&record.scope, &record.id, &states, record.created_at_ms + 1)
+            .unwrap();
+        return;
+    }
     assert!(
         v.finish(&record.scope, &record.id, ChangeState::Succeeded)
             .unwrap()

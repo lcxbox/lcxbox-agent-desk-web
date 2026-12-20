@@ -19,7 +19,7 @@ impl LockedVault {
             .ledger
             .records
             .get(id)
-            .filter(|record| &record.scope == scope && record.change == ChangeState::BackupReady)
+            .filter(|record| &record.scope == scope && record.accepts_stage_registration())
             .and_then(|record| record.transaction.as_ref())
             .ok_or_else(|| invalid("transaction was not planned"))?
             .clone();
@@ -78,7 +78,7 @@ impl LockedVault {
             .ledger
             .records
             .get_mut(id)
-            .filter(|record| &record.scope == scope && record.change == ChangeState::BackupReady)
+            .filter(|record| &record.scope == scope && record.accepts_stage_registration())
             .ok_or_else(|| invalid("transaction unavailable"))?;
         let transaction = record
             .transaction

@@ -116,3 +116,14 @@ describe('conversation directories', () => {
         expect(screen.queryByRole('dialog')).toBeNull();
     });
 });
+
+it('distinguishes an overlapping backup from a restorable path', () => {
+    const scope = { revision: 1, directories: [], inputReports: [{
+        inputSeq: 4, state: 'overlap', truncated: true,
+        files: [{ path: 'notes.txt', kind: 'modified', protected: true, restorable: false }],
+    }] };
+    render(<AgentFileScope scope={scope} open onOpenChange={vi.fn()} disabled={false} onUpdate={vi.fn()} />);
+    expect(screen.getByText('notes.txt')).toBeInTheDocument();
+    expect(screen.getByText(/inputReport.inspect/)).toBeInTheDocument();
+    expect(screen.getByText(/inputReport.truncated/)).toBeInTheDocument();
+});
