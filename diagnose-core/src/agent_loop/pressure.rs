@@ -21,16 +21,21 @@ pub(super) fn try_fit(
     unavailable: &std::collections::BTreeSet<String>,
     history_calls: u32,
 ) -> Result<Option<ContextBuildPlan>, AgentError> {
-    if history_calls == 0 || template.result_locators.is_empty() {
+    if template.result_locators.is_empty() {
         return Ok(None);
     }
-    let Some(history_tool) = deps
+    let history_tool = deps
         .registry
         .iter()
-        .find(|t| t.name() == LOAD_CONVERSATION_HISTORY_TOOL_NAME)
-    else {
+        .find(|t| t.name() == LOAD_CONVERSATION_HISTORY_TOOL_NAME && history_calls > 0);
+    if history_tool.is_none()
+        && !template
+            .result_locators
+            .iter()
+            .any(|l| l.text_read.is_some())
+    {
         return Ok(None);
-    };
+    }
     let Ok(ContextBuildPlan::Ready(mut ready)) = model_context::replay_plan(
         &session.model_conversation(),
         state,
@@ -40,7 +45,9 @@ pub(super) fn try_fit(
     ) else {
         return Ok(None);
     };
-    model_context::ui_delta::select(&mut ready.view, template);
+    if history_tool.is_some() {
+        model_context::ui_delta::select(&mut ready.view, template);
+    }
     let checkpoint = ready.next_state.checkpoint_for_key(&ready.view.policy_key);
     let now = if session.surface == crate::session::AgentSessionSurface::AiAgent {
         current_unix_ms(deps.clock)?
@@ -59,7 +66,8 @@ pub(super) fn try_fit(
             policy.history_context_bytes(),
         )?
         .request;
-        if view.tools.needs_history()
+        if let Some(history_tool) = history_tool
+            && view.tools.needs_history()
             && !request
                 .tools
                 .iter()
@@ -71,6 +79,16 @@ pub(super) fn try_fit(
         Ok(request)
     };
     let request = build(&ready.view)?;
+    if history_tool.is_none()
+        && !request.result_locators.iter().any(|l| {
+            matches!(
+                l.replay,
+                model_context::tool_history::Replay::FileOverlap(_)
+            )
+        })
+    {
+        return Ok(None);
+    }
     let Some(mut measured) = deps.model.prepare_request(&request)? else {
         return Ok(None);
     };
@@ -78,13 +96,15 @@ pub(super) fn try_fit(
     if measured.context_bytes <= limit {
         return Ok(Some(ContextBuildPlan::Ready(ready)));
     }
-    if crate::thinking_context::thinking_chain_blocks_release(
-        session,
-        protection,
-        policy
-            .preserve_history
-            .then_some(&policy.source_context_key),
-    ) {
+    if history_tool.is_none()
+        || crate::thinking_context::thinking_chain_blocks_release(
+            session,
+            protection,
+            policy
+                .preserve_history
+                .then_some(&policy.source_context_key),
+        )
+    {
         return Ok(None);
     }
     let mut calls = MAX_HISTORY_LOOKUPS_PER_FOCUS

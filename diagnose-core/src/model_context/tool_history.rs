@@ -1,5 +1,7 @@
 //! Per-policy evidence acknowledged by an accepted model turn.
 //! Keep positions in immutable receipts, never duplicate content or grants.
+pub(crate) mod file_overlap;
+
 use super::{ContextPolicyKey, ModelContextState};
 use crate::{
     chat::{ChatMessage, ChatRole},
@@ -19,6 +21,7 @@ pub enum Replay {
     Prefix(usize),
     Observation,
     Changes(String),
+    FileOverlap(String),
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -248,6 +251,7 @@ impl Accepted {
         sent: &HashSet<String>,
     ) -> Option<Box<Self>> {
         let history = state.tools(key)?;
+        let projected = std::cell::LazyCell::new(|| crate::ui_model_ids::project_request(request));
         let mut updates = Vec::new();
         let mut recalled = Vec::new();
         let mut growth = 0usize;
@@ -276,6 +280,15 @@ impl Accepted {
             else {
                 continue;
             };
+            // A proposed file overlap may have reverted to full after redaction.
+            let locator = if matches!(locator.replay, Replay::FileOverlap(_)) {
+                projected
+                    .result_locators
+                    .iter()
+                    .find(|l| l.message_id == msg.message_id)?
+            } else {
+                locator
+            };
             let old = history.active.get(&msg.message_id);
             if old.is_some_and(|d| d.replay == locator.replay) {
                 continue;
@@ -289,13 +302,10 @@ impl Accepted {
                 && let Some(read) = file(msg)
             {
                 delivery.lines = complete_lines(&read);
-                if request
-                    .messages
-                    .iter()
-                    .flat_map(|m| &m.tool_calls)
-                    .find(|c| c.id == locator.call_id)
-                    .and_then(|c| serde_json::from_str::<Value>(&c.arguments_json).ok())
-                    .is_some_and(|v| v["start_byte"].as_u64().unwrap_or(0) > 0)
+                if locator.text_read
+                    == Some(
+                        crate::provider_preflight::text_file::read_window::ReadMode::Continuation,
+                    )
                 {
                     for r in &mut delivery.lines {
                         r.start_line += 1;
@@ -306,10 +316,13 @@ impl Accepted {
             updates.push((msg.message_id.clone(), delivery));
         }
         if !updates.is_empty() {
-            let projected = crate::ui_model_ids::project_request(request);
             for m in &projected.messages {
-                if let Some((_, d)) = updates.iter_mut().find(|(id, _)| *id == m.message_id)
-                    && matches!(d.replay, Replay::Prefix(_))
+                let Some((_, d)) = updates.iter_mut().find(|(id, _)| *id == m.message_id) else {
+                    continue;
+                };
+                if matches!(d.replay, Replay::FileOverlap(_)) {
+                    d.lines = file_overlap::shown(m);
+                } else if matches!(d.replay, Replay::Prefix(_))
                     && let Ok(v) = serde_json::from_str::<Value>(&m.text)
                     && let Some(start) = v["lines"][0].as_u64().filter(|n| *n > 0)
                     && let Some(text) = v["text_fragment"].as_str()
@@ -322,9 +335,7 @@ impl Accepted {
                         }];
                     }
                 }
-                if updates.iter().any(|(id, _)| *id == m.message_id)
-                    && !history.active.contains_key(&m.message_id)
-                {
+                if !history.active.contains_key(&m.message_id) {
                     growth = growth.saturating_add(m.text.len());
                 }
             }

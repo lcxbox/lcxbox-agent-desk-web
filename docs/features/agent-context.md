@@ -6,6 +6,8 @@ Older conversation history does not expire with time. Model destination and sour
 
 In long conversations, the agent can replace large tool outputs it has seen with short receipts. It can also read an excerpt of some large new results and retrieve saved details later. Retrieval requires an available source, current access and enough read budget. It does not rerun commands or confirm the current device state.
 
+The device still reads the file on each request. When the file version is unchanged and the previous text is still in context, the agent may receive just the line numbers for overlapping text and the contents of the remaining lines. The first read after compaction includes the selected text again.
+
 If the request still exceeds the limit, the agent calls the model to summarize the history. This can incur additional charges. The original conversation is retained. You can request several line ranges in one file or ask for a literal match such as `a.b` to narrow the results. Adjust the summary output limit and history budget target in System settings → Context management. Changes apply from the next turn.
 
 Isolated background command interpretation does not reset the regular conversation's context meter baseline; new results and replies still count. Summary compaction produces a short system notice in the conversation area, also restored with the session. These notices do not mean the original chat was deleted. While a summary is being created, the conversation shows that context is being compacted.

@@ -6,57 +6,7 @@ use desk_agent_protocol::{
     data_lineage::{ContentRef, DestinationIdentity},
 };
 
-pub(crate) fn evidence(tool: &str, id: &str, arguments: Value, result: Value) -> Vec<ChatMessage> {
-    let owner = crate::model_message_labels::model_bound_user_message(
-        "owner".into(),
-        "Requested operation".into(),
-        DestinationIdentity::Model {
-            connection_id: "test".into(),
-            connection_revision: 1,
-            model_id: "test".into(),
-            profile_revision: 1,
-        },
-    )
-    .unwrap();
-    let text = result.to_string();
-    let mut receipt = ChatMessage::tool_result("receipt", id, &text);
-    receipt.data_envelope = crate::model_message_labels::named_envelope(
-        &crate::model_content::ModelContent::builder()
-            .unverified(&crate::model_content::Unverified::new(&text))
-            .build(),
-        owner.data_envelope.as_ref(),
-        id,
-        tool,
-        false,
-    )
-    .unwrap();
-    let registry = crate::ai_agent::ai_agent_provider_registry();
-    let descriptor = registry.capability_for_tool(tool).unwrap();
-    receipt
-        .data_envelope
-        .as_mut()
-        .unwrap()
-        .provenance
-        .source_provider_id = registry
-        .provider_for_capability(&descriptor.wire.capability_id)
-        .unwrap()
-        .wire
-        .provider_id
-        .clone();
-    vec![
-        owner,
-        ChatMessage::agent_tool_calls(
-            "source",
-            "",
-            vec![ToolCallRef {
-                id: id.into(),
-                name: tool.into(),
-                arguments_json: arguments.to_string(),
-            }],
-        ),
-        receipt,
-    ]
-}
+pub(crate) use super::test_fixtures::evidence;
 
 fn same_input(tool: &str, original: &str, resolved: &str, history: &[ChatMessage]) -> bool {
     crate::ui_model_ids::same_call_input_with_references(

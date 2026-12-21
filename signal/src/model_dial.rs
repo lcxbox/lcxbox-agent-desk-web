@@ -2241,6 +2241,11 @@ mod tests {
     }
 
     #[test]
+    fn result_overlap_preserves_both_wire_pairs() {
+        native_projection::result_overlap(|request| build_anthropic_body("model", request));
+    }
+
+    #[test]
     fn programmatic_file_selection_preserves_wire_pairs() {
         native_projection::programmatic_file_selection(|request| {
             build_anthropic_body("model", request)

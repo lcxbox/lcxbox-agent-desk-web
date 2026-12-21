@@ -293,3 +293,40 @@ pub fn programmatic_file_selection(render: impl Fn(&ModelRequest) -> Value) {
         "programmatic_file_selection Messages ordinary_pairs=2 bytes={ordinary} grouped_pairs=1 bytes={grouped}"
     );
 }
+
+pub fn result_overlap(render: impl Fn(&ModelRequest) -> Value) {
+    let request = desk_diagnose_core::result_model_ids::test_fixtures::overlapping_reads();
+    let body = render(&request);
+    let messages = body["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 5);
+    assert!(!body.to_string().contains("load_conversation_history"));
+    let reads = [1, 3].map(|i| {
+        let call = &messages[i]["content"][0];
+        let result = &messages[i + 1]["content"][0];
+        assert_eq!(call["name"], "read_text_file");
+        assert_eq!(result["type"], "tool_result");
+        assert_eq!(result["tool_use_id"], call["id"]);
+        serde_json::from_str::<Value>(result["content"].as_str().unwrap()).unwrap()
+    });
+    let [base, delta] = reads;
+    assert_eq!(delta["file"], base["file"]);
+    assert_eq!(
+        delta["same_as_previous_content_utf8"]["lines"],
+        json!([61, 120])
+    );
+    assert!(delta.get("content_utf8").is_none());
+    assert_eq!(delta["segments"][0]["lines"], json!([121, 180]));
+    let rebuilt = base["content_utf8"]
+        .as_str()
+        .unwrap()
+        .split_inclusive('\n')
+        .skip(60)
+        .collect::<String>()
+        + delta["segments"][0]["text"].as_str().unwrap();
+    assert_eq!(
+        rebuilt,
+        (61..=180)
+            .map(|n| format!("observed line {n}\n"))
+            .collect::<String>()
+    );
+}

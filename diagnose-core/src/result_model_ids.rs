@@ -1094,5 +1094,7 @@ pub(crate) fn web_source_ordinal(entries: &[Value], source: &Value) -> Option<St
         .map(|index| (index + 1).to_string())
 }
 
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_fixtures;
 #[cfg(test)]
 pub(crate) mod tests;

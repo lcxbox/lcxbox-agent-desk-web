@@ -31,6 +31,7 @@ const MAX_QUERY_BYTES: usize = 1024;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ReadMode {
     Body,
+    Continuation,
     Search { context_lines: u64 },
 }
 
@@ -46,6 +47,8 @@ impl ReadMode {
                     .as_u64()
                     .unwrap_or(u64::from(DEFAULT_CONTEXT_LINES)),
             }
+        } else if input["start_byte"].as_u64().unwrap_or(0) > 0 {
+            Self::Continuation
         } else {
             Self::Body
         })

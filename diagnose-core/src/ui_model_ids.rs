@@ -905,8 +905,8 @@ fn project_tool_status(message: &mut ChatMessage) {
 
 /// A reducing wire projection after the original messages passed model-egress
 /// checks. Durable messages/envelopes remain unchanged and retain exact lineage.
-pub fn project_request(request: &crate::seam::ModelRequest) -> crate::seam::ModelRequest {
-    let mut request = request.clone();
+pub fn project_request(original: &crate::seam::ModelRequest) -> crate::seam::ModelRequest {
+    let mut request = original.clone();
     let locators = if request.result_locators.is_empty() {
         crate::result_model_ids::locators(&request.messages)
     } else {
@@ -975,6 +975,9 @@ pub fn project_request(request: &crate::seam::ModelRequest) -> crate::seam::Mode
                 references.label_evidence(message);
             }
         }
+    }
+    if request.use_case == crate::model_profile::ModelUseCase::Agent {
+        crate::model_context::tool_history::file_overlap::project(original, &mut request);
     }
     if let Some(native) = request.native_tools.as_mut() {
         for result in &mut native.results {

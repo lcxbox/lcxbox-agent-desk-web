@@ -4,9 +4,9 @@ use crate::model_context::{
     CompressorProvenanceV1, ContextBuildPlan, ModelContextState, apply_validated_checkpoint,
     parse_validated_context_summary_diagnosed, plan_model_context,
 };
+use crate::result_model_ids::test_fixtures::read_receipt;
 use crate::ui_model_ids::project_request;
 use serde_json::json;
-use sha2::{Digest, Sha256};
 
 #[derive(Debug, Default)]
 struct Traffic {
@@ -39,44 +39,14 @@ fn batch(
                 content.replace_range(i..=i, "\n");
             }
         }
+        let path = format!("{id}.log");
         let lines = content.lines().count();
-        let mut args = json!({"directory":"d1","relative_path":format!("{id}.log"),"start_line":1});
+        let mut args = json!({"directory":"d1","relative_path":path,"start_line":1});
         if count == 1 {
             args["max_lines"] = 1.into();
         }
-        let digest = format!("{:x}", Sha256::digest(content.as_bytes()));
-        let mut history = crate::result_model_ids::tests::evidence(
-            "read_text_file",
-            &id,
-            args,
-            json!({"ReadContext":{"FileContentRead":{
-                "file":{"token":id,"snapshot_id":id,"object_kind":"file","expires_at":"2099-01-01T00:00:00Z"},
-                "display_name":format!("{id}.log"),"relative_path":format!("{id}.log"),"content_utf8":content,
-                "byte_len":bytes,"sha256":digest,"total_lines":lines,"start_line":1,"end_line":lines,"truncated":false,"next_start_byte":null,"matches":[]
-            }}}),
-        );
-        let mut result = history.pop().unwrap();
-        result.message_id = format!("receipt-{id}");
-        result
-            .data_envelope
-            .as_mut()
-            .unwrap()
-            .provenance
-            .source_object_id = Some(format!("device:{id}"));
-        let original = ToolCall {
-            id: id.clone(),
-            name: "read_text_file".into(),
-            arguments_json: history.last().unwrap().tool_calls[0].arguments_json.clone(),
-        };
-        let resolved = ToolCall {
-            arguments_json:
-                json!({"directory_request_id":"root-grant","relative_path":format!("{id}.log")})
-                    .to_string(),
-            ..original.clone()
-        };
-        crate::file_handles::remember_call(session, &original, &resolved);
-        result.tool_status = Some(desk_agent_protocol::agent_event::ToolStatus::Completed);
-        results.push(result);
+        let mut history = read_receipt(session, id, &path, &content, 1..=lines, args);
+        results.push(history.pop().unwrap());
         let mut proposal = history.pop().unwrap();
         if let Some(first) = &mut assistant {
             first.tool_calls.append(&mut proposal.tool_calls);
@@ -480,3 +450,5 @@ async fn optimized(maximum: usize, overhead: usize, batches: &[(usize, usize)], 
     }));
     assert!(!result.to_string().contains("unique-"));
 }
+
+mod result_overlap;
