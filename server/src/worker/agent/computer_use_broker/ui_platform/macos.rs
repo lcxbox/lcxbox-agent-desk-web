@@ -26,7 +26,7 @@ pub(crate) fn is_window(node: &super::super::CollectedUiNode) -> bool {
 pub(crate) fn adapter() -> (ComputerUseAdapterKind, &'static str) {
     (
         ComputerUseAdapterKind::MacosAccessibility,
-        "macos-accessibility-read/v1",
+        desk_diagnose_core::ai_agent::MACOS_ACCESSIBILITY_ADAPTER_VERSION,
     )
 }
 

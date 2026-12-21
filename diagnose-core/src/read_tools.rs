@@ -1508,9 +1508,7 @@ mod menu_scope_tests {
         let call = ToolCall {
             id: "find".into(),
             name: "inspect_desktop_ui".into(),
-            arguments_json:
-                json!({"root":reference,"query":"result|AXStaticText","element_only":true})
-                    .to_string(),
+            arguments_json: json!({"root":reference,"query":"result|AXStaticText"}).to_string(),
         };
         let (_, OperationInput::ReadContext(input)) = build_read_operation(&call).unwrap() else {
             panic!()
@@ -1519,11 +1517,18 @@ mod menu_scope_tests {
             panic!()
         };
         assert_eq!(params.max_depth, 12);
-        assert!(params.element_only);
+        assert!(!params.element_only);
         assert_eq!(
             params.query.unwrap().query.as_deref(),
             Some("result|AXStaticText")
         );
+        let mut exact = call.clone();
+        exact.arguments_json =
+            json!({"root":reference,"element_id":"known","element_only":true}).to_string();
+        assert!(build_read_operation(&exact).is_ok());
+        exact.arguments_json =
+            json!({"root":reference,"query":"result","element_only":true}).to_string();
+        assert!(build_read_operation(&exact).is_err());
         let call = ToolCall {
             arguments_json: r#"{"id":"typo"}"#.into(),
             ..call

@@ -609,3 +609,88 @@ async fn ui_fifty_observations(maximum: usize) {
         Replay::Observation
     );
 }
+
+#[tokio::test]
+async fn overview_receipt_must_pay_for_enabling_recall_on_the_wire() {
+    use crate::conversation_history::conversation_history_tool_registry;
+    use crate::model_context::{tool_history::Replay, ui_latest::tests::batch};
+    let maximum = 256000;
+    let overhead = 4096;
+    let model = capacity_model(maximum);
+    let policy = model
+        .context_policy(crate::model_capability::ModelRequirements::TEXT_ONLY)
+        .await
+        .unwrap()
+        .with_request_overhead_bytes(overhead)
+        .unwrap();
+    let mut session = crate::file_handles::tests::session();
+    let store = MemSession::default();
+    let tools = RecordingTools {
+        calls: Rc::new(RefCell::new(vec![])),
+        reply: String::new(),
+    };
+    let reg = conversation_history_tool_registry();
+    let clock = || "2026-06-20T00:00:01Z".to_string();
+    let dependencies = deps(&store, &model, &tools, &reg, &clock);
+
+    for step in 1..=2 {
+        let id = format!("receipt-capacity-overview-{step}");
+        session
+            .conversation
+            .extend(batch(&policy, &id, "main", json!({}), false));
+        session.conversation.last_mut().unwrap().sent_model_output =
+            Some(crate::chat::SentModelOutput::Identical);
+    }
+    session.observe_references().unwrap();
+    let mut template = ModelRequest::text_only(
+        vec![ChatMessage::public_system("sys", "test")],
+        ResponseFormatSpec::None,
+    );
+    template.ui_references = Some(session.ui_references.clone());
+    template.result_locators = crate::result_model_ids::locators(&session.conversation);
+    let ContextBuildPlan::Ready(initial) = crate::model_context::replay_plan(
+        &session.conversation,
+        &session.model_context_state,
+        &policy,
+        1,
+        Default::default(),
+    )
+    .unwrap() else {
+        panic!()
+    };
+    session.model_context_state = initial.next_state;
+
+    let old = "receipt-capacity-overview-1";
+    let entry = &mut session.model_context_state.entries[0];
+    entry.tools.active.insert(old.into(), Default::default());
+    for already_exposed in [false, true] {
+        if already_exposed {
+            session.model_context_state.entries[0].tools.active.insert(
+                "older".into(),
+                crate::model_context::tool_history::Delivery {
+                    replay: Replay::Receipt,
+                    lines: vec![],
+                },
+            );
+        }
+        let Some(ContextBuildPlan::Ready(ready)) = crate::agent_loop::pressure::try_fit(
+            &dependencies,
+            &session,
+            &session.model_context_state,
+            &policy,
+            &template,
+            &Default::default(),
+            &Default::default(),
+            Some(1),
+        )
+        .unwrap() else {
+            panic!("expected a prepared view")
+        };
+        let mode = &ready.view.tools.active[old].replay;
+        assert_eq!(
+            matches!(mode, Replay::UiReceipt(_)),
+            already_exposed,
+            "{mode:?}"
+        );
+    }
+}

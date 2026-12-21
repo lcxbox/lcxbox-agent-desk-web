@@ -32,6 +32,34 @@ fn valid_wait_report(
         && u64::from(report.read_bytes) <= limits.max_bytes_per_call
 }
 
+fn valid_exact_read(
+    params: &desk_agent_protocol::computer_use::UiInspectParams,
+    ui: &desk_agent_protocol::computer_use::UiInspectOutput,
+) -> bool {
+    use desk_agent_protocol::computer_use::{ObjectKind, UiInspectScope};
+    let [node] = ui.nodes.as_slice() else {
+        return ui.nodes.is_empty()
+            && (ui.truncated
+                || params.query.as_ref().is_some_and(|q| !q.roles.is_empty())
+                || params.scope == UiInspectScope::Menus);
+    };
+    let id = params
+        .query
+        .as_ref()
+        .and_then(|q| q.element_id.as_deref())
+        .or_else(|| {
+            params
+                .root
+                .as_ref()
+                .filter(|r| r.object_kind == ObjectKind::UiElement)
+                .map(|r| r.token.as_str())
+        });
+    node.parent_index.is_none()
+        && node.object_ref.object_kind == ObjectKind::UiElement
+        && node.element_id.as_deref() == Some(node.object_ref.token.as_str())
+        && id.is_none_or(|id| id == node.object_ref.token)
+}
+
 fn matches_wait_target(
     params: &desk_agent_protocol::computer_use::UiInspectParams,
     node: &desk_agent_protocol::computer_use::UiNodeProjection,
@@ -212,7 +240,8 @@ pub fn validate_output(
     let items = match (expected.kind, read) {
         (ContextKind::ApplicationList(_), ReadContextOutput::ApplicationList(p)) => p.entries.len(),
         (ContextKind::DesktopUiInspect(params), ReadContextOutput::DesktopUiInspect(p)) => {
-            if p.wait.is_some() != params.wait.is_some()
+            if (params.element_only && params.wait.is_none() && !valid_exact_read(&params, p))
+                || p.wait.is_some() != params.wait.is_some()
                 || p.wait.as_ref().is_some_and(|report| {
                     report.status != desk_agent_protocol::computer_use::UiWaitStatus::Matched
                         || !valid_wait_report(&params, report, &limits)

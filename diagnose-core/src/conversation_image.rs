@@ -227,6 +227,10 @@ pub fn authorize_read_observed(
 mod tests {
     use super::*;
     fn fixture() -> (PersistedAgentSession, ImageAttachment, Vec<u8>) {
+        fixture_with_body("screen captured")
+    }
+
+    fn fixture_with_body(body: &str) -> (PersistedAgentSession, ImageAttachment, Vec<u8>) {
         use crate::{
             chat::ChatMessage, image_input::validate_image_data_url, session::AgentSessionSurface,
         };
@@ -246,8 +250,7 @@ mod tests {
             .begin_turn("turn", Some("request".into()), None, 1, scope, "now")
             .unwrap();
         let url = "data:image/png;base64,AQID";
-        let mut message =
-            ChatMessage::tool_result("result", "call", "screen captured").with_image(url);
+        let mut message = ChatMessage::tool_result("result", "call", body).with_image(url);
         let payload = crate::model_egress::message_content_bytes(&message).unwrap();
         message.data_envelope = Some(DataEnvelope {
             schema_version: DATA_ENVELOPE_SCHEMA_VERSION,
@@ -307,6 +310,46 @@ mod tests {
             Some(600_000)
         );
     }
+    #[test]
+    fn restored_window_image_uses_original_alias_without_refreshing_the_observation() {
+        let window = serde_json::json!({
+            "token":"opaque-window", "snapshot_id":"desktop", "object_kind":"window",
+            "expires_at":"2030-01-01T00:00:00Z"
+        });
+        let body = serde_json::json!({"ReadContext":{"ScreenCaptureCurrent":{
+            "window":window, "width":320, "height":200
+        }}})
+        .to_string();
+        let (mut session, attachment, pixels) = fixture_with_body(&body);
+        session.ui_references.register(&window, "result").unwrap();
+        let part = attachment.attachment_record(&session, &pixels).unwrap();
+        let metadata: crate::conversation_attachment::AttachmentMetadata =
+            serde_json::from_slice(&serde_json::to_vec(&part.metadata).unwrap()).unwrap();
+        metadata.verify(&part.content).unwrap();
+        let restored = metadata.image_source.unwrap().restore(&pixels).unwrap();
+        let session =
+            PersistedAgentSession::decode_json(&session.encode_json_for_storage().unwrap())
+                .unwrap();
+        for id in ["result", "attachment-read", "another-read"] {
+            let mut view = restored.clone();
+            view.message_id = id.into();
+            crate::ui_model_ids::project_result_view(&mut view, Some(&session.ui_references), None);
+            let value: serde_json::Value = serde_json::from_str(&view.text).unwrap();
+            let frame = &value["ReadContext"]["ScreenCaptureCurrent"];
+            assert_eq!(frame["window"]["id"], "w1");
+            assert_eq!(frame["width"], 320);
+            assert!(!view.text.contains("opaque-window"));
+            assert_eq!(view.image_data_url, restored.image_data_url);
+            assert_eq!(view.data_envelope, restored.data_envelope);
+        }
+        assert_eq!(restored.text, body);
+        assert!(
+            !session
+                .ui_references
+                .observation_alias("w1", "attachment-read", "w")
+        );
+    }
+
     #[test]
     fn tampered_pixels_and_source_metadata_are_rejected() {
         let (_, mut attachment, pixels) = fixture();

@@ -267,6 +267,7 @@ pub(in crate::worker::agent) fn collect(
             // Keep explicit `selection` (window/root boundary) separate from `query.element_id`
             // so search filters never escape an approved window boundary.
             let mut found_selection = selection.is_none();
+            let mut found_target = false;
             let mut stack = vec![(
                 app.object.clone(),
                 0u16,
@@ -359,6 +360,12 @@ pub(in crate::worker::agent) fn collect(
                     desk_agent_protocol::computer_use::UiInspectScope::Content => !in_menu,
                     desk_agent_protocol::computer_use::UiInspectScope::Menus => in_menu,
                 };
+                found_target = params.element_only
+                    && crate::worker::agent::computer_use_broker::ui_target_matches(
+                        selected,
+                        params.query.as_ref(),
+                        |id| id == fingerprint,
+                    );
                 let matches = crate::worker::agent::computer_use_broker::ui_query_matches_fields(
                     &matcher,
                     params.query.as_ref(),
@@ -416,9 +423,12 @@ pub(in crate::worker::agent) fn collect(
                     }
                     next_parent = Some(nodes.len() as u32);
                     nodes.push(node);
-                    if (params.element_only && selection.is_some()) || params.focused_only {
+                    if params.focused_only {
                         break;
                     }
+                }
+                if found_target {
+                    break;
                 }
                 let child_ancestors = if include_ancestors && !protected {
                     if let Some(ref label) = name
@@ -463,7 +473,7 @@ pub(in crate::worker::agent) fn collect(
             }
             if !truncated
                 && ((!found_selection && params.wait.is_some())
-                    || (selection.is_some() && nodes.is_empty() && params.element_only))
+                    || (!found_target && params.element_only))
             {
                 return Err(error("AT-SPI target changed during observation"));
             }

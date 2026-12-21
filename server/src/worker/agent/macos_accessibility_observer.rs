@@ -145,6 +145,7 @@ impl Drop for OwnedCf {
 #[derive(Default)]
 struct WalkState {
     found_menu_window: bool,
+    found_target: bool,
     visited: usize,
     read_bytes: usize,
     encoded_bytes: usize,
@@ -442,8 +443,8 @@ fn collect_application_with_params_inner(
         &mut state,
         &mut nodes,
     )?;
-    if menu_window.is_some()
-        && !state.found_menu_window
+    if ((menu_window.is_some() && !state.found_menu_window)
+        || (config.element_only && !state.found_target))
         && !(state.truncated && super::native_ui_identity::sample_deadline().is_some())
     {
         return Err(failure(
@@ -1741,6 +1742,7 @@ fn bfs_collect(
 ) -> Result<(), AgentError> {
     let sampling = super::native_ui_identity::sample_deadline().is_some();
     let has_filters = config.query.as_ref().is_some_and(|q| q.has_filters());
+    let overview = config.overview && !has_filters && !config.element_only;
     let include_ancestors = has_filters || config.scope == UiInspectScope::Menus;
     let query_target = config
         .query
@@ -1803,6 +1805,7 @@ fn bfs_collect(
         let timeout_status =
             unsafe { AXUIElementSetMessagingTimeout(entry.element.0, AX_MESSAGE_TIMEOUT_SECONDS) };
         if timeout_status == AX_ERROR_INVALID_UI_ELEMENT {
+            state.truncated |= overview;
             continue;
         }
         if timeout_status != AX_SUCCESS {
@@ -1811,7 +1814,10 @@ fn bfs_collect(
         }
         let stage1 = match read_node_stage1(entry.element.0) {
             Ok(meta) => meta,
-            Err(AX_ERROR_INVALID_UI_ELEMENT) => continue,
+            Err(AX_ERROR_INVALID_UI_ELEMENT) => {
+                state.truncated |= overview;
+                continue;
+            }
             Err(_) => {
                 state.truncated = true;
                 continue;
@@ -1849,12 +1855,12 @@ fn bfs_collect(
             && !config.element_only
             && entry.depth > 0
             && stage1.is_collection;
-        let id_ok = config.query.as_ref().is_none_or(|q| {
-            q.element_id.is_none()
-                || query_target
+        let id_ok =
+            super::computer_use_broker::ui_target_matches(selected, config.query.as_ref(), |_| {
+                query_target
                     .as_ref()
                     .is_some_and(|target| unsafe { CFEqual(entry.element.0, target.0) != 0 })
-        });
+            });
         let fields_ok = super::computer_use_broker::ui_query_matches_fields(
             &config.matcher,
             query_without_id.as_ref(),
@@ -1863,8 +1869,7 @@ fn bfs_collect(
             stage1.native_id.as_deref(),
             None,
         );
-        let emit = selected
-            && (config.scope != UiInspectScope::Menus || inside_menu)
+        let emit = (config.scope != UiInspectScope::Menus || inside_menu)
             && !unwrap_anonymous_group
             && id_ok
             && fields_ok;
@@ -1893,7 +1898,10 @@ fn bfs_collect(
             let collapsed_children = if fold_collection_in_place {
                 ax_children_count(entry.element.0, "AXChildren")
                     .and_then(|c| u32::try_from(c).ok())
-                    .unwrap_or(0)
+                    .unwrap_or_else(|| {
+                        state.truncated = true;
+                        0
+                    })
             } else {
                 0
             };
@@ -1941,7 +1949,8 @@ fn bfs_collect(
             entry.parent
         };
 
-        if selected && config.element_only {
+        if id_ok && config.element_only {
+            state.found_target = true;
             break;
         }
         if fold_collection_in_place {
@@ -1957,7 +1966,8 @@ fn bfs_collect(
             0
         };
         if entry.depth >= config.max_depth {
-            if ax_children_count(entry.element.0, "AXChildren").is_some_and(|count| count > 0) {
+            if ax_children_count(entry.element.0, "AXChildren").map_or(overview, |count| count > 0)
+            {
                 state.truncated = true;
             }
             continue;
@@ -1972,24 +1982,20 @@ fn bfs_collect(
                 continue;
             };
             children.into_iter().collect()
+        } else if overview {
+            // A complete overview must account for all children. An unavailable
+            // count cannot certify a visible subset as the full collection.
+            match ax_attribute_optional(entry.element.0, "AXChildren") {
+                Ok(children) => children.into_iter().collect(),
+                Err(_) => {
+                    state.truncated = true;
+                    continue;
+                }
+            }
         } else if is_scrollable_or_collection {
             match ax_attribute_optional(entry.element.0, "AXVisibleChildren") {
                 Ok(Some(vis)) if unsafe { CFGetTypeID(vis.0) == CFArrayGetTypeID() } => {
-                    let vis_count = unsafe { CFArrayGetCount(vis.0) }.max(0) as usize;
-                    if config.overview && !has_filters {
-                        if vis_count == 0 {
-                            copy_attribute(entry.element.0, "AXChildren")
-                                .into_iter()
-                                .collect()
-                        } else {
-                            if let Some(total) = ax_children_count(entry.element.0, "AXChildren")
-                                && vis_count < total
-                            {
-                                state.truncated = true;
-                            }
-                            vec![vis]
-                        }
-                    } else if has_filters {
+                    if has_filters {
                         let mut arrays = vec![vis];
                         if let Some(all) = copy_attribute(entry.element.0, "AXChildren") {
                             arrays.push(all);
@@ -2023,7 +2029,7 @@ fn bfs_collect(
             for ordinal in 0..count {
                 let child = unsafe { CFArrayGetValueAtIndex(children.0, ordinal as isize) };
                 if child.is_null() {
-                    state.truncated |= sampling;
+                    state.truncated |= sampling || overview;
                     continue;
                 }
                 if array_idx == 1

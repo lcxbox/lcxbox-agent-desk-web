@@ -107,6 +107,7 @@ struct WalkConfig<'a> {
 #[derive(Default)]
 struct WalkState {
     found_selection: bool,
+    found_target: bool,
     visited: usize,
     read_bytes: usize,
     encoded_bytes: usize,
@@ -420,6 +421,9 @@ fn collect_foreground_selection_inner(
     };
     let mut nodes = Vec::new();
     for window in windows {
+        if state.found_target {
+            break;
+        }
         if Instant::now() >= config.deadline || nodes.len() >= config.max_nodes {
             state.truncated = true;
             break;
@@ -514,8 +518,8 @@ fn collect_foreground_selection_inner(
             &mut nodes,
         )?;
     }
-    if selection.is_some()
-        && !state.found_selection
+    if ((selection.is_some() && !state.found_selection)
+        || (config.element_only && !state.found_target))
         && !(state.truncated && super::native_ui_identity::sample_deadline().is_some())
     {
         return Err(failure(
@@ -897,7 +901,7 @@ fn walk(
     state: &mut WalkState,
     output: &mut Vec<CollectedUiNode>,
 ) -> Result<(), AgentError> {
-    if config.element_only && state.found_selection {
+    if state.found_target {
         return Ok(());
     }
     let sampling = super::native_ui_identity::sample_deadline().is_some();
@@ -922,7 +926,13 @@ fn walk(
         within_selection || config.selection.is_some_and(|target| target == identity);
     state.found_selection |= within_selection;
     let selected = config.selection.is_none() || within_selection;
-    let emit = selected && (config.scope != UiInspectScope::Menus || inside_menu);
+    state.found_target = config.element_only
+        && super::computer_use_broker::ui_target_matches(selected, config.query, |id| {
+            id == identity
+        });
+    let emit = selected
+        && (!config.element_only || state.found_target)
+        && (config.scope != UiInspectScope::Menus || inside_menu);
     if output.len() >= config.max_nodes || Instant::now() >= config.deadline {
         state.truncated = true;
         return Ok(());
@@ -1007,7 +1017,7 @@ fn walk(
         (next_ancestors, (None, identity))
     };
 
-    if selected && config.element_only {
+    if state.found_target {
         return Ok(());
     }
     if depth >= config.max_depth {
@@ -1033,7 +1043,7 @@ fn walk(
             state,
             output,
         )?;
-        if config.element_only && state.found_selection {
+        if state.found_target {
             return Ok(());
         }
         if output.len() >= config.max_nodes

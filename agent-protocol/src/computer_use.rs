@@ -4245,6 +4245,19 @@ impl UiInspectParams {
                 );
             }
         }
+        if self.element_only {
+            let target = self.query.as_ref().and_then(|q| q.element_id.as_ref());
+            let valid = match self.root.as_ref().map(|root| root.object_kind) {
+                Some(ObjectKind::Window | ObjectKind::UiElement) => true,
+                Some(ObjectKind::Application) | None => target.is_some(),
+                _ => false,
+            };
+            if !valid || self.query.as_ref().is_some_and(|q| q.query.is_some()) {
+                return Err(
+                    "element_only needs element_id or a window/control root, without a text query. An application root requires element_id.",
+                );
+            }
+        }
         let exact_element = self.element_only
             && self
                 .root

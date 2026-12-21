@@ -94,7 +94,7 @@ pub(super) fn try_fit(
     ) else {
         return Ok(None);
     };
-    if has_ui {
+    let replacements = if has_ui {
         model_context::ui_latest::select(
             &mut ready.view,
             template,
@@ -102,8 +102,10 @@ pub(super) fn try_fit(
             protection,
             &session.ui_references,
             can_shorten,
-        );
-    }
+        )
+    } else {
+        Vec::new()
+    };
     let checkpoint = ready.next_state.checkpoint_for_key(&ready.view.policy_key);
     let now = if session.surface == crate::session::AgentSessionSurface::AiAgent {
         current_unix_ms(deps.clock)?
@@ -125,7 +127,26 @@ pub(super) fn try_fit(
         sync_projection(&mut request, deps.registry, view, history_calls.is_some());
         Ok(request)
     };
-    let request = build(&ready.view)?;
+    let mut request = build(&ready.view)?;
+    let mut restored = false;
+    for change in &replacements {
+        if !request
+            .messages
+            .iter()
+            .any(|m| m.message_id == change.successor)
+            || !request.result_locators.iter().any(|l| {
+                l.message_id == change.successor
+                    && l.replay == model_context::tool_history::Replay::Observation
+            })
+        {
+            ready.view.tools.active.get_mut(&change.old).unwrap().replay =
+                model_context::tool_history::Replay::Observation;
+            restored = true;
+        }
+    }
+    if restored {
+        request = build(&ready.view)?;
+    }
     if !can_shorten
         && !has_ui
         && !request.result_locators.iter().any(|l| {
@@ -140,6 +161,37 @@ pub(super) fn try_fit(
     let Some(mut measured) = deps.model.prepare_request(&request)? else {
         return Ok(None);
     };
+    // A first receipt also adds the history tool. Compare actual wire forms
+    // before adopting a new overview or mixed-batch substitution.
+    let expanded = replacements
+        .iter()
+        .filter(|change| {
+            change.expanded
+                && matches!(
+                    ready.view.tools.active[&change.old].replay,
+                    model_context::tool_history::Replay::UiReceipt(_)
+                )
+        })
+        .collect::<Vec<_>>();
+    if !expanded.is_empty() {
+        use model_context::tool_history::{Replay, UiReceiptReason};
+        for change in &expanded {
+            ready.view.tools.active.get_mut(&change.old).unwrap().replay = Replay::Observation;
+        }
+        let baseline = build(&ready.view)?;
+        let Some(full) = deps.model.prepare_request(&baseline)? else {
+            return Ok(None);
+        };
+        if full.context_bytes <= measured.context_bytes {
+            request = baseline;
+            measured = full;
+        } else {
+            for change in expanded {
+                ready.view.tools.active.get_mut(&change.old).unwrap().replay =
+                    Replay::UiReceipt(UiReceiptReason::Superseded);
+            }
+        }
+    }
     let limit = measured.maximum_context_bytes;
     if measured.context_bytes <= limit {
         return Ok(Some(ContextBuildPlan::Ready(ready)));

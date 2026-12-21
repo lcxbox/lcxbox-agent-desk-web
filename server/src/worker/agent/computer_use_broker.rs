@@ -4921,6 +4921,19 @@ pub(super) fn ui_matcher(params: &UiInspectParams) -> Result<UiMatcher, AgentErr
     .map(std::sync::Arc::new))
 }
 
+// A subtree root establishes the boundary. Only the requested identity
+// ends an exact read, even when the target fails a separate role filter.
+pub(super) fn ui_target_matches(
+    in_scope: bool,
+    query: Option<&desk_agent_protocol::computer_use::UiInspectQuery>,
+    same_element: impl FnOnce(&str) -> bool,
+) -> bool {
+    in_scope
+        && query
+            .and_then(|q| q.element_id.as_deref())
+            .is_none_or(same_element)
+}
+
 pub(super) fn ui_role_matches(node_role: &str, filter: &str) -> bool {
     let needle = filter.trim();
     if needle.is_empty() {
@@ -5074,6 +5087,29 @@ mod tests {
             );
             references.push(reference);
         }
+    }
+
+    #[test]
+    fn exact_target_stops_at_the_identity_even_if_filtered() {
+        let query =
+            serde_json::from_value(serde_json::json!({"element_id":"child","roles":["button"]}))
+                .unwrap();
+        let visits = [
+            (false, "child", "button"),
+            (true, "root", "button"),
+            (true, "child", "text"),
+            (true, "other", "button"),
+        ];
+        let found = visits
+            .into_iter()
+            .find(|(inside, id, _)| {
+                ui_target_matches(*inside, Some(&query), |target| target == *id)
+            })
+            .unwrap();
+        assert_eq!(found.1, "child");
+        assert!(!ui_role_matches(found.2, &query.roles[0]));
+        assert!(ui_target_matches(true, None, |_| unreachable!()));
+        assert!(!ui_target_matches(false, None, |_| unreachable!()));
     }
 
     #[test]
@@ -6880,6 +6916,25 @@ mod tests {
         assert_eq!(result.nodes.len(), 1);
         assert!(!result.truncated);
         assert_eq!(result.nodes[0].value, display.value);
+        let target = display.element_id.as_deref().unwrap();
+        for root in [None, Some(app.clone()), Some(window.clone())] {
+            precise.root = root;
+            precise.allow_unfiltered = false;
+            precise.query =
+                Some(serde_json::from_value(serde_json::json!({"element_id":target})).unwrap());
+            let exact = broker.inspect_desktop_ui(&precise, &ceiling).unwrap();
+            assert_eq!(exact.nodes.len(), 1);
+            assert!(!exact.truncated);
+            let node = &exact.nodes[0];
+            assert_eq!(node.element_id.as_deref(), Some(target));
+            assert_eq!(node.object_ref.token, target);
+            assert_eq!(node.parent_index, None);
+            assert_eq!(node.value, display.value);
+            precise.query.as_mut().unwrap().roles = vec!["button".into()];
+            let filtered = broker.inspect_desktop_ui(&precise, &ceiling).unwrap();
+            assert!(filtered.nodes.is_empty());
+            assert!(!filtered.truncated);
+        }
         let settings = desk_signal_facade::model::desk_settings::DeskSettings {
             video_device_name: core_graphics::display::CGDisplay::main().id.to_string(),
             ..Default::default()

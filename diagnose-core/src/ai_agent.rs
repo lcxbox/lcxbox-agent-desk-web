@@ -252,7 +252,7 @@ pub const OUTLOOK_NEW_MAILTO_ADAPTER_ID: &str = "communication.outlook_new.mailt
 pub const DESKTOP_SESSION_ADAPTER_VERSION: &str = "a3-observation-core/v1";
 pub const WINDOWS_UIA_ADAPTER_VERSION: &str = "a4-windows-uia-read/v1";
 pub const MACOS_BACKGROUND_INPUT_ADAPTER_VERSION: &str = "macos-background-input/v1";
-pub const MACOS_ACCESSIBILITY_ADAPTER_VERSION: &str = "macos-accessibility-read/v1";
+pub const MACOS_ACCESSIBILITY_ADAPTER_VERSION: &str = "macos-accessibility-read/v2";
 pub const LINUX_ATSPI_ADAPTER_VERSION: &str = "linux-atspi/v1";
 pub const WINDOWS_RAW_INPUT_ADAPTER_VERSION: &str =
     desk_agent_protocol::computer_use::WINDOWS_RAW_INPUT_ADAPTER_VERSION;

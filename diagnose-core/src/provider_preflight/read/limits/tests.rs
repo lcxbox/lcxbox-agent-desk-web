@@ -436,3 +436,75 @@ fn central_web_output_is_schema_checked_and_narrowed_by_the_grant() {
     };
     assert!(validate_output(&registry, &fetch_call, &forged, &limit(256 * 1024, 1)).is_err());
 }
+
+#[test]
+fn exact_ui_read_checks_identity_and_distinguishes_filtered_empty() {
+    let registry = crate::ai_agent::ai_agent_provider_registry();
+    let mut request = call("inspect_desktop_ui");
+    request.arguments_json = r#"{"element_id":"known","element_only":true}"#.into();
+    let mut node = UiNodeProjection {
+        location: Default::default(),
+        application_state: None,
+        element_id: None,
+        collapsed_children: 0,
+        ancestor_path: Vec::new(),
+        native_id: None,
+        object_ref: ObjectRef {
+            object_kind: ObjectKind::UiElement,
+            ..reference()
+        },
+        parent_index: None,
+        role: "button".into(),
+        name: Some("Apply".into()),
+        value: None,
+        is_protected: false,
+        toggle_state: None,
+        enabled: Some(true),
+        supported_actions: vec![],
+    };
+    let mut tree = UiInspectOutput {
+        retirements: vec![],
+        application_token: None,
+        wait: None,
+        snapshot_id: "snapshot".into(),
+        adapter: ComputerUseAdapterRef {
+            kind: ComputerUseAdapterKind::MacosAccessibility,
+            version: "1".into(),
+        },
+        nodes: vec![],
+        owner_selectable_windows: vec![],
+        truncated: false,
+    };
+
+    node.element_id = Some("known".into());
+    node.object_ref.token = "known".into();
+    let valid = |req: &ToolCall, tree| {
+        validate_output(
+            &registry,
+            req,
+            &output(ReadContextOutput::DesktopUiInspect(tree)),
+            &limit(8192, 8),
+        )
+        .is_ok()
+    };
+    assert!(!valid(&request, tree.clone()));
+    tree.truncated = true;
+    assert!(valid(&request, tree.clone()));
+    tree.truncated = false;
+    tree.nodes.push(node.clone());
+    assert!(valid(&request, tree.clone()));
+    for change in 0..4 {
+        let mut wrong = tree.clone();
+        match change {
+            0 => wrong.nodes[0].object_ref.token = "other".into(),
+            1 => wrong.nodes[0].element_id = Some("other".into()),
+            2 => wrong.nodes[0].parent_index = Some(0),
+            _ => wrong.nodes.push(node.clone()),
+        }
+        assert!(!valid(&request, wrong));
+    }
+    request.arguments_json =
+        r#"{"element_id":"known","roles":["text"],"element_only":true}"#.into();
+    tree.nodes.clear();
+    assert!(valid(&request, tree));
+}

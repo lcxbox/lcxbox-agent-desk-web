@@ -731,6 +731,16 @@ pub(crate) fn project_tool_message(
             .text
             .trim_end()
             .ends_with(crate::image_input::IMAGE_NOT_RETAINED_PLACEHOLDER);
+        // Attachment reads have a new message ID. Resolve the full original
+        // incarnation before hiding identifiers, without registering a fresh observation.
+        if let Some(frame) = value
+            .pointer_mut("/ReadContext/ScreenCaptureCurrent")
+            .and_then(Value::as_object_mut)
+            && let Some(window) = frame.remove("window")
+            && let Some(alias) = references.and_then(|refs| refs.screenshot_window_alias(&window))
+        {
+            frame.insert("window".into(), json!({"id":alias, "kind":"window"}));
+        }
         hide_references(&mut value);
         let mut text = value.to_string();
         if omitted {
@@ -1770,6 +1780,50 @@ mod tests {
     }
 
     #[test]
+    fn screenshot_recall_uses_the_original_window_incarnation() {
+        let mut refs = observed();
+        let window = reference("window-native", "first", "window", "2030-01-01T00:00:00Z");
+        let other = reference("window-native", "second", "window", "2030-01-01T00:00:00Z");
+        refs.register(&window, "capture").unwrap();
+        refs.register(&other, "later").unwrap();
+        let render = |id: &str,
+                      refs: Option<&crate::ui_references::UiReferenceState>,
+                      stripped: bool| {
+            let mut text = json!({"ReadContext":{"ScreenCaptureCurrent":{"window":window,"display":"display-native"}}}).to_string();
+            if stripped {
+                text.push('\n');
+                text.push_str(crate::image_input::IMAGE_NOT_RETAINED_PLACEHOLDER);
+            }
+            let mut msg = ChatMessage::tool_result(id, "read", text);
+            project_result_view(&mut msg, refs, None);
+            let once = msg.text.clone();
+            project_result_view(&mut msg, refs, None);
+            assert_eq!(msg.text, once);
+            assert!(!msg.text.contains("window-native"));
+            assert_eq!(
+                msg.text
+                    .ends_with(crate::image_input::IMAGE_NOT_RETAINED_PLACEHOLDER),
+                stripped
+            );
+            let body = crate::image_input::structured_tool_result(&msg.text).unwrap();
+            let frame = &body["ReadContext"]["ScreenCaptureCurrent"];
+            assert_eq!(frame["display"], "display-native");
+            frame["window"].clone()
+        };
+        for id in ["capture", "recall", "retry"] {
+            assert_eq!(
+                render(id, Some(&refs), false),
+                json!({"id":"w1","kind":"window"})
+            );
+            assert_eq!(render(id, Some(&refs), true)["id"], "w1");
+        }
+        assert!(render("recall", None, false).is_null());
+        let mut only_other = observed();
+        only_other.register(&other, "later").unwrap();
+        assert!(render("recall", Some(&only_other), false).is_null());
+    }
+
+    #[test]
     fn approval_exact_screen_and_root_ids_show_unique_aliases() {
         let mut references = observed();
         let window = reference("window-native", "window", "window", "2030-01-01T00:00:00Z");
@@ -1975,6 +2029,40 @@ mod tests {
             1,
         )
         .unwrap();
+    }
+
+    #[test]
+    fn known_control_and_optional_application_scope_reach_the_device_together() {
+        use desk_agent_protocol::{ContextKind, OperationInput};
+        let mut session =
+            crate::ai_agent::test_support::personal_session("owner", "chat", "device");
+        session.conversation = history();
+        session
+            .ui_references
+            .observe(&session.conversation)
+            .unwrap();
+        for root in [false, true] {
+            let mut input = json!({"element_id":"e1","element_only":true});
+            if root {
+                input["root_id"] = json!("a1");
+            }
+            let original = call("inspect_desktop_ui", input);
+            let resolved = resolve_session_call_with_context(&original, &session, 1, None).unwrap();
+            let (_, OperationInput::ReadContext(read)) =
+                crate::read_tools::build_read_operation(&resolved).unwrap()
+            else {
+                panic!("read")
+            };
+            let ContextKind::DesktopUiInspect(params) = read.kind else {
+                panic!("UI")
+            };
+            assert!(params.element_only);
+            assert_eq!(
+                params.root.as_ref().map(|r| r.token.as_str()),
+                root.then_some("calendar")
+            );
+            assert_eq!(params.query.unwrap().element_id.as_deref(), Some("date"));
+        }
     }
 
     #[test]

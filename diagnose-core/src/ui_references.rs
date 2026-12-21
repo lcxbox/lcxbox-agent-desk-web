@@ -1980,6 +1980,17 @@ impl UiReferenceState {
         })
     }
 
+    pub(crate) fn screenshot_window_alias(&self, window: &Value) -> Option<&str> {
+        if let Some(token) = window.get("token") {
+            return self
+                .exact_alias("w", token.as_str()?, window)
+                .map(String::as_str);
+        }
+        // A repeated projection may already contain a session window alias.
+        let (id, entry) = self.entries.get_key_value(window.get("id")?.as_str()?)?;
+        (window["kind"] == "window" && entry.prefix == "w").then_some(id.as_str())
+    }
+
     fn projected_alias(&self, value: &Value) -> Option<&str> {
         let (prefix, native) = native_reference(value)?;
         self.exact_alias(prefix, &native, value).map(String::as_str)

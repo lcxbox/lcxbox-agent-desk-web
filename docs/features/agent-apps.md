@@ -24,7 +24,7 @@ For ordinary desktop UI actions (invoke, select, focus, toggle, and set value), 
 
 By default, the agent inspects ordinary controls. Ask it to check menus or both if it cannot find the target. On macOS, select the application to inspect its menu bar. A window selection covers only menus inside that window.
 
-Search for apps, controls, processes or services using up to 16 terms, each at most 128 UTF-8 bytes. Results can match any part of a name, ignoring case. Regular expressions and spelling correction are unavailable.
+App, control, process and service searches use a case-insensitive regular expression in `query` by default. For example, `^(Save|Apply)$` matches a whole field. Set `regex: false` to find a literal substring.
 
 Specify the display for a full-screen capture. To limit unrelated content, choose an application and window instead. Both require appropriate permission.
 
@@ -42,7 +42,7 @@ Each image can contain up to 400,000 bytes. Images, JSON and text share a 100 Mi
 
 Images follow conversation retention. Deleting an image or its conversation immediately removes access. Cleanup runs in the background. Context compression and permission expiry leave images intact.
 
-To reduce context use, the agent should prefer known element references or fuzzy `queries` across native identifiers, roles and names after its initial UI read. The server sets each approval scope from the call. Inactive grants are grouped by tool and state, while active exact action arguments remain available for verification. Permission expiry does not prematurely trim historical tool results.
+To reduce context use, the agent should prefer known element references or a `query` across native identifiers, roles and names after its initial UI read. The server sets each approval scope from the call. Inactive grants are grouped by tool and state, while active exact action arguments remain available for verification. Permission expiry does not prematurely trim historical tool results.
 
 ## Check the outcome in the app
 
@@ -55,6 +55,10 @@ Unresolved operation cards show the operation category, receipt uncertainty, and
 Failed or unresolved actions show the original request reason associated with the grant actually reserved for that execution. The link uses server work and grant-use records, never timing or approximate input matching. A reason explains the intended operation, not its error cause, and grants no new authority.
 
 ### Stable UI element identities
+
+The agent can inspect a single known control within a specific app, window or parent control. If the control has expired or falls outside that scope, the agent needs to locate it again. Retrieving an earlier screenshot does not refresh a control or grant permission to interact with it.
+
+After a complete observation of the same scope, the agent can keep a reference to the previous observation and retrieve it when needed. Screenshots taken alongside it remain separately available. A folded or truncated overview cannot replace a complete observation.
 
 After switching windows, verify that the app and control are still the intended targets. Inspect the interface again if the control disappears or the window is recreated.
 
@@ -152,7 +156,7 @@ For macOS application tasks, first search running applications by localized and 
 
 Application discovery still requires search conditions; request an unfiltered list explicitly only when necessary.
 
-Application entries expose `application_state`: `foreground`, `background`, or `hidden` (which takes precedence). The field is omitted when unavailable. Application entries omit `matched_queries`; control searches retain match indices. This state does not indicate window minimization, occlusion, or visibility across desktop spaces.
+Application entries expose `application_state`: `foreground`, `background`, or `hidden` (which takes precedence). The field is omitted when unavailable. This state does not indicate window minimization, occlusion, or visibility across desktop spaces.
 
 Collapsed tool records show status icons: a green check for success, a cross for failure, and a spinner while running. A stopped conversation with no tool result shows a neutral unknown icon rather than an assumed outcome. Icons include accessible labels and hover descriptions.
 
@@ -160,7 +164,7 @@ Collapsed tool records show status icons: a green check for success, a cross for
 
 Screenshot safety checks on macOS scan reachable Accessibility children independently of model UI response limits. The scan reads control subroles and child relationships without collecting text or adding a UI tree to model context. Protected controls block capture; an unreadable tree or a 10-second scan timeout reports an incomplete safety check instead of claiming a protected control was found.
 
-For a macOS application screenshot, the agent first searches the running application catalog, then queries the returned application ID with `queries=["窗口", "window"]` to discover windows, and passes the returned window ID to the screenshot tool. Application catalogs do not query windows: model results omit empty window lists and explicitly explain the next lookup.
+For a macOS application screenshot, the agent first searches the running application catalog, then queries the returned application ID with `query: "窗口|window"` to discover windows, and passes the returned window ID to the screenshot tool. Application catalogs do not query windows: model results omit empty window lists and explicitly explain the next lookup.
 
 If a screenshot safety check fails, note the error code and scan ID, then select the target window again. Diagnostic logs exclude control titles, values and calendar text.
 

@@ -44,7 +44,7 @@ pub(crate) fn batch(
         id,
         args,
         json!({"ReadContext":{"DesktopUiInspect":{
-            "application_token":"owner","adapter":{"kind":"macos_accessibility","version":"1"},
+            "application_token":"owner","adapter":{"kind":"macos_accessibility","version":crate::ai_agent::MACOS_ACCESSIBILITY_ADAPTER_VERSION},
             "snapshot_id":id, "truncated":truncated,"nodes":nodes
         }}}),
     );
@@ -430,4 +430,150 @@ fn tool_text_bytes(request: &ModelRequest) -> usize {
         .filter(|m| m.role == ChatRole::Tool)
         .map(|m| m.text.len())
         .sum()
+}
+
+fn mixed_history(args: Value) -> History {
+    let mut h = History::default();
+    h.add("old", "win", args, false);
+    let mut capture = crate::result_model_ids::test_fixtures::evidence(
+        "read_current_screen",
+        "capture",
+        json!({}),
+        json!({"ReadContext":{"ScreenCaptureCurrent":{"width":24}}}),
+    );
+    let mut screen = capture.pop().unwrap();
+    screen.message_id = "shot".into();
+    screen.tool_status = Some(ToolStatus::Completed);
+    h.messages[0]
+        .tool_calls
+        .append(&mut capture.pop().unwrap().tool_calls);
+    h.messages.push(screen);
+    h.accept();
+    h
+}
+
+#[test]
+fn mixed_capture_keeps_pair_and_requires_a_visible_independent_successor() {
+    let mut h = mixed_history(json!({"query":"Save"}));
+    h.add("next", "win", json!({"query":"Save"}), false);
+    let mut protected = ContextProtectionSet::default();
+    protected.protect_message("shot");
+    check_full(&project_request(&h.plan(&protected, true).1), "old");
+    h.messages[2].sent_model_output = None;
+    check_full(
+        &project_request(&h.plan(&Default::default(), true).1),
+        "old",
+    );
+    h.messages[2].sent_model_output = Some(SentModelOutput::Identical);
+    let shown = h.accept();
+    assert_eq!(result(&shown, "old")["reason"], "superseded");
+    assert_eq!(shown.messages[2].tool_call_id.as_deref(), Some("capture"));
+    assert_eq!(
+        result(&shown, "shot")["ReadContext"]["ScreenCaptureCurrent"]["width"],
+        24
+    );
+    check_full(&shown, "next");
+    h.messages.truncate(3);
+    check_full(&h.accept(), "old");
+}
+
+#[test]
+fn a_retired_tree_cannot_be_the_only_basis_for_a_new_mixed_receipt() {
+    for committed in [false, true] {
+        let mut h = mixed_history(json!({"query":"Save"}));
+        h.add("next", "win", json!({"query":"Save"}), false);
+        if committed {
+            h.accept();
+        } else {
+            h.state.entries[0]
+                .tools
+                .active
+                .insert("next".into(), Default::default());
+            h.messages.last_mut().unwrap().sent_model_output = Some(SentModelOutput::Identical);
+        }
+        h.add("exit", "new", json!({"query":"Next"}), false);
+        let last = h.messages.last_mut().unwrap();
+        last.text = last.text.replace("owner", "new-instance");
+        last.ui_retirements.push(UiRetirementTarget {
+            application: "owner".into(),
+            window: None,
+        });
+        let shown = h.accept();
+        assert_eq!(result(&shown, "next")["reason"], "process_exited");
+        if committed {
+            assert_eq!(result(&shown, "old")["reason"], "superseded");
+        } else {
+            check_full(&shown, "old");
+        }
+    }
+}
+
+#[test]
+fn window_overview_requires_a_complete_known_adapter_and_exact_selection() {
+    let mut h = History::default();
+    h.add("first", "win", json!({}), false);
+    h.accept();
+    h.add(
+        "other",
+        "win",
+        json!({"overview":false,"allow_unfiltered":true}),
+        false,
+    );
+    h.add("cut", "win", json!({}), true);
+    h.add("folded", "win", json!({}), false);
+    let last = h.messages.last_mut().unwrap();
+    let mut tree: Value = serde_json::from_str(&last.text).unwrap();
+    tree["ReadContext"]["DesktopUiInspect"]["nodes"][0]["collapsed_children"] = json!(2);
+    last.text = tree.to_string();
+    h.add("unknown", "win", json!({}), false);
+    let last = h.messages.last_mut().unwrap();
+    last.text = last.text.replace(
+        crate::ai_agent::MACOS_ACCESSIBILITY_ADAPTER_VERSION,
+        "unknown",
+    );
+    check_full(&h.accept(), "first");
+    h.add("complete", "win", json!({}), false);
+    let shown = h.accept();
+    assert_eq!(result(&shown, "first")["reason"], "superseded");
+    check_full(&shown, "complete");
+}
+
+#[test]
+fn overview_and_capture_can_be_combined_only_with_a_complete_successful_pair() {
+    for overview in [false, true] {
+        let args = if overview {
+            json!({})
+        } else {
+            json!({"query":"Save"})
+        };
+        for capture in [false, true] {
+            let mut h = if capture {
+                mixed_history(args.clone())
+            } else {
+                let mut h = History::default();
+                h.add("old", "win", args.clone(), false);
+                h.accept();
+                h
+            };
+            h.add("fresh", "win", args.clone(), false);
+            let baseline = project_request(&h.plan(&Default::default(), false).1);
+            check_full(&baseline, "old");
+            if capture {
+                h.messages[2].tool_ok = Some(false);
+                check_full(
+                    &project_request(&h.plan(&Default::default(), true).1),
+                    "old",
+                );
+                h.messages[2].tool_ok = None;
+            }
+            let shown = h.accept();
+            assert_eq!(result(&shown, "old")["reason"], "superseded");
+            check_full(&shown, "fresh");
+            if capture {
+                assert_eq!(shown.messages[2], baseline.messages[2]);
+            }
+            let again = h.accept();
+            assert_eq!(result_text(&again, "old"), result_text(&shown, "old"));
+        }
+    }
 }
