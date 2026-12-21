@@ -1,4 +1,5 @@
 use clap::Parser;
+use desk_ipc_protocol::message::UiReadbackTuning;
 use desk_utils::error::DeskErrorCode;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -45,6 +46,16 @@ pub struct Args {
     #[arg(long)]
     pub pipe: Option<String>,
 }
+
+pub(crate) const DEFAULT_UI_READBACK: UiReadbackTuning = UiReadbackTuning {
+    initial_delay_ms: 50,
+    retries: 3,
+    batch_budget_ms: 1000,
+};
+pub(crate) const MIN_UI_READBACK_DELAY_MS: u32 = 10;
+pub(crate) const MAX_UI_READBACK_DELAY_MS: u32 = 200;
+pub(crate) const MAX_UI_READBACK_RETRIES: u32 = 4;
+pub(crate) const MAX_UI_READBACK_BUDGET_MS: u32 = 3000;
 
 /// System settings for the application. This struct is used to load and save settings from a configuration file.
 // `Debug` is hand-written (not derived) so the secret fields
@@ -112,6 +123,11 @@ pub struct SystemSettings {
     /// roughly 6 missed beats of slack so transient spikes don't
     /// trigger spurious restarts.
     pub worker_heartbeat_timeout_secs: Option<u64>,
+
+    /// Optional timing overrides for additional checks after a UI mismatch.
+    pub ui_readback_initial_delay_ms: Option<u32>,
+    pub ui_readback_retries: Option<u32>,
+    pub ui_readback_batch_budget_ms: Option<u32>,
 
     /// Override for the daemon-side WebRTC ICE `disconnected` timeout
     /// (the duration without ICE traffic before an agent flips
@@ -209,6 +225,15 @@ impl std::fmt::Debug for SystemSettings {
                 &self.worker_heartbeat_timeout_secs,
             )
             .field(
+                "ui_readback_initial_delay_ms",
+                &self.ui_readback_initial_delay_ms,
+            )
+            .field("ui_readback_retries", &self.ui_readback_retries)
+            .field(
+                "ui_readback_batch_budget_ms",
+                &self.ui_readback_batch_budget_ms,
+            )
+            .field(
                 "webrtc_ice_disconnected_timeout_secs",
                 &self.webrtc_ice_disconnected_timeout_secs,
             )
@@ -222,6 +247,23 @@ impl std::fmt::Debug for SystemSettings {
 }
 
 impl SystemSettings {
+    pub(crate) fn ui_readback(&self) -> UiReadbackTuning {
+        UiReadbackTuning {
+            initial_delay_ms: self
+                .ui_readback_initial_delay_ms
+                .filter(|ms| (MIN_UI_READBACK_DELAY_MS..=MAX_UI_READBACK_DELAY_MS).contains(ms))
+                .unwrap_or(DEFAULT_UI_READBACK.initial_delay_ms),
+            retries: self
+                .ui_readback_retries
+                .filter(|&n| n <= MAX_UI_READBACK_RETRIES)
+                .unwrap_or(DEFAULT_UI_READBACK.retries),
+            batch_budget_ms: self
+                .ui_readback_batch_budget_ms
+                .filter(|&ms| ms <= MAX_UI_READBACK_BUDGET_MS)
+                .unwrap_or(DEFAULT_UI_READBACK.batch_budget_ms),
+        }
+    }
+
     /// Get client id, if not set, return error
     pub fn get_client_id(&self) -> Result<String, DeskError> {
         if let Some(client_id) = &self.client_id {
@@ -272,6 +314,9 @@ impl Default for SystemSettings {
             session_secret_key: None,
             worker_heartbeat_watchdog_enabled: None,
             worker_heartbeat_timeout_secs: None,
+            ui_readback_initial_delay_ms: None,
+            ui_readback_retries: None,
+            ui_readback_batch_budget_ms: None,
             webrtc_ice_disconnected_timeout_secs: None,
             webrtc_ice_failed_timeout_secs: None,
             // Secure by default: refuse public plaintext signaling dials.

@@ -2,7 +2,7 @@
 //!
 //! Every action rechecks the selected process and resolves a retained native
 //! element bound to that process lifetime. Password controls fail closed;
-//! mutations are limited to typed UIA patterns; callers inspect their effects separately.
+//! typed UIA actions compare current properties on the same retained element.
 
 mod application;
 mod protection;
@@ -20,9 +20,11 @@ pub(super) use application::{
 use desk_agent_protocol::computer_use::UiInspectScope;
 use std::time::{Duration, Instant};
 
-use super::native_ui_identity::{IdentityStore, NativeElement};
+use super::native_ui_identity::{IdentityStore, NativeElement, check_mutation};
+use super::ui_readback::{AppliedUiAction, ReadbackBudget};
 use desk_agent_protocol::computer_use::{UiSemanticAction, UiSemanticActionKind};
 use desk_agent_protocol::{AgentError, AgentErrorKind};
+use desk_diagnose_core::application_batch::UiCheckState;
 use std::cell::RefCell;
 use windows::Win32::Foundation::{CloseHandle, FILETIME};
 use windows::Win32::System::Com::{
@@ -65,13 +67,8 @@ impl ComGuard {
 struct LocatedElement {
     // COM interface fields must be dropped before the apartment guard.
     element: IUIAutomationElement,
+    window_handle: isize,
     _com: ComGuard,
-}
-
-pub(super) struct AppliedUiAction {
-    pub(super) changed: bool,
-    pub(super) verified: bool,
-    pub(super) summary: String,
 }
 
 #[derive(Clone, Debug)]
@@ -613,34 +610,25 @@ fn preflight_action_inner(
     validate_action_target(&target.element, action)
 }
 
-impl AppliedUiAction {
-    // Verification covers native API completion, not the user's intended UI state.
-    fn accepted(changed: bool) -> Self {
-        Self {
-            changed,
-            verified: true,
-            summary: "Native UI API completed successfully; application state is not verified. Use inspect_desktop_ui to check the expected result before deciding the next action.".into(),
-        }
-    }
-}
-
 pub(super) fn apply_action(
     expected_process_id: u32,
     expected_image_path: &str,
     target_fingerprint: &str,
     action: &UiSemanticAction,
+    budget: &mut ReadbackBudget,
 ) -> Result<AppliedUiAction, AgentError> {
     let expected_image_path = expected_image_path.to_owned();
     let target_fingerprint = target_fingerprint.to_owned();
     let action = action.clone();
-    super::native_ui_identity::run(move || {
+    budget.run(move |budget| {
         apply_action_inner(
             expected_process_id,
             &expected_image_path,
             &target_fingerprint,
             &action,
+            budget,
         )
-    })
+    })?
 }
 
 fn apply_action_inner(
@@ -648,43 +636,74 @@ fn apply_action_inner(
     expected_image_path: &str,
     target_fingerprint: &str,
     action: &UiSemanticAction,
+    budget: &mut ReadbackBudget,
 ) -> Result<AppliedUiAction, AgentError> {
     let target =
         locate_action_target(expected_process_id, expected_image_path, target_fingerprint)?;
     validate_action_target(&target.element, action)?;
+    let confirm_identity = || {
+        let current =
+            application_for_element(expected_process_id, expected_image_path, target_fingerprint)?;
+        if current.window_handle != target.window_handle {
+            return Err(action_failure(
+                "the UI Automation target moved to another window",
+            ));
+        }
+        Ok(())
+    };
+    let mut submitted = |read: &mut dyn FnMut() -> Option<bool>| {
+        let check = budget.verify_sync(|| {
+            confirm_identity()?;
+            let observed = guarded_control_read(&target.element, &mut *read)?;
+            confirm_identity()?;
+            Ok(observed)
+        })?;
+        Ok(AppliedUiAction { check: Some(check) })
+    };
     match action {
         UiSemanticAction::Invoke => {
             let pattern = invoke_pattern(&target.element)?;
-            super::native_ui_identity::check_mutation()?;
+            check_mutation()?;
             unsafe { pattern.Invoke() }.map_err(|_| {
                 action_failure("the UI Automation invoke action was rejected by the target")
             })?;
-            Ok(AppliedUiAction::accepted(true))
+            Ok(AppliedUiAction::accepted())
         }
         UiSemanticAction::Toggle { desired } => {
             let pattern = toggle_pattern(&target.element)?;
-            let before = toggle_state(
+            let current = || {
                 unsafe { pattern.CurrentToggleState() }
-                    .map_err(|_| action_failure("cannot read the UI Automation toggle state"))?,
-            )
-            .ok_or_else(|| {
+                    .ok()
+                    .and_then(toggle_state)
+            };
+            let before = guarded_control_read(&target.element, current)?.ok_or_else(|| {
                 unsupported("the UI Automation toggle has an indeterminate or unknown state")
             })?;
             if before != *desired {
-                super::native_ui_identity::check_mutation()?;
+                check_mutation()?;
                 unsafe { pattern.Toggle() }.map_err(|_| {
                     action_failure("the UI Automation toggle action was rejected by the target")
                 })?;
+                submitted(&mut || current().map(|value| value == *desired))
+            } else {
+                confirm_identity()?;
+                check_mutation()?;
+                Ok(AppliedUiAction {
+                    check: Some(UiCheckState::AlreadySatisfied),
+                })
             }
-            Ok(AppliedUiAction::accepted(before != *desired))
         }
         UiSemanticAction::Select => {
             let pattern = selection_pattern(&target.element)?;
-            super::native_ui_identity::check_mutation()?;
+            check_mutation()?;
             unsafe { pattern.Select() }.map_err(|_| {
                 action_failure("the UI Automation selection action was rejected by the target")
             })?;
-            Ok(AppliedUiAction::accepted(true))
+            submitted(&mut || {
+                unsafe { pattern.CurrentIsSelected() }
+                    .ok()
+                    .map(|value| value.as_bool())
+            })
         }
         UiSemanticAction::SetValue { value } => {
             if value.len() > MAX_STRING_BYTES {
@@ -695,27 +714,62 @@ fn apply_action_inner(
                 ));
             }
             let pattern = value_pattern(&target.element)?;
-            super::native_ui_identity::check_mutation()?;
-            unsafe { pattern.SetValue(&BSTR::from(value)) }.map_err(|_| {
+            let expected = BSTR::from(value);
+            check_mutation()?;
+            unsafe { pattern.SetValue(&expected) }.map_err(|_| {
                 action_failure("the UI Automation value action was rejected by the target")
             })?;
-            Ok(AppliedUiAction::accepted(true))
+            submitted(&mut || {
+                unsafe { pattern.CurrentValue() }
+                    .ok()
+                    .map(|value| value_matches(&value, &expected))
+            })
         }
         UiSemanticAction::Focus => {
-            super::native_ui_identity::check_mutation()?;
+            check_mutation()?;
             unsafe { target.element.SetFocus() }.map_err(|_| {
                 action_failure("the UI Automation focus action was rejected by the target")
             })?;
-            Ok(AppliedUiAction::accepted(true))
+            submitted(&mut || {
+                // Ignore UIA's default false when a provider omits the focus property.
+                use windows::Win32::UI::Accessibility::UIA_HasKeyboardFocusPropertyId;
+                let current = unsafe {
+                    target
+                        .element
+                        .GetCurrentPropertyValueEx(UIA_HasKeyboardFocusPropertyId, true)
+                }
+                .ok()?;
+                bool::try_from(&current).ok()
+            })
         }
         UiSemanticAction::Scroll {
             horizontal,
             vertical,
         } => {
             scroll::apply(&target.element, *horizontal, *vertical)?;
-            Ok(AppliedUiAction::accepted(true))
+            Ok(AppliedUiAction::accepted())
         }
     }
+}
+
+fn value_matches(actual: &BSTR, expected: &BSTR) -> bool {
+    actual[..] == expected[..]
+}
+
+fn guarded_control_read<T>(
+    element: &IUIAutomationElement,
+    read: impl FnOnce() -> Option<T>,
+) -> Result<Option<T>, AgentError> {
+    check_mutation()?;
+    if !unsafe { element.CurrentIsEnabled() }.is_ok_and(|value| value.as_bool())
+        || !unsafe { element.CurrentIsPassword() }.is_ok_and(|value| !value.as_bool())
+    {
+        return Ok(None);
+    }
+    check_mutation()?;
+    let result = read();
+    check_mutation()?;
+    Ok(result)
 }
 
 fn locate_action_target(
@@ -739,7 +793,11 @@ fn locate_action_target(
         foreground.process_id,
         foreground.process_started_at,
     )?;
-    Ok(LocatedElement { element, _com: com })
+    Ok(LocatedElement {
+        element,
+        window_handle: foreground.window_handle,
+        _com: com,
+    })
 }
 
 fn validate_action_target(
@@ -776,8 +834,9 @@ fn validate_action_target(
         UiSemanticAction::Invoke => invoke_pattern(element).map(|_| ()),
         UiSemanticAction::Toggle { .. } => {
             let pattern = toggle_pattern(element)?;
-            let state = unsafe { pattern.CurrentToggleState() }
-                .map_err(|_| action_failure("cannot read the UI Automation toggle state"))?;
+            let state =
+                guarded_control_read(element, || unsafe { pattern.CurrentToggleState() }.ok())?
+                    .ok_or_else(|| action_failure("cannot read the UI Automation toggle state"))?;
             toggle_state(state).map(|_| ()).ok_or_else(|| {
                 unsupported("the UI Automation toggle has an indeterminate or unknown state")
             })
@@ -1399,6 +1458,16 @@ mod tests {
     }
 
     #[test]
+    fn value_comparison_preserves_all_bstr_units() {
+        let text = BSTR::from(" 中文😀\0a");
+        assert!(value_matches(&text, &BSTR::from(" 中文😀\0a")));
+        assert!(!value_matches(&text, &BSTR::from(" 中文😀\0b")));
+        assert!(!value_matches(&BSTR::from("é"), &BSTR::from("e\u{301}")));
+        assert!(value_matches(&BSTR::new(), &BSTR::from("")));
+        assert!(!value_matches(&BSTR::from("a"), &BSTR::from("a ")));
+    }
+
+    #[test]
     fn toggle_state_rejects_indeterminate_or_unknown_values() {
         assert_eq!(toggle_state(ToggleState_Off), Some(false));
         assert_eq!(toggle_state(ToggleState_On), Some(true));
@@ -1408,13 +1477,7 @@ mod tests {
 
     #[test]
     fn native_acceptance_does_not_claim_application_state_verification() {
-        for changed in [false, true] {
-            let result = AppliedUiAction::accepted(changed);
-            assert!(result.verified);
-            assert_eq!(result.changed, changed);
-            assert!(result.summary.contains("not verified"));
-            assert!(result.summary.contains("inspect_desktop_ui"));
-        }
+        assert_eq!(AppliedUiAction::accepted().check, None);
     }
 
     #[test]
@@ -1459,10 +1522,10 @@ mod tests {
             &image_path,
             &button.fingerprint,
             &UiSemanticAction::Invoke,
+            &mut ReadbackBudget::fixture(),
         )
         .expect("Calculator invoke");
-        assert!(result.changed);
-        assert!(result.verified, "{}", result.summary);
+        assert_eq!(result.check, None);
     }
 
     #[test]
@@ -1538,10 +1601,10 @@ mod tests {
             &foreground.image_path,
             &target.fingerprint,
             &UiSemanticAction::Focus,
+            &mut ReadbackBudget::fixture(),
         )
         .expect("Notepad focus");
-        assert!(result.changed);
-        assert!(result.verified, "{}", result.summary);
+        assert_eq!(result.check, Some(UiCheckState::Matched));
     }
 }
 

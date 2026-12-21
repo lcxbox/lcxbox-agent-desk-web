@@ -571,3 +571,64 @@ async fn turn_status_reaches_only_original_worker_even_while_remote_access_is_lo
     route(&model, &ctx).await.unwrap();
     assert!(old_rx.try_recv().is_err());
 }
+
+#[tokio::test]
+async fn queued_ui_readback_uses_only_the_local_snapshot_taken_at_dispatch() {
+    use crate::model::settings::DEFAULT_UI_READBACK;
+    use desk_ipc_protocol::message::UiReadbackTuning;
+
+    let (mut ctx, _output) = make_ctx_with_rx().await;
+    let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+    ctx.worker_mgr.install_active_for_test(sender).await;
+    let mut plan = plan();
+    plan.adapter.kind = ComputerUseAdapterKind::WindowsUia;
+    plan.actions[0].target.object_kind = ObjectKind::UiElement;
+    plan.actions[0].action = ComputerActionKind::UiInApplication {
+        application: ObjectRef {
+            token: "app".into(),
+            object_kind: ObjectKind::Application,
+            ..plan.actions[0].target.clone()
+        },
+        action: UiSemanticAction::Focus,
+    };
+    ctx.inbound_authz = Some(dispatch_stamp(&plan));
+    let mut injected = serde_json::to_value(&plan).unwrap();
+    injected["ui_readback"] = serde_json::json!({
+        "initial_delay_ms": 199, "retries": 4, "batch_budget_ms": 3000
+    });
+    let frame = SignalingModel::new(
+        &plan.execution_generation,
+        SignalingType::DispatchComputerAction,
+        None,
+        None,
+        Some(injected),
+        None,
+    );
+    handle_computer_action_inbound(&ctx, &frame).await.unwrap();
+    {
+        let mut s = ctx.settings.write().await;
+        s.system.ui_readback_initial_delay_ms = Some(90);
+        s.system.ui_readback_retries = Some(0);
+        s.system.ui_readback_batch_budget_ms = Some(4000);
+    }
+    plan.execution_generation = "generation-2".into();
+    ctx.inbound_authz = Some(dispatch_stamp(&plan));
+    handle_computer_action_inbound(&ctx, &dispatch(&plan))
+        .await
+        .unwrap();
+
+    for expected in [
+        DEFAULT_UI_READBACK,
+        UiReadbackTuning {
+            initial_delay_ms: 90,
+            retries: 0,
+            ..DEFAULT_UI_READBACK
+        },
+    ] {
+        let ServiceToWorker::ComputerActionPlan(payload) = receiver.try_recv().unwrap() else {
+            panic!("action expected")
+        };
+        assert_eq!(payload.ui_readback, expected);
+        assert_eq!(payload.plan.actions, plan.actions);
+    }
+}

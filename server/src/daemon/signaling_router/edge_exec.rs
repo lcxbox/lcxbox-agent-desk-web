@@ -1214,10 +1214,14 @@ pub(super) async fn handle_computer_action_inbound(
     let reject = |ctx: &RouterContext, model: &SignalingModel, message: String| {
         emit_computer_action_rejected(ctx, model, &message);
     };
-    if !ctx.settings.read().await.ai_agent.enabled {
-        reject(ctx, model, "AI Agent is disabled on this device".into());
-        return Ok(());
-    }
+    let ui_readback = {
+        let settings = ctx.settings.read().await;
+        if !settings.ai_agent.enabled {
+            reject(ctx, model, "AI Agent is disabled on this device".into());
+            return Ok(());
+        }
+        settings.system.ui_readback()
+    };
     let Some(authz) = ctx.inbound_authz.as_ref() else {
         reject(
             ctx,
@@ -1315,6 +1319,7 @@ pub(super) async fn handle_computer_action_inbound(
     }
     let file_recovery = file_recovery_context(ctx, authz);
     let payload = ComputerActionPlanPayload {
+        ui_readback,
         turn_authority: ctx.file_recovery_authority.clone(),
         file_recovery,
         request_id: model.request_id.clone(),

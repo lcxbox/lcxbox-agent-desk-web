@@ -36,6 +36,7 @@ mod skills;
 mod subagents;
 mod thinking_prefix;
 mod tool_input_metrics;
+mod ui_checks;
 mod version_handoff;
 
 #[test]

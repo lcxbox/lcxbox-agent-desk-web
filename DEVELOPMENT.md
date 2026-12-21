@@ -149,6 +149,7 @@ another profile.
 - `port`: Server listening port.
 - `listen_addr_ipv4`: IPv4 listening address.
 - `listen_addr_ipv6`: IPv6 listening address.
+- `ui_readback_initial_delay_ms`, `ui_readback_retries` and `ui_readback_batch_budget_ms` control [UI state checks](docs/config/config-toml.md#ui-readback). The daemon sends effective local values with each dispatch. Workers keep them while queued during startup. When changing the IPC layout, upgrade and restart the daemon and all workers together.
 
 #### Log [log]
 

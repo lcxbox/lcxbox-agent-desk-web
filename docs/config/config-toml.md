@@ -34,6 +34,20 @@ Selecting an option submits it immediately. For numbers and single-line text, pr
 
 - `local_signaling_token` — auto-generated, persisted token used by the local desk server (and other hosts) to authenticate with the co-located signaling server. Do not set by hand; it is a credential and is masked in logs.
 
+### Control state checks {#ui-readback}
+
+On a Windows, macOS or Linux host, open **System settings → Advanced settings → Computer Use**. Saved changes apply to newly dispatched batches. Queued and running batches keep their original settings. These options are unavailable in signaling-only mode.
+
+After setting a value, toggling a switch, focusing a control or selecting an item, the device checks that control immediately. It rechecks only a definite mismatch. The interval doubles each time. With the defaults, the device can check again about 50, 150 and 350 ms after the action. It stops as soon as the state matches and skips missed checks.
+
+| `[system]` key | Default | Integer range | Purpose |
+| --- | ---: | ---: | --- |
+| `ui_readback_initial_delay_ms` | 50 | 10–200 | Delay before the first recheck in milliseconds |
+| `ui_readback_retries` | 3 | 0–4 | Maximum rechecks per step |
+| `ui_readback_batch_budget_ms` | 1000 | 0–3000 | Time shared across the batch for waiting and rechecking, in milliseconds |
+
+Setting either the count or budget to 0 keeps the immediate check. The device starts no further rechecks once the budget runs out. A read already in progress may finish later. The console rejects out-of-range values. For a valid integer outside the range in a manually edited file, the console flags the setting as invalid and the device uses its default. See [how to interpret the result](../features/agent-apps.md#ui-checks).
+
 ### Telemetry consent
 
 An unset `telemetry_consent` means no decision has been made. Telemetry stays off. Choose either consent or decline directly. Restart the relevant server, daemon and worker processes for the saved choice to take effect.

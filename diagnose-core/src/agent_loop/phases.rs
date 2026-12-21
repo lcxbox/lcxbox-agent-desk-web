@@ -241,7 +241,6 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
     }
 
     let first = state.physical_model_attempt == 0;
-    crate::future::phase(|| toggle_readback::consume(deps, session, turn_id, first)).await?;
 
     let disclosure_enabled = session.surface == AgentSessionSurface::AiAgent
         && deps.provider_registry.is_some()

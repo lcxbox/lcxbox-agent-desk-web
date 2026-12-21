@@ -28,6 +28,7 @@ pub(crate) mod input_monitor_control;
 pub(crate) mod linux_desktop;
 #[cfg(any(target_os = "macos", all(test, unix)))]
 mod privacy_wait;
+pub(crate) mod ui_readback;
 #[cfg(target_os = "linux")]
 pub use linux_desktop::local_control::{
     InputControlCancellation, InputControlReport, NativeInputControlClient,

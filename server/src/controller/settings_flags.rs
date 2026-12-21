@@ -9,7 +9,11 @@ use crate::daemon::{
 use crate::{
     error::{DeskError, DeskErrorCode},
     model::{
-        settings::{DEFAULT_ADAPTIVE_THROTTLE_MS, Settings, SharedSettings, StartupMode},
+        settings::{
+            DEFAULT_ADAPTIVE_THROTTLE_MS, DEFAULT_UI_READBACK, MAX_UI_READBACK_BUDGET_MS,
+            MAX_UI_READBACK_DELAY_MS, MAX_UI_READBACK_RETRIES, MIN_UI_READBACK_DELAY_MS, Settings,
+            SharedSettings, StartupMode,
+        },
         settings_coordinator::SettingsCoordinator,
     },
 };
@@ -21,6 +25,7 @@ use desk_utils::{rest::RestResponse, settings_catalog::SettingOrigin};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
+const SEMANTIC_UI: bool = cfg!(any(windows, target_os = "macos", target_os = "linux"));
 const MAX_SAFE: u64 = 9_007_199_254_740_991;
 
 #[derive(Serialize, ToSchema)]
@@ -132,6 +137,9 @@ macro_rules! flags {
     }
 }
 flags! {
+    ui_readback_initial_delay_ms: u32, has_host, SEMANTIC_UI, Some(DEFAULT_UI_READBACK.initial_delay_ms), MIN_UI_READBACK_DELAY_MS..=MAX_UI_READBACK_DELAY_MS, system.ui_readback_initial_delay_ms;
+    ui_readback_retries: u32, has_host, SEMANTIC_UI, Some(DEFAULT_UI_READBACK.retries), 0..=MAX_UI_READBACK_RETRIES, system.ui_readback_retries;
+    ui_readback_batch_budget_ms: u32, has_host, SEMANTIC_UI, Some(DEFAULT_UI_READBACK.batch_budget_ms), 0..=MAX_UI_READBACK_BUDGET_MS, system.ui_readback_batch_budget_ms;
     webrtc_ice_disconnected_timeout_secs: u64, has_host, true, Some(DEFAULT_DAEMON_ICE_DISCONNECTED_TIMEOUT_SECS), 1..=MAX_SAFE, system.webrtc_ice_disconnected_timeout_secs;
     webrtc_ice_failed_timeout_secs: u64, has_host, true, Some(DEFAULT_DAEMON_ICE_FAILED_TIMEOUT_SECS), 1..=MAX_SAFE, system.webrtc_ice_failed_timeout_secs;
     worker_heartbeat_watchdog_enabled: bool, daemon, true, Some(true), _, system.worker_heartbeat_watchdog_enabled;
@@ -179,6 +187,165 @@ pub async fn update_host_flags(
 mod tests {
     use super::*;
     use serde_json::{from_value, json};
+
+    #[actix_web::test]
+    async fn ui_readback_flags_require_owner_and_commit_atomically_without_policy_changes() {
+        use actix_session::{Session, SessionMiddleware, storage::CookieSessionStore};
+        use actix_web::{App, cookie::Key, middleware::from_fn, test};
+        use desk_server_user::{model::CurrentUser, service::UserSessionAccessor};
+        use serde_json::Value;
+        use std::sync::Arc;
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut settings = Settings::for_test_config(&dir.path().join("config.toml"));
+        settings.args.startup_mode = StartupMode::DeskServer;
+        let shared = Arc::new(SharedSettings::from(settings));
+        let coordinator = SettingsCoordinator::from_settings(shared.clone()).await;
+        let app = test::init_service(
+            App::new()
+                .wrap(SessionMiddleware::new(
+                    CookieSessionStore::default(),
+                    Key::generate(),
+                ))
+                .app_data(web::Data::from(shared.clone()))
+                .app_data(web::Data::new(coordinator))
+                .route(
+                    "/login",
+                    web::post().to(|session: Session| async move {
+                        session
+                            .set_current_user(&CurrentUser::new_admin("owner"))
+                            .unwrap();
+                        HttpResponse::Ok().finish()
+                    }),
+                )
+                .service(
+                    web::scope("/api/desk")
+                        .wrap(from_fn(crate::controller::user::enforce_device_scope))
+                        .service(query_host_flags)
+                        .service(update_host_flags)
+                        .service(crate::controller::settings::update_settings),
+                ),
+        )
+        .await;
+        let path = "/api/desk/settings/flags";
+        let anonymous = test::try_call_service(
+            &app,
+            test::TestRequest::patch()
+                .uri(path)
+                .set_json(json!({"ui_readback_retries":0}))
+                .to_request(),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            anonymous.error_response().status(),
+            actix_web::http::StatusCode::UNAUTHORIZED
+        );
+        let login =
+            test::call_service(&app, test::TestRequest::post().uri("/login").to_request()).await;
+        let cookie = login.response().cookies().next().unwrap().into_owned();
+        let response: Value = test::call_and_read_body_json(
+            &app,
+            test::TestRequest::get()
+                .uri(path)
+                .cookie(cookie.clone())
+                .to_request(),
+        )
+        .await;
+        let defaults = &response["data"];
+        assert_eq!(defaults["ui_readback_initial_delay_ms"]["default"], 50);
+        assert_eq!(defaults["ui_readback_retries"]["default"], 3);
+        assert_eq!(defaults["ui_readback_batch_budget_ms"]["default"], 1000);
+
+        let patch = |uri: &str, body: Value| {
+            test::TestRequest::patch()
+                .uri(uri)
+                .cookie(cookie.clone())
+                .set_json(body)
+                .to_request()
+        };
+        for (uri, body) in [
+            (
+                path,
+                json!({"ui_readback_initial_delay_ms": 10, "ui_readback_batch_budget_ms": 0}),
+            ),
+            (path, json!({"ui_readback_retries": 0})),
+            ("/api/desk/settings", json!({"port": 8889})),
+        ] {
+            let response: Value = test::call_and_read_body_json(&app, patch(uri, body)).await;
+            assert_eq!(response["success"], true);
+        }
+        for invalid in [
+            json!({"ui_readback_initial_delay_ms": 9}),
+            json!({"ui_readback_initial_delay_ms": 201}),
+            json!({"ui_readback_initial_delay_ms": 200, "ui_readback_retries": 5}),
+            json!({"ui_readback_retries": 4, "ui_readback_batch_budget_ms": 3001}),
+        ] {
+            let response: Value = test::call_and_read_body_json(&app, patch(path, invalid)).await;
+            assert_eq!(response["success"], false);
+            assert_eq!(response["code"], DeskErrorCode::INVALID_PARAMS.code());
+        }
+        let live = shared.read().await.clone();
+        assert_eq!(live.computer_use.revision, 0);
+        let saved = Settings::load_readonly_from_store(&live.args, live.store().clone()).unwrap();
+        for s in [&live, &saved] {
+            assert_eq!(s.system.port, 8889);
+            assert_eq!(s.system.ui_readback_initial_delay_ms, Some(10));
+            assert_eq!(s.system.ui_readback_retries, Some(0));
+            assert_eq!(s.system.ui_readback_batch_budget_ms, Some(0));
+        }
+        let response: Value =
+            test::call_and_read_body_json(&app, patch(path, json!({"ui_readback_retries":null})))
+                .await;
+        assert_eq!(
+            response["data"]["ui_readback_retries"]["override"],
+            Value::Null
+        );
+        assert_eq!(
+            response["data"]["ui_readback_batch_budget_ms"]["override"],
+            0
+        );
+        let reloaded =
+            Settings::load_readonly_from_store(&live.args, live.store().clone()).unwrap();
+        assert_eq!(reloaded.system.ui_readback_retries, None);
+        assert_eq!(reloaded.system.ui_readback().retries, 3);
+    }
+
+    #[test]
+    fn ui_readback_disk_values_and_startup_modes() {
+        let mut s = Settings::default();
+        s.system = toml::from_str("ui_readback_initial_delay_ms = 201\nui_readback_retries = 5\nui_readback_batch_budget_ms = 3001").unwrap();
+        assert_eq!(s.system.ui_readback(), DEFAULT_UI_READBACK);
+        for mode in [
+            StartupMode::Default,
+            StartupMode::DeskServer,
+            StartupMode::ServiceDaemon,
+        ] {
+            s.args.startup_mode = mode;
+            let flags = HostFlags::read(&s);
+            assert!(flags.ui_readback_initial_delay_ms.unwrap().invalid);
+            assert!(flags.ui_readback_retries.unwrap().invalid);
+            assert!(flags.ui_readback_batch_budget_ms.unwrap().invalid);
+        }
+        let patch = || {
+            from_value::<HostFlagsPatch>(json!({"ui_readback_initial_delay_ms": 200,
+            "ui_readback_retries": 4, "ui_readback_batch_budget_ms": 3000}))
+            .unwrap()
+        };
+        patch().apply(&mut s).unwrap();
+        let tuning = s.system.ui_readback();
+        assert_eq!(tuning.initial_delay_ms, 200);
+        assert_eq!(tuning.retries, 4);
+        assert_eq!(tuning.batch_budget_ms, 3000);
+        for mode in [StartupMode::Signaling, StartupMode::SessionWorker] {
+            s.args.startup_mode = mode;
+            assert!(HostFlags::read(&s).ui_readback_retries.is_none());
+            assert!(patch().apply(&mut s).is_err());
+        }
+        for invalid in [json!(-1), json!(1.5), json!("0")] {
+            assert!(from_value::<HostFlagsPatch>(json!({"ui_readback_retries":invalid})).is_err());
+        }
+    }
 
     #[test]
     fn watchdog_combined_repair_and_sparse_overrides_roundtrip() {

@@ -841,6 +841,14 @@ async fn run_desktop_history_case(
                 frame.get_data().unwrap();
             let plan: SealedComputerActionPlan = serde_json::from_value(wrapper.inner).unwrap();
             plan.validate().unwrap();
+            assert_eq!(plan.actions.len(), 1);
+            assert!(matches!(
+                plan.actions[0].action,
+                ComputerActionKind::UiInApplication {
+                    action: UiSemanticAction::Select,
+                    ..
+                }
+            ));
             let started = ComputerActionStarted {
                 work_id: plan.work_id.clone(),
                 action_request_id: plan.action_request_id.clone(),
@@ -854,22 +862,20 @@ async fn run_desktop_history_case(
                 action_request_id: plan.action_request_id,
                 execution_generation: plan.execution_generation.clone(),
                 result: if verified_native {
-                    ComputerActionResultClass::Verified
+                    ComputerActionResultClass::ChangedButUnverified
                 } else {
                     ComputerActionResultClass::Failed
                 },
-                facts: if verified_native {
-                    vec![desk_agent_protocol::computer_use::ComputerActionStepFact {
-                        index: 0,
-                        changed: true,
-                        verified: true,
-                        summary: "synthetic verified invocation".into(),
-                    }]
-                } else {
-                    vec![]
-                },
+                facts: vec![],
                 message: Some(if verified_native {
-                    "synthetic verified completion".into()
+                    serde_json::json!({
+                        "status":"completed",
+                        "execution_status":"dispatch_completed",
+                        "verification_status":"unverified",
+                        "completed_steps":1,
+                        "checks":[{"step":1,"state":"matched"}]
+                    })
+                    .to_string()
                 } else {
                     "synthetic native failure".into()
                 }),
@@ -960,8 +966,9 @@ async fn run_desktop_history_case(
                 snapshot
                     .messages
                     .iter()
-                    .any(|message| { message.text.contains("synthetic verified invocation") }),
-                "the verified device receipt must reach the resumed model history"
+                    .any(|message| message.text.contains("dispatch_completed")
+                        && message.text.contains("matched")),
+                "the checked selection must reach the resumed model history"
             );
         }
         if same_turn_wait {

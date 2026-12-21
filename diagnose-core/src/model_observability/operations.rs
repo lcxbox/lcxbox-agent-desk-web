@@ -100,7 +100,9 @@ fn completion(
     }
     // A later authenticated terminal result may refine an unknown observation.
     // They occupy distinct slots and cannot conflict as two terminal events.
-    let phase = if result.result == ComputerActionResultClass::OutcomeUnknown {
+    let phase = if result.result == ComputerActionResultClass::OutcomeUnknown
+        && !batch.is_some_and(|b| b.verification_stop)
+    {
         ObservationPhase::Progress
     } else {
         ObservationPhase::Completed
@@ -131,7 +133,7 @@ fn completion(
         ),
     );
     for ordinal in 0..steps {
-        let (dispatched, outcome) = if steps == 1 {
+        let (dispatched, outcome) = if steps == 1 && batch.is_none() {
             single_facts(result)
         } else {
             batch_step(ordinal as u32, batch, result.result)
@@ -564,6 +566,12 @@ fn batch_step(
     let Some(batch) = batch else {
         return (None, OperationOutcome::Unknown);
     };
+    if batch.no_write_mask & (1u64 << ordinal) != 0 {
+        return (Some(false), OperationOutcome::Accepted);
+    }
+    if batch.matched_mask & (1u64 << ordinal) != 0 {
+        return (Some(true), OperationOutcome::Verified);
+    }
     if batch.completed_steps.is_some_and(|count| ordinal < count) {
         return (Some(true), OperationOutcome::ChangedUnverified);
     }
@@ -590,6 +598,69 @@ fn batch_step(
 mod tests {
     use super::*;
     #[test]
+    fn control_checks_separate_native_write_counts_from_receipt_completion() {
+        let result = ComputerActionCompleted {
+            work_id: "w".into(),
+            action_request_id: "c".into(),
+            execution_generation: "g".into(),
+            result: ComputerActionResultClass::OutcomeUnknown,
+            facts: vec![],
+            output: None,
+            message: None,
+        };
+        let mut events = Vec::new();
+        let batch = crate::application_batch::BatchExecutionObservation {
+            failed_step: Some(1),
+            completed_steps: Some(0),
+            verification_stop: true,
+            ..Default::default()
+        };
+        provider_completion(
+            ObservationAlias::provider_work("123").unwrap(),
+            1,
+            1000,
+            1200,
+            &result,
+            Some(batch),
+            |e| events.push(e),
+        );
+        assert_eq!(events.len(), 2);
+        assert!(
+            events
+                .iter()
+                .all(|e| e.phase == ObservationPhase::Completed)
+        );
+        assert!(
+            matches!(&events[0].payload,ObservationPayload::Tool(t) if t.stage_timings.dispatch_to_receipt_ms==Some(200))
+        );
+        assert!(
+            matches!(&events[1].payload,ObservationPayload::Operation(op) if op.dispatched==Some(true) && op.outcome==OperationOutcome::Unknown)
+        );
+        let progress = Some(crate::application_batch::BatchExecutionObservation {
+            no_write_mask: 1,
+            matched_mask: 2,
+            completed_steps: Some(2),
+            failed_step: Some(3),
+            ..batch
+        });
+        assert_eq!(
+            batch_step(0, progress, result.result),
+            (Some(false), OperationOutcome::Accepted)
+        );
+        assert_eq!(
+            batch_step(1, progress, result.result),
+            (Some(true), OperationOutcome::Verified)
+        );
+        assert_eq!(
+            batch_step(2, progress, result.result),
+            (Some(true), OperationOutcome::Unknown)
+        );
+        assert_eq!(
+            batch_step(3, progress, result.result),
+            (Some(false), OperationOutcome::Cancelled)
+        );
+    }
+    #[test]
     fn planned_steps_do_not_become_dispatched_operations_without_native_evidence() {
         let mut events = Vec::new();
         provider_dispatch(
@@ -611,6 +682,7 @@ mod tests {
         let batch = crate::application_batch::BatchExecutionObservation {
             completed_steps: Some(1),
             failed_step: Some(2),
+            ..Default::default()
         };
         assert_eq!(
             batch_step(0, Some(batch), ComputerActionResultClass::PartiallyApplied),
@@ -630,6 +702,7 @@ mod tests {
         let batch = crate::application_batch::BatchExecutionObservation {
             completed_steps: Some(0),
             failed_step: Some(1),
+            ..Default::default()
         };
         assert_eq!(
             batch_step(

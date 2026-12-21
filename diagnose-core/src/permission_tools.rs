@@ -534,12 +534,6 @@ pub fn canonical_tool_permission_input_json(
     canonical_permission_input_json(value)
 }
 
-/// This internal id only narrows authority. An external call using the prefix
-/// cannot acquire a grant or a retry by imitating the readback.
-pub fn is_toggle_readback(call: &crate::chat::ToolCall) -> bool {
-    call.name == crate::tool_names::INSPECT_DESKTOP_UI && call.id.starts_with("toggle-readback-")
-}
-
 pub const UI_WAIT_OPERATION: &str = "observe_ui_condition";
 
 pub fn desktop_wait(tool_name: &str, input: &str) -> bool {

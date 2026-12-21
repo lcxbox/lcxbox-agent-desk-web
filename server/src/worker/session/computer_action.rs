@@ -99,6 +99,7 @@ impl Dispatch<'_> {
                     {
                         let requeue_tx = action_requeue_tx.clone();
                         let parked = desk_ipc_protocol::message::ComputerActionPlanPayload {
+                            ui_readback: payload.ui_readback,
                             request_id: payload.request_id,
                             connection_id: payload.connection_id,
                             plan: plan.clone(),
@@ -132,95 +133,162 @@ impl Dispatch<'_> {
             expires_at: desk_utils::datetime::parse_rfc3339(&plan.expires_at)
                 .unwrap_or_else(|_| jiff::Timestamp::now() - jiff::SignedDuration::from_secs(1)),
         };
-        let action_preflight = monitor_admission.and_then(|()| super::input_window_admission::admit_unexpired(&plan, jiff::Timestamp::now())).and_then(|()| if plan.actions.is_empty() { Err("desktop action batch cannot be empty".into()) } else if crate::worker::agent::application_batch::supports(&plan.actions) { computer_use_broker.preflight_application_batch(&plan.actions,&ceiling) } else { match &plan.actions[0].action {
-    ComputerActionKind::UiInApplication { application, action } => computer_use_broker
-        .require_ui_application(&plan.actions[0].target, application)
-        .and_then(|_| computer_use_broker.preflight_ui_action(&plan.actions[0].target, action, &ceiling))
-        .map_err(|error| error.message),
-    ComputerActionKind::BackgroundInput { application, input, geometry } => computer_use_broker.preflight_background_input(&plan.actions[0].target,application,input,geometry.as_ref(),&ceiling).map_err(|e|e.message),
-    ComputerActionKind::WaylandOutputInput(action) => {
-        #[cfg(target_os = "linux")]
-        { computer_use_broker.preflight_wayland_output(&plan.actions[0].target, action, &ceiling).map_err(|error| error.message) }
-        #[cfg(not(target_os = "linux"))]
-        { let _ = action; Err("Wayland output input is unavailable on this platform".into()) }
-    }
-    ComputerActionKind::RawInput(action) => computer_use_broker
-        .preflight_raw_input(
-            &plan.actions[0].target,
-            action,
-            &plan.adapter,
-            &ceiling,
-            &selected_display,
-        )
-        .map_err(|error| error.message),
-    // The file workspace is not Computer Use. Each file
-    // operation is checked against its approved directory,
-    // file version and recovery storage where it runs.
-    ComputerActionKind::File(FilePatchAction::MaterializeSkillBundle {
-        bundle_sha256,
-        ..
-    }) => {
-        if computer_use_broker.staged_payloads.has_ready(
-            &plan.work_id,
-            &plan.action_request_id,
-            &plan.execution_generation,
-            bundle_sha256,
-        ) {
-            Ok(())
-        } else {
-            Err("staged skill bundle payload is missing or expired".to_string())
-        }
-    }
-    ComputerActionKind::File(_)
-    | ComputerActionKind::DocumentConversion(_) => Ok(()),
-    ComputerActionKind::Browser(request) => {
-        if !ceiling.enabled || !ceiling.browser_semantic {
-            Err("browser semantic control is disabled by the host-local ceiling".to_string())
-        } else {
-            computer_use_broker
-                .preflight_browser_action(
-                    &plan.actions[0].target,
-                    request,
+        let admitted = monitor_admission.and_then(|()| {
+            super::input_window_admission::admit_unexpired(&plan, jiff::Timestamp::now())
+        });
+        let action_preflight = if let Err(reason) = admitted {
+            Err(reason)
+        } else if crate::worker::agent::application_batch::supports(&plan.actions) {
+            let broker = computer_use_broker.clone();
+            let steps = plan.actions.clone();
+            let settings = shared_settings.clone();
+            let snapshot = ceiling.clone();
+            tokio::task::spawn_blocking(move || {
+                if matches!(steps[0].action, ComputerActionKind::BackgroundInput { .. }) {
+                    return broker.preflight_application_batch(&steps, &snapshot);
+                }
+                let expected = snapshot.clone();
+                crate::worker::agent::native_ui_identity::run_guarded(
+                    move || Ok(broker.preflight_application_batch(&steps, &snapshot)),
+                    move || check_ui_policy(&settings, &expected),
                 )
-                .map_err(|error| error.to_string())
-        }
-    }
-    ComputerActionKind::LaunchApplication(binding) => computer_use_broker
-        .preflight_launch(binding, &ceiling).map_err(|error| error.message),
-    ComputerActionKind::Communication(request) => {
-        if !ceiling.communication_handoff_enabled() {
-            Err("communication handoff is disabled by the host-local ceiling".to_string())
+                .map_err(|failure| failure.error.message)?
+            })
+            .await
+            .unwrap_or_else(|_| Err("Application preflight interrupted before dispatch".into()))
         } else {
-            computer_use_broker
-                .preflight_outlook_new_handoff(
-                    &plan.actions[0].target,
-                    request,
-                )
-            .map_err(|error| error.message)
-        }
-    }
-    ComputerActionKind::SpreadsheetLive(_)
-    | ComputerActionKind::DocumentLive(_)
-    | ComputerActionKind::PresentationLive(_)
-    => {
-        #[cfg(target_os = "macos")]
-        {
-            computer_use_broker.preflight_iwork_action(&plan.actions[0].target,&plan.actions[0].action,&ceiling).map_err(|error|error.message)
-        }
-        #[cfg(not(target_os = "macos"))]
-        { Err("the live document adapter is unavailable on this platform".to_string()) }
-    }
-    ComputerActionKind::SpreadsheetCopy(_)
-    | ComputerActionKind::DocumentCopy(_)
-    | ComputerActionKind::PresentationCopy(_) => {
-        #[cfg(any(windows,target_os="linux",target_os="macos"))]
-        { crate::worker::agent::office_files::preflight(computer_use_broker,&plan,&ceiling).map_err(|error| error.message) }
-        #[cfg(not(any(windows,target_os="linux",target_os="macos")))]
-        { Err("office files unavailable on this platform".into()) }
-    }
-
-}
-});
+            match &plan.actions[0].action {
+                ComputerActionKind::UiInApplication {
+                    application,
+                    action,
+                } => computer_use_broker
+                    .require_ui_application(&plan.actions[0].target, application)
+                    .and_then(|_| {
+                        computer_use_broker.preflight_ui_action(
+                            &plan.actions[0].target,
+                            action,
+                            &ceiling,
+                        )
+                    })
+                    .map_err(|error| error.message),
+                ComputerActionKind::BackgroundInput {
+                    application,
+                    input,
+                    geometry,
+                } => computer_use_broker
+                    .preflight_background_input(
+                        &plan.actions[0].target,
+                        application,
+                        input,
+                        geometry.as_ref(),
+                        &ceiling,
+                    )
+                    .map_err(|e| e.message),
+                ComputerActionKind::WaylandOutputInput(action) => {
+                    #[cfg(target_os = "linux")]
+                    {
+                        computer_use_broker
+                            .preflight_wayland_output(&plan.actions[0].target, action, &ceiling)
+                            .map_err(|error| error.message)
+                    }
+                    #[cfg(not(target_os = "linux"))]
+                    {
+                        let _ = action;
+                        Err("Wayland output input is unavailable on this platform".into())
+                    }
+                }
+                ComputerActionKind::RawInput(action) => computer_use_broker
+                    .preflight_raw_input(
+                        &plan.actions[0].target,
+                        action,
+                        &plan.adapter,
+                        &ceiling,
+                        &selected_display,
+                    )
+                    .map_err(|error| error.message),
+                // The file workspace is not Computer Use. Each file
+                // operation is checked against its approved directory,
+                // file version and recovery storage where it runs.
+                ComputerActionKind::File(FilePatchAction::MaterializeSkillBundle {
+                    bundle_sha256,
+                    ..
+                }) => {
+                    if computer_use_broker.staged_payloads.has_ready(
+                        &plan.work_id,
+                        &plan.action_request_id,
+                        &plan.execution_generation,
+                        bundle_sha256,
+                    ) {
+                        Ok(())
+                    } else {
+                        Err("staged skill bundle payload is missing or expired".to_string())
+                    }
+                }
+                ComputerActionKind::File(_) | ComputerActionKind::DocumentConversion(_) => Ok(()),
+                ComputerActionKind::Browser(request) => {
+                    if !ceiling.enabled || !ceiling.browser_semantic {
+                        Err(
+                            "browser semantic control is disabled by the host-local ceiling"
+                                .to_string(),
+                        )
+                    } else {
+                        computer_use_broker
+                            .preflight_browser_action(&plan.actions[0].target, request)
+                            .map_err(|error| error.to_string())
+                    }
+                }
+                ComputerActionKind::LaunchApplication(binding) => computer_use_broker
+                    .preflight_launch(binding, &ceiling)
+                    .map_err(|error| error.message),
+                ComputerActionKind::Communication(request) => {
+                    if !ceiling.communication_handoff_enabled() {
+                        Err(
+                            "communication handoff is disabled by the host-local ceiling"
+                                .to_string(),
+                        )
+                    } else {
+                        computer_use_broker
+                            .preflight_outlook_new_handoff(&plan.actions[0].target, request)
+                            .map_err(|error| error.message)
+                    }
+                }
+                ComputerActionKind::SpreadsheetLive(_)
+                | ComputerActionKind::DocumentLive(_)
+                | ComputerActionKind::PresentationLive(_) => {
+                    #[cfg(target_os = "macos")]
+                    {
+                        computer_use_broker
+                            .preflight_iwork_action(
+                                &plan.actions[0].target,
+                                &plan.actions[0].action,
+                                &ceiling,
+                            )
+                            .map_err(|error| error.message)
+                    }
+                    #[cfg(not(target_os = "macos"))]
+                    {
+                        Err("the live document adapter is unavailable on this platform".to_string())
+                    }
+                }
+                ComputerActionKind::SpreadsheetCopy(_)
+                | ComputerActionKind::DocumentCopy(_)
+                | ComputerActionKind::PresentationCopy(_) => {
+                    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+                    {
+                        crate::worker::agent::office_files::preflight(
+                            computer_use_broker,
+                            &plan,
+                            &ceiling,
+                        )
+                        .map_err(|error| error.message)
+                    }
+                    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+                    {
+                        Err("office files unavailable on this platform".into())
+                    }
+                }
+            }
+        };
         let preflight = action_preflight.and_then(|()| {
             computer_use_broker
                 .acquire_writer_lease(lease)
@@ -314,50 +382,18 @@ impl Dispatch<'_> {
                 let steps = plan.actions.clone();
                 let broker = action_broker.clone();
                 let generation_for_call = generation.clone();
-                let background =
-                    matches!(&steps[0].action, ComputerActionKind::BackgroundInput { .. });
                 let result = tokio::task::spawn_blocking(move || {
-            let guard_broker = broker.clone();
-            let guard_generation = generation_for_call.clone();
-            let guard_settings = application_settings.clone();
-            let guard_ceiling = application_settings.blocking_read().computer_use.clone();
-            let run = move || {
-            Ok(crate::worker::agent::application_batch::execute(&steps, |step| {
-                let current_ceiling = application_settings.blocking_read().computer_use.clone();
-                let ceiling = &current_ceiling;
-                broker.require_writer_lease(&generation_for_call).map_err(|e|(e,false))?;
-                let mut step_receipt = None;
-                match &step.action {
-                    ComputerActionKind::UiInApplication {application,action} => {
-                        broker.require_ui_application(&step.target,application).map_err(|e|(e,false))?;
-                        let result = broker.execute_ui_action_with_effect(&step.target,action,ceiling)?;
-                        if matches!(action, desk_agent_protocol::computer_use::UiSemanticAction::Toggle { .. }) {
-                            step_receipt = Some(crate::worker::agent::application_batch::toggle_receipt(
-                                result.changed, cfg!(target_os = "linux").then_some(result.verified),
-                            ));
-                        }
-                    }
-                    ComputerActionKind::BackgroundInput {application,input,geometry} => { step_receipt = broker.execute_background_input_with_effect(&step.target,application,input,geometry.as_ref(),ceiling,&generation_for_call)?; }
-                    _ => unreachable!(),
-                }
-                broker.require_writer_lease(&generation_for_call).map_err(|e|(e,true))?;
-                Ok(step_receipt)
-            }))
-            };
-            if background { run().map_err(crate::worker::agent::native_ui_identity::NativeExecutionError::maybe_started) } else { crate::worker::agent::native_ui_identity::run_guarded(run, move || {
-                guard_broker.require_writer_lease(&guard_generation)?;
-                #[cfg(target_os = "linux")]
-                guard_broker.require_linux_input_control(linux_input_control)?;
-                if guard_settings.blocking_read().computer_use != guard_ceiling {
-                    return Err(desk_agent_protocol::AgentError {
-                        kind: desk_agent_protocol::AgentErrorKind::PermissionDenied,
-                        message: "local Computer Use policy changed before native UI mutation".into(),
-                        retryable: false, safe_for_model: true, error_code: None,
-                    });
-                }
-                Ok(())
-            }) }
-        }).await;
+                    execute_application_batch(
+                        steps,
+                        broker,
+                        generation_for_call,
+                        application_settings,
+                        payload.ui_readback,
+                        #[cfg(target_os = "linux")]
+                        linux_input_control,
+                    )
+                })
+                .await;
                 action_broker.release_writer_lease(&generation);
                 let (class, message) = match result {
                     Ok(Ok(result)) => result,
@@ -1312,5 +1348,148 @@ impl Dispatch<'_> {
                 },
             ));
         });
+    }
+}
+
+fn execute_application_batch(
+    steps: Vec<desk_agent_protocol::computer_use::ComputerActionStep>,
+    broker: Arc<ComputerUseBroker>,
+    generation_for_call: String,
+    application_settings: Arc<SharedSettings>,
+    tuning: desk_ipc_protocol::message::UiReadbackTuning,
+    #[cfg(target_os = "linux")] linux_input_control: Option<u64>,
+) -> Result<
+    (ComputerActionResultClass, String),
+    crate::worker::agent::native_ui_identity::NativeExecutionError,
+> {
+    let background = matches!(&steps[0].action, ComputerActionKind::BackgroundInput { .. });
+    use crate::worker::agent::{
+        application_batch::{self, StepReceipt},
+        native_ui_identity,
+        ui_readback::ReadbackBudget,
+    };
+    let guard_broker = broker.clone();
+    let guard_generation = generation_for_call.clone();
+    let guard_settings = application_settings.clone();
+    let guard_ceiling = application_settings.blocking_read().computer_use.clone();
+    let run = move || {
+        let mut budget = ReadbackBudget::new(tuning);
+        Ok(application_batch::execute(&steps, |step| {
+            let ceiling = application_settings.blocking_read().computer_use.clone();
+            broker
+                .require_writer_lease(&generation_for_call)
+                .map_err(|e| (e, false))?;
+            let receipt = match &step.action {
+                ComputerActionKind::UiInApplication {
+                    application,
+                    action,
+                } => {
+                    native_ui_identity::check_mutation().map_err(|e| (e, false))?;
+                    broker
+                        .require_ui_application(&step.target, application)
+                        .map_err(|e| (e, false))?;
+                    let check = broker.execute_ui_action_with_effect(
+                        &step.target,
+                        action,
+                        &ceiling,
+                        &mut budget,
+                    )?;
+                    let submitted = check
+                        != Some(
+                            desk_diagnose_core::application_batch::UiCheckState::AlreadySatisfied,
+                        );
+                    native_ui_identity::check_mutation().map_err(|e| (e, submitted))?;
+                    check.map(StepReceipt::Check)
+                }
+                ComputerActionKind::BackgroundInput {
+                    application,
+                    input,
+                    geometry,
+                } => {
+                    let scroll = broker.execute_background_input_with_effect(
+                        &step.target,
+                        application,
+                        input,
+                        geometry.as_ref(),
+                        &ceiling,
+                        &generation_for_call,
+                    )?;
+                    broker
+                        .require_writer_lease(&generation_for_call)
+                        .map_err(|e| (e, true))?;
+                    scroll.map(StepReceipt::Scroll)
+                }
+                _ => unreachable!(),
+            };
+            Ok(receipt)
+        }))
+    };
+    if background {
+        run().map_err(native_ui_identity::NativeExecutionError::maybe_started)
+    } else {
+        native_ui_identity::run_guarded(run, move || {
+            guard_broker.require_writer_lease(&guard_generation)?;
+            #[cfg(target_os = "linux")]
+            guard_broker.require_linux_input_control(linux_input_control)?;
+            check_ui_policy(&guard_settings, &guard_ceiling)
+        })
+    }
+}
+
+// AT-SPI invokes this synchronous guard inside its current-thread Tokio runtime.
+fn check_ui_policy(
+    settings: &SharedSettings,
+    expected: &crate::model::settings::ComputerUseSettings,
+) -> Result<(), desk_agent_protocol::AgentError> {
+    use desk_agent_protocol::{AgentError, AgentErrorKind};
+    let denied = |message: &str| AgentError {
+        kind: AgentErrorKind::PermissionDenied,
+        message: message.into(),
+        retryable: false,
+        safe_for_model: true,
+        error_code: None,
+    };
+    let current = settings.try_read().map_err(|_| {
+        denied("Cannot verify the current desktop policy while it is being updated")
+    })?;
+    if &current.computer_use != expected {
+        return Err(denied("The local desktop policy changed during the action"));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod readback_guard_tests {
+    use super::*;
+    use crate::worker::agent::native_ui_identity::{check_mutation, run_guarded};
+
+    #[test]
+    fn native_guard_handles_async_readback_contention_and_revocation() {
+        let settings = Arc::new(SharedSettings::from(Settings::default()));
+        let expected = settings.blocking_read().computer_use.clone();
+        let guard = settings.clone();
+        run_guarded(
+            move || {
+                tokio::runtime::Builder::new_current_thread()
+                    .build()
+                    .unwrap()
+                    .block_on(async move {
+                        check_mutation()?;
+                        let mut lock = settings.write().await;
+                        assert!(
+                            check_mutation()
+                                .unwrap_err()
+                                .message
+                                .contains("being updated")
+                        );
+                        lock.computer_use.observe = !lock.computer_use.observe;
+                        drop(lock);
+                        assert!(check_mutation().unwrap_err().message.contains("changed"));
+                        Ok(())
+                    })
+            },
+            move || check_ui_policy(&guard, &expected),
+        )
+        .unwrap();
     }
 }

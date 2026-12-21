@@ -1209,7 +1209,7 @@ fn execute_ui_actions_tool() -> RegisteredTool {
     RegisteredTool {
         spec: ToolSpec {
             name: EXECUTE_CONFIRMED_UI_ACTION_TOOL.into(),
-            description: "Execute ordered semantic UI steps in one application using application_id and steps with observed element_id/action pairs. Prefer semantic UI over background input. Stop at the first failure, do not roll back or retry automatically, and read UI afterward to verify application state. Split asynchronous UI dependencies into separate batches with a read between them.".into(),
+            description: "Execute ordered semantic UI steps in one application using application_id and steps with observed element_id/action pairs. Prefer semantic UI over background input. The device compares only each approved set_value, toggle, focus or select target locally, even without separate inspect permission. Checks contain no values. Stop on failure or unconfirmed prerequisites. Never replay. Split asynchronous changes into separate batches.".into(),
             parameters_schema: json!({
                 "type": "object",
                 "properties": {
@@ -3658,8 +3658,7 @@ const BROWSER: &[&str] = &[
 const OUTLOOK: &[&str] = &["prepare_outlook_draft"];
 const EXEC: &[&str] = &[crate::exec_tools::EXEC_TOOL_NAME];
 const UI: &[&str] = &[crate::tool_names::INSPECT_DESKTOP_UI, "execute_ui_actions"];
-const UI_ACTIONS: &[&str] = &[
-    "execute_ui_actions",
+const UI_INPUTS: &[&str] = &[
     "send_background_input",
     "send_raw_input",
     linux::OUTPUT_TOOL,
@@ -3763,19 +3762,19 @@ const PROMPT_FRAGMENTS: &[(Option<&[&str]>, &str)] = &[
     ),
     (
         Some(UI),
-        "\n\nMenu inspection and selection need separate authorization. For an authorized GUI task use execute_ui_actions on observed controls; when an entry supports invoke, invoke it yourself and inspect the popover. Read known controls with element_id and element_only=true before refreshing the entire tree. A search miss alone is not a blocker.",
+        "\n\nMenu inspection and selection need separate authorization. For an authorized GUI task use execute_ui_actions on observed controls; when an entry supports invoke, invoke it yourself and inspect the popover. Continue authorized GUI work without shell calculations or delegating ordinary steps to the user. For necessary reads of known controls use element_id and element_only=true before refreshing the entire tree. A search miss alone is not a blocker.",
     ),
     (
         Some(&["execute_ui_actions"]),
-        "\n\nUse invoke/select/focus/toggle/set_value/scroll; semantic scroll needs an observed scrollable element and discrete amounts. type_text/key_press/click/double_click and pixel scroll belong only to send_background_input; never mix them.",
+        "\n\nUse invoke/select/focus/toggle/set_value/scroll; semantic scroll needs an observed scrollable element and discrete amounts. type_text/key_press/click/double_click and pixel scroll belong only to send_background_input; never mix them. Verify the intended field on the intended object. For set_value, toggle, focus and select, matched confirms that control at that step. already_satisfied means no toggle was sent. Skip redundant reads for these checks. For mismatched or unavailable, review the submitted step before acting. Recheck only what is needed using a valid element_id and element_only=true with permission. Refresh expired IDs. Verify invoke, scroll and business results separately. Never infer save state or replay a batch.",
     ),
     (
         Some(UI_RAW),
         "\n\nCheck target window, display and focus before raw input. Keep background keystrokes and pixel actions separate from semantic actions. Never guess a keypad layout.",
     ),
     (
-        Some(UI_ACTIONS),
-        "\n\nContinue authorized GUI work without shell calculations or delegating ordinary steps to the user. A completed batch proves dispatch only. Re-read the affected UI before proceeding. Verify the intended field on the intended object. Matching text elsewhere proves nothing. If read-back disagrees, report and correct within authorization. Never infer save state or claim unsubmitted input.",
+        Some(UI_INPUTS),
+        "\n\nFor background, raw and Wayland output input, completion proves dispatch only. Re-read the affected UI before proceeding. Matching text elsewhere proves nothing. If read-back disagrees, report and reassess within authorization. Never claim unsubmitted input.",
     ),
     (
         Some(BROWSER),
@@ -4680,6 +4679,19 @@ mod tests {
                 assert!(tools[2].lines().next().unwrap().len() < 3000);
                 assert!(tools[5].lines().next().unwrap().len() < 1000);
             }
+        }
+    }
+
+    #[test]
+    fn semantic_checks_and_input_dispatch_have_separate_evidence_rules() {
+        let semantic = scoped_prompt(&["execute_ui_actions"]);
+        assert!(semantic.contains("Skip redundant reads"));
+        assert!(!semantic.contains("Re-read the affected UI"));
+        for input in UI_INPUTS {
+            let combined = scoped_prompt(&["execute_ui_actions", input]);
+            assert!(combined.contains("Skip redundant reads"));
+            assert!(combined.contains("Re-read the affected UI"));
+            assert!(!scoped_prompt(&[input]).contains("Skip redundant reads"));
         }
     }
 

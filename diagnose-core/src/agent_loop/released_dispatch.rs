@@ -374,6 +374,7 @@ pub(super) async fn dispatch<F: FnMut() -> String>(
             crate::session::PriorUiWriteTarget::Unknown,
             false,
             true,
+            false,
         );
         sync_released_prior_ui_writes(session, prior_ui_writes);
     }
@@ -425,6 +426,18 @@ pub(super) async fn dispatch<F: FnMut() -> String>(
         )?;
         return Ok(stopped);
     };
+    if defer_write(tool.effect, prior_ui_writes) {
+        close(
+            session,
+            call,
+            context,
+            mint,
+            pending_wait_ends,
+            sink,
+            WRITE_DEFERRED,
+        )?;
+        return Ok(stopped);
+    }
     let resolved = if call.name == crate::provider_preflight::text_file::RESTORE_CHANGES_TOOL {
         released_restore(session, request_id, call)
     } else {
@@ -461,6 +474,7 @@ pub(super) async fn dispatch<F: FnMut() -> String>(
             resolve_ui_write_target(session, &resolved),
             false,
             true,
+            false,
         );
         sync_released_prior_ui_writes(session, prior_ui_writes);
     }
@@ -526,6 +540,7 @@ pub(super) async fn dispatch<F: FnMut() -> String>(
             let MutatingRunResult {
                 loop_outcome,
                 executed,
+                needs_replan,
             } = crate::future::checked_boxed(|| {
                 run_mutating(
                     deps,
@@ -549,6 +564,7 @@ pub(super) async fn dispatch<F: FnMut() -> String>(
                     resolve_ui_write_target(session, &resolved),
                     executed,
                     true,
+                    needs_replan,
                 );
                 sync_released_prior_ui_writes(session, prior_ui_writes);
             }
@@ -1214,6 +1230,7 @@ mod tests {
             target: PriorUiWriteTarget::Resolved("dev-a".into()),
             executed: false,
             paused_for_permission: true,
+            needs_replan: false,
         }];
         assert!(
             !should_skip_dependent_ui_wait(
@@ -1236,6 +1253,7 @@ mod tests {
             target: PriorUiWriteTarget::Unknown,
             executed: false,
             paused_for_permission: false,
+            needs_replan: false,
         }];
         let mut skipped_unknown = multi_device.clone();
         assert!(
@@ -1263,6 +1281,7 @@ mod tests {
             target: PriorUiWriteTarget::Resolved("dev-a".into()),
             executed: false,
             paused_for_permission: false,
+            needs_replan: false,
         }];
         let mut skipped_same = single_device.clone();
         assert!(
@@ -1285,25 +1304,28 @@ mod tests {
         );
 
         // 6. [ui_write(dev-a, executed=true), wait_read(dev-a)] -> allowed
-        let same_ok = vec![PriorUiWriteState {
-            call_id: "w-a".into(),
-            target: PriorUiWriteTarget::Resolved("dev-a".into()),
-            executed: true,
-            paused_for_permission: false,
-        }];
-        assert!(
-            !should_skip_dependent_ui_wait(
-                &mut single_device,
-                &calls_same,
-                1,
-                &calls_same[1],
-                &same_ok,
-                None,
-                &mut mint,
-                None,
-                &mut NullTurnSink,
-            )
-            .unwrap()
-        );
+        for needs_replan in [false, true] {
+            let same_ok = vec![PriorUiWriteState {
+                call_id: "w-a".into(),
+                target: PriorUiWriteTarget::Resolved("dev-a".into()),
+                executed: true,
+                paused_for_permission: false,
+                needs_replan,
+            }];
+            assert!(
+                !should_skip_dependent_ui_wait(
+                    &mut single_device,
+                    &calls_same,
+                    1,
+                    &calls_same[1],
+                    &same_ok,
+                    None,
+                    &mut mint,
+                    None,
+                    &mut NullTurnSink,
+                )
+                .unwrap()
+            );
+        }
     }
 }

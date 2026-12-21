@@ -1,10 +1,7 @@
 use super::*;
 
 pub(super) fn allows_retirement_checks(call: &ToolCall, grant: Option<&CapabilityGrant>) -> bool {
-    grant.is_some_and(|g| {
-        desk_diagnose_core::ui_retirement::allowed(call, g)
-            && !desk_diagnose_core::permission_tools::is_toggle_readback(call)
-    })
+    grant.is_some_and(|g| desk_diagnose_core::ui_retirement::allowed(call, g))
 }
 
 impl SignalAiAgentTools {
@@ -241,7 +238,6 @@ impl SignalAiAgentTools {
         };
         let store = SignalCapabilityGrantStore::new(self.db.clone());
         use desk_diagnose_core::file_model_input::CallAuthority;
-        let readback = desk_diagnose_core::permission_tools::is_toggle_readback(call);
         let window_digest = if call.name == desk_diagnose_core::tool_names::READ_TEXT_FILE {
             let window=desk_diagnose_core::provider_preflight::text_file::read_window::selection_with_max_bytes(call)?;
             Some(format!(
@@ -281,12 +277,11 @@ impl SignalAiAgentTools {
                 }
                 existing
             } else if session.trigger_origin==desk_diagnose_core::session::TriggerOrigin::ScheduledTask {
-                if desk_diagnose_core::permission_tools::is_toggle_readback(call) {return Ok(ReadOutcome::GrantRequired{input_mismatch:false});}
                 CallAuthority::Grant(crate::capability_grant_store::task_grant::identity(&self.run_id,&server_call_id))
             } else if let Some(scope)=directory_scope {
                 CallAuthority::Directory(scope)
             } else {
-        let mut available_grants = desk_diagnose_core::future::boxed(|| async {
+        let available_grants = desk_diagnose_core::future::boxed(|| async {
             store
                 .list_for_subject(&self.run_id, &self.actor_id, &self.target_device_id)
                 .await
@@ -301,19 +296,6 @@ impl SignalAiAgentTools {
             )
         })?;
 
-        if readback {
-            available_grants.retain(|grant| {
-                grant.canonical_input_digest_sha256.as_ref() == Some(&canonical_input_digest_sha256)
-            });
-            if available_grants.is_empty()
-                || session.trigger_origin
-                    == desk_diagnose_core::session::TriggerOrigin::ScheduledTask
-            {
-                return Ok(ReadOutcome::GrantRequired {
-                    input_mismatch: false,
-                });
-            }
-        }
         let grant_id=if let Some(grant) = desk_diagnose_core::future::boxed(|| async {
                 store
                     .find_candidate(&available_grants, &call_authority)
@@ -329,8 +311,6 @@ impl SignalAiAgentTools {
                 )
             })? {
                 grant.grant_id.clone()
-            } else if readback {
-                return Ok(ReadOutcome::GrantRequired { input_mismatch:false });
             } else if risk_tier == CapabilityRiskTier::R0 {
                 if !targetless && capability.wire.execution_locality != ExecutionLocality::Central {
                     desk_diagnose_core::future::boxed(|| {
@@ -458,7 +438,7 @@ impl SignalAiAgentTools {
                 return Ok(ReadOutcome::PermissionRequired { request });
             }
             crate::capability_grant_store::CapabilityPreparation::Ready(work) => {
-                if work.idempotent_replay && (readback || operation_scope == [desk_diagnose_core::permission_tools::UI_WAIT_OPERATION]) {
+                if work.idempotent_replay && operation_scope == [desk_diagnose_core::permission_tools::UI_WAIT_OPERATION] {
                     return Err(error(AgentErrorKind::PermissionDenied,"UI observation already claimed",false,true));
                 }
                 self.observe_ready_with_preflight(call, &session, work.work_id, Some(preflight_ms))

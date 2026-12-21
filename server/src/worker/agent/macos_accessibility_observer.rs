@@ -5,10 +5,12 @@ use std::collections::VecDeque;
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::time::{Duration, Instant};
 
-use super::native_ui_identity::{IdentityStore, NativeElement};
+use super::native_ui_identity::{IdentityStore, NativeElement, check_mutation};
+use super::ui_readback::{AppliedUiAction, ReadbackBudget};
 use core_graphics::geometry::{CGPoint, CGRect, CGSize};
 use desk_agent_protocol::computer_use::{UiSemanticAction, UiSemanticActionKind};
 use desk_agent_protocol::{AgentError, AgentErrorKind};
+use desk_diagnose_core::application_batch::UiCheckState;
 use objc2::rc::autoreleasepool;
 use objc2::runtime::AnyObject;
 use objc2::{class, msg_send};
@@ -165,12 +167,6 @@ struct WalkConfig {
     max_nodes: usize,
     max_bytes: usize,
     deadline: Instant,
-}
-
-pub(super) struct AppliedUiAction {
-    pub(super) changed: bool,
-    pub(super) verified: bool,
-    pub(super) summary: String,
 }
 
 pub(super) fn observe_interactive_desktop() -> Result<ObservedDesktop, AgentError> {
@@ -1066,17 +1062,6 @@ fn resolve_window_capture_target_inner_raw(
     })
 }
 
-impl AppliedUiAction {
-    // Verification covers native API completion, not the user's intended UI state.
-    fn accepted(changed: bool) -> Self {
-        Self {
-            changed,
-            verified: true,
-            summary: "Native UI API completed successfully; application state is not verified. Use inspect_desktop_ui to check the expected result before deciding the next action.".into(),
-        }
-    }
-}
-
 #[cfg(test)]
 pub(super) fn apply_action(
     expected_process_id: u32,
@@ -1090,6 +1075,7 @@ pub(super) fn apply_action(
         None,
         target_fingerprint,
         action,
+        &mut ReadbackBudget::fixture(),
     )
     .map_err(|(err, _)| err)
 }
@@ -1100,20 +1086,23 @@ pub(super) fn apply_action_scoped_with_effect(
     scoped_window_id: Option<u32>,
     target_fingerprint: &str,
     action: &UiSemanticAction,
+    budget: &mut ReadbackBudget,
 ) -> Result<AppliedUiAction, (AgentError, bool)> {
     let expected_image_path = expected_image_path.to_owned();
     let target_fingerprint = target_fingerprint.to_owned();
     let action = action.clone();
-    super::native_ui_identity::run(move || {
-        Ok(apply_action_inner_with_effect(
-            expected_process_id,
-            &expected_image_path,
-            scoped_window_id,
-            &target_fingerprint,
-            &action,
-        ))
-    })
-    .map_err(|err| (err, false))?
+    budget
+        .run(move |budget| {
+            apply_action_inner_with_effect(
+                expected_process_id,
+                &expected_image_path,
+                scoped_window_id,
+                &target_fingerprint,
+                &action,
+                budget,
+            )
+        })
+        .map_err(|err| (err, false))?
 }
 
 fn apply_action_inner_with_effect(
@@ -1122,6 +1111,7 @@ fn apply_action_inner_with_effect(
     scoped_window_id: Option<u32>,
     target_fingerprint: &str,
     action: &UiSemanticAction,
+    budget: &mut ReadbackBudget,
 ) -> Result<AppliedUiAction, (AgentError, bool)> {
     let element = locate_action_target(
         expected_process_id,
@@ -1131,6 +1121,57 @@ fn apply_action_inner_with_effect(
     )
     .map_err(|err| (err, false))?;
     validate_action_target(element.0, action).map_err(|err| (err, false))?;
+    let confirm_identity = || {
+        // The retained element must still belong to the original process and window.
+        let current = locate_action_target(
+            expected_process_id,
+            expected_image_path,
+            scoped_window_id,
+            target_fingerprint,
+        )?;
+        if !current.same_element(&element) {
+            return Err(failure(
+                AgentErrorKind::SessionUnavailable,
+                "Accessibility target changed",
+                false,
+            ));
+        }
+        Ok(())
+    };
+    let mut submitted = |expected: Option<OwnedCf>| {
+        let mut action_result = AppliedUiAction::accepted();
+        let mut restore_timeout = true;
+        action_result.check = Some(
+            budget
+                .verify_sync(|| {
+                    if restore_timeout {
+                        if set_messaging_timeout(element.0).is_err() {
+                            return Ok(None);
+                        }
+                        restore_timeout = false;
+                    }
+                    confirm_identity()?;
+                    let observed = guarded_control_read(element.0, || match action {
+                        UiSemanticAction::Select => attribute_bool(element.0, "AXSelected"),
+                        UiSemanticAction::Focus => attribute_bool(element.0, "AXFocused"),
+                        UiSemanticAction::Toggle { desired } => {
+                            attribute_toggle_state(element.0).map(|value| value == *desired)
+                        }
+                        UiSemanticAction::SetValue { .. } => {
+                            let actual = copy_attribute(element.0, "AXValue")?;
+                            native_value_matches(expected.as_ref()?.0, actual.0)
+                        }
+                        UiSemanticAction::Invoke | UiSemanticAction::Scroll { .. } => {
+                            unreachable!()
+                        }
+                    })?;
+                    confirm_identity()?;
+                    Ok(observed)
+                })
+                .map_err(|err| (err, true))?,
+        );
+        Ok(action_result)
+    };
     match action {
         UiSemanticAction::Invoke => {
             let names = action_names(element.0);
@@ -1139,36 +1180,44 @@ fn apply_action_inner_with_effect(
             } else {
                 "AXConfirm"
             };
-            super::native_ui_identity::check_mutation().map_err(|err| (err, false))?;
+            check_mutation().map_err(|err| (err, false))?;
             perform_action(element.0, name).map_err(|err| (err, true))?;
-            Ok(AppliedUiAction::accepted(true))
+            Ok(AppliedUiAction::accepted())
         }
         UiSemanticAction::Select => {
-            super::native_ui_identity::check_mutation().map_err(|err| (err, false))?;
+            check_mutation().map_err(|err| (err, false))?;
             set_bool_attribute(element.0, "AXSelected", true).map_err(|err| (err, true))?;
-            Ok(AppliedUiAction::accepted(true))
+            submitted(None)
         }
         UiSemanticAction::Toggle { desired } => {
-            let before = attribute_toggle_state(element.0).ok_or_else(|| {
-                (
-                    failure(
-                        AgentErrorKind::UnsupportedCapability,
-                        "the Accessibility target has no boolean toggle state",
+            let before = guarded_control_read(element.0, || attribute_toggle_state(element.0))
+                .map_err(|err| (err, false))?
+                .ok_or_else(|| {
+                    (
+                        failure(
+                            AgentErrorKind::UnsupportedCapability,
+                            "the Accessibility target has no boolean toggle state",
+                            false,
+                        ),
                         false,
-                    ),
-                    false,
-                )
-            })?;
+                    )
+                })?;
             if before != *desired {
-                super::native_ui_identity::check_mutation().map_err(|err| (err, false))?;
+                check_mutation().map_err(|err| (err, false))?;
                 perform_action(element.0, "AXPress").map_err(|err| (err, true))?;
+                submitted(None)
+            } else {
+                confirm_identity().map_err(|err| (err, false))?;
+                check_mutation().map_err(|err| (err, false))?;
+                Ok(AppliedUiAction {
+                    check: Some(UiCheckState::AlreadySatisfied),
+                })
             }
-            Ok(AppliedUiAction::accepted(before != *desired))
         }
         UiSemanticAction::Focus => {
-            super::native_ui_identity::check_mutation().map_err(|err| (err, false))?;
+            check_mutation().map_err(|err| (err, false))?;
             set_bool_attribute(element.0, "AXFocused", true).map_err(|err| (err, true))?;
-            Ok(AppliedUiAction::accepted(true))
+            submitted(None)
         }
         UiSemanticAction::SetValue { value } => {
             if value.len() > MAX_STRING_BYTES {
@@ -1181,7 +1230,7 @@ fn apply_action_inner_with_effect(
                     false,
                 ));
             }
-            let current = copy_attribute(element.0, "AXValue").ok_or_else(|| {
+            let current = guarded_control_read(element.0, || copy_attribute(element.0, "AXValue")).map_err(|err| (err,false))?.ok_or_else(|| {
                 (
                     failure(
                         AgentErrorKind::InvalidInput,
@@ -1192,9 +1241,9 @@ fn apply_action_inner_with_effect(
                 )
             })?;
             let value_ref = encode_native_value(current.0, value).map_err(|err| (err, false))?;
-            super::native_ui_identity::check_mutation().map_err(|err| (err, false))?;
+            check_mutation().map_err(|err| (err, false))?;
             set_attribute(element.0, "AXValue", value_ref.0).map_err(|err| (err, true))?;
-            Ok(AppliedUiAction::accepted(true))
+            submitted(Some(value_ref))
         }
         UiSemanticAction::Scroll { .. } => Err((
             failure(
@@ -1298,6 +1347,22 @@ pub(super) fn control_roles(element: AxUiElementRef) -> (String, String, bool) {
     }
 }
 
+fn guarded_control_read<T>(
+    element: AxUiElementRef,
+    read: impl FnOnce() -> Option<T>,
+) -> Result<Option<T>, AgentError> {
+    check_mutation()?;
+    if attribute_bool(element, "AXEnabled") != Some(true)
+        || !matches!(read_control_roles(element), Ok((role, subrole, false)) if !role.is_empty() && role != "AXUnknown" && subrole != "AXUnknown")
+    {
+        return Ok(None);
+    }
+    check_mutation()?;
+    let result = read();
+    check_mutation()?;
+    Ok(result)
+}
+
 fn validate_action_target(
     element: AxUiElementRef,
     action: &UiSemanticAction,
@@ -1330,13 +1395,13 @@ fn validate_action_target(
         UiSemanticAction::Select => attribute_settable(element, "AXSelected"),
         UiSemanticAction::SetValue { .. } => {
             attribute_settable(element, "AXValue")
-                && copy_attribute(element, "AXValue")
+                && guarded_control_read(element, || copy_attribute(element, "AXValue"))?
                     .is_some_and(|value| native_value_supported(value.0))
         }
         UiSemanticAction::Focus => attribute_settable(element, "AXFocused"),
         UiSemanticAction::Toggle { .. } => {
             action_names(element).iter().any(|name| name == "AXPress")
-                && attribute_toggle_state(element).is_some()
+                && guarded_control_read(element, || attribute_toggle_state(element))?.is_some()
         }
         UiSemanticAction::Scroll { .. } => false,
     };
@@ -2983,6 +3048,51 @@ fn encode_native_value(current: CfTypeRef, value: &str) -> Result<OwnedCf, Agent
     Ok(OwnedCf(native))
 }
 
+fn native_value_matches(expected: CfTypeRef, actual: CfTypeRef) -> Option<bool> {
+    let kind = unsafe { CFGetTypeID(expected) };
+    if kind != unsafe { CFGetTypeID(actual) } {
+        return None;
+    }
+    if kind == unsafe { CFStringGetTypeID() } {
+        use core_foundation::{base::CFRange, string::CFStringGetCharacters};
+        let length = unsafe { CFStringGetLength(expected) };
+        if length != unsafe { CFStringGetLength(actual) } {
+            return Some(false);
+        }
+        // Both strings now fit in the bounded write size, including embedded NULs.
+        let units = |value: CfTypeRef| {
+            let mut text = vec![0u16; length as usize];
+            if length > 0 {
+                unsafe {
+                    CFStringGetCharacters(value.cast(), CFRange::init(0, length), text.as_mut_ptr())
+                };
+            }
+            text
+        };
+        return Some(units(expected) == units(actual));
+    }
+    let number = |value| {
+        let mut number = 0.0_f64;
+        if kind == unsafe { CFNumberGetTypeID() } {
+            if !unsafe {
+                CFNumberGetValue(
+                    value,
+                    CF_NUMBER_DOUBLE_TYPE,
+                    std::ptr::addr_of_mut!(number).cast(),
+                )
+            } {
+                return None;
+            }
+        } else if kind == unsafe { CFDateGetTypeID() } {
+            number = unsafe { CFDateGetAbsoluteTime(value) };
+        } else {
+            return None;
+        }
+        number.is_finite().then_some(number)
+    };
+    Some(number(expected)? == number(actual)?)
+}
+
 fn attribute_bool(element: AxUiElementRef, attribute: &str) -> Option<bool> {
     let value = copy_attribute(element, attribute)?;
     if unsafe { CFGetTypeID(value.0) } != unsafe { CFBooleanGetTypeID() } {
@@ -3872,13 +3982,7 @@ mod tests {
 
     #[test]
     fn native_acceptance_does_not_claim_application_state_verification() {
-        for changed in [false, true] {
-            let result = AppliedUiAction::accepted(changed);
-            assert!(result.verified);
-            assert_eq!(result.changed, changed);
-            assert!(result.summary.contains("not verified"));
-            assert!(result.summary.contains("inspect_desktop_ui"));
-        }
+        assert_eq!(AppliedUiAction::accepted().check, None);
     }
 
     #[test]
@@ -3936,8 +4040,7 @@ mod tests {
             &UiSemanticAction::Invoke,
         )
         .expect("Calculator invoke");
-        assert!(result.changed);
-        assert!(result.verified);
+        assert_eq!(result.check, None);
     }
 
     #[test]
@@ -4064,6 +4167,35 @@ mod native_value_tests {
     use super::*;
 
     #[test]
+    fn readback_compares_full_utf16_and_exact_native_types() {
+        use core_foundation::{base::TCFType, string::CFString};
+        for (expected, actual, equal) in [
+            ("", "", true),
+            (" 中文😀 ", " 中文😀 ", true),
+            ("é", "e\u{301}", false),
+            ("a\0b", "a\0c", false),
+            ("42", "42 ", false),
+            ("text", "text\n", false),
+        ] {
+            let a = CFString::new(expected);
+            let b = CFString::new(actual);
+            assert_eq!(
+                native_value_matches(a.as_CFTypeRef(), b.as_CFTypeRef()),
+                Some(equal)
+            );
+        }
+        let at = OwnedCf(unsafe { CFDateCreate(std::ptr::null(), 810_000_000.0) });
+        let same = OwnedCf(unsafe { CFDateCreate(std::ptr::null(), 810_000_000.0) });
+        let later = OwnedCf(unsafe { CFDateCreate(std::ptr::null(), 810_000_000.001) });
+        assert_eq!(native_value_matches(at.0, same.0), Some(true));
+        assert_eq!(native_value_matches(at.0, later.0), Some(false));
+        assert_eq!(
+            native_value_matches(at.0, create_string("810000000").unwrap().0),
+            None
+        );
+    }
+
+    #[test]
     fn dates_are_readable_and_written_as_dates() {
         let native = OwnedCf(unsafe { CFDateCreate(std::ptr::null(), 810_000_000.0) });
         let before = native_date(native.0).unwrap();
@@ -4102,6 +4234,8 @@ mod native_value_tests {
             )
         });
         let changed = encode_native_value(native.0, "42.25").unwrap();
+        assert_eq!(native_value_matches(changed.0, changed.0), Some(true));
+        assert_eq!(native_value_matches(native.0, changed.0), Some(false));
         assert_eq!(native_value_text(changed.0).as_deref(), Some("42.25"));
         assert!(encode_native_value(native.0, "NaN").is_err());
         assert!(!native_value_supported(unsafe { kCFBooleanTrue }));

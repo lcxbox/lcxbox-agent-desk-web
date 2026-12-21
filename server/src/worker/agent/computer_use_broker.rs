@@ -768,7 +768,9 @@ impl ComputerUseBroker {
             .process_started_at;
             #[cfg(windows)]
             let start = super::windows_uia_observer::process_start(app_pid);
-            #[cfg(not(any(windows, target_os = "macos")))]
+            #[cfg(target_os = "linux")]
+            let start = super::linux_desktop::atspi::process_start(app_pid);
+            #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
             let start: Option<u64> = None;
             if let Some(cache) = preflight_cache {
                 cache.app_starts.insert(cache_key, start);
@@ -839,12 +841,13 @@ impl ComputerUseBroker {
                     "desktop action batch cannot be empty",
                     false,
                 ),
+                false,
             ));
         }
         let mut cache = BatchPreflightCache::default();
         for (index, step) in steps.iter().enumerate() {
             self.preflight_application_step_cached(step, ceiling, Some(&mut cache))
-                .map_err(|error| super::application_batch::rejected(index + 1, &error))?;
+                .map_err(|error| super::application_batch::rejected(index + 1, &error, matches!(step.action,desk_agent_protocol::computer_use::ComputerActionKind::UiInApplication{..})))?;
         }
         Ok(())
     }
@@ -852,8 +855,12 @@ impl ComputerUseBroker {
     fn resolve_ui_action_target(
         &self,
         target: &ObjectRef,
+        action: &UiSemanticAction,
         ceiling: &ComputerUseSettings,
     ) -> Result<(u32, Option<u32>, String, String), AgentError> {
+        if desk_diagnose_core::application_batch::requires_ui_check(action) {
+            ensure_observation_enabled(ceiling)?;
+        }
         if !ceiling.enabled || !ceiling.generic_semantic_ui {
             return Err(error(
                 AgentErrorKind::PermissionDenied,
@@ -898,7 +905,7 @@ impl ComputerUseBroker {
         ceiling: &ComputerUseSettings,
     ) -> Result<(), AgentError> {
         let (process_id, scoped_window_id, image_path, fingerprint) =
-            self.resolve_ui_action_target(target, ceiling)?;
+            self.resolve_ui_action_target(target, action, ceiling)?;
         #[cfg(target_os = "macos")]
         return super::macos_accessibility_observer::preflight_action_scoped(
             process_id,
@@ -940,9 +947,11 @@ impl ComputerUseBroker {
         target: &ObjectRef,
         action: &UiSemanticAction,
         ceiling: &ComputerUseSettings,
-    ) -> Result<SemanticActionResult, (AgentError, bool)> {
+        budget: &mut super::ui_readback::ReadbackBudget,
+    ) -> Result<Option<desk_diagnose_core::application_batch::UiCheckState>, (AgentError, bool)>
+    {
         let (process_id, scoped_window_id, image_path, fingerprint) = self
-            .resolve_ui_action_target(target, ceiling)
+            .resolve_ui_action_target(target, action, ceiling)
             .map_err(|error| (error, false))?;
         #[cfg(target_os = "macos")]
         {
@@ -952,13 +961,9 @@ impl ComputerUseBroker {
                 scoped_window_id,
                 &fingerprint,
                 action,
+                budget,
             )?;
-            Ok(SemanticActionResult {
-                changed: result.changed,
-                verified: result.verified,
-                summary: result.summary,
-                output: None,
-            })
+            Ok(result.check)
         }
         #[cfg(windows)]
         {
@@ -975,14 +980,10 @@ impl ComputerUseBroker {
                 &image_path,
                 &fingerprint,
                 action,
+                budget,
             )
             .map_err(|error| (error, true))?;
-            return Ok(SemanticActionResult {
-                changed: result.changed,
-                verified: result.verified,
-                summary: result.summary,
-                output: None,
-            });
+            return Ok(result.check);
         }
         #[cfg(target_os = "linux")]
         {
@@ -999,14 +1000,10 @@ impl ComputerUseBroker {
                 &image_path,
                 &fingerprint,
                 action,
+                budget,
             )
             .map_err(|error| (error, true))?;
-            Ok(SemanticActionResult {
-                changed: result.changed,
-                verified: result.verified,
-                summary: result.summary,
-                output: None,
-            })
+            Ok(result.check)
         }
         #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
         Err((
@@ -6624,9 +6621,13 @@ mod tests {
             })
             .unwrap();
         let (error, effect) = broker
-            .execute_ui_action_with_effect(&target, &UiSemanticAction::Invoke, &settings)
-            .err()
-            .expect("the old reference must be rejected before native dispatch");
+            .execute_ui_action_with_effect(
+                &target,
+                &UiSemanticAction::Invoke,
+                &settings,
+                &mut super::super::ui_readback::ReadbackBudget::fixture(),
+            )
+            .expect_err("the old reference must be rejected before native dispatch");
         assert!(!effect);
         assert_eq!(error.kind, AgentErrorKind::PermissionDenied);
         assert!(error.message.contains("allowlist"));

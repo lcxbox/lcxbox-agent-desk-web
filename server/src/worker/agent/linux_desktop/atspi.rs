@@ -167,6 +167,17 @@ pub(in crate::worker::agent) fn process_matches(pid: u32, started: u64) -> Optio
     process(pid).ok().map(|(_, actual)| actual == started)
 }
 
+pub(in crate::worker::agent) fn process_start(pid: u32) -> Option<u64> {
+    process(pid).ok().map(|(_, started)| started)
+}
+
+#[test]
+fn process_start_matches_the_same_user_application_catalog() {
+    let pid = std::process::id();
+    assert_eq!(process_start(pid), Some(process(pid).unwrap().1));
+    assert_eq!(process_start(u32::MAX), None);
+}
+
 fn process(pid: u32) -> Result<(String, u64)> {
     use std::os::unix::fs::MetadataExt;
     let root = format!("/proc/{pid}");

@@ -333,12 +333,9 @@ fn project_with_observation(
         return Err(invalid());
     }
     if desk_diagnose_core::application_batch::supports(tool_name) {
-        let max_steps = desk_diagnose_core::application_batch::max_steps_for_actions(&plan.actions)
-            .ok_or_else(invalid)?;
-        let reported = desk_diagnose_core::application_batch::completion_receipt_reported_for_max(
+        let reported = desk_diagnose_core::application_batch::completion_for_actions(
             completed,
-            Some(plan.actions.len()),
-            max_steps,
+            &plan.actions,
         )?;
         *batch = reported.observation;
         if let Some((failed, content)) = reported.receipt {

@@ -21,7 +21,6 @@ use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
 /// Only a general device observation may cover more than the requested root.
-/// Hosts separately exclude automatic readbacks before invoking this predicate.
 pub fn allowed(call: &ToolCall, grant: &CapabilityGrant) -> bool {
     call.name == INSPECT_DESKTOP_UI
         && grant.tool_name == INSPECT_DESKTOP_UI

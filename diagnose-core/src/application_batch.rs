@@ -1,4 +1,5 @@
 //! Model-only batch surface, expanded into a sealed native action sequence.
+mod readback;
 use crate::chat::{ChatMessage, ToolCall, ToolSpec};
 use desk_agent_protocol::{
     AgentError, AgentErrorKind,
@@ -6,6 +7,7 @@ use desk_agent_protocol::{
         ComputerActionKind, ComputerActionStep, MAX_BACKGROUND_INPUT_STEPS, MAX_UI_ACTION_STEPS,
     },
 };
+pub use readback::*;
 use serde_json::{Value, json};
 
 pub const MAX_UI_STEPS: usize = MAX_UI_ACTION_STEPS;
@@ -225,7 +227,21 @@ pub fn actions(call: &ToolCall) -> Result<Vec<ComputerActionStep>, AgentError> {
         } else {
             return Err(err("tool", "not an application batch"));
         };
-        output.push(ComputerActionStep {target,action,before_summary:format!("Observed target for step {}",index+1),after_intent:format!("Execute step {} in order",index+1),verification:"Report native API/event dispatch only. The agent must read UI or screenshot to verify the application state.".into()});
+        let verification = match &action {
+            ComputerActionKind::UiInApplication { action, .. } if requires_ui_check(action) => {
+                "Compare the target control locally as part of this action. Return only the match status, never the observed value. Application effects remain unverified."
+            }
+            _ => {
+                "Report native API/event dispatch only. Inspect the application to verify effects."
+            }
+        };
+        output.push(ComputerActionStep {
+            target,
+            action,
+            before_summary: format!("Observed target for step {}", index + 1),
+            after_intent: format!("Execute step {} in order", index + 1),
+            verification: verification.into(),
+        });
     }
     Ok(output)
 }
@@ -274,7 +290,7 @@ pub fn project_schema(tool: &mut ToolSpec) {
     }
     tool.parameters_schema = json!({"type":"object","properties":properties,"required":required,"additionalProperties":false});
     tool.description = format!(
-        "Execute {} steps in order in one approved app. Use steps even for one action. {} application_scope must cover ALL actions. One grant use and one writer lease per batch. No rollback, retries or fixed delays. Preflight rejection runs nothing. Otherwise receive completed count or first failed step/error. Stop on error, cancellation or unknown outcome. Earlier steps dispatched, later ones did not. Dispatch cannot verify state. For new windows, layout or async dependencies split the batch and inspect before continuing. Never invent IDs or demand failure acknowledgement. {}",
+        "Execute {} steps in order in one approved app. Use steps even for one action. {} application_scope must cover ALL actions. One grant use and one writer lease per batch. No rollback or write retries. Preflight rejection runs nothing. Otherwise receive completed count or first failed step/error. Stop on error, cancellation or unknown outcome. Earlier steps completed, later ones did not. Dispatch alone cannot verify application effects. For new windows, layout or async dependencies split the batch and inspect before continuing. Never invent IDs or demand failure acknowledgement. {}",
         if background {
             "background mouse/keyboard"
         } else {
@@ -283,12 +299,12 @@ pub fn project_schema(tool: &mut ToolSpec) {
         if background {
             "First inspect controls by localized/English name or role. Window discovery alone is insufficient. Prefer execute_ui_actions with observed element_id for invoke/select/set_value. Use background input only when semantic actions are unavailable or impractical, with a fresh read_current_screen window_id screenshot. Keyboard needs the app's input window. Never activate the app or move the real cursor."
         } else {
-            "Use observed element_id for each step. Prefer semantic UI over background input."
+            "Use observed element_id for each step. Prefer semantic UI over background input. Local checks cover set_value, toggle, focus and select at that step only. Do not recheck matched or already_satisfied fields without a new reason. Mismatch or unavailable stops later steps. Inspect only uncertain targets before replanning. Verify save and other effects separately."
         },
         if background {
             "Click/double_click takes element_id OR position {x,y} in original window screenshot pixels, not percentages (top-left origin, x < width, y < height). Prefer execute_ui_actions set_value for full fields. Use Unicode type_text (NUL rejected) for insertion/editing or if set_value is unavailable. key_press uses named keys/modifiers. Batch up to 64 sequential clicks, keys and text steps, then verify. Scroll requires position {x,y}, never element_id. Choose content away from sidebars, toolbars and dividers. AXScrollArea alone cannot identify the region. Use horizontal_pixels/vertical_pixels (-300 moves 300 pixels down, -6 only 6). last_scroll reports dispatch position only. Compare identifiable content via UI or screenshot. If unchanged, reassess the target before changing distance/direction. Report repeated failures, consider semantic alternatives, never replay the batch. Avoid ineffective TextEdit background Command+A. Mouse support is experimental."
         } else {
-            "Never use it for secure/password fields or an action absent from the inspected node's + action list. set_value uses action {kind: set_value, params: {value: text}}; for macOS native dates the value is RFC3339 with offset, YYYY-MM-DD to keep the local time, or HH:MM[:SS] to keep the local date. toggle uses params.desired. invoke/select/focus need only kind. Scroll requires an observed element exposing scroll and params {horizontal,vertical}: each axis is 0 for none, -1/+1 for a small increment, -2/+2 for a large increment. Positive moves right/down; negative left/up. At least one axis must be nonzero. These are discrete increments, never pixel distances. Inspect afterward; do not retry unchanged content automatically."
+            "Never use it for secure/password fields or an action absent from the inspected node's + action list. set_value uses action {kind: set_value, params: {value: text}}; for macOS native dates the value is RFC3339 with offset, YYYY-MM-DD to keep the local time, or HH:MM[:SS] to keep the local date. toggle uses params.desired. invoke/select/focus need only kind. Scroll requires an observed element exposing scroll and params {horizontal,vertical}: each axis is 0 for none, -1/+1 for a small increment, -2/+2 for a large increment. Positive moves right/down; negative left/up. At least one axis must be nonzero. These are discrete increments, never pixel distances. Inspect after scrolling. Do not retry unchanged content automatically."
         }
     );
 }
@@ -312,10 +328,13 @@ pub fn completion_receipt_for_max(
 
 /// Counts originate in the same validated receipt parse as the business result.
 /// Missing optional counts remain unknown; no message text enters observations.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct BatchExecutionObservation {
     pub completed_steps: Option<u32>,
     pub failed_step: Option<u32>,
+    pub no_write_mask: u64,
+    pub matched_mask: u64,
+    pub verification_stop: bool,
 }
 
 pub struct ReportedBatchReceipt {
@@ -396,6 +415,7 @@ pub fn completion_receipt_reported_for_max(
                 .as_u64()
                 .and_then(|value| u32::try_from(value).ok()),
             failed_step: failed.then_some(number as u32),
+            ..Default::default()
         }),
     })
 }
@@ -410,6 +430,18 @@ fn failure_class_matches(
         return class == Class::DefinitelyNotStarted
             && value["effect"] == "no_effect"
             && value["completed_steps"].as_u64() == Some(0);
+    }
+    if value["phase"] == "verification" {
+        return class == Class::OutcomeUnknown
+            && value["effect"] == "may_have_effect"
+            && value["completed_steps"].as_u64() == Some((failed_step - 1) as u64)
+            && value["checks"]
+                .as_array()
+                .and_then(|checks| checks.last())
+                .is_some_and(|check| {
+                    check["step"] == failed_step
+                        && matches!(check["state"].as_str(), Some("mismatched" | "unavailable"))
+                });
     }
     if value.get("phase").is_some() && value["phase"] != "execution" {
         return false;

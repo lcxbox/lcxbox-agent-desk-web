@@ -1,0 +1,468 @@
+use super::*;
+use crate::session::{ActionIdentity, WorkKind};
+use serde_json::json;
+
+const UI: &str = "execute_ui_actions";
+const NOW: &str = "2026-06-20T00:00:09Z";
+
+fn observed_session() -> PersistedAgentSession {
+    let mut session = PersistedAgentSession::new("conv", "actor", "device", 1, exec_scope(), NOW);
+    let reference = |kind: &str, token: &str| {
+        json!({
+            "object_kind":kind,"token":token,"snapshot_id":"desktop","expires_at":"2030-01-01T00:00:00Z"
+        })
+    };
+    session.conversation.push(replayable_calls(
+        "original",
+        "",
+        vec![ToolCallRef {
+            id: "observe".into(),
+            name: "inspect_desktop_ui".into(),
+            arguments_json: r#"{"query":"Name"}"#.into(),
+        }],
+    ));
+    session.conversation.push(ChatMessage::tool_result("observed","observe",json!({
+        "ReadContext":{"DesktopUiInspect":{"application_token":"app","nodes":[
+            {"object_ref":reference("application","app"),"name":"Form"},
+            {"object_ref":reference("ui_element","field"),"enabled":true,"is_protected":false,"supported_actions":["set_value","toggle","select","focus"]},
+            {"object_ref":reference("ui_element","button"),"enabled":true,"is_protected":false,"supported_actions":["invoke"]},
+            {"object_ref":reference("ui_element","date"),"enabled":true,"is_protected":false,"supported_actions":["set_value"]},
+            {"object_ref":reference("ui_element","alert"),"enabled":true,"is_protected":false,"supported_actions":["toggle"]}
+        ]}}
+    }).to_string()));
+    session
+        .ui_references
+        .observe(&session.conversation)
+        .unwrap();
+    session
+}
+
+fn write(id: &str, element: &str, action: serde_json::Value) -> ToolCall {
+    ToolCall {
+        id: id.into(),
+        name: UI.into(),
+        arguments_json:
+            json!({"application_id":"a1","steps":[{"element_id":element,"action":action}]})
+                .to_string(),
+    }
+}
+
+fn completed(id: &str, body: serde_json::Value, failed: bool) -> ExecOutcome {
+    let output = ToolRunOutput {
+        ui_retirements: vec![],
+        directory_registration: false,
+        authorization: None,
+        format: crate::seam::ToolOutputFormat::Json,
+        content: body.to_string(),
+        image_data_url: None,
+        document_preview: None,
+    };
+    let label = crate::action_result::ActionResultOrigin {
+        command_completion: None,
+        schema_version: 1,
+        turn_fence: crate::action_turn_fence::AgentTurnFence {
+            schema_version: 1,
+            control_revision: 1,
+            conversation_id: "conv".into(),
+            turn_id: "turn-1".into(),
+            actor_id: "actor".into(),
+            device_id: "device".into(),
+            input_revision: 1,
+            lease_token: 1,
+        },
+        tool_call_id: id.into(),
+        provider_id: "desktop.ui.action".into(),
+        tool_name: UI.into(),
+        source_object_id: format!("device:{id}"),
+        source_envelope_ids: vec!["original-input".into()],
+        sensitivity: Sensitivity::Sensitive,
+        retention: RetentionBoundary {
+            expires_at_unix_ms: None,
+            delete_with_run: true,
+        },
+        ephemeral: false,
+    }
+    .receipt(
+        ActionIdentity::new(42, id, format!("generation-{id}"), WorkKind::ComputerAction),
+        1,
+        1000,
+        &output,
+    )
+    .unwrap()
+    .envelope;
+    let event_id = Some(format!("completed-{id}"));
+    let data_envelope = Some(label);
+    if failed {
+        ExecOutcome::Failed {
+            output,
+            event_id,
+            data_envelope,
+        }
+    } else {
+        ExecOutcome::Executed {
+            output,
+            event_id,
+            data_envelope,
+        }
+    }
+}
+
+fn success(checks: serde_json::Value) -> serde_json::Value {
+    json!({"status":"completed","execution_status":"dispatch_completed","verification_status":"unverified","completed_steps":1,"checks":checks})
+}
+
+#[tokio::test]
+async fn accepted_checks_gate_only_the_issuing_groups_writes_and_reach_the_next_model_request() {
+    for state in ["matched", "unavailable", "mismatched", "pending", "unknown"] {
+        let initial = observed_session();
+        let first = write(
+            "c1",
+            "e1",
+            json!({"kind":"set_value","params":{"value":"new"}}),
+        );
+        let save = write("save", "e2", json!({"kind":"invoke"}));
+        for (call, expected) in [(&first, true), (&save, false)] {
+            let resolved =
+                crate::ui_model_ids::resolve_session_call_with_context(call, &initial, 1, None)
+                    .unwrap();
+            assert_eq!(pending_ui_check(&resolved), expected);
+        }
+        let session = MemSession {
+            inner: RefCell::new(Some(initial)),
+            ..Default::default()
+        };
+        let mut turn = tool_use("reading", "read_sys");
+        turn.tool_calls.insert(0, first);
+        turn.tool_calls.push(save.clone());
+        let mut turns = std::collections::VecDeque::from([turn]);
+        let action = ActionIdentity::new(42, "request", "generation", WorkKind::ComputerAction);
+        let mut results = vec![match state {
+            "pending" => ExecOutcome::Dispatched(action),
+            "unknown" => ExecOutcome::Unknown(action),
+            "mismatched" => completed(
+                "c1",
+                json!({
+                    "status":"stopped_on_error","phase":"verification","effect":"may_have_effect",
+                    "completed_steps":0,"failed_step_number":1,"checks":[{"step":1,"state":state}],
+                    "error":{"message":"Step 1 was submitted. The observed state differed."}
+                }),
+                true,
+            ),
+            _ => completed("c1", success(json!([{"step":1,"state":state}])), false),
+        }];
+        if state == "matched" {
+            results.push(completed("save", success(json!([])), false));
+        } else if state == "unavailable" {
+            // A fresh model decision can choose the next authorized operation.
+            turns.push_back(tool_use_args("replanned", UI, &save.arguments_json));
+            results.push(completed("replanned", success(json!([])), false));
+        }
+        turns.push_back(answer("reviewed"));
+        let model = ScriptModel {
+            turns: RefCell::new(turns),
+            requests: Rc::new(RefCell::new(vec![])),
+        };
+        let scripted = tools(results);
+        let registry = vec![
+            mutating_tool(UI, Capability::ShellExecConfirmed),
+            read_tool("read_sys", Capability::SystemInfo),
+        ];
+        let result = run_agent_turn(
+            &exec_deps(&session, &model, &scripted, &registry, &|| NOW.into()),
+            exec_claim(),
+            ChatMessage::text("u", ChatRole::User, "Fill the form"),
+            &mut NullTurnSink,
+        )
+        .await
+        .unwrap();
+        assert_eq!(result, LoopOutcome::Answered("reviewed".into()));
+        let calls = scripted.exec_calls.borrow();
+        match state {
+            "matched" => assert_eq!(calls.as_slice(), ["c1", "save"]),
+            "unavailable" => assert_eq!(calls.as_slice(), ["c1", "replanned"]),
+            _ => assert_eq!(calls.as_slice(), ["c1"]),
+        }
+        if state == "mismatched" {
+            assert!(scripted.reads.borrow().is_empty());
+        } else {
+            assert_eq!(scripted.reads.borrow().as_slice(), ["read_sys"]);
+        }
+        let requests = model.requests.borrow();
+        assert_eq!(requests.len(), if state == "unavailable" { 3 } else { 2 });
+        let projected = crate::ui_model_ids::project_request(&requests[1]);
+        let messages = &projected.messages;
+        for id in ["c1", "reading", "save"] {
+            assert_eq!(
+                messages
+                    .iter()
+                    .filter(|m| m.tool_call_id.as_deref() == Some(id))
+                    .count(),
+                1,
+                "{state} {id}"
+            );
+        }
+        let message = messages
+            .iter()
+            .find(|m| m.tool_call_id.as_deref() == Some("c1"))
+            .unwrap();
+        match state {
+            "matched" => {
+                assert!(
+                    message.text.contains("Skip redundant reads"),
+                    "{}",
+                    message.text
+                );
+                assert!(!message.text.contains("Verify the outcome independently"));
+            }
+            "unavailable" | "mismatched" => {
+                assert!(
+                    message.text.contains("Step 1 was submitted"),
+                    "{}",
+                    message.text
+                );
+                assert!(
+                    message.text.contains("element_only=true"),
+                    "{}",
+                    message.text
+                );
+            }
+            _ => assert!(!message.text.contains("Skip redundant reads")),
+        }
+        let stored = session.inner.borrow();
+        let saved = stored.as_ref().unwrap();
+        let message = saved
+            .conversation
+            .iter()
+            .find(|m| m.tool_call_id.as_deref() == Some("c1"))
+            .unwrap();
+        assert!(!message.text.contains("host_call"));
+        if matches!(state, "unavailable" | "pending" | "unknown") {
+            let deferred = saved
+                .conversation
+                .iter()
+                .find(|m| m.tool_call_id.as_deref() == Some("save"))
+                .unwrap();
+            assert_eq!(deferred.tool_status, Some(ToolStatus::NotExecuted));
+            assert!(deferred.text.contains(WRITE_DEFERRED));
+        }
+    }
+}
+
+#[test]
+fn late_checks_do_not_restore_redacted_or_unrelated_results() {
+    let ExecOutcome::Executed {
+        output,
+        data_envelope: Some(label),
+        ..
+    } = completed(
+        "c1",
+        success(json!([{"step":1,"state":"already_satisfied"}])),
+        false,
+    )
+    else {
+        unreachable!()
+    };
+    let mut late = ChatMessage::untrusted_output("done", "c1", "task", &output.content)
+        .with_tool_status(ToolStatus::Unverified);
+    late.set_label(Some(label));
+    let mut copy = late.clone();
+    crate::ui_model_ids::project_call_facts(&mut copy);
+    assert!(copy.text.contains("Already satisfied without toggling"));
+    assert_eq!(late.text, output.content);
+    for mismatch in [
+        "unrelated",
+        "different-call",
+        "placeholder",
+        "redacted",
+        "untrusted",
+    ] {
+        let mut copy = late.clone();
+        match mismatch {
+            "unrelated" => {
+                copy.data_envelope
+                    .as_mut()
+                    .unwrap()
+                    .provenance
+                    .source_tool_name = "send_background_input".into()
+            }
+            "different-call" => copy.tool_call_id = Some("wait".into()),
+            "placeholder" => copy.text = "[historical reference]".into(),
+            "redacted" => copy.text = copy.text.replace("already_satisfied", "<redacted>"),
+            _ => copy.data_envelope.as_mut().unwrap().envelope_id = "unverified-result-1".into(),
+        }
+        crate::ui_model_ids::project_call_facts(&mut copy);
+        assert!(!copy.text.contains("Already satisfied without toggling"));
+        assert!(copy.text.contains("Verify the outcome independently"));
+    }
+}
+
+#[tokio::test]
+async fn resuming_a_read_after_an_unconfirmed_write_never_runs_a_preapproved_save() {
+    use crate::dynamic_run::{
+        PermissionDecisionActor, PermissionDecisionProjection, PermissionItemDisposition,
+    };
+    use crate::session::{PreRequested, PriorUiWriteState, PriorUiWriteTarget};
+    let mut session = observed_session();
+    let field = write(
+        "c1",
+        "e1",
+        json!({"kind":"toggle","params":{"desired":true}}),
+    );
+    let save = write("save", "e2", json!({"kind":"invoke"}));
+    let read = ToolCall {
+        id: "reading".into(),
+        name: "read_sys".into(),
+        arguments_json: "{}".into(),
+    };
+    session.conversation.push(replayable_calls(
+        "issuing",
+        "",
+        vec![field.to_ref(), read.to_ref(), save.to_ref()],
+    ));
+    session.conversation.push(
+        ChatMessage::tool_result(
+            "done",
+            "c1",
+            success(json!([{"step":1,"state":"unavailable"}])).to_string(),
+        )
+        .with_tool_status(ToolStatus::Unverified),
+    );
+    let mut waiting = permission_proposal::step_marker(
+        &session,
+        "reading",
+        "read-grant",
+        "issuing",
+        &[save],
+        &[PriorUiWriteState {
+            call_id: "c1".into(),
+            target: PriorUiWriteTarget::Resolved("device".into()),
+            executed: true,
+            paused_for_permission: false,
+            needs_replan: true,
+        }],
+    );
+    waiting.pre_requested.push(PreRequested {
+        call_id: "save".into(),
+        request_id: "save-grant".into(),
+    });
+    session.pause_for_permission(waiting);
+    let mut session: PersistedAgentSession =
+        serde_json::from_slice(&serde_json::to_vec(&session).unwrap()).unwrap();
+    for (request, call) in [("read-grant", "reading"), ("save-grant", "save")] {
+        session
+            .permission_decisions
+            .push(PermissionDecisionProjection {
+                request_id: request.into(),
+                input_revision: session.input_revision,
+                actor: PermissionDecisionActor::Owner,
+                items: vec![PermissionItemDisposition {
+                    denial: None,
+                    item_id: call.into(),
+                    approved: true,
+                    actor: PermissionDecisionActor::Owner,
+                    reason_code: None,
+                }],
+            });
+    }
+    assert!(session.release_awaiting_permission("read-grant").unwrap().0);
+    let store = MemSession {
+        inner: RefCell::new(Some(session)),
+        ..Default::default()
+    };
+    let model = ScriptModel {
+        turns: RefCell::new([answer("reviewed")].into()),
+        requests: Rc::new(RefCell::new(vec![])),
+    };
+    let scripted = tools(vec![]);
+    let registry = vec![
+        mutating_tool(UI, Capability::ShellExecConfirmed),
+        read_tool("read_sys", Capability::SystemInfo),
+    ];
+    let result = resume_agent_turn(
+        &exec_deps(&store, &model, &scripted, &registry, &|| NOW.into()),
+        ClaimTurnParams {
+            trigger_origin: TriggerOrigin::PermissionDecision,
+            ..exec_claim()
+        },
+        &mut NullTurnSink,
+    )
+    .await
+    .unwrap();
+    assert_eq!(result, LoopOutcome::Answered("reviewed".into()));
+    assert_eq!(scripted.reads.borrow().as_slice(), ["read_sys"]);
+    assert!(scripted.exec_calls.borrow().is_empty());
+    let saved = store.inner.borrow();
+    let messages = &saved.as_ref().unwrap().conversation;
+    for (id, state) in [
+        ("c1", ToolStatus::Unverified),
+        ("reading", ToolStatus::Completed),
+        ("save", ToolStatus::NotExecuted),
+    ] {
+        let mut results = messages
+            .iter()
+            .filter(|m| m.tool_call_id.as_deref() == Some(id));
+        let one = results.next().unwrap();
+        assert_eq!(one.tool_status, Some(state), "{}", one.text);
+        if id == "save" {
+            assert!(one.text.contains(WRITE_DEFERRED));
+        }
+        assert!(results.next().is_none());
+    }
+}
+
+#[tokio::test]
+async fn a_three_field_batch_needs_no_separate_read_or_extra_model_round() {
+    let session = MemSession {
+        inner: RefCell::new(Some(observed_session())),
+        ..Default::default()
+    };
+    let turn = tool_use_args(
+        "fields",
+        UI,
+        &json!({
+            "application_id":"a1",
+            "steps":[
+                {"element_id":"e1","action":{"kind":"set_value","params":{"value":"Review"}}},
+                {"element_id":"e3","action":{"kind":"set_value","params":{"value":"15:00"}}},
+                {"element_id":"e4","action":{"kind":"toggle","params":{"desired":true}}}
+            ]
+        })
+        .to_string(),
+    );
+    let model = ScriptModel {
+        turns: RefCell::new([turn, answer("Fields checked")].into()),
+        requests: Rc::new(RefCell::new(vec![])),
+    };
+    let mut receipt = success(json!([
+        {"step":1,"state":"matched"},
+        {"step":2,"state":"matched"},
+        {"step":3,"state":"already_satisfied"}
+    ]));
+    receipt["completed_steps"] = json!(3);
+    let scripted = tools(vec![completed("fields", receipt.clone(), false)]);
+    let registry = vec![mutating_tool(UI, Capability::ShellExecConfirmed)];
+    run_agent_turn(
+        &exec_deps(&session, &model, &scripted, &registry, &|| NOW.into()),
+        exec_claim(),
+        ChatMessage::text("u", ChatRole::User, "Fill three fields"),
+        &mut NullTurnSink,
+    )
+    .await
+    .unwrap();
+    assert_eq!(scripted.exec_calls.borrow().as_slice(), ["fields"]);
+    assert!(scripted.reads.borrow().is_empty());
+    let requests = model.requests.borrow();
+    assert_eq!(requests.len(), 2);
+    let next = crate::ui_model_ids::project_request(&requests[1]);
+    let output = next
+        .messages
+        .iter()
+        .find(|m| m.tool_call_id.as_deref() == Some("fields"))
+        .unwrap();
+    let body: serde_json::Value = serde_json::from_str(&output.text).unwrap();
+    assert_eq!(body["checks"], receipt["checks"]);
+    let guidance = body["host_call"]["guidance"].as_str().unwrap();
+    assert!(guidance.contains("1, 2"));
+    assert!(guidance.contains("Already satisfied without toggling"));
+    assert!(guidance.contains("saving require separate evidence"));
+}

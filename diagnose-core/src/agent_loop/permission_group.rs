@@ -128,10 +128,12 @@ async fn plan_call(
         return None;
     }
     let tool = lookup_for_session(planning.owned_exposed, &call.name, session)?;
-    if !matches!(
-        tool.effect,
-        ToolEffect::ReadOnly | ToolEffect::ExternalRead | ToolEffect::Mutating
-    ) || !step_calls::continuable(tool.effect)
+    if defer_write(tool.effect, context.prior_ui_writes)
+        || !matches!(
+            tool.effect,
+            ToolEffect::ReadOnly | ToolEffect::ExternalRead | ToolEffect::Mutating
+        )
+        || !step_calls::continuable(tool.effect)
     {
         return None;
     }

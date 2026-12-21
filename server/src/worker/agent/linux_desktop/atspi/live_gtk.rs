@@ -102,6 +102,30 @@ async fn live_gtk_tree_redacts_password_and_rejects_exited_application() {
     let encoded = serde_json::to_string(&tree.nodes).unwrap();
     assert!(!encoded.contains("fixture-secret-never-export"));
     assert!(!encoded.contains("fixture-password-name-must-be-redacted"));
+    let entry = tree
+        .nodes
+        .iter()
+        .find(|node| node.name.as_deref() == Some("Fixture public entry"))
+        .unwrap();
+    let fingerprint = entry.fingerprint.clone();
+    let executable = application.image_path.clone();
+    tokio::task::spawn_blocking(move || {
+        use crate::worker::agent::ui_readback::ReadbackBudget;
+        use desk_agent_protocol::computer_use::UiSemanticAction;
+        use desk_diagnose_core::application_batch::UiCheckState;
+        let mut budget = ReadbackBudget::fixture();
+        for value in [" 样例😀 ", ""] {
+            let action = UiSemanticAction::SetValue {
+                value: value.into(),
+            };
+            preflight_action(pid, &executable, &fingerprint, &action).unwrap();
+            let result =
+                apply_action(pid, &executable, &fingerprint, &action, &mut budget).unwrap();
+            assert_eq!(result.check, Some(UiCheckState::Matched));
+        }
+    })
+    .await
+    .unwrap();
     fixture
         .0
         .stdin

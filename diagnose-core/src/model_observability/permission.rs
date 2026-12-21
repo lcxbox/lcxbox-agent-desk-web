@@ -1323,12 +1323,14 @@ mod tests {
                 target: PriorUiWriteTarget::Resolved("device".into()),
                 executed: true,
                 paused_for_permission: true,
+                needs_replan: false,
             },
             PriorUiWriteState {
                 call_id: "prior-write-2".into(),
                 target: PriorUiWriteTarget::Resolved("device".into()),
                 executed: true,
                 paused_for_permission: true,
+                needs_replan: false,
             },
         ];
         session.released_permission_call = Some(Box::new(AwaitingPermission {

@@ -10400,6 +10400,9 @@ export type HostFlags = {
     h264_encoder_gop?: (null | FlagValueU32);
     opus_encoder_application?: (null | FlagValueString);
     tokio_console_enabled?: (null | FlagValueBool);
+    ui_readback_batch_budget_ms?: (null | FlagValueU32);
+    ui_readback_initial_delay_ms?: (null | FlagValueU32);
+    ui_readback_retries?: (null | FlagValueU32);
     vp8_encoder_bps?: (null | FlagValueU32);
     vp8_encoder_quality?: (null | FlagValueU32);
     vp9_encoder_bps?: (null | FlagValueU32);
@@ -10469,6 +10472,21 @@ export type HostFlagsPatch = {
      * @type boolean,null
     */
     tokio_console_enabled?: boolean | null;
+    /**
+     * @minLength 0
+     * @type integer,null, int32
+    */
+    ui_readback_batch_budget_ms?: number | null;
+    /**
+     * @minLength 0
+     * @type integer,null, int32
+    */
+    ui_readback_initial_delay_ms?: number | null;
+    /**
+     * @minLength 0
+     * @type integer,null, int32
+    */
+    ui_readback_retries?: number | null;
     /**
      * @minLength 0
      * @type integer,null, int32
@@ -17493,6 +17511,9 @@ export type RestResponseHostFlags = {
         h264_encoder_gop?: (null | FlagValueU32);
         opus_encoder_application?: (null | FlagValueString);
         tokio_console_enabled?: (null | FlagValueBool);
+        ui_readback_batch_budget_ms?: (null | FlagValueU32);
+        ui_readback_initial_delay_ms?: (null | FlagValueU32);
+        ui_readback_retries?: (null | FlagValueU32);
         vp8_encoder_bps?: (null | FlagValueU32);
         vp8_encoder_quality?: (null | FlagValueU32);
         vp9_encoder_bps?: (null | FlagValueU32);

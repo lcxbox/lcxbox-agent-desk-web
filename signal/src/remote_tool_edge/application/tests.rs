@@ -64,7 +64,7 @@ fn ui_latest_uses_only_broad_non_wait_observation_authority() {
     assert!(!allows_retirement_checks(&call, Some(&grant)));
     grant.canonical_input_digest_sha256 = None;
     call.id = "toggle-readback-1".into();
-    assert!(!allows_retirement_checks(&call, Some(&grant)));
+    assert!(allows_retirement_checks(&call, Some(&grant)));
     call.id = "wait".into();
     call.arguments_json = r#"{"query":"Save","wait":{"timeout_ms":1000}}"#.into();
     assert!(!allows_retirement_checks(&call, Some(&grant)));

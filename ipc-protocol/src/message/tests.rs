@@ -1693,6 +1693,7 @@ fn service_to_worker_all_variants_round_trip() {
             envelope: sample_readonly_agent_envelope(),
         }),
         ServiceToWorker::ComputerActionPlan(ComputerActionPlanPayload {
+            ui_readback: SAMPLE_UI_READBACK,
             turn_authority: None,
             file_recovery: None,
             request_id: "r-computer".to_string(),
@@ -2680,6 +2681,12 @@ fn sample_object_ref() -> desk_agent_protocol::computer_use::ObjectRef {
     }
 }
 
+const SAMPLE_UI_READBACK: UiReadbackTuning = UiReadbackTuning {
+    initial_delay_ms: 70,
+    retries: 0,
+    batch_budget_ms: 725,
+};
+
 fn sample_computer_action_plan() -> desk_agent_protocol::computer_use::SealedComputerActionPlan {
     use desk_agent_protocol::computer_use::*;
     SealedComputerActionPlan {
@@ -3190,6 +3197,7 @@ fn wayland_output_action_and_linux_adapters_survive_worker_ipc() {
         verification: "native receipt is not business success".into(),
     }];
     let message = ServiceToWorker::ComputerActionPlan(ComputerActionPlanPayload {
+        ui_readback: SAMPLE_UI_READBACK,
         turn_authority: None,
         file_recovery: None,
         request_id: "wayland-request".into(),
@@ -3235,6 +3243,7 @@ fn computer_action_turn_scope_survives_worker_transport() {
         lease_token: 3,
     });
     let message = ServiceToWorker::ComputerActionPlan(ComputerActionPlanPayload {
+        ui_readback: SAMPLE_UI_READBACK,
         turn_authority: Some("a".repeat(64)),
         file_recovery: None,
         request_id: sealed.execution_generation.clone(),
@@ -3246,11 +3255,13 @@ fn computer_action_turn_scope_survives_worker_transport() {
     };
     assert_eq!(decoded.plan, sealed);
     assert_eq!(decoded.turn_authority, Some("a".repeat(64)));
+    assert_eq!(decoded.ui_readback, SAMPLE_UI_READBACK);
 }
 
 #[test]
 fn computer_action_ipc_family_round_trips_independently() {
     let plan = ServiceToWorker::ComputerActionPlan(ComputerActionPlanPayload {
+        ui_readback: SAMPLE_UI_READBACK,
         turn_authority: None,
         file_recovery: None,
         request_id: "r-computer".to_string(),

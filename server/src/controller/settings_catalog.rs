@@ -265,7 +265,9 @@ fn build_catalog(s: &Settings) -> SettingsCatalog {
         );
     }
     for (key, origin) in flag_origins(s) {
-        let (roles, group) = if key.starts_with("worker_") {
+        let (roles, group) = if key.starts_with("ui_readback_") {
+            (HOST, "computer_use")
+        } else if key.starts_with("worker_") {
             (DAEMON, "watchdog")
         } else if key.starts_with("webrtc_") {
             (HOST, "ice")
@@ -307,6 +309,43 @@ pub async fn get_settings_catalog(
 mod tests {
     use super::*;
     use desk_utils::settings_catalog::CatalogView;
+    #[test]
+    fn ui_readback_settings_share_the_computer_use_section_and_track_explicit_zero() {
+        let mut s = Settings::default();
+        s.system.ui_readback_retries = Some(0);
+        let catalog = build_catalog(&s);
+        let rows: Vec<_> = catalog
+            .entries
+            .iter()
+            .filter(|e| e.key.starts_with("ui_readback_"))
+            .collect();
+        assert_eq!(rows.len(), 3);
+        assert!(
+            rows.iter()
+                .all(|e| e.group == "computer_use" && e.access == SettingAccess::Editable)
+        );
+        let custom = catalog.filtered(&CatalogQuery {
+            view: Some(CatalogView::Customized),
+        });
+        assert_eq!(
+            custom
+                .entries
+                .iter()
+                .filter(|e| e.key.starts_with("ui_readback_"))
+                .map(|e| e.key.as_str())
+                .collect::<Vec<_>>(),
+            ["ui_readback_retries"]
+        );
+        s.args.startup_mode = StartupMode::Signaling;
+        assert!(
+            build_catalog(&s)
+                .entries
+                .iter()
+                .filter(|e| e.key.starts_with("ui_readback_"))
+                .all(|e| e.access == SettingAccess::Inapplicable && e.origin.is_none())
+        );
+    }
+
     #[test]
     fn customized_host_tracks_real_defaults_explicit_overrides_and_applicable_roles() {
         use std::collections::BTreeSet;

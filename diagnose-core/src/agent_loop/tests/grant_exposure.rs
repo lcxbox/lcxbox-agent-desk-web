@@ -2824,6 +2824,7 @@ impl ToolSeam for DeviceCommandPolicy {
 /// under a policy with the platform `templates`.
 async fn plan_screen_then_command(
     command: &str,
+    prior_ui_writes: &[crate::session::PriorUiWriteState],
     templates: Vec<desk_agent_protocol::command_template::SyncedCommandTemplate>,
 ) -> (
     PersistedAgentSession,
@@ -2994,7 +2995,7 @@ async fn plan_screen_then_command(
             issuing_message_id: "step",
             planning: Some(&planning),
             command_policy: None,
-            prior_ui_writes: &[],
+            prior_ui_writes,
         },
         &planning,
         "2026-11-06T00:00:00Z",
@@ -3010,7 +3011,7 @@ async fn plan_screen_then_command(
 #[tokio::test]
 async fn a1_in_request_device_mode_pre_requests_screen_and_command() {
     let (session, screen_request, members) =
-        plan_screen_then_command("echo fixture", Vec::new()).await;
+        plan_screen_then_command("echo fixture", &[], Vec::new()).await;
     let [member] = members.as_slice() else {
         panic!("the command is requested with the screen read")
     };
@@ -3024,13 +3025,28 @@ async fn a1_in_request_device_mode_pre_requests_screen_and_command() {
     );
 }
 
+#[tokio::test]
+async fn a_read_pause_does_not_pre_request_a_deferred_write_on_another_device() {
+    for executed in [false, true] {
+        let writes = [crate::session::PriorUiWriteState {
+            call_id: "earlier".into(),
+            target: crate::session::PriorUiWriteTarget::Resolved("other".into()),
+            executed,
+            paused_for_permission: false,
+            needs_replan: true,
+        }];
+        let (_, _, members) = plan_screen_then_command("echo fixture", &writes, Vec::new()).await;
+        assert!(members.is_empty());
+    }
+}
+
 /// A later command that needs no approval gets no card in the group; it stays
 /// among the held calls and runs exempt when the step continues. Its final
 /// plan decides: here the platform template appears only in the policy the
 /// group planning reads.
 #[tokio::test]
 async fn a_later_template_command_gets_no_group_card() {
-    let (_, _, members) = plan_screen_then_command("docker ps", Vec::new()).await;
+    let (_, _, members) = plan_screen_then_command("docker ps", &[], Vec::new()).await;
     assert!(members.is_empty(), "a built-in template is exempt");
     let echo = desk_agent_protocol::command_template::SyncedCommandTemplate {
         template_id: "echo_fixture".into(),
@@ -3038,7 +3054,7 @@ async fn a_later_template_command_gets_no_group_card() {
         effect: desk_agent_protocol::exec::ExecEffect::ReadOnly,
         containment: Default::default(),
     };
-    let (_, _, members) = plan_screen_then_command("echo fixture", vec![echo]).await;
+    let (_, _, members) = plan_screen_then_command("echo fixture", &[], vec![echo]).await;
     assert!(members.is_empty(), "a platform template is exempt");
 }
 

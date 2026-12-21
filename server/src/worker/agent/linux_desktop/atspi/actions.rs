@@ -1,14 +1,10 @@
 //! Each side-effecting D-Bus call rechecks the shared native mutation guard.
 mod verification;
 use super::*;
+use crate::worker::agent::ui_readback::{AppliedUiAction, ReadbackBudget};
 use desk_agent_protocol::computer_use::{UiSemanticAction, UiSemanticActionKind};
+use desk_diagnose_core::application_batch::UiCheckState;
 type Identity = (String, String, String, u32, u64, String, u64);
-
-pub(crate) struct AppliedAction {
-    pub changed: bool,
-    pub verified: bool,
-    pub summary: String,
-}
 
 async fn locate(bus: &Bus, pid: u32, executable: &str, fingerprint: &str) -> Result<Object> {
     let (desktop, bus_id, owner, recorded_pid, started, path, epoch): Identity =
@@ -126,7 +122,9 @@ pub(crate) fn preflight_action(
         bounded(async move {
             let bus = Bus::connect().await?;
             let object = locate(&bus, pid, &executable, &fingerprint).await?;
+            native_ui_identity::check_mutation()?;
             validate(&bus, &object, &action).await?;
+            native_ui_identity::check_mutation()?;
             bus.unchanged().await
         })
     })
@@ -137,47 +135,35 @@ pub(crate) fn apply_action(
     executable: &str,
     fingerprint: &str,
     action: &UiSemanticAction,
-) -> Result<AppliedAction> {
+    budget: &mut ReadbackBudget,
+) -> Result<AppliedUiAction> {
     let (executable, fingerprint, action) = (
         executable.to_owned(),
         fingerprint.to_owned(),
         action.clone(),
     );
-    native_ui_identity::run(move || {
+    budget.run(move |budget| {
         bounded(async move {
             let bus = Bus::connect().await?;
             let object = locate(&bus, pid, &executable, &fingerprint).await?;
+            native_ui_identity::check_mutation()?;
             let before = validate(&bus, &object, &action).await?;
-            if matches!(&action, UiSemanticAction::Toggle { desired } if checked(&before) == Some(*desired))
-            {
-                verification::revalidate_target(
-                    &bus,
-                    &object,
-                    pid,
-                    &executable,
-                    &fingerprint,
-                    &action,
-                )
-                .await?;
-                if !verification::read_back(&bus, &object, &action).await? {
-                    return Err(error(
-                        "AT-SPI checked state changed during no-op verification",
-                    ));
+            native_ui_identity::check_mutation()?;
+            let sample = async || {
+                verification::verify_readback(
+                    verification::confirm_identity(&bus,&object,pid,&executable,&fingerprint),
+                    verification::read_back(&bus,&object,&action),
+                    verification::confirm_identity(&bus,&object,pid,&executable,&fingerprint),
+                ).await
+            };
+            let no_write = async || {
+                if sample().await? != Some(true) {
+                    return Err(error("AT-SPI checked state changed during no-op verification"));
                 }
-                verification::revalidate_target(
-                    &bus,
-                    &object,
-                    pid,
-                    &executable,
-                    &fingerprint,
-                    &action,
-                )
-                .await?;
-                return Ok(AppliedAction {
-                    changed: false,
-                    verified: true,
-                    summary: "Control already has the requested checked state".into(),
-                });
+                Ok(AppliedUiAction { check: Some(UiCheckState::AlreadySatisfied) })
+            };
+            if toggle_satisfied(&action, &before)? {
+                return no_write().await;
             }
             bus.unchanged().await?;
             let call = match &action {
@@ -199,7 +185,7 @@ pub(crate) fn apply_action(
                         })
                         .ok_or_else(|| error("AT-SPI action changed"))?
                         as i32;
-                    verification::revalidate_target(
+                    let states = verification::revalidate_target(
                         &bus,
                         &object,
                         pid,
@@ -208,6 +194,9 @@ pub(crate) fn apply_action(
                         &action,
                     )
                     .await?;
+                    if toggle_satisfied(&action, &states)? {
+                        return no_write().await;
+                    }
                     native_ui_identity::check_mutation()?;
                     proxy
                         .call::<_, _, bool>("DoAction", &(index,))
@@ -318,30 +307,29 @@ pub(crate) fn apply_action(
                     "AT-SPI native action has no reliable completion receipt; outcome unknown; do not replay",
                 ));
             }
-            // A failed reply or read-back cannot undo a submitted native action.
-            // Identity checks surround read-back so a replacement object cannot
-            // validate an earlier object's action, and the summary uses the final verdict.
-            let verified = verification::verify_readback(
-                verification::revalidate_target(
-                    &bus,
-                    &object,
-                    pid,
-                    &executable,
-                    &fingerprint,
-                    &action,
-                ),
-                verification::read_back(&bus, &object, &action),
-                verification::revalidate_target(
-                    &bus,
-                    &object,
-                    pid,
-                    &executable,
-                    &fingerprint,
-                    &action,
-                ),
-            )
-            .await;
-            Ok(verification::submitted_result(verified))
+            if matches!(action, UiSemanticAction::Invoke) {
+                return Ok(AppliedUiAction::accepted());
+            }
+            let check = budget.verify(sample, tokio::time::sleep).await?;
+            Ok(AppliedUiAction { check: Some(check) })
         })
-    })
+    })?
+}
+
+fn toggle_satisfied(action: &UiSemanticAction, states: &[u32]) -> Result<bool> {
+    let UiSemanticAction::Toggle { desired } = action else {
+        return Ok(false);
+    };
+    checked(states)
+        .map(|state| state == *desired)
+        .ok_or_else(|| error("AT-SPI checked state unavailable before submission"))
+}
+
+#[test]
+fn final_toggle_check_avoids_a_second_toggle_and_rejects_unknown() {
+    let action = UiSemanticAction::Toggle { desired: true };
+    assert!(!toggle_satisfied(&action, &[0, 0]).unwrap());
+    assert!(toggle_satisfied(&action, &[1 << 4, 0]).unwrap());
+    assert!(toggle_satisfied(&action, &[1 << 4, 1]).is_err());
+    assert!(toggle_satisfied(&action, &[0]).is_err());
 }

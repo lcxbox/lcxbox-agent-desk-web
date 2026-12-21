@@ -76,6 +76,25 @@ impl Fixture {
                         }
                     }
                 }
+                if scroll && index == 1 {
+                    unsafe {
+                        CreateWindowExW(
+                            Default::default(),
+                            w!("EDIT"),
+                            w!("Fixture readback field"),
+                            WS_CHILD | WS_VISIBLE,
+                            10,
+                            10,
+                            180,
+                            25,
+                            Some(hwnd),
+                            None,
+                            None,
+                            None,
+                        )
+                    }
+                    .expect("create value readback fixture control");
+                }
                 if password && index == 1 {
                     unsafe {
                         CreateWindowExW(
@@ -158,6 +177,31 @@ fn owned_window_semantic_scroll_moves_only_the_selected_control() {
         max_bytes: 262144,
     };
     let tree = collect_application_selection(&selected, &params, None, None).unwrap();
+    let field = tree
+        .nodes
+        .iter()
+        .find(|node| {
+            node.value.as_deref() == Some("Fixture readback field")
+                && node
+                    .supported_actions
+                    .contains(&UiSemanticActionKind::SetValue)
+        })
+        .expect("observed editable fixture control");
+    let mut budget = ReadbackBudget::fixture();
+    for value in [" 样例😀 ", ""] {
+        let action = UiSemanticAction::SetValue {
+            value: value.into(),
+        };
+        let result = apply_action(
+            native.process_id,
+            &native.image_path,
+            &field.fingerprint,
+            &action,
+            &mut budget,
+        )
+        .unwrap();
+        assert_eq!(result.check, Some(UiCheckState::Matched));
+    }
     let target = tree
         .nodes
         .iter()
@@ -197,11 +241,27 @@ fn owned_window_semantic_scroll_moves_only_the_selected_control() {
         vertical: 2,
     };
     preflight_action(native.process_id, &native.image_path, &target, &action).unwrap();
-    apply_action(native.process_id, &native.image_path, &target, &action).unwrap();
+    apply_action(
+        native.process_id,
+        &native.image_path,
+        &target,
+        &action,
+        &mut ReadbackBudget::fixture(),
+    )
+    .unwrap();
     assert!(read() > before, "fresh scroll position must move down");
     assert_eq!(unsafe { GetForegroundWindow() }, foreground);
     drop(fixture);
-    assert!(apply_action(native.process_id, &native.image_path, &target, &action).is_err());
+    assert!(
+        apply_action(
+            native.process_id,
+            &native.image_path,
+            &target,
+            &action,
+            &mut ReadbackBudget::fixture()
+        )
+        .is_err()
+    );
 }
 
 #[test]

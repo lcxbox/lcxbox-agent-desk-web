@@ -123,6 +123,7 @@ describe('shared permission review', () => {
             applicationScope: { application: { token: 'app', snapshot_id: 'apps', object_kind: 'application', expires_at: '2026-09-11T03:10:00Z' }, application_name: 'Test app', actions: ['scroll'] },
         })]);
         render(<AgentPermissionRequest request={value} canDecide onDecide={onDecide} />);
+        expect(screen.queryByText('pages.aiAgent.localUiCheck')).toBeNull();
         expect(screen.getByRole('checkbox', { name: operation })).toBeChecked();
         fireEvent.click(submit());
         expect(onDecide.mock.calls[0][1][0]).toMatchObject({ decision: 'approve', operation_scope: [operation] });
@@ -135,6 +136,7 @@ describe('shared permission review', () => {
         })]);
         render(<AgentPermissionRequest request={value} canDecide onDecide={onDecide} />);
         expect(screen.getByTestId('application-ui-scope')).toBeInTheDocument();
+        expect(screen.getByText('pages.aiAgent.localUiCheck')).toBeInTheDocument();
         expect(screen.getByRole('checkbox', { name: 'Calendar' })).toBeChecked();
         fireEvent.click(screen.getByRole('checkbox', { name: 'ui:invoke' }));
         fireEvent.click(submit());
@@ -148,6 +150,7 @@ describe('shared permission review', () => {
         })]);
         render(<AgentPermissionRequest request={value} canDecide onDecide={onDecide} />);
         expect(screen.getByTestId('application-ui-scope')).toBeInTheDocument();
+        expect(screen.queryByText('pages.aiAgent.localUiCheck')).toBeNull();
         expect(screen.getByRole('checkbox', { name: 'Calendar' })).toBeChecked();
         fireEvent.click(screen.getByRole('checkbox', { name: 'background_input:click' }));
         fireEvent.click(submit());

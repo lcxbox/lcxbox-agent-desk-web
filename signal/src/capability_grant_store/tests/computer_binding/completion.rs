@@ -359,7 +359,7 @@ async fn semantic_projection_preserves_idempotent_success_and_unknown_effects() 
             object_kind: ObjectKind::Application,
             ..plan.actions[0].target.clone()
         },
-        action: desk_agent_protocol::computer_use::UiSemanticAction::Invoke,
+        action: desk_agent_protocol::computer_use::UiSemanticAction::Toggle { desired: true },
     };
     let mut native = failed(&plan);
     native.result = ComputerActionResultClass::Verified;
@@ -369,6 +369,11 @@ async fn semantic_projection_preserves_idempotent_success_and_unknown_effects() 
         verified: true,
         summary: "Native UI API completed successfully; application state is not verified. Use inspect_desktop_ui to check the expected result.".into(),
     }];
+    assert!(project(&plan, "execute_ui_actions", "run-1", "{}", &native).is_err());
+    native.facts.clear();
+    native.result = ComputerActionResultClass::ChangedButUnverified;
+    assert!(project(&plan, "execute_ui_actions", "run-1", "{}", &native).is_err());
+    native.message=Some(json!({"status":"completed","execution_status":"dispatch_completed","verification_status":"unverified","completed_steps":1,"checks":[{"step":1,"state":"already_satisfied"}]}).to_string());
     assert_eq!(
         project(&plan, "execute_ui_actions", "run-1", "{}", &native)
             .unwrap()
@@ -378,12 +383,10 @@ async fn semantic_projection_preserves_idempotent_success_and_unknown_effects() 
     );
     for class in [
         ComputerActionResultClass::OutcomeUnknown,
-        ComputerActionResultClass::ChangedButUnverified,
         ComputerActionResultClass::PartiallyApplied,
         ComputerActionResultClass::RollbackUnsafe,
     ] {
         native.result = class;
-        native.facts[0].verified = false;
         native.message = Some("AXValue rejected; inspect the current UI before continuing".into());
         let projection = project(&plan, "execute_ui_actions", "run-1", "{}", &native)
             .unwrap()
@@ -441,19 +444,24 @@ async fn batch_completion_projects_only_compact_failure_or_success() {
     let mut native = failed(&plan);
     native.facts.clear();
     native.result = ComputerActionResultClass::ChangedButUnverified;
-    native.message = Some(json!({"status":"completed","completed_steps":2}).to_string());
+    native.message = Some(json!({"status":"completed","completed_steps":2,"execution_status":"dispatch_completed","verification_status":"unverified","checks":[]}).to_string());
     let result = project(&plan, "execute_ui_actions", "run", "{}", &native)
         .unwrap()
         .unwrap();
     assert_eq!(result.outcome, CapabilityDispatchOutcome::Succeeded);
     assert!(!result.content.contains("work_id"));
-    native.result = ComputerActionResultClass::Failed;
-    native.message=Some(json!({"status":"stopped_on_error","failed_step_number":2,"effect":"no_effect","error":{"message":"window closed"}}).to_string());
+    native.result = ComputerActionResultClass::PartiallyApplied;
+    native.message=Some(json!({"status":"stopped_on_error","phase":"execution","checks":[],"completed_steps":1,"failed_step_number":2,"effect":"no_effect","error":{"message":"window closed"}}).to_string());
     let result = project(&plan, "execute_ui_actions", "run", "{}", &native)
         .unwrap()
         .unwrap();
     assert_eq!(result.outcome, CapabilityDispatchOutcome::Failed);
-    assert!(!result.content.contains("steps\""));
+    assert!(
+        serde_json::from_str::<serde_json::Value>(&result.content)
+            .unwrap()
+            .get("steps")
+            .is_none()
+    );
     for adapter in [
         ComputerUseAdapterKind::WindowsUia,
         ComputerUseAdapterKind::MacosAccessibility,
@@ -480,7 +488,7 @@ async fn batch_completion_projects_only_compact_failure_or_success() {
             native.result = class;
             native.message = Some(
                 json!({
-                    "status":"stopped_on_error", "failed_step_number":count+1,
+                    "status":"stopped_on_error","phase":"execution","checks":[], "failed_step_number":count+1,
                     "completed_steps":count, "effect":effect,
                     "error":{"message":"native dispatch stopped"}
                 })
@@ -501,6 +509,7 @@ async fn batch_completion_projects_only_compact_failure_or_success() {
                     desk_diagnose_core::application_batch::BatchExecutionObservation {
                         completed_steps: Some(count),
                         failed_step: Some(count + 1),
+                        ..Default::default()
                     }
                 )
             );

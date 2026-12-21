@@ -1246,7 +1246,6 @@ pub fn require_current_read_target(
                 item.tool_name == call.name
                     && (item.canonical_input_json.as_deref() == Some(canonical.as_str())
                         || item.canonical_input_json.is_none()
-                            && !crate::permission_tools::is_toggle_readback(call)
                             && !crate::permission_tools::desktop_wait(
                                 &call.name,
                                 &call.arguments_json,

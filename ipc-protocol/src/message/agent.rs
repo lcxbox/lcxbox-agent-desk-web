@@ -57,10 +57,19 @@ pub struct FileRecoveryExecutionContext {
     pub conversation_id: String,
 }
 
+/// Effective device-local timing for semantic UI checks, frozen at dispatch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, SchemaWrite, SchemaRead)]
+pub struct UiReadbackTuning {
+    pub initial_delay_ms: u32,
+    pub retries: u32,
+    pub batch_budget_ms: u32,
+}
+
 /// A sealed Computer Use mutation. It is deliberately separate from
 /// [`AgentRequestPayload`], whose envelope can only represent read operations.
 #[derive(Debug, Clone, Serialize, Deserialize, SchemaWrite, SchemaRead)]
 pub struct ComputerActionPlanPayload {
+    pub ui_readback: UiReadbackTuning,
     pub request_id: String,
     pub connection_id: Option<String>,
     pub plan: desk_agent_protocol::computer_use::SealedComputerActionPlan,

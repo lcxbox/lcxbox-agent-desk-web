@@ -41,7 +41,7 @@ use crate::context_attachment::{
 use crate::model_context::{ContextNotice, MAX_CONTEXT_NOTICES, ModelContextState};
 use crate::replay::{ReplayDisposition, ReplayUnavailableReason};
 
-pub const CONVERSATION_SCHEMA_VERSION: u16 = 65;
+pub const CONVERSATION_SCHEMA_VERSION: u16 = 66;
 /// Opaque replay is bounded independently from visible transcript text.
 pub const MAX_REPLAY_ENVELOPE_BYTES: usize = 256 * 1024;
 pub const MAX_SESSION_REPLAY_BYTES: usize = 2 * 1024 * 1024;
@@ -1001,6 +1001,8 @@ pub struct PriorUiWriteState {
     pub target: PriorUiWriteTarget,
     pub executed: bool,
     pub paused_for_permission: bool,
+    /// Later writes of this issuing step must wait for a new model decision.
+    pub needs_replan: bool,
 }
 
 /// Insert or update an earlier UI write state without downgrading an already
@@ -1011,6 +1013,7 @@ pub fn upsert_prior_ui_write(
     target: PriorUiWriteTarget,
     executed: bool,
     paused_for_permission: bool,
+    needs_replan: bool,
 ) {
     if let Some(entry) = list.iter_mut().find(|entry| entry.call_id == call_id) {
         if matches!(target, PriorUiWriteTarget::Resolved(_)) {
@@ -1018,12 +1021,14 @@ pub fn upsert_prior_ui_write(
         }
         entry.executed = executed;
         entry.paused_for_permission |= paused_for_permission;
+        entry.needs_replan |= needs_replan;
     } else {
         list.push(PriorUiWriteState {
             call_id: call_id.to_owned(),
             target,
             executed,
             paused_for_permission,
+            needs_replan,
         });
     }
 }
@@ -3940,6 +3945,7 @@ impl PersistedAgentSession {
                     entry.target,
                     entry.executed,
                     entry.paused_for_permission,
+                    entry.needs_replan,
                 );
             }
             waiting.prior_ui_writes = merged;
@@ -7972,16 +7978,31 @@ mod stage1_wp4_and_contract_tests {
     #[test]
     fn upsert_prior_ui_write_preserves_resolved_target_and_repause_merges() {
         let mut list = Vec::new();
-        upsert_prior_ui_write(&mut list, "w1", PriorUiWriteTarget::Unknown, false, false);
+        upsert_prior_ui_write(
+            &mut list,
+            "w1",
+            PriorUiWriteTarget::Unknown,
+            false,
+            false,
+            false,
+        );
         upsert_prior_ui_write(
             &mut list,
             "w1",
             PriorUiWriteTarget::Resolved("dev-a".into()),
             false,
             false,
+            false,
         );
         // Re-entry / early exit passing Unknown never downgrades Resolved("dev-a").
-        upsert_prior_ui_write(&mut list, "w1", PriorUiWriteTarget::Unknown, false, true);
+        upsert_prior_ui_write(
+            &mut list,
+            "w1",
+            PriorUiWriteTarget::Unknown,
+            false,
+            true,
+            false,
+        );
         assert_eq!(
             list,
             vec![PriorUiWriteState {
@@ -7989,6 +8010,7 @@ mod stage1_wp4_and_contract_tests {
                 target: PriorUiWriteTarget::Resolved("dev-a".into()),
                 executed: false,
                 paused_for_permission: true,
+                needs_replan: false,
             }]
         );
         // Pause bit is monotonic (OR).
@@ -7998,9 +8020,11 @@ mod stage1_wp4_and_contract_tests {
             PriorUiWriteTarget::Resolved("dev-a".into()),
             true,
             false,
+            true,
         );
         assert!(list[0].executed);
         assert!(list[0].paused_for_permission);
+        assert!(list[0].needs_replan);
 
         let mut session = test_session();
         session.released_permission_call = Some(Box::new(AwaitingPermission {
@@ -8013,6 +8037,7 @@ mod stage1_wp4_and_contract_tests {
                 target: PriorUiWriteTarget::Resolved("dev-a".into()),
                 executed: false,
                 paused_for_permission: true,
+                needs_replan: false,
             }],
             ..Default::default()
         }));
@@ -8025,6 +8050,7 @@ mod stage1_wp4_and_contract_tests {
                 target: PriorUiWriteTarget::Unknown,
                 executed: true,
                 paused_for_permission: false,
+                needs_replan: true,
             }],
             ..Default::default()
         });
@@ -8040,6 +8066,7 @@ mod stage1_wp4_and_contract_tests {
         );
         assert!(merged[0].executed);
         assert!(merged[0].paused_for_permission);
+        assert!(merged[0].needs_replan);
     }
 
     #[test]

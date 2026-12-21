@@ -4,10 +4,6 @@ use desk_agent_protocol::computer_use::{ComputerActionKind, UiSemanticActionKind
 
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Desktop {
-    #[serde(default)]
-    readbacks: BTreeMap<String, Readback>,
-    #[serde(skip)]
-    current_result: Option<String>,
     next: u64,
     positions: BTreeMap<String, u64>,
     facts: BTreeMap<String, Fact>,
@@ -26,48 +22,7 @@ struct Fact {
     actions: Vec<UiSemanticActionKind>,
 }
 
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct Readback {
-    message: String,
-    source: Option<desk_agent_protocol::data_lineage::DataEnvelope>,
-    matched: Option<bool>,
-}
-
 impl UiReferenceState {
-    pub(crate) fn note_action_receipt(&mut self, message: String) {
-        self.desktop.current_result = Some(message);
-    }
-
-    pub(crate) fn current_receipt(&mut self) -> Option<String> {
-        self.desktop.current_result.take()
-    }
-
-    pub(crate) fn claim_readback(&mut self, message: &str, receipt: &str) -> bool {
-        let std::collections::btree_map::Entry::Vacant(slot) =
-            self.desktop.readbacks.entry(receipt.into())
-        else {
-            return false;
-        };
-        slot.insert(Readback {
-            message: message.into(),
-            source: None,
-            matched: None,
-        });
-        true
-    }
-
-    pub(crate) fn record_readback(
-        &mut self,
-        receipt: &str,
-        source: desk_agent_protocol::data_lineage::DataEnvelope,
-        matched: Option<bool>,
-    ) {
-        if let Some(claim) = self.desktop.readbacks.get_mut(receipt) {
-            claim.source = Some(source);
-            claim.matched = matched;
-        }
-    }
-
     pub(super) fn desktop_position(&mut self, message: &str) -> bool {
         if self.desktop.positions.contains_key(message) {
             return false;
@@ -162,22 +117,13 @@ impl UiReferenceState {
 
     pub(super) fn prune_desktop(&mut self, sources: &BTreeSet<String>) -> bool {
         let before = self.desktop.positions.len() + self.desktop.facts.len();
-        // Discard evidence together with its source, but preserve the one-use
-        // receipt key across context pruning and delayed completion delivery.
-        let mut changed = false;
-        for record in self.desktop.readbacks.values_mut() {
-            if !sources.contains(&record.message) && record.source.take().is_some() {
-                record.matched = None;
-                changed = true;
-            }
-        }
         self.desktop
             .positions
             .retain(|message, _| sources.contains(message));
         self.desktop
             .facts
             .retain(|alias, _| self.entries.contains_key(alias));
-        changed || before != self.desktop.positions.len() + self.desktop.facts.len()
+        before != self.desktop.positions.len() + self.desktop.facts.len()
     }
 
     pub(super) fn desktop_identity(
@@ -431,20 +377,6 @@ mod tests {
         refs.retain_sources(&BTreeSet::from(["z".into()]), &BTreeSet::new());
         refs.observe(&history[..2]).unwrap();
         assert!(refs.preflight_ui(&batch("invoke"), "").is_err());
-    }
-
-    #[test]
-    fn claim_persists_while_delivery_marker_does_not() {
-        let mut refs = UiReferenceState::default();
-        refs.note_action_receipt("message".into());
-        assert!(refs.claim_readback("message", "receipt"));
-        let mut restored: UiReferenceState =
-            serde_json::from_str(&serde_json::to_string(&refs).unwrap()).unwrap();
-        assert!(restored.current_receipt().is_none());
-        assert!(!restored.claim_readback("other", "receipt"));
-        restored.prune_desktop(&BTreeSet::new());
-        assert!(!restored.claim_readback("delayed", "receipt"));
-        assert!(restored.claim_readback("other", "another generation"));
     }
 
     #[test]

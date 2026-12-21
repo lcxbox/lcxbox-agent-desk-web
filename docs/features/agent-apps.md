@@ -16,11 +16,11 @@ Windows controls that expose UIA semantic scrolling show Scroll content in their
 
 Inspect the result after execution. macOS controls without semantic scroll support do not advertise this action.
 
-Native UI requests have a bounded wait. Batches stop at the first error and distinguish definitely not started, partially dispatched, and unknown outcomes. Receipts count completed native dispatches; this does not verify application state. The collapsed tool card shows whether execution never started, earlier steps were dispatched, or the outcome is unknown. Requests that expire before starting are removed from the queue and reported as definitely not started.
+Native UI requests have a bounded wait. Batches stop at the first error and distinguish definitely not started, partially dispatched, and unknown outcomes. Receipts count completed steps. The collapsed tool card shows whether execution never started, earlier steps were dispatched, or the outcome is unknown. Requests that expire before starting are removed from the queue and reported as definitely not started.
 
 A timeout after execution starts does not prove cancellation or absence of effects: inspect the current UI and run result before choosing another operation, and do not replay the original operation automatically. New native UI requests are temporarily rejected while the original call is still running. Cancellation, an expired writer lease, or a local policy change prevents further UI mutations that have not yet been dispatched.
 
-For ordinary desktop UI actions (invoke, select, focus, toggle, and set value), success confirms completion of the native Accessibility/UIA API call only. The host does not compare UI trees or read back attributes to judge the intended effect. The AI must inspect the UI separately after an action, decide its next step from that observation, and obtain the required authorization. Unknown execution outcomes such as timeouts or disconnections must never be blindly retried.
+Set value, toggle, focus and select actions report [the state of the target control](#ui-checks). Clicks, scrolling and background input still need a separate observation to confirm their effects.
 
 By default, the agent inspects ordinary controls. Ask it to check menus or both if it cannot find the target. On macOS, select the application to inspect its menu bar. A window selection covers only menus inside that window.
 
@@ -48,7 +48,7 @@ To reduce context use, the agent should prefer known element references or a `qu
 
 On macOS, semantic UI actions relocate and validate the original process and element after approval. Human clicks, key presses, drags and scrolling preempt execution, while simply moving the pointer does not. Approval clicks do not erase semantic target identities. Coordinate snapshots and worker restarts retain their invalidation rules. When a native action fails or its effects are uncertain, the agent receives its error and inspects the current application state.
 
-Other authorized writes remain available and no owner acknowledgement or record closure is required. Keep the original receipt and avoid blind duplicate execution.
+The agent can plan a new authorized action after reviewing the result. You do not need to acknowledge or close the earlier record. Avoid repeating an operation whose effects are uncertain.
 
 Unresolved operation cards show the operation category, receipt uncertainty, and checking steps. Request and execution identifiers remain in collapsed troubleshooting details. The card states when no specific error reason is available.
 
@@ -73,6 +73,14 @@ Grants apply to the current conversation and approved scope. Ordinary follow-up 
 When permission is missing, the agent calls the tool directly and waits for the approval card instead of asking for another confirmation in chat; calls of one step whose inputs are already known appear together as one approval group.
 
 On macOS, `set_value` preserves the native value type: text uses strings, numbers require finite decimals, and dates accept RFC3339 with an explicit offset, `YYYY-MM-DD` (preserving local time), or `HH:MM[:SS]` (preserving the local date). Reads expose dates with their time zone offset. Invalid formats and unsupported types return actionable errors before any write.
+
+### How to interpret the result {#ui-checks}
+
+The device checks the value it just entered or the state of the switch it operated. For focus and selection, it checks only whether the target control has focus or the target item is selected. A switch already in the requested state stays unchanged. Each check describes that step at that moment. Matching fields usually need no further inspection. Saving or sending still requires separate confirmation.
+
+Local comparison is part of the authorized action. It runs when the device allows observation, even if you decline a separate UI read. It reports only the comparison result, keeps the observed content on the device and consumes no separate read allowance. Viewing the actual content still requires read permission.
+
+If the app updates slowly, the device can [recheck the same control](../config/config-toml.md#ui-readback) without repeating the write. A mismatch identifies the submitted step that differed from the requested state. If the last step cannot be checked, it remains submitted and unverified. In either case, remaining planned writes stop. Inspect the relevant control before deciding what to do next.
 
 ### Application-scoped permission and control search
 
@@ -110,7 +118,7 @@ Tool calls appear in conversation order as collapsed records. Expand a record to
 
 Only data retained by the server can be displayed.
 
-A completed UI action batch means its steps were dispatched; the application state remains unverified until separately observed. An exact-send result separates a validated receipt (`receipt_status=verified`) from the business effect (`business_effect=sent`, `not_sent`, or `unknown`). Only `sent` confirms that sending was observed. A definitely-not-sent receipt is shown as a returned result rather than a successful send; an unknown outcome must not be blindly retried.
+UI receipts can confirm individual controls. The final result in the application still needs separate confirmation. An exact-send result separates a validated receipt (`receipt_status=verified`) from the business effect (`business_effect=sent`, `not_sent`, or `unknown`). Only `sent` confirms that sending was observed. A definitely-not-sent receipt is shown as a returned result rather than a successful send; an unknown outcome must not be blindly retried.
 
 On Web and Tauri, pages open to the same conversation sync saved messages, approval records, and tool results. When the model provides reasoning, it appears before the corresponding tool call. Expand a tool card to see its inputs. Outputs appear after the tool returns a result. When a call requires approval, you can inspect the inputs before following the approval prompt.
 
@@ -146,11 +154,11 @@ Background Command+A did not work in that environment; other applications and OS
 
 ### Batch UI and background input (trial)
 
-A batch can contain 1 to 20 steps. Check the app, window and input for each step before approving. Each batch uses one application grant use. Steps run in order within a 30-second limit and stop at the first error. Completed steps are not rolled back or automatically retried.
+A semantic UI batch can contain up to 20 steps and a background input batch up to 64. Check the app, window and input for each step before approving. Each batch consumes one use of the application grant. Steps run in order and stop at the first error. Completed steps are not rolled back or automatically retried.
 
 There is no fixed inter-step delay beyond native input event timing. Split asynchronous dependencies such as opening windows or changing layouts into separate batches with a UI/window screenshot read between them. Prefer semantic UI; use background input with a window screenshot only when semantic actions are impractical.
 
-Success returns the completed count. An execution failure returns only the failing step number, its error and whether that step may have taken effect. Earlier steps completed native dispatch; later steps did not run. Whole-batch preflight failure explicitly reports that no steps ran. Original arguments remain in the folded tool record. Native dispatch does not verify the intended application state: the AI must read back. Errors need no user acknowledgement and do not block new authorized calls.
+Expand the tool record to see the original arguments and receipt. If preflight fails, no steps ran. If execution stops, check which step stopped the batch, how many earlier steps completed and whether the stopping step may have had an effect. Later steps did not run.
 
 For macOS application tasks, first search running applications by localized and English names, then inspect controls using the returned application ID. If a complete application search finds no match, launch the app through an authorized mechanism and query again; do not repeatedly increase control search depth or equate a non-running app with an uninstalled app. An observed foreground reference already identifying the target app can be used directly.
 
@@ -184,7 +192,7 @@ Background scroll requires an explicit `position: {x,y}` in the current original
 
 Read UI or a screenshot afterward; unchanged content requires reconsidering the target before increasing distance, and repeated failure must be reported accurately.
 
-Execution receipts omit the constant `application_state_verified` field. `status` describes native dispatch only; the agent checks the intended outcome by reading UI or screenshots.
+For background input, check the current interface or a new screenshot to confirm the effect.
 
 Select the application and controls again after switching desktop sessions.
 
@@ -192,4 +200,4 @@ Manual semantic UI previews under observation and troubleshooting, including del
 
 Under observation and troubleshooting, Desktop status shows the operating system and foreground application. Semantic UI previews list application or control names, types, values and supported actions, with a notice for truncated results. Raw results for both previews are available in collapsed Technical details. Viewing results does not authorize actions.
 
-AI inspects controls before choosing background clicks and prefers supported semantic actions. Self-only UI reads cannot be combined with search queries; invalid calls return corrected examples. Truncated searches prompt a deeper or narrower read rather than a claim of unsupported UI. Batch receipts confirm dispatch; AI checks the actual result and continues corrections within approved scope.
+AI inspects controls before choosing background clicks and prefers supported semantic actions. Self-only UI reads cannot be combined with search queries; invalid calls return corrected examples. Truncated searches prompt a deeper or narrower read rather than a claim of unsupported UI. Background input receipts confirm dispatch. AI checks the actual result and continues corrections within approved scope.

@@ -340,6 +340,7 @@ async fn invalid_action_replies_in_order_without_starting_or_requeueing() {
         cold_start_waits: &mut ColdStartWaits::default(),
     }
     .start(ComputerActionPlanPayload {
+        ui_readback: crate::model::settings::DEFAULT_UI_READBACK,
         request_id: "invalid".into(),
         connection_id: None,
         plan,
@@ -366,4 +367,57 @@ async fn invalid_action_replies_in_order_without_starting_or_requeueing() {
     );
     assert!(writer_rx.try_recv().is_err());
     assert!(requeue_rx.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn cold_start_requeues_the_dispatched_ui_readback_snapshot() {
+    use super::super::{QuotaClient, Settings, SharedSettings, computer_action::Dispatch};
+    use desk_ipc_protocol::message::{
+        ComputerActionPlanPayload, ServiceToWorker, UiReadbackTuning,
+    };
+    let (control, gate) = control(false);
+    let broker = Arc::new(ComputerUseBroker::new());
+    broker.install_input_window(Some(control.window()));
+    let mut plan = plan(jiff::SignedDuration::from_secs(30));
+    plan.actions[0].target.expires_at = plan.expires_at.clone();
+    plan.validate().unwrap();
+    let ui_readback = UiReadbackTuning {
+        initial_delay_ms: 100,
+        retries: 1,
+        batch_budget_ms: 240,
+    };
+    let (writer_tx, mut writer_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (action_requeue_tx, mut requeue_rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut waits = ColdStartWaits::default();
+    Dispatch {
+        computer_use_broker: &broker,
+        shared_settings: &Arc::new(SharedSettings::from(Settings::default())),
+        worker_data_dir: None,
+        file_recovery_quota: &QuotaClient::new(writer_tx.clone()),
+        writer_tx: &writer_tx,
+        action_requeue_tx: &action_requeue_tx,
+        cold_start_waits: &mut waits,
+    }
+    .start(ComputerActionPlanPayload {
+        request_id: "queued".into(),
+        connection_id: None,
+        plan: plan.clone(),
+        ui_readback,
+        file_recovery: None,
+        turn_authority: None,
+    })
+    .await;
+    open_gate(&gate);
+    assert!(writer_rx.try_recv().is_err());
+    let Some(Some(ServiceToWorker::ComputerActionPlan(payload))) =
+        tokio::time::timeout(Duration::from_secs(5), requeue_rx.recv())
+            .await
+            .unwrap()
+    else {
+        panic!("expected the queued UI action")
+    };
+    assert_eq!(payload.ui_readback, ui_readback);
+    assert_eq!(payload.plan, plan);
+    assert_eq!(waits.finish(&plan), Some(Ok(())));
+    control.shutdown().await;
 }

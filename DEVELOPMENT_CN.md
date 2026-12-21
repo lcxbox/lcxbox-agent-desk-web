@@ -220,6 +220,7 @@ npm run build
 - `auto_start` 控制 Default 模式的登录启动。Windows、Linux 省略该键时保留系统现状，macOS 读取 LaunchAgent 实况。
 - `webrtc_ice_disconnected_timeout_secs`、`webrtc_ice_failed_timeout_secs` 默认 5 秒、15 秒，新建连接读取。
 - `worker_heartbeat_watchdog_enabled` 默认开启，`worker_heartbeat_timeout_secs` 默认 30 秒。仅系统服务读取，每 5 秒检查一次。
+- `ui_readback_initial_delay_ms`、`ui_readback_retries` 和 `ui_readback_batch_budget_ms` 控制[控件状态回读](docs/zh/config/config-toml.md#ui-readback)。daemon 派发时将本机生效值随动作交给 worker，冷启动排队保留原值。更新 IPC 布局时同步升级并重启 daemon 和所有 worker。
 
 #### 日志设置 [log]
 

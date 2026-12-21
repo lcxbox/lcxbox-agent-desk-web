@@ -30,7 +30,6 @@ mod pressure;
 mod repeat;
 mod terminal_input;
 mod title;
-mod toggle_readback;
 
 use crate::model_message_labels::ServerResultSource;
 use desk_agent_protocol::browser_control::{
@@ -4019,17 +4018,47 @@ pub(crate) struct GrantRequired {
     pub command_policy: Option<Box<crate::command_confirmation::CommandPolicyContext>>,
 }
 
-/// Run one validated mutating tool call: approval + execution via the seam, then
-/// translate its terminal [`ExecOutcome`] into the conversation + execution state.
-///
-/// Before the (possibly long) approval wait the turn is persisted as
-/// [`TurnState::AwaitingApproval`] so other instances / the UI can observe it; it
-/// is restored to `Running` afterward for any read-only follow-up. On a non-success
-/// outcome `halted` is set so the rest of the turn's calls are not executed.
 pub(super) const DEPENDENT_WAIT_SKIPPED: &str = "not executed: prior UI write on this device did not confirm execution before waiting. Read the current UI before retrying.";
 
 pub(super) fn is_ui_write_tool(name: &str) -> bool {
     matches!(name, "execute_ui_actions" | "send_background_input")
+}
+
+const WRITE_DEFERRED: &str = "not executed: an earlier UI action needs reconciliation. Review its result before choosing another write. Never replay the batch.";
+
+fn defer_write(effect: ToolEffect, prior: &[crate::session::PriorUiWriteState]) -> bool {
+    matches!(
+        effect,
+        ToolEffect::Mutating | ToolEffect::ExternalWrite | ToolEffect::MemoryWrite
+    ) && prior.iter().any(|write| write.needs_replan)
+}
+
+// The host has already dispatched this resolved call. A pending receipt
+// must fence the group even when a later completion races with a read.
+fn pending_ui_check(call: &crate::chat::ToolCall) -> bool {
+    use desk_agent_protocol::computer_use::UiSemanticAction;
+    if call.name != "execute_ui_actions" {
+        return false;
+    }
+    // Only the action kinds matter. The resolved batch can also include a
+    // selected device route and native target metadata.
+    #[derive(serde::Deserialize)]
+    struct Step {
+        action: UiSemanticAction,
+    }
+    #[derive(serde::Deserialize)]
+    struct Batch {
+        action: UiSemanticAction,
+        remaining_steps: Vec<Step>,
+    }
+    let Ok(batch) = serde_json::from_str::<Batch>(&call.arguments_json) else {
+        return true;
+    };
+    crate::application_batch::requires_ui_check(&batch.action)
+        || batch
+            .remaining_steps
+            .iter()
+            .any(|step| crate::application_batch::requires_ui_check(&step.action))
 }
 
 pub(super) fn is_conditional_ui_wait(call: &crate::chat::ToolCall) -> bool {
@@ -4141,6 +4170,7 @@ pub(super) fn should_skip_dependent_ui_wait<F: FnMut() -> String>(
 pub(super) struct MutatingRunResult {
     pub loop_outcome: Option<LoopOutcome>,
     pub executed: bool,
+    pub needs_replan: bool,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -4160,6 +4190,7 @@ async fn run_mutating<F: FnMut() -> String>(
     let not_executed = || MutatingRunResult {
         loop_outcome: None,
         executed: false,
+        needs_replan: false,
     };
     // Repeated reviewer refusals of one tool need the owner, not another attempt.
     // Other tools stay available, so the agent may pursue a different method.
@@ -4361,6 +4392,7 @@ async fn run_mutating<F: FnMut() -> String>(
     let mut ack_event_id: Option<String> = None;
     let mut terminal_outcome: Option<LoopOutcome> = None;
     let mut executed = false;
+    let mut needs_replan = false;
     let failed = matches!(&outcome, Ok(ExecOutcome::Failed { .. }));
     match outcome {
         Ok(ExecOutcome::Executed {
@@ -4400,15 +4432,23 @@ async fn run_mutating<F: FnMut() -> String>(
             };
             let mut outcome =
                 crate::chat::device_result_status(&call.name, &output.content, failed);
+            if call.name == "execute_ui_actions" {
+                // Only the host's accepted output can set this state. Replayed
+                // messages, model text and subsequent reads cannot clear it.
+                needs_replan = crate::application_batch::ui_checks(&output.content)
+                    .and_then(|checks| checks.last().map(|check| check.state))
+                    .is_some_and(|state| {
+                        matches!(
+                            state,
+                            crate::application_batch::UiCheckState::Unavailable
+                                | crate::application_batch::UiCheckState::Mismatched
+                        )
+                    });
+            }
             let eligible = output.directory_registration;
             let created = (call.name == crate::work_directory::TOOL && !failed)
                 .then(|| serde_json::from_str(&output.content).ok())
                 .flatten();
-            if !failed && call.name == "execute_ui_actions" && remaining_calls.is_empty() {
-                session
-                    .ui_references
-                    .note_action_receipt(message_id.clone());
-            }
             let failure = append_reviewed_tool_result(
                 deps,
                 session,
@@ -4574,6 +4614,7 @@ async fn run_mutating<F: FnMut() -> String>(
             ));
         }
         Ok(ExecOutcome::Unknown(id)) => {
+            needs_replan = pending_ui_check(call);
             session.ui_references.unknown_file_outcome(&call.id);
             // §6: close the conversation with a placeholder tool result (so the
             // model history stays well-formed) and record the unknown outcome; a
@@ -4597,6 +4638,7 @@ async fn run_mutating<F: FnMut() -> String>(
             finish_tool_as(session, &call.id, false, sink, ToolStatus::Unknown);
         }
         Ok(ExecOutcome::Dispatched(id)) => {
+            needs_replan = pending_ui_check(call);
             // Background task model: close the tool call now with a task-id result (a
             // well-formed message the loop never rewrites) and record the outstanding
             // dispatch. The real result is appended later as a completion
@@ -4667,6 +4709,7 @@ async fn run_mutating<F: FnMut() -> String>(
                     target,
                     executed,
                     paused,
+                    needs_replan,
                 );
             }
         }
@@ -4687,6 +4730,7 @@ async fn run_mutating<F: FnMut() -> String>(
     Ok(MutatingRunResult {
         loop_outcome: terminal_outcome,
         executed,
+        needs_replan,
     })
 }
 
@@ -4897,9 +4941,6 @@ async fn run_wait<F: FnMut() -> String>(
             // before the first save of the completion, so a restart after it
             // never finds the wait call open behind that completion.
             session.conversation.insert(completion_position, message);
-            if !failed && data_envelope.provenance.source_tool_name == "execute_ui_actions" {
-                session.ui_references.note_action_receipt(event_id.clone());
-            }
             deliver_pending_results(deps, session).await?;
             ack_event_id = Some(event_id);
             finish_tool(session, &call.id, !failed, sink);

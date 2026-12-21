@@ -83,9 +83,8 @@ pub(super) async fn run<M: FnMut() -> String>(
         prior_ui_writes,
         finalization,
     } = step;
-    // Mutating tools in one step run serially; once one fails, times out, or
-    // goes to an unknown outcome at execution, the rest of the step's calls
-    // are not executed. `halted` holds the skip note.
+    // A failed call closes the group. Pending UI checks and unavailable
+    // final checks defer writes separately so reads can still run.
     let mut halted = halted;
     let mut deferred_unknown_events: Vec<(crate::session::ActionIdentity, ChatMessage)> =
         Vec::new();
@@ -395,6 +394,18 @@ pub(super) async fn run<M: FnMut() -> String>(
             )?;
             continue;
         };
+        if defer_write(tool.effect, prior_ui_writes) {
+            append_internal_tool_result(
+                session,
+                parent_envelope,
+                (state.mint)(),
+                &call.id,
+                &crate::model_content::ModelContent::constant(WRITE_DEFERRED),
+                ServerResultSource::HaltedToolCall,
+            )?;
+            finish_tool_as(session, &call.id, false, sink, ToolStatus::NotExecuted);
+            continue;
+        }
         if continuation && !continuable(tool.effect) {
             append_internal_tool_result(
                 session,
@@ -518,6 +529,7 @@ pub(super) async fn run<M: FnMut() -> String>(
                 crate::session::PriorUiWriteTarget::Unknown,
                 false,
                 false,
+                false,
             );
         }
         let resolved_call = match crate::ui_model_ids::resolve_session_call_with_context(
@@ -570,6 +582,7 @@ pub(super) async fn run<M: FnMut() -> String>(
                 prior_ui_writes,
                 &call.id,
                 resolve_ui_write_target(session, call),
+                false,
                 false,
                 false,
             );
@@ -1032,6 +1045,7 @@ pub(super) async fn run<M: FnMut() -> String>(
                 let MutatingRunResult {
                     loop_outcome,
                     executed,
+                    needs_replan,
                 } = crate::future::checked_boxed(|| {
                     run_mutating(
                         deps,
@@ -1055,6 +1069,7 @@ pub(super) async fn run<M: FnMut() -> String>(
                         resolve_ui_write_target(session, call),
                         executed,
                         false,
+                        needs_replan,
                     );
                 }
                 if let Some(outcome) = loop_outcome {
