@@ -297,6 +297,9 @@ pub struct UiWaitReport {
     Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
 )]
 pub struct UiInspectParams {
+    /// Host-bound lifecycle checks. Never exposed as model input.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub retirement_candidates: Vec<UiRetirementTarget>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wait: Option<UiWait>,
     /// Explicit opt-in to bounded enumeration when no selection is supplied.
@@ -437,6 +440,9 @@ pub struct UiWindowProjection {
     Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
 )]
 pub struct UiInspectOutput {
+    /// Confirmed subset of the request's lifecycle checks.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub retirements: Vec<UiRetirementTarget>,
     /// Opaque native owner for all controls in this observation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub application_token: Option<String>,
@@ -4132,6 +4138,20 @@ pub fn validate_role_filters(roles: &[String]) -> bool {
             .all(|role| !role.trim().is_empty() && role.len() <= 64)
 }
 
+pub const MAX_UI_RETIREMENT_CANDIDATES: usize = 16;
+
+/// An opaque application instance and, optionally, its specific window.
+/// A window's destruction does not imply that the process has exited.
+#[derive(
+    Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
+)]
+#[serde(deny_unknown_fields)]
+pub struct UiRetirementTarget {
+    pub application: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window: Option<String>,
+}
+
 impl UiInspectParams {
     /// Drops empty role filters so they do not disable `overview`.
     pub fn normalize(&mut self) {
@@ -4144,6 +4164,17 @@ impl UiInspectParams {
     }
 
     pub fn validate_selection(&self) -> Result<(), &'static str> {
+        if !self.retirement_candidates.is_empty()
+            && (self.wait.is_some()
+                || self.retirement_candidates.len() > MAX_UI_RETIREMENT_CANDIDATES
+                || self.retirement_candidates.iter().any(|target| {
+                    std::iter::once(&target.application)
+                        .chain(target.window.iter())
+                        .any(|token| token.is_empty() || token.len() > 128)
+                }))
+        {
+            return Err("invalid desktop UI lifecycle checks");
+        }
         if self.query.as_ref().is_some_and(|q| {
             crate::validate_device_query(q.query.as_deref(), q.regex, q.case_sensitive).is_err()
                 || !validate_role_filters(&q.roles)
@@ -4275,6 +4306,7 @@ mod required_ui_search_tests {
     #[test]
     fn only_a_real_filter_or_single_element_read_avoids_enumeration_opt_in() {
         let mut params = UiInspectParams {
+            retirement_candidates: vec![],
             wait: None,
             allow_unfiltered: false,
             overview: true,
@@ -4326,6 +4358,7 @@ mod required_ui_search_tests {
             object_kind: ObjectKind::Window,
         };
         let mut focused = UiInspectParams {
+            retirement_candidates: vec![],
             wait: None,
             allow_unfiltered: false,
             overview: true,
@@ -4366,6 +4399,7 @@ mod required_ui_search_tests {
 
         // roles cannot combine with wait, and max 8 / <=64 bytes.
         let mut with_roles = UiInspectParams {
+            retirement_candidates: vec![],
             wait: Some(UiWait {
                 condition: UiWaitCondition::Appeared,
                 desired: None,

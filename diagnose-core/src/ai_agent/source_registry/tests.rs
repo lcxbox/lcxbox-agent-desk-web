@@ -83,6 +83,7 @@ fn provider_result(capability: &str) -> DataEnvelope {
         registry,
         &call,
         &ToolRunOutput {
+            ui_retirements: vec![],
             directory_registration: false,
             authorization: None,
             format: ToolOutputFormat::Text,

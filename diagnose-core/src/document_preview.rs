@@ -67,6 +67,7 @@ mod tests {
             },
         ));
         let output = ToolRunOutput {
+            ui_retirements: vec![],
             directory_registration: false,
             authorization: None,
             format: ToolOutputFormat::Text,

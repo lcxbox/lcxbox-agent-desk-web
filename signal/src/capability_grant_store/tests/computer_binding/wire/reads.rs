@@ -471,6 +471,7 @@ async fn browser_wire_case_inner() {
                 assert!(dispatcher.send_original(work.id).await.unwrap());
                 foreground_closed.notify_one();
                 return Ok(desk_diagnose_core::seam::ToolRunOutput {
+                    ui_retirements: vec![],
                     directory_registration: false,
                     authorization: None,
                     format: desk_diagnose_core::seam::ToolOutputFormat::Text,
@@ -507,6 +508,7 @@ async fn browser_wire_case_inner() {
                 ExecOutcome::Unknown(_) if late => {
                     foreground_closed.notify_one();
                     Ok(desk_diagnose_core::seam::ToolRunOutput {
+                        ui_retirements: vec![],
                         directory_registration: false,
                         authorization: None,
                         format: desk_diagnose_core::seam::ToolOutputFormat::Text,
@@ -559,6 +561,7 @@ async fn browser_wire_case_inner() {
                     assert!(dispatcher.send_original(action.work_id).await.unwrap());
                     foreground_closed.notify_one();
                     Ok(desk_diagnose_core::seam::ToolRunOutput {
+                        ui_retirements: vec![],
                         directory_registration: false,
                         authorization: None,
                         format: desk_diagnose_core::seam::ToolOutputFormat::Text,

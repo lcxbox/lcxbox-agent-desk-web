@@ -914,7 +914,15 @@ pub fn project_request(original: &crate::seam::ModelRequest) -> crate::seam::Mod
     };
     request.result_locators = locators.clone();
     let mut deliveries = crate::model_context::tool_history::projections(&request);
-    let mut visible_ui = crate::model_context::ui_delta::Visible::default();
+    for locator in &mut request.result_locators {
+        if matches!(
+            locator.replay,
+            crate::model_context::tool_history::Replay::UiReceipt(_)
+        ) && !deliveries.contains_key(&locator.message_id)
+        {
+            locator.replay = crate::model_context::tool_history::Replay::Full;
+        }
+    }
     for message in &mut request.messages {
         message.sent_model_output = None;
         project_model_message(
@@ -965,7 +973,7 @@ pub fn project_request(original: &crate::seam::ModelRequest) -> crate::seam::Mod
             if let Some(refs) = request.ui_references.as_ref()
                 && let Some(l) = locators.iter().find(|l| l.message_id == message.message_id)
             {
-                visible_ui.project(message, &l.replay, refs);
+                crate::model_context::ui_latest::project(message, &l.replay, refs);
             }
             if let Some(delivery) = deliveries.remove(&message.message_id) {
                 crate::model_context::tool_history::render(message, delivery);
@@ -1248,6 +1256,8 @@ pub(crate) fn project_model_message(
     locators: &[crate::result_model_ids::ResultLocator],
     use_case: crate::model_profile::ModelUseCase,
 ) {
+    // Lifecycle evidence is for selecting the view, never a model attribute.
+    message.ui_retirements.clear();
     if use_case == crate::model_profile::ModelUseCase::Approval {
         project_review_message(message, references, locators);
     }

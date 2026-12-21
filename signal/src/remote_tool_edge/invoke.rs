@@ -1,4 +1,5 @@
 use super::*;
+use desk_agent_protocol::computer_use::UiRetirementTarget;
 
 // Dropping the caller during a handoff must not leave a live result channel.
 struct PendingRead<'a>(&'a SignalRemoteToolPendingStore, &'a str);
@@ -17,10 +18,11 @@ impl SignalAiAgentTools {
         limits: &'a CapabilityGrantLimits,
         source: &'a desk_diagnose_core::file_model_input::CallAuthority,
         authority_expiry: u64,
+        candidates: Vec<UiRetirementTarget>,
     ) -> std::pin::Pin<
         Box<impl std::future::Future<Output = Result<ToolRunOutput, ProviderInvokeError>> + 'a>,
     > {
-        Box::pin(self.invoke_inner(call, limits, source, authority_expiry))
+        Box::pin(self.invoke_inner(call, limits, source, authority_expiry, candidates))
     }
 
     pub(super) async fn invoke_inner(
@@ -29,6 +31,7 @@ impl SignalAiAgentTools {
         limits: &CapabilityGrantLimits,
         source: &desk_diagnose_core::file_model_input::CallAuthority,
         authority_expiry: u64,
+        candidates: Vec<UiRetirementTarget>,
     ) -> Result<ToolRunOutput, ProviderInvokeError> {
         if call.name == WEB_FETCH_TOOL_NAME {
             let validated = validate_fetch_arguments(call)?;
@@ -181,12 +184,24 @@ impl SignalAiAgentTools {
         {
             params.conversation_id = self.run_id.clone();
         }
+        if let OperationInput::ReadContext(ReadContextInput {
+            kind: ContextKind::DesktopUiInspect(params),
+        }) = &mut input
+        {
+            params.retirement_candidates = candidates;
+        }
         desk_diagnose_core::provider_preflight::read::limits::bind(
             &self.provider_registry,
             call,
             &mut input,
             limits,
         )?;
+        let candidates = match &input {
+            OperationInput::ReadContext(ReadContextInput {
+                kind: ContextKind::DesktopUiInspect(params),
+            }) => Some(params.retirement_candidates.clone()),
+            _ => None,
+        };
         let envelope_expiry = object_expiry
             .and_then(|expiry| {
                 desk_utils::datetime::parse_rfc3339(&expiry)
@@ -408,7 +423,8 @@ impl SignalAiAgentTools {
         }
         match output.outcome {
             AgentOutcome::Ok(value) => {
-                let output = ToolRunOutput {
+                let mut output = ToolRunOutput {
+                    ui_retirements: vec![],
                     directory_registration: false,
                     authorization: None,
                     format: desk_diagnose_core::seam::ToolOutputFormat::operation(&value),
@@ -429,26 +445,31 @@ impl SignalAiAgentTools {
                         result_digest_sha256.clone(),
                     )
                 })?;
-                Ok(ToolRunOutput {
-                    directory_registration: false,
-                    authorization: None,
-                    format: desk_diagnose_core::seam::ToolOutputFormat::operation(&value),
-                    content: desk_diagnose_core::ui_model_output::serialize(&value).map_err(
-                        |_| {
+                output.content =
+                    desk_diagnose_core::ui_model_output::serialize(&value).map_err(|_| {
+                        ProviderInvokeError::known(
+                            error(
+                                AgentErrorKind::Internal,
+                                "UI output serialization failed",
+                                false,
+                                true,
+                            ),
+                            CapabilityDispatchOutcome::Succeeded,
+                            result_digest_sha256.clone(),
+                        )
+                    })?;
+                if let Some(candidates) = candidates {
+                    desk_diagnose_core::ui_retirement::extract(&mut output, &candidates).map_err(
+                        |error| {
                             ProviderInvokeError::known(
-                                error(
-                                    AgentErrorKind::Internal,
-                                    "UI output serialization failed",
-                                    false,
-                                    true,
-                                ),
+                                error,
                                 CapabilityDispatchOutcome::Succeeded,
                                 result_digest_sha256,
                             )
                         },
-                    )?,
-                    ..output
-                })
+                    )?;
+                }
+                Ok(output)
             }
             AgentOutcome::Err(remote_error) => Err(ProviderInvokeError::known(
                 remote_error,

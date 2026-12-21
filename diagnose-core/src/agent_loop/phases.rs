@@ -44,35 +44,48 @@ type PromptPhase<'a> =
 type RuntimePhase<'a> =
     Pin<Box<dyn Future<Output = Result<PhaseResult<ContextPhase<'a>>, AgentError>> + 'a>>;
 
+pub(super) fn sync_history_spec(
+    request: &mut ModelRequest,
+    registry: &[RegisteredTool],
+    expose: bool,
+) -> bool {
+    let name = crate::conversation_history::LOAD_CONVERSATION_HISTORY_TOOL_NAME;
+    let present = request.tools.iter().any(|spec| spec.name == name);
+    if !expose {
+        request.tools.retain(|spec| spec.name != name);
+        return present;
+    }
+    if !present && let Some(tool) = registry.iter().find(|t| t.name() == name) {
+        request.tools.push(tool.spec.clone());
+        request.tools.sort_by(|a, b| a.name.cmp(&b.name));
+        return true;
+    }
+    false
+}
+
 /// Keep the dispatch definitions native and charge only the advertised copy.
 pub(super) fn sync_history_tool(
     request: &mut ModelRequest,
     owned_exposed: &mut Vec<RegisteredTool>,
     registry: &[RegisteredTool],
-    adopted_checkpoint: bool,
+    needs_history: bool,
     can_load: bool,
     tool_spec_bytes: usize,
 ) -> Result<usize, AgentError> {
     let history_tool_name = crate::conversation_history::LOAD_CONVERSATION_HISTORY_TOOL_NAME;
-    let mut tools_changed = false;
-    if !adopted_checkpoint {
-        let before = request.tools.len();
+    let expose = needs_history && can_load;
+    let tools_changed = sync_history_spec(request, registry, expose);
+    if !expose {
         owned_exposed.retain(|tool| tool.name() != history_tool_name);
-        request.tools.retain(|spec| spec.name != history_tool_name);
-        tools_changed = request.tools.len() != before;
-    } else if can_load
-        && !owned_exposed
-            .iter()
-            .any(|tool| tool.name() == history_tool_name)
+    } else if !owned_exposed
+        .iter()
+        .any(|tool| tool.name() == history_tool_name)
         && let Some(history_tool) = registry
             .iter()
             .find(|tool| tool.name() == history_tool_name)
     {
         owned_exposed.push(history_tool.clone());
         owned_exposed.sort_by(|a, b| a.name().cmp(b.name()));
-        request.tools.push(history_tool.spec.clone());
-        request.tools.sort_by(|a, b| a.name.cmp(&b.name));
-        tools_changed = true;
     }
     Ok(if tools_changed {
         let mut tools = request.tools.clone();
@@ -910,12 +923,10 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
     if adjustment {
         exposed.clear();
     }
-    if !session
-        .model_context_state
-        .entries
-        .iter()
-        .any(|entry| entry.checkpoint.is_some())
-    {
+    if !session.model_context_state.entries.iter().any(|entry| {
+        entry.policy_key == pinned_context.key()
+            && (entry.checkpoint.is_some() || entry.tools.needs_history())
+    }) {
         exposed.retain(|tool| {
             tool.name() != crate::conversation_history::LOAD_CONVERSATION_HISTORY_TOOL_NAME
         });
@@ -1935,22 +1946,22 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                         &mut history_policy,
                         &mut state.compression_attempted,
                         &mut state.pressure_release_step,
-                        if goal_control_only
-                            || adjustment
-                            || deps
-                                .max_steps_per_turn
-                                .saturating_sub(session.current_turn_steps)
-                                < 2
+                        if goal_control_only || adjustment {
+                            None
+                        } else if deps
+                            .max_steps_per_turn
+                            .saturating_sub(session.current_turn_steps)
+                            < 2
                             || crate::focus_epoch::MAX_FOCUS_EPOCH_STEPS
                                 .saturating_sub(session.focus_epoch.steps_used)
                                 < 2
                         {
-                            0
+                            Some(0)
                         } else {
-                            state.repeats.remaining(
+                            Some(state.repeats.remaining(
                                 crate::conversation_history::LOAD_CONVERSATION_HISTORY_TOOL_NAME,
                                 deps.max_same_tool_per_turn,
-                            )
+                            ))
                         },
                         &request,
                         &unavailable_attachment_ids,
@@ -1966,8 +1977,7 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                     }
                     Err(error) => return Err(error),
                 };
-                // Sync `load_conversation_history` exposure with whether the
-                // active view actually adopted a checkpoint summary.
+                // Both checkpoints and inline historical receipts require recall.
                 let adopted_checkpoint = context_view
                     .messages
                     .iter()
@@ -2076,6 +2086,11 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                     agent_data::current::prepare(deps, session, &mut request, turn_id)
                 })
                 .await?;
+                // Current memory preparation may have reloaded the committed alias
+                // table. Keep candidate aliases private until this reply is saved.
+                if let Some(refs) = &mut request.ui_references {
+                    refs.register_message_ids(context_view.tools.aliases())?;
+                }
                 let mut usage_policy = history_policy.clone();
                 usage_policy.request_overhead_bytes = usage_policy
                     .request_overhead_bytes

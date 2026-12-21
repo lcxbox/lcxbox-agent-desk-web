@@ -358,6 +358,7 @@ fn project_results(
         "results": results,
     });
     Ok(ToolRunOutput {
+        ui_retirements: vec![],
         directory_registration: false,
         authorization: None,
         format: desk_diagnose_core::seam::ToolOutputFormat::Json,

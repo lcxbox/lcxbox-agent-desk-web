@@ -77,6 +77,7 @@ pub(super) async fn run<F: FnMut() -> String>(
                 )?;
                 Ok(crate::seam::ReadOutcome::Completed {
                     output: crate::seam::ToolRunOutput {
+                        ui_retirements: vec![],
                         directory_registration: false,
                         authorization: None,
                         format: crate::seam::ToolOutputFormat::Json,

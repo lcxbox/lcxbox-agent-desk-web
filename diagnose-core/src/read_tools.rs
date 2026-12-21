@@ -707,6 +707,7 @@ pub fn build_read_operation(call: &ToolCall) -> Result<(Capability, OperationInp
                 return Err(bad_arguments("max_depth must be between 1 and 16"));
             }
             let mut params = UiInspectParams {
+                retirement_candidates: vec![],
                 wait: args.wait,
                 allow_unfiltered: args.allow_unfiltered,
                 overview: args.overview,

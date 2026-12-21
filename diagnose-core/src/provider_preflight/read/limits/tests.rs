@@ -25,6 +25,7 @@ fn limit(bytes: u64, items: u32) -> CapabilityGrantLimits {
 }
 fn output(value: ReadContextOutput) -> ToolRunOutput {
     ToolRunOutput {
+        ui_retirements: vec![],
         directory_registration: false,
         authorization: None,
         format: crate::seam::ToolOutputFormat::Text,
@@ -119,6 +120,7 @@ fn read_output_limits_count_wire_bytes_and_actual_projections() {
     assert!(validate_output(&registry, &meta_call, &metadata, &limit(4096, 1)).is_err());
     validate_output(&registry, &meta_call, &metadata, &limit(4096, 2)).unwrap();
     let screen = ToolRunOutput {
+        ui_retirements: vec![],
         directory_registration: false,
         authorization: None,
         format: crate::seam::ToolOutputFormat::Text,
@@ -166,6 +168,7 @@ fn desktop_ui_limits_narrow_request_and_count_returned_nodes() {
         supported_actions: vec![],
     };
     let ui_output = output(ReadContextOutput::DesktopUiInspect(UiInspectOutput {
+        retirements: vec![],
         application_token: None,
         wait: None,
         snapshot_id: "snapshot".into(),
@@ -179,6 +182,47 @@ fn desktop_ui_limits_narrow_request_and_count_returned_nodes() {
     }));
     assert!(validate_output(&registry, &ui_call, &ui_output, &limit(4096, 1)).is_err());
     validate_output(&registry, &ui_call, &ui_output, &limit(4096, 2)).unwrap();
+
+    let target = UiRetirementTarget {
+        application: "past".into(),
+        window: None,
+    };
+    let (_, mut operation) = build_read_operation(&ui_call).unwrap();
+    let OperationInput::ReadContext(input) = &mut operation else {
+        unreachable!()
+    };
+    let ContextKind::DesktopUiInspect(params) = &mut input.kind else {
+        unreachable!()
+    };
+    params.retirement_candidates = vec![target.clone(); 3];
+    bind(&registry, &ui_call, &mut operation, &limit(4096, 2)).unwrap();
+    let OperationInput::ReadContext(input) = operation else {
+        unreachable!()
+    };
+    let ContextKind::DesktopUiInspect(params) = input.kind else {
+        unreachable!()
+    };
+    assert_eq!(params.retirement_candidates, std::slice::from_ref(&target));
+    let mut result = serde_json::from_str::<serde_json::Value>(&ui_output.content).unwrap();
+    result["ReadContext"]["DesktopUiInspect"]["retirements"] = serde_json::json!([target]);
+    let mut extra = ToolRunOutput {
+        content: result.to_string(),
+        ..ui_output
+    };
+    assert!(validate_output(&registry, &ui_call, &extra, &limit(4096, 2)).is_err());
+    assert!(
+        validate_output(
+            &registry,
+            &ui_call,
+            &extra,
+            &limit(extra.content.len() as u64 - 1, 3)
+        )
+        .is_err()
+    );
+    validate_output(&registry, &ui_call, &extra, &limit(4096, 3)).unwrap();
+    crate::ui_retirement::extract(&mut extra, &params.retirement_candidates).unwrap();
+    assert!(!extra.content.contains("past"));
+    assert_eq!(extra.ui_retirements, [target]);
 }
 
 #[test]
@@ -211,6 +255,7 @@ fn central_web_output_is_schema_checked_and_narrowed_by_the_grant() {
         arguments_json: serde_json::json!({"query":"Rust language","max_results":2}).to_string(),
     };
     let search = ToolRunOutput {
+        ui_retirements: vec![],
         directory_registration: false,
         authorization: None,
         format: crate::seam::ToolOutputFormat::Text,
@@ -265,6 +310,7 @@ fn central_web_output_is_schema_checked_and_narrowed_by_the_grant() {
             &registry,
             &search_call,
             &ToolRunOutput {
+                ui_retirements: vec![],
                 directory_registration: false,
                 authorization: None,
                 format: crate::seam::ToolOutputFormat::Text,
@@ -283,6 +329,7 @@ fn central_web_output_is_schema_checked_and_narrowed_by_the_grant() {
         arguments_json: serde_json::json!({"url":"https://example.com/"}).to_string(),
     };
     let fetch = ToolRunOutput {
+        ui_retirements: vec![],
         directory_registration: false,
         authorization: None,
         format: crate::seam::ToolOutputFormat::Text,

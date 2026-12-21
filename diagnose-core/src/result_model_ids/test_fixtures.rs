@@ -1,4 +1,4 @@
-//! Typed file receipts shared by the request planner and both host wire tests.
+//! Typed receipts shared by the request planner and both host wire tests.
 use super::*;
 use crate::{chat::ToolCall, seam::ModelRequest, session::PersistedAgentSession};
 use desk_agent_protocol::{
@@ -165,5 +165,53 @@ pub fn overlapping_reads() -> ModelRequest {
         .active
         .insert("receipt-one".into(), Default::default());
     crate::model_context::tool_history::file_overlap::select(&mut request, &history);
+    request
+}
+
+pub fn ui_latest() -> ModelRequest {
+    use crate::{
+        model_context::tool_history::{Replay, UiReceiptReason},
+        ui_references::UiReferenceState,
+    };
+    let mut messages = Vec::new();
+    let mut refs = UiReferenceState::default();
+    for id in ["prior", "current"] {
+        let token = format!("native-opaque-{id}");
+        let mut batch = evidence(
+            "inspect_desktop_ui",
+            id,
+            json!({}),
+            json!({"ReadContext":{"DesktopUiInspect":{
+                "application_token":"native-owner","adapter":{"kind":"macos_accessibility","version":"1"},
+                "snapshot_id":id, "truncated":false,"nodes":[{
+                    "object_ref":{"object_kind":"ui_element","token":token,"snapshot_id":id,"expires_at":""},
+                    "location":{"status":"unavailable"},"element_id":token,"name":format!("Button {id}"),"role":"button",
+                    "enabled":true,"is_protected":true,"value":"protected-field","supported_actions":[]
+                }]
+            }}}),
+        );
+        batch[1].message_id = format!("call-{id}");
+        batch[2].message_id = format!("receipt-{id}");
+        batch[2].tool_status = Some(desk_agent_protocol::agent_event::ToolStatus::Completed);
+        batch[2]
+            .data_envelope
+            .as_mut()
+            .unwrap()
+            .provenance
+            .source_object_id = Some(format!("device:{id}"));
+        if !messages.is_empty() {
+            batch.remove(0);
+        }
+        messages.extend(batch);
+        refs.observe(&messages).unwrap();
+    }
+    refs.register_message_ids(["receipt-prior", "receipt-current"])
+        .unwrap();
+    let mut request = ModelRequest::text_only(messages, crate::prompt::ResponseFormatSpec::None);
+    request.use_case = crate::model_profile::ModelUseCase::Agent;
+    request.ui_references = Some(refs);
+    request.result_locators = locators(&request.messages);
+    request.result_locators[0].replay = Replay::UiReceipt(UiReceiptReason::Superseded);
+    request.result_locators[1].replay = Replay::Observation;
     request
 }

@@ -6,6 +6,8 @@ Older conversation history does not expire with time. Model destination and sour
 
 In long conversations, the agent can replace large tool outputs it has seen with short receipts. It can also read an excerpt of some large new results and retrieve saved details later. Retrieval requires an available source, current access and enough read budget. It does not rerun commands or confirm the current device state.
 
+When the agent checks the same part of a window again, it keeps the latest complete view. If it can retrieve earlier views, it may replace them with short references. Once the device confirms that a window has closed or an app process has exited, the agent can also shorten the related views. The original conversation stays intact. Ask the agent to check again for the current state.
+
 The device still reads the file on each request. When the file version is unchanged and the previous text is still in context, the agent may receive just the line numbers for overlapping text and the contents of the remaining lines. The first read after compaction includes the selected text again.
 
 If the request still exceeds the limit, the agent calls the model to summarize the history. This can incur additional charges. The original conversation is retained. You can request several line ranges in one file or ask for a literal match such as `a.b` to narrow the results. Adjust the summary output limit and history budget target in System settings → Context management. Changes apply from the next turn.

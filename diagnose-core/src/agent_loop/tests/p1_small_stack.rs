@@ -61,6 +61,7 @@ impl ToolSeam for AliasAndReadTools {
             .borrow_mut()
             .push((call.name.clone(), call.arguments_json.clone()));
         Ok(ToolRunOutput {
+            ui_retirements: vec![],
             directory_registration: false,
             authorization: None,
             format: crate::seam::ToolOutputFormat::Text,
@@ -79,6 +80,7 @@ impl ToolSeam for AliasAndReadTools {
         self.calls.borrow_mut().push((call.name.clone(), target));
         Ok(crate::seam::ReadOutcome::Completed {
             output: ToolRunOutput {
+                ui_retirements: vec![],
                 directory_registration: false,
                 authorization: None,
                 format: crate::seam::ToolOutputFormat::Text,

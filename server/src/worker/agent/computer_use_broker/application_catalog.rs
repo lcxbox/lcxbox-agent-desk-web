@@ -43,6 +43,7 @@ impl ComputerUseBroker {
         let snapshot_id = self.next_snapshot_id();
         let incarnation = format!("{}:{}", session_id, self.current_incarnation_nonce());
         let mut output = UiInspectOutput {
+            retirements: vec![],
             application_token: None,
             wait: None,
             snapshot_id: snapshot_id.clone(),
@@ -165,6 +166,7 @@ mod tests {
 
     fn params() -> UiInspectParams {
         UiInspectParams {
+            retirement_candidates: vec![],
             wait: None,
             root: None,
             scope: Default::default(),

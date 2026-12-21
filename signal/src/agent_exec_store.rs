@@ -281,6 +281,7 @@ impl SignalAgentExecStore {
                 return Err(internal("command result does not match original dispatch"));
             }
             let output = desk_diagnose_core::seam::ToolRunOutput {
+                ui_retirements: vec![],
                 directory_registration: false,
                 authorization: payload.authorization,
                 format: output_format(task),

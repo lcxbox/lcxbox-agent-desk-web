@@ -123,7 +123,7 @@ impl ComputerUseBroker {
                         ));
                     }
                     let output =
-                        broker.inspect_ui_sample(&request, &ceiling, Some(usage), matcher)?;
+                        broker.inspect_ui_sample(&request, &ceiling, Some(usage), matcher, None)?;
                     if settings_for_sample.blocking_read().computer_use != ceiling {
                         return Err(error(
                             AgentErrorKind::PermissionDenied,
@@ -232,6 +232,7 @@ mod tests {
 
     fn params() -> UiInspectParams {
         UiInspectParams {
+            retirement_candidates: vec![],
             wait: Some(UiWait {
                 condition: UiWaitCondition::Enabled,
                 desired: None,

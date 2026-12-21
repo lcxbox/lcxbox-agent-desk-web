@@ -110,6 +110,7 @@ impl SignalAiAgentTools {
                 .await
                 .map_err(|_| invalid())?;
                 let output = ToolRunOutput {
+                    ui_retirements: vec![],
                     directory_registration: false,
                     authorization: None,
                     format: desk_diagnose_core::seam::ToolOutputFormat::Json,

@@ -229,6 +229,7 @@ mod tests {
         ] {
             let output = OperationOutput::ReadContext(ReadContextOutput::DesktopUiInspect(
                 UiInspectOutput {
+                    retirements: vec![],
                     application_token: None,
                     wait: None,
                     snapshot_id: "catalog".into(),
@@ -290,6 +291,7 @@ mod tests {
         for truncated in [false, true] {
             let output = OperationOutput::ReadContext(ReadContextOutput::DesktopUiInspect(
                 UiInspectOutput {
+                    retirements: vec![],
                     application_token: None,
                     wait: None,
                     snapshot_id: "snapshot".into(),
@@ -343,6 +345,7 @@ mod tests {
             .collect();
         let output =
             OperationOutput::ReadContext(ReadContextOutput::DesktopUiInspect(UiInspectOutput {
+                retirements: vec![],
                 application_token: None,
                 wait: None,
                 snapshot_id: "snapshot".into(),
@@ -382,6 +385,7 @@ mod tests {
     fn tightened_hints_respect_byte_budgets_avoid_wait_and_strip_on_expand() {
         let empty_truncated =
             OperationOutput::ReadContext(ReadContextOutput::DesktopUiInspect(UiInspectOutput {
+                retirements: vec![],
                 application_token: None,
                 wait: None,
                 snapshot_id: "snapshot".into(),
@@ -413,6 +417,7 @@ mod tests {
 
         let catalog =
             OperationOutput::ReadContext(ReadContextOutput::DesktopUiInspect(UiInspectOutput {
+                retirements: vec![],
                 application_token: None,
                 wait: None,
                 snapshot_id: "catalog".into(),
@@ -516,6 +521,7 @@ mod tests {
         };
         let wrap = |nodes: Vec<UiNodeProjection>| {
             OperationOutput::ReadContext(ReadContextOutput::DesktopUiInspect(UiInspectOutput {
+                retirements: vec![],
                 application_token: None,
                 wait: None,
                 snapshot_id: "snap".into(),

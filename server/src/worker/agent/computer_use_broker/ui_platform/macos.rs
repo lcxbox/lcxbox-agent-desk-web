@@ -1,6 +1,8 @@
 use super::*;
 use crate::worker::agent::macos_accessibility_observer as native;
 
+pub(in crate::worker::agent::computer_use_broker) use native::{process_matches, window_closed};
+
 pub(super) fn collect(
     application: &ObservedApplication,
     params: &UiInspectParams,

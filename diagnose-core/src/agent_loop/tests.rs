@@ -1019,6 +1019,7 @@ impl ToolSeam for BackgroundReadTools {
     async fn run_read(&self, call: &ToolCall) -> Result<ToolRunOutput, AgentError> {
         self.reads.borrow_mut().push(call.name.clone());
         Ok(ToolRunOutput {
+            ui_retirements: vec![],
             directory_registration: false,
             authorization: None,
             format: crate::seam::ToolOutputFormat::Text,
@@ -1059,6 +1060,7 @@ impl ToolSeam for BackgroundReadTools {
         crate::seam::ReadCompletion {
             outcome: Ok(crate::seam::ReadOutcome::Completed {
                 output: ToolRunOutput {
+                    ui_retirements: vec![],
                     directory_registration: false,
                     authorization: None,
                     format: crate::seam::ToolOutputFormat::Text,
@@ -1111,6 +1113,7 @@ impl ToolSeam for RecordingTools {
     async fn run_read(&self, call: &ToolCall) -> Result<ToolRunOutput, AgentError> {
         self.calls.borrow_mut().push(call.name.clone());
         Ok(ToolRunOutput {
+            ui_retirements: vec![],
             directory_registration: false,
             authorization: None,
             format: crate::seam::ToolOutputFormat::Text,
@@ -4360,6 +4363,7 @@ async fn terminal_material_precedes_the_first_model_call_and_failure_stops_it() 
                 });
             }
             Ok(ToolRunOutput {
+                ui_retirements: vec![],
                 directory_registration: false,
                 authorization: None,
                 format: crate::seam::ToolOutputFormat::Text,
@@ -5609,6 +5613,7 @@ impl ToolSeam for ScriptedTools {
     async fn run_read(&self, call: &ToolCall) -> Result<ToolRunOutput, AgentError> {
         self.reads.borrow_mut().push(call.name.clone());
         Ok(ToolRunOutput {
+            ui_retirements: vec![],
             directory_registration: false,
             authorization: None,
             format: crate::seam::ToolOutputFormat::Text,
@@ -5760,6 +5765,7 @@ async fn mutating_executes_then_answers() {
     let scripted = tools(vec![ExecOutcome::Executed {
         data_envelope: None,
         output: ToolRunOutput {
+            ui_retirements: vec![],
             directory_registration: false,
             authorization: None,
             format: crate::seam::ToolOutputFormat::Text,
@@ -6310,6 +6316,7 @@ async fn wait_for_task_completes_clears_executing_and_acks() {
         vec![],
         vec![WaitOutcome::Completed {
             output: ToolRunOutput {
+                ui_retirements: vec![],
                 directory_registration: false,
                 authorization: None,
                 format: crate::seam::ToolOutputFormat::Text,
@@ -6488,6 +6495,7 @@ async fn executed_keys_the_result_message_on_the_delivery_id() {
     let scripted = tools(vec![ExecOutcome::Executed {
         data_envelope: None,
         output: ToolRunOutput {
+            ui_retirements: vec![],
             directory_registration: false,
             authorization: None,
             format: crate::seam::ToolOutputFormat::Text,
@@ -6875,6 +6883,7 @@ async fn retryable_mutating_error_returns_to_model_for_correction() {
                 Ok(ExecOutcome::Executed {
                     data_envelope: None,
                     output: ToolRunOutput {
+                        ui_retirements: vec![],
                         directory_registration: false,
                         authorization: None,
                         format: crate::seam::ToolOutputFormat::Text,
@@ -7135,6 +7144,7 @@ async fn streams_awaiting_approval_event() {
     let scripted = tools(vec![ExecOutcome::Executed {
         data_envelope: None,
         output: ToolRunOutput {
+            ui_retirements: vec![],
             directory_registration: false,
             authorization: None,
             format: crate::seam::ToolOutputFormat::Text,
@@ -7942,6 +7952,7 @@ impl ToolSeam for ImageTools {
     ) -> Result<ToolRunOutput, desk_agent_protocol::AgentError> {
         self.calls.borrow_mut().push(call.id.clone());
         Ok(ToolRunOutput {
+            ui_retirements: vec![],
             directory_registration: false,
             authorization: None,
             format: crate::seam::ToolOutputFormat::Text,
@@ -8086,6 +8097,7 @@ async fn rejected_mutating_result_image_is_not_persisted_and_delivery_is_acked()
     let scripted = tools(vec![ExecOutcome::Executed {
         data_envelope: None,
         output: ToolRunOutput {
+            ui_retirements: vec![],
             directory_registration: false,
             authorization: None,
             format: crate::seam::ToolOutputFormat::Text,
@@ -8193,6 +8205,7 @@ async fn unavailable_wait_result_image_fails_closed_clears_task_and_acks() {
         vec![],
         vec![WaitOutcome::Completed {
             output: ToolRunOutput {
+                ui_retirements: vec![],
                 directory_registration: false,
                 authorization: None,
                 format: crate::seam::ToolOutputFormat::Text,
@@ -9646,6 +9659,7 @@ async fn stage5_fake_same_run_composes_research_artifacts_and_manual_handoffs_wi
         ExecOutcome::Executed {
             data_envelope: None,
             output: ToolRunOutput {
+                ui_retirements: vec![],
                 directory_registration: false,
                 authorization: None,
                 format: crate::seam::ToolOutputFormat::Text,
@@ -9658,6 +9672,7 @@ async fn stage5_fake_same_run_composes_research_artifacts_and_manual_handoffs_wi
         ExecOutcome::Executed {
             data_envelope: None,
             output: ToolRunOutput {
+                ui_retirements: vec![],
                 directory_registration: false,
                 authorization: None,
                 format: crate::seam::ToolOutputFormat::Text,
@@ -9670,6 +9685,7 @@ async fn stage5_fake_same_run_composes_research_artifacts_and_manual_handoffs_wi
         ExecOutcome::Executed {
             data_envelope: None,
             output: ToolRunOutput {
+                ui_retirements: vec![],
                 directory_registration: false,
                 authorization: None,
                 format: crate::seam::ToolOutputFormat::Text,
@@ -9682,6 +9698,7 @@ async fn stage5_fake_same_run_composes_research_artifacts_and_manual_handoffs_wi
         ExecOutcome::Executed {
             data_envelope: None,
             output: ToolRunOutput {
+                ui_retirements: vec![],
                 directory_registration: false,
                 authorization: None,
                 format: crate::seam::ToolOutputFormat::Text,

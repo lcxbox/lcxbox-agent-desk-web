@@ -687,6 +687,8 @@ pub trait ModelSeam {
 /// on the edge). The loop never sees un-redacted tool output.
 #[derive(Debug, Clone, Default)]
 pub struct ToolRunOutput {
+    /// Device-confirmed lifecycle facts, separated before any content is published.
+    pub ui_retirements: Vec<desk_agent_protocol::computer_use::UiRetirementTarget>,
     pub directory_registration: bool,
     pub authorization: Option<desk_agent_protocol::agent_event::ToolAuthorization>,
     pub format: ToolOutputFormat,

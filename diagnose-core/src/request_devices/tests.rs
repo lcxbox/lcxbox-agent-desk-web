@@ -590,6 +590,7 @@ async fn desktop_object_approval_and_dispatch_keep_the_observed_device_and_incar
         }}})
         .to_string();
         let output = ToolRunOutput {
+            ui_retirements: vec![],
             directory_registration: false,
             authorization: None,
             format: ToolOutputFormat::Json,
@@ -810,6 +811,7 @@ async fn explicit_display_must_have_been_observed_on_the_selected_device() {
     ]}}})
     .to_string();
     let output = ToolRunOutput {
+        ui_retirements: vec![],
         directory_registration: false,
         authorization: None,
         format: ToolOutputFormat::Json,
@@ -1065,6 +1067,7 @@ async fn selected_ui_scope_bundles_observation_and_keeps_each_grant_on_the_same_
     }}}).to_string();
     let call = tool("inspect_desktop_session", json!({}));
     let output = ToolRunOutput {
+        ui_retirements: vec![],
         directory_registration: false,
         authorization: None,
         format: ToolOutputFormat::Json,
@@ -1429,6 +1432,7 @@ fn a_copied_device_selector_on_a_native_ui_action_must_match_the_observed_applic
             registry,
             &observe,
             &ToolRunOutput {
+                ui_retirements: vec![],
                 directory_registration: false,
                 authorization: None,
                 format: ToolOutputFormat::Json,

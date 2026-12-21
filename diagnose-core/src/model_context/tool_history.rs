@@ -20,9 +20,25 @@ pub enum Replay {
     Receipt,
     Prefix(usize),
     Observation,
-    Changes(String),
+    UiReceipt(UiReceiptReason),
     FileOverlap(String),
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UiReceiptReason {
+    Superseded,
+    WindowClosed,
+    ProcessExited,
+}
+
+impl Replay {
+    fn needs_history(&self) -> bool {
+        matches!(self, Self::Receipt | Self::Prefix(_) | Self::UiReceipt(_))
+    }
+}
+
+pub(super) const ACTIVE_LIMIT: usize = 512;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Delivery {
@@ -131,11 +147,7 @@ impl ToolHistory {
     }
 
     pub(crate) fn needs_history(&self) -> bool {
-        !self.files.is_empty()
-            || self
-                .active
-                .values()
-                .any(|d| matches!(d.replay, Replay::Receipt | Replay::Prefix(_)))
+        !self.files.is_empty() || self.active.values().any(|d| d.replay.needs_history())
     }
     pub(crate) fn aliases(&self) -> impl Iterator<Item = &str> {
         self.files
@@ -253,6 +265,17 @@ impl Accepted {
         let history = state.tools(key)?;
         let projected = std::cell::LazyCell::new(|| crate::ui_model_ids::project_request(request));
         let mut updates = Vec::new();
+        // Reserve space for explicit views first. Rewriting an existing entry
+        // consumes no slot, even if hundreds of observations retire together.
+        let mut free = ACTIVE_LIMIT.saturating_sub(history.active.len());
+        for loc in &request.result_locators {
+            if !matches!(loc.replay, Replay::Full | Replay::FileOverlap(_))
+                && !history.active.contains_key(&loc.message_id)
+                && sent.contains(&loc.message_id)
+            {
+                free = free.checked_sub(1)?;
+            }
+        }
         let mut recalled = Vec::new();
         let mut growth = 0usize;
         for msg in &request.messages {
@@ -280,8 +303,11 @@ impl Accepted {
             else {
                 continue;
             };
-            // A proposed file overlap may have reverted to full after redaction.
-            let locator = if matches!(locator.replay, Replay::FileOverlap(_)) {
+            // Only commit views which survived the final wire projection.
+            let locator = if matches!(
+                locator.replay,
+                Replay::FileOverlap(_) | Replay::UiReceipt(_)
+            ) {
                 projected
                     .result_locators
                     .iter()
@@ -293,8 +319,11 @@ impl Accepted {
             if old.is_some_and(|d| d.replay == locator.replay) {
                 continue;
             }
-            if old.is_none() && history.active.len() + updates.len() >= 512 {
-                continue;
+            if old.is_none() && matches!(locator.replay, Replay::Full | Replay::FileOverlap(_)) {
+                if free == 0 {
+                    continue;
+                }
+                free -= 1;
             }
             let mut delivery = old.cloned().unwrap_or_default();
             delivery.replay = locator.replay.clone();
@@ -391,7 +420,7 @@ use serde_json::{Value, json};
 
 /// Only typed, completed observation results may be replaced. Never infer
 /// success, stream boundaries or limits from rendered tool text.
-fn facts(m: &ChatMessage, refs: &UiReferenceState) -> Option<Value> {
+fn facts(m: &ChatMessage, refs: &UiReferenceState, replay: &Replay) -> Option<Value> {
     if !eligible(m) || m.tool_status != Some(ToolStatus::Completed) {
         return None;
     }
@@ -401,10 +430,15 @@ fn facts(m: &ChatMessage, refs: &UiReferenceState) -> Option<Value> {
         serde_json::from_str::<OperationOutput>(&m.text).ok()?
     };
     let mut value = match output {
-        OperationOutput::ReadContext(ReadContextOutput::DesktopUiInspect(r))
-            if !r.truncated && r.wait.is_none() =>
-        {
-            json!({"nodes":r.nodes.len(),"truncated":false,"superseded":true,"historical_only":true})
+        OperationOutput::ReadContext(ReadContextOutput::DesktopUiInspect(r)) => {
+            let Replay::UiReceipt(reason) = replay else {
+                return None;
+            };
+            let mut receipt = json!({"nodes":r.nodes.len(),"truncated":r.truncated,"reason":reason,"historical_only":true});
+            if let Some(wait) = r.wait {
+                receipt["wait"] = json!(wait);
+            }
+            receipt
         }
         OperationOutput::ReadContext(ReadContextOutput::FileContentRead(r)) => {
             let alias = refs.file_alias_for_message(&m.message_id, None)?;
@@ -454,14 +488,17 @@ pub(crate) fn projections(request: &ModelRequest) -> BTreeMap<String, (Replay, V
     request
         .result_locators
         .iter()
-        .filter(|l| matches!(l.replay, Replay::Receipt | Replay::Prefix(_)))
+        .filter(|l| l.replay.needs_history())
         .filter_map(|l| {
             refs.message_alias(&l.message_id)?;
             let m = request
                 .messages
                 .iter()
                 .find(|m| m.message_id == l.message_id)?;
-            Some((l.message_id.clone(), (l.replay.clone(), facts(m, refs)?)))
+            Some((
+                l.message_id.clone(),
+                (l.replay.clone(), facts(m, refs, &l.replay)?),
+            ))
         })
         .collect()
 }
@@ -609,10 +646,17 @@ pub(crate) fn reserve(growth: &[usize], history: usize) -> usize {
 }
 
 struct Cut {
-    at: usize,
-    ids: Vec<String>,
-    expand: Option<String>,
+    id: String,
     gain: usize,
+}
+
+pub(super) fn replaceable_batch(batch: &[ChatMessage]) -> bool {
+    batch
+        .iter()
+        .filter(|m| m.role == crate::chat::ChatRole::Tool)
+        .all(|m| {
+            eligible(m) && m.tool_status == Some(ToolStatus::Completed) && m.tool_ok != Some(false)
+        })
 }
 
 pub(crate) struct Candidates {
@@ -632,7 +676,6 @@ impl Candidates {
         let mut old = Vec::new();
         let mut new = Vec::new();
         let mut recent = 0;
-        let mut ui = BTreeMap::new();
         let projected = crate::ui_model_ids::project_request(request);
         let messages = &view.messages;
         let groups = super::group_messages_for_policy(messages, policy).ok()?;
@@ -642,7 +685,8 @@ impl Candidates {
                 continue;
             }
             let delivered = batch.iter().filter(|m| m.role == ChatRole::Tool).all(|m| {
-                view.tools.active.contains_key(&m.message_id)
+                (name(m) != Some("inspect_desktop_ui")
+                    && view.tools.active.contains_key(&m.message_id))
                     || m.sent_model_output.as_ref().is_some_and(|o| o.is_frozen())
             });
             if delivered {
@@ -650,16 +694,14 @@ impl Candidates {
             }
             if (delivered && (recent <= 2 || protection.protects_group(batch)))
                 || native.protects_group(batch)
-                || batch
-                    .iter()
-                    .filter(|m| m.role == ChatRole::Tool)
-                    .any(|m| !eligible(m) || m.tool_status != Some(ToolStatus::Completed))
+                || !replaceable_batch(batch)
             {
                 continue;
             }
             for m in batch.iter().rev().filter(|m| m.role == ChatRole::Tool) {
                 let id = &m.message_id;
-                if !request.result_locators.iter().any(|l| l.message_id == *id)
+                if name(m) == Some("inspect_desktop_ui")
+                    || !request.result_locators.iter().any(|l| l.message_id == *id)
                     || view
                         .tools
                         .active
@@ -668,26 +710,20 @@ impl Candidates {
                 {
                     continue;
                 }
-                let Some(f) = facts(m, refs) else { continue };
+                let Some(f) = facts(m, refs, &Replay::Receipt) else {
+                    continue;
+                };
                 let Some(body) = projected.messages.iter().find(|p| p.message_id == *id) else {
                     continue;
                 };
                 let len = body.text.len();
-                if name(m) == Some("inspect_desktop_ui") {
-                    if delivered && m.sent_model_output.as_ref().is_some_and(|o| o.is_frozen()) {
-                        ui.insert(id.clone(), (g.start, len, f.to_string().len() + 32));
-                    }
-                    continue;
-                }
                 if len < 1024 {
                     continue;
                 }
                 let gain = len.saturating_sub(f.to_string().len() + 64);
                 if delivered && view.tools.active.contains_key(id) && gain > 0 {
                     old.push(Cut {
-                        at: g.start,
-                        ids: vec![id.clone()],
-                        expand: None,
+                        id: id.clone(),
                         gain,
                     });
                 }
@@ -706,63 +742,6 @@ impl Candidates {
                 }
             }
         }
-        // One atomic cut per observation chain. Rebuilding the retained head
-        // costs its complete projected size, even for a no-change delta.
-        if !ui.is_empty() {
-            let mut full = request.clone();
-            for loc in &mut full.result_locators {
-                if matches!(loc.replay, Replay::Changes(_)) {
-                    loc.replay = Replay::Observation;
-                }
-            }
-            let standalone = crate::ui_model_ids::project_request(&full);
-            let successor = view
-                .tools
-                .active
-                .iter()
-                .filter_map(|(id, d)| match &d.replay {
-                    Replay::Changes(base) => Some((base, id)),
-                    _ => None,
-                })
-                .collect::<BTreeMap<_, _>>();
-            for (head, d) in &view.tools.active {
-                if d.replay != Replay::Observation {
-                    continue;
-                }
-                let Some(&(at, _, _)) = ui.get(head) else {
-                    continue;
-                };
-                let mut id = head;
-                let mut removed = vec![];
-                let mut bytes = 0usize;
-                let mut receipts = 0usize;
-                let mut best = None::<Cut>;
-                while let Some(&(pos, size, receipt)) = ui.get(id)
-                    && let Some(&next) = successor.get(id)
-                    && let Some(&(next_pos, next_size, _)) = ui.get(next)
-                    && next_pos > pos
-                    && let Some(expanded) =
-                        standalone.messages.iter().find(|m| m.message_id == *next)
-                {
-                    removed.push(id.clone());
-                    bytes += size;
-                    receipts += receipt;
-                    let gain = (bytes + next_size).saturating_sub(receipts + expanded.text.len());
-                    if bytes >= 1024 && gain > 0 && best.as_ref().is_none_or(|cut| cut.gain < gain)
-                    {
-                        best = Some(Cut {
-                            at,
-                            ids: removed.clone(),
-                            expand: Some(next.clone()),
-                            gain,
-                        });
-                    }
-                    id = next;
-                }
-                old.extend(best);
-            }
-            old.sort_by_key(|c| std::cmp::Reverse(c.at));
-        }
         Some(Self { old, new })
     }
 
@@ -772,19 +751,14 @@ impl Candidates {
             if needed == 0 {
                 break;
             }
-            if history.active[&cut.ids[0]].replay == Replay::Receipt {
+            if history.active[&cut.id].replay == Replay::Receipt {
                 continue;
             }
-            for id in &cut.ids {
-                history.active.get_mut(id).expect("accepted result").replay = Replay::Receipt;
-            }
-            if let Some(next) = &cut.expand {
-                history
-                    .active
-                    .get_mut(next)
-                    .expect("retained successor")
-                    .replay = Replay::Observation;
-            }
+            history
+                .active
+                .get_mut(&cut.id)
+                .expect("accepted result")
+                .replay = Replay::Receipt;
             changed += 1;
             needed = needed.saturating_sub(cut.gain);
         }
@@ -792,7 +766,7 @@ impl Candidates {
             changed,
             self.old
                 .iter()
-                .any(|cut| history.active[&cut.ids[0]].replay != Replay::Receipt),
+                .any(|cut| history.active[&cut.id].replay != Replay::Receipt),
         )
     }
 
@@ -804,7 +778,7 @@ impl Candidates {
         need: usize,
     ) -> bool {
         if self.new.is_empty()
-            || history.active.len() + self.new.len() > 512
+            || history.active.len() + self.new.len() > ACTIVE_LIMIT
             || self.new.len() > calls
             || self.new.len() * 8192 > available
         {

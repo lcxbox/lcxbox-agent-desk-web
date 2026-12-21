@@ -292,7 +292,7 @@ async fn no_history_tool_or_quota_required_to_fit() {
         &template,
         &session.context_protection_set(),
         &Default::default(),
-        0,
+        Some(0),
     )
     .unwrap() else {
         panic!()

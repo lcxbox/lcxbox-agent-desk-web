@@ -9,6 +9,40 @@ use crate::model_context::{
     tool_history::{Candidates, reserve},
 };
 
+pub(super) fn sync_projection(
+    request: &mut ModelRequest,
+    registry: &[RegisteredTool],
+    view: &model_context::ModelContextView,
+    can_load: bool,
+) {
+    let exposed = view.tools.needs_history()
+        || view
+            .messages
+            .iter()
+            .any(|m| m.role == ChatRole::ContextSummary);
+    phases::sync_history_spec(request, registry, exposed && can_load);
+}
+
+fn quota(session: &crate::session::PersistedAgentSession, history_calls: u32) -> (usize, usize) {
+    let mut calls = MAX_HISTORY_LOOKUPS_PER_FOCUS
+        .saturating_sub(session.focus_epoch.history_lookup_calls) as usize;
+    calls = calls.min(history_calls as usize);
+    let mut available = MAX_HISTORY_BYTES_PER_FOCUS
+        .saturating_sub(session.focus_epoch.history_result_bytes) as usize;
+    if session.uses_owner_agent_data()
+        && let Some(data) = &session.agent_data
+    {
+        let budget = &data.retrieval_budget;
+        available =
+            available.min(budget.limits.read_bytes.saturating_sub(budget.read_bytes) as usize);
+        calls = calls.min(budget.limits.read_calls.saturating_sub(budget.read_calls) as usize);
+        if budget.limits.response_bytes < 8192 {
+            return (0, 0);
+        }
+    }
+    (calls, available)
+}
+
 #[allow(clippy::too_many_arguments)]
 #[inline(never)]
 pub(super) fn try_fit(
@@ -19,16 +53,31 @@ pub(super) fn try_fit(
     template: &ModelRequest,
     protection: &ContextProtectionSet,
     unavailable: &std::collections::BTreeSet<String>,
-    history_calls: u32,
+    history_calls: Option<u32>,
 ) -> Result<Option<ContextBuildPlan>, AgentError> {
     if template.result_locators.is_empty() {
         return Ok(None);
     }
-    let history_tool = deps
-        .registry
+    let (calls, available) = quota(session, history_calls.unwrap_or(0));
+    let can_shorten = calls > 0
+        && available >= 8192
+        && deps
+            .registry
+            .iter()
+            .any(|t| t.name() == LOAD_CONVERSATION_HISTORY_TOOL_NAME)
+        && !crate::thinking_context::thinking_chain_blocks_release(
+            session,
+            protection,
+            policy
+                .preserve_history
+                .then_some(&policy.source_context_key),
+        );
+    let has_ui = session
+        .conversation
         .iter()
-        .find(|t| t.name() == LOAD_CONVERSATION_HISTORY_TOOL_NAME && history_calls > 0);
-    if history_tool.is_none()
+        .any(|m| model_context::tool_history::name(m) == Some("inspect_desktop_ui"));
+    if !can_shorten
+        && !has_ui
         && !template
             .result_locators
             .iter()
@@ -45,8 +94,15 @@ pub(super) fn try_fit(
     ) else {
         return Ok(None);
     };
-    if history_tool.is_some() {
-        model_context::ui_delta::select(&mut ready.view, template);
+    if has_ui {
+        model_context::ui_latest::select(
+            &mut ready.view,
+            template,
+            policy,
+            protection,
+            &session.ui_references,
+            can_shorten,
+        );
     }
     let checkpoint = ready.next_state.checkpoint_for_key(&ready.view.policy_key);
     let now = if session.surface == crate::session::AgentSessionSurface::AiAgent {
@@ -66,20 +122,12 @@ pub(super) fn try_fit(
             policy.history_context_bytes(),
         )?
         .request;
-        if let Some(history_tool) = history_tool
-            && view.tools.needs_history()
-            && !request
-                .tools
-                .iter()
-                .any(|t| t.name == LOAD_CONVERSATION_HISTORY_TOOL_NAME)
-        {
-            request.tools.push(history_tool.spec.clone());
-            request.tools.sort_by(|a, b| a.name.cmp(&b.name));
-        }
+        sync_projection(&mut request, deps.registry, view, history_calls.is_some());
         Ok(request)
     };
     let request = build(&ready.view)?;
-    if history_tool.is_none()
+    if !can_shorten
+        && !has_ui
         && !request.result_locators.iter().any(|l| {
             matches!(
                 l.replay,
@@ -96,34 +144,7 @@ pub(super) fn try_fit(
     if measured.context_bytes <= limit {
         return Ok(Some(ContextBuildPlan::Ready(ready)));
     }
-    if history_tool.is_none()
-        || crate::thinking_context::thinking_chain_blocks_release(
-            session,
-            protection,
-            policy
-                .preserve_history
-                .then_some(&policy.source_context_key),
-        )
-    {
-        return Ok(None);
-    }
-    let mut calls = MAX_HISTORY_LOOKUPS_PER_FOCUS
-        .saturating_sub(session.focus_epoch.history_lookup_calls) as usize;
-    calls = calls.min(history_calls as usize);
-    let mut available = MAX_HISTORY_BYTES_PER_FOCUS
-        .saturating_sub(session.focus_epoch.history_result_bytes) as usize;
-    if session.uses_owner_agent_data()
-        && let Some(data) = &session.agent_data
-    {
-        let budget = &data.retrieval_budget;
-        available =
-            available.min(budget.limits.read_bytes.saturating_sub(budget.read_bytes) as usize);
-        calls = calls.min(budget.limits.read_calls.saturating_sub(budget.read_calls) as usize);
-        if budget.limits.response_bytes < 8192 {
-            return Ok(None);
-        }
-    }
-    if calls == 0 || available < 8192 {
+    if !can_shorten {
         return Ok(None);
     }
     let Some(candidates) = Candidates::collect(

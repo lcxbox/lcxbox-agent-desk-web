@@ -13,7 +13,9 @@ mod linux_output;
 #[cfg(target_os = "linux")]
 pub use linux_input_control::LinuxInputControlReceipt;
 mod ui_platform;
+mod ui_retirement;
 mod ui_wait;
+use crate::model::settings::SharedSettings;
 use crate::user_home;
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 mod docx;
@@ -3035,12 +3037,22 @@ impl ComputerUseBroker {
         })
     }
 
+    #[cfg(test)]
     pub fn inspect_desktop_ui(
         &self,
         params: &UiInspectParams,
         ceiling: &ComputerUseSettings,
     ) -> Result<UiInspectOutput, AgentError> {
-        match self.inspect_ui_sample(params, ceiling, None, ui_matcher(params)?)? {
+        self.inspect_granted_ui(params, ceiling, None)
+    }
+
+    pub(super) fn inspect_granted_ui(
+        &self,
+        params: &UiInspectParams,
+        ceiling: &ComputerUseSettings,
+        grant: Option<(jiff::Timestamp, &SharedSettings)>,
+    ) -> Result<UiInspectOutput, AgentError> {
+        match self.inspect_ui_sample(params, ceiling, None, ui_matcher(params)?, grant)? {
             desk_agent_protocol::ReadContextOutput::DesktopUiInspect(output) => Ok(output),
             _ => unreachable!("single UI sample"),
         }
@@ -3052,6 +3064,7 @@ impl ComputerUseBroker {
         ceiling: &ComputerUseSettings,
         mut report: Option<desk_agent_protocol::computer_use::UiWaitReport>,
         matcher: UiMatcher,
+        grant: Option<(jiff::Timestamp, &SharedSettings)>,
     ) -> Result<desk_agent_protocol::ReadContextOutput, AgentError> {
         use desk_agent_protocol::{ReadContextOutput, computer_use::UiWaitStatus};
         params
@@ -3097,6 +3110,7 @@ impl ComputerUseBroker {
         };
 
         let observed = self.observe_desktop()?;
+        let finish = self.prepare_retirements(params, ceiling, &observed.session_id, grant);
         if let Some(ResolvedObject::DesktopSession { session_id }) = &resolved_root
             && *session_id == observed.session_id
         {
@@ -3107,9 +3121,10 @@ impl ComputerUseBroker {
                     false,
                 ));
             }
-            return self
-                .inspect_application_catalog(session_id, params, ceiling, matcher)
-                .map(ReadContextOutput::DesktopUiInspect);
+            let mut output =
+                self.inspect_application_catalog(session_id, params, ceiling, matcher)?;
+            finish(&mut output);
+            return Ok(ReadContextOutput::DesktopUiInspect(output));
         }
         let selected_application = ui_platform::selected_application(resolved_root.as_ref())?;
         let application = selected_application
@@ -3322,6 +3337,7 @@ impl ComputerUseBroker {
             },
         )?;
         let mut output = UiInspectOutput {
+            retirements: vec![],
             application_token: Some(application_ref.token),
             wait: report,
             snapshot_id,
@@ -3344,6 +3360,7 @@ impl ComputerUseBroker {
                 return Ok(ReadContextOutput::DesktopUiWaitUnmatched(wait));
             }
             if encoded_len <= effective_max_bytes {
+                finish(&mut output);
                 return Ok(ReadContextOutput::DesktopUiInspect(output));
             }
             if output.nodes.pop().is_none() && output.owner_selectable_windows.pop().is_none() {
@@ -3922,6 +3939,14 @@ impl ComputerUseBroker {
         )
     }
 
+    fn identity_snapshot(&self) -> String {
+        format!(
+            "{}:identity-{}",
+            self.current_incarnation_nonce(),
+            self.ui_identity_generation.load(Ordering::SeqCst)
+        )
+    }
+
     fn issue_ref(
         &self,
         snapshot_id: &str,
@@ -3932,11 +3957,7 @@ impl ComputerUseBroker {
         let lifecycle = object_kind.is_lifecycle_bound();
         let stable_snapshot;
         let snapshot_id = if lifecycle {
-            stable_snapshot = format!(
-                "{}:identity-{}",
-                self.current_incarnation_nonce(),
-                self.ui_identity_generation.load(Ordering::SeqCst)
-            );
+            stable_snapshot = self.identity_snapshot();
             stable_snapshot.as_str()
         } else {
             snapshot_id
@@ -5430,6 +5451,7 @@ mod tests {
             })
             .unwrap();
         let params = UiInspectParams {
+            retirement_candidates: vec![],
             wait: None,
             allow_unfiltered: false,
             overview: true,
@@ -5463,6 +5485,7 @@ mod tests {
     fn ui_search_is_required_and_opt_in_does_not_grant_observation() {
         let broker = ComputerUseBroker::new();
         let mut params = UiInspectParams {
+            retirement_candidates: vec![],
             wait: None,
             allow_unfiltered: false,
             overview: true,
@@ -5505,6 +5528,7 @@ mod tests {
         let error = broker
             .inspect_desktop_ui(
                 &UiInspectParams {
+                    retirement_candidates: vec![],
                     wait: None,
                     allow_unfiltered: true,
                     overview: false,
@@ -5536,6 +5560,7 @@ mod tests {
                 process_started_at: Some(1),
             },
             &UiInspectParams {
+                retirement_candidates: vec![],
                 wait: None,
                 allow_unfiltered: true,
                 overview: false,
@@ -6809,6 +6834,7 @@ mod tests {
             )
             .unwrap();
         let mut params = UiInspectParams {
+            retirement_candidates: vec![],
             wait: None,
             allow_unfiltered: true,
             overview: false,
@@ -6982,6 +7008,7 @@ mod tests {
         let output = broker
             .inspect_desktop_ui(
                 &UiInspectParams {
+                    retirement_candidates: vec![],
                     wait: None,
                     allow_unfiltered: true,
                     overview: false,
@@ -7581,6 +7608,7 @@ mod tests {
         assert!(nodes.len() > 80, "kept only {} nodes", nodes.len());
 
         let mut output = UiInspectOutput {
+            retirements: vec![],
             application_token: Some("app-token".into()),
             wait: None,
             snapshot_id: "snapshot-long-identifier-0123456789abcdef".into(),

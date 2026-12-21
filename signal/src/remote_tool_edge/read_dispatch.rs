@@ -1,5 +1,12 @@
 use super::*;
 
+pub(super) fn allows_retirement_checks(call: &ToolCall, grant: Option<&CapabilityGrant>) -> bool {
+    grant.is_some_and(|g| {
+        desk_diagnose_core::ui_retirement::allowed(call, g)
+            && !desk_diagnose_core::permission_tools::is_toggle_readback(call)
+    })
+}
+
 impl SignalAiAgentTools {
     // Construct the large child future outside the caller's poll frame.
     // The returned future remains owned and cancelled by the original caller.
@@ -558,6 +565,7 @@ impl SignalAiAgentTools {
             if call.name == PREVIEW_COMPUTER_ACTION_TOOL {
                 validate_preview_call(call)
                     .map(|content| ToolRunOutput {
+                        ui_retirements: vec![],
                         directory_registration: false,
                         authorization: None,
                         format: desk_diagnose_core::seam::ToolOutputFormat::Text,
@@ -568,7 +576,12 @@ impl SignalAiAgentTools {
                     .map_err(Into::into)
             } else {
                 desk_diagnose_core::future::boxed(|| async {
-                    self.invoke(call, &limits, &source, authority_expiry).await
+                    let candidates = if allows_retirement_checks(call, grant.as_ref()) {
+                        desk_diagnose_core::ui_retirement::candidates(&session, &self.target_device_id, call)
+                    } else {
+                        Vec::new()
+                    };
+                    self.invoke(call, &limits, &source, authority_expiry, candidates).await
                 })
                 .await
             };

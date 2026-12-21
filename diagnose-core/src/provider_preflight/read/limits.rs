@@ -109,7 +109,9 @@ pub fn bind(
         ContextKind::DesktopUiInspect(p) => {
             p.max_bytes = p.max_bytes.min(bytes);
             p.max_nodes = p.max_nodes.min(items);
-            1
+            p.retirement_candidates
+                .truncate(items.saturating_sub(1) as usize);
+            1 + p.retirement_candidates.len()
         }
         ContextKind::SpreadsheetLiveInspect(p)
         | ContextKind::DocumentLiveInspect(p)
@@ -201,13 +203,13 @@ pub fn validate_output(
     }
     let typed: OperationOutput =
         crate::ui_model_output::deserialize(&output.content).map_err(|_| unavailable())?;
-    let OperationOutput::ReadContext(typed) = typed else {
+    let OperationOutput::ReadContext(read) = &typed else {
         return Err(unavailable());
     };
     let (_, OperationInput::ReadContext(expected)) = build_read_operation(call)? else {
         return Err(unavailable());
     };
-    let items = match (expected.kind, typed) {
+    let items = match (expected.kind, read) {
         (ContextKind::ApplicationList(_), ReadContextOutput::ApplicationList(p)) => p.entries.len(),
         (ContextKind::DesktopUiInspect(params), ReadContextOutput::DesktopUiInspect(p)) => {
             if p.wait.is_some() != params.wait.is_some()
@@ -224,13 +226,24 @@ pub fn validate_output(
             {
                 return Err(unavailable());
             }
-            p.nodes.len()
+            if p.retirements.len() > desk_agent_protocol::computer_use::MAX_UI_RETIREMENT_CANDIDATES
+                || (!p.retirements.is_empty()
+                    && (params.wait.is_some()
+                        || p.nodes.len() + p.retirements.len() > params.max_nodes as usize
+                        || crate::ui_model_output::serialize(&typed)
+                            .map_err(|_| unavailable())?
+                            .len()
+                            > params.max_bytes as usize))
+            {
+                return Err(unavailable());
+            }
+            p.nodes.len() + p.retirements.len()
         }
         (
             ContextKind::DesktopUiInspect(params),
             ReadContextOutput::DesktopUiWaitUnmatched(report),
         ) if params.wait.is_some()
-            && valid_wait_report(&params, &report, &limits)
+            && valid_wait_report(&params, report, &limits)
             && report.status != desk_agent_protocol::computer_use::UiWaitStatus::Matched =>
         {
             0
@@ -264,7 +277,7 @@ pub fn validate_output(
             if crate::provider_preflight::text_file::read_window::validate_output(
                 &params.selection,
                 effective_budget,
-                &read,
+                read,
             )
             .is_err()
             {

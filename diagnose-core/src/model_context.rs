@@ -14,9 +14,9 @@ mod checkpoint;
 
 pub use checkpoint::*;
 
-pub const MODEL_CONTEXT_STATE_SCHEMA_VERSION: u16 = 5;
+pub const MODEL_CONTEXT_STATE_SCHEMA_VERSION: u16 = 6;
 pub mod tool_history;
-pub(crate) mod ui_delta;
+pub(crate) mod ui_latest;
 pub const CONTEXT_STRATEGY_SCHEMA_VERSION: u16 = 1;
 pub const PLATFORM_CONTEXT_POLICY_SCHEMA_VERSION: u32 = 2;
 pub const DEFAULT_SUMMARY_MAX_OUTPUT_TOKENS: u32 = 16 * 1024;

@@ -72,8 +72,8 @@ fn batch(
     );
 }
 
-async fn replay(maximum: usize, overhead: usize, batches: &[(usize, usize)]) -> Traffic {
-    let model = RebuildingModel {
+fn capacity_model(maximum: usize) -> RebuildingModel<'static> {
+    RebuildingModel {
         recorder: None,
         requests: RefCell::new(vec![]),
         main_steps: Default::default(),
@@ -83,7 +83,11 @@ async fn replay(maximum: usize, overhead: usize, batches: &[(usize, usize)]) -> 
         policy: None,
         action: None,
         during_summary: None,
-    };
+    }
+}
+
+async fn replay(maximum: usize, overhead: usize, batches: &[(usize, usize)]) -> Traffic {
+    let model = capacity_model(maximum);
     let policy = model
         .context_policy(crate::model_capability::ModelRequirements::TEXT_ONLY)
         .await
@@ -196,17 +200,7 @@ async fn optimized(maximum: usize, overhead: usize, batches: &[(usize, usize)], 
         HistoryLoadContext, conversation_history_tool_registry, exact,
     };
     use crate::model_context::tool_history::{Accepted, Replay};
-    let model = RebuildingModel {
-        recorder: None,
-        requests: RefCell::new(vec![]),
-        main_steps: Default::default(),
-        preparation_calls: Default::default(),
-        maximum,
-        reject_summary_candidate: false,
-        policy: None,
-        action: None,
-        during_summary: None,
-    };
+    let model = capacity_model(maximum);
     let policy = model
         .context_policy(crate::model_capability::ModelRequirements::TEXT_ONLY)
         .await
@@ -245,7 +239,7 @@ async fn optimized(maximum: usize, overhead: usize, batches: &[(usize, usize)], 
             &template,
             &protection,
             &Default::default(),
-            dependencies.max_same_tool_per_turn,
+            Some(dependencies.max_same_tool_per_turn),
         )
         .unwrap();
         let Some(ContextBuildPlan::Ready(ready)) = result else {
@@ -452,3 +446,158 @@ async fn optimized(maximum: usize, overhead: usize, batches: &[(usize, usize)], 
 }
 
 mod result_overlap;
+
+#[tokio::test]
+async fn ui_latest_fits_fifty_observations_without_a_checkpoint_or_early_commit() {
+    use crate::agent_loop::{
+        assemble_context_request,
+        pressure::{sync_projection, try_fit},
+    };
+    use crate::conversation_history::{
+        LOAD_CONVERSATION_HISTORY_TOOL_NAME, conversation_history_tool_registry,
+    };
+    use crate::model_context::{
+        tool_history::{Accepted, Replay},
+        ui_latest::tests::batch,
+    };
+    let maximum = 65536;
+    let overhead = 4096;
+    let model = capacity_model(maximum);
+    let policy = model
+        .context_policy(crate::model_capability::ModelRequirements::TEXT_ONLY)
+        .await
+        .unwrap()
+        .with_request_overhead_bytes(overhead)
+        .unwrap();
+    let mut session = crate::file_handles::tests::session();
+    let store = MemSession::default();
+    let tools = RecordingTools {
+        calls: Rc::new(RefCell::new(vec![])),
+        reply: String::new(),
+    };
+    let reg = conversation_history_tool_registry();
+    let clock = || "2026-06-20T00:00:01Z".to_string();
+    let dependencies = deps(&store, &model, &tools, &reg, &clock);
+
+    for step in 1..=50 {
+        let id = format!("receipt-capacity-ui-{step}");
+        session
+            .conversation
+            .extend(batch(&policy, &id, "main", json!({"query":"Save"}), false));
+        if step < 50 {
+            session.conversation.last_mut().unwrap().sent_model_output =
+                Some(crate::chat::SentModelOutput::Identical);
+        }
+    }
+    session.observe_references().unwrap();
+    let mut template = ModelRequest::text_only(
+        vec![ChatMessage::public_system("sys", "test")],
+        ResponseFormatSpec::None,
+    );
+    template.ui_references = Some(session.ui_references.clone());
+    template.result_locators = crate::result_model_ids::locators(&session.conversation);
+    let ContextBuildPlan::Ready(initial) = crate::model_context::replay_plan(
+        &session.conversation,
+        &session.model_context_state,
+        &policy,
+        1,
+        Default::default(),
+    )
+    .unwrap() else {
+        panic!()
+    };
+    session.model_context_state = initial.next_state;
+    let active = &mut session.model_context_state.entries[0].tools.active;
+    for step in 1..50 {
+        active.insert(format!("receipt-capacity-ui-{step}"), Default::default());
+    }
+    let state = &session.model_context_state;
+    let before = state.clone();
+    let assess = |calls| {
+        try_fit(
+            &dependencies,
+            &session,
+            state,
+            &policy,
+            &template,
+            &session.context_protection_set(),
+            &Default::default(),
+            calls,
+        )
+        .unwrap()
+    };
+    // Initially blocked by tool restrictions or quota, the full view cannot fit.
+    assert!(assess(None).is_none());
+    assert!(assess(Some(0)).is_none());
+    let Some(ContextBuildPlan::Ready(ready)) = assess(Some(1)) else {
+        panic!("expected active UI replacement before compression")
+    };
+    let mut request = assemble_context_request(
+        &template,
+        &ready.view,
+        &session,
+        None,
+        &session.ui_references,
+        &Default::default(),
+        0,
+        policy.history_context_bytes(),
+    )
+    .unwrap()
+    .request;
+    sync_projection(&mut request, &reg, &ready.view, true);
+    assert_eq!(
+        request
+            .tools
+            .iter()
+            .filter(|s| s.name == LOAD_CONVERSATION_HISTORY_TOOL_NAME)
+            .count(),
+        1
+    );
+    let prepared = model.prepare_request(&request).unwrap().unwrap();
+    prepared.require_fit().unwrap();
+    let sent = prepared.source_message_ids.iter().cloned().collect();
+    request.preparation = Some(Box::new(prepared));
+    ModelRequestPreparation::verify_send(&model.body(&request), &request, maximum).unwrap();
+    let shown = project_request(&request);
+    let results = shown
+        .messages
+        .iter()
+        .filter(|m| m.role == ChatRole::Tool)
+        .map(|m| serde_json::from_str::<serde_json::Value>(&m.text).unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(results.len(), 50);
+    assert!(
+        results[..49]
+            .iter()
+            .all(|value| value["reason"] == "superseded" && value["result_message_id"].is_string())
+    );
+    assert_eq!(
+        results[49]["ReadContext"]["DesktopUiInspect"]["nodes"]
+            .as_array()
+            .unwrap()
+            .len(),
+        8
+    );
+    assert_eq!(session.model_context_state, before);
+    session.model_context_state = ready.next_state;
+    let acceptance =
+        Accepted::capture(&session.model_context_state, &policy.key(), &request, &sent).unwrap();
+    acceptance
+        .apply(&mut session.model_context_state, &mut session.ui_references)
+        .unwrap();
+    let entry = &session.model_context_state.entries[0];
+    assert!(entry.checkpoint.is_none());
+    assert_eq!(
+        entry
+            .tools
+            .active
+            .values()
+            .filter(|v| matches!(v.replay, Replay::UiReceipt(_)))
+            .count(),
+        49
+    );
+    assert_eq!(
+        entry.tools.active["receipt-capacity-ui-50"].replay,
+        Replay::Observation
+    );
+}

@@ -14,6 +14,7 @@ impl Drop for Fixture {
 
 fn params() -> UiInspectParams {
     UiInspectParams {
+        retirement_candidates: vec![],
         wait: None,
         allow_unfiltered: true,
         overview: false,
@@ -67,6 +68,7 @@ async fn live_gtk_tree_redacts_password_and_rejects_exited_application() {
                 app.process_started_at,
                 params(),
                 None,
+                None,
             )?;
             Ok::<_, AgentError>((app, tree))
         })
@@ -109,11 +111,16 @@ async fn live_gtk_tree_redacts_password_and_rejects_exited_application() {
         .unwrap();
     assert!(fixture.0.wait().unwrap().success());
     let result = tokio::task::spawn_blocking(move || {
+        assert_eq!(
+            process_matches(pid, application.process_started_at.unwrap()),
+            Some(false)
+        );
         collect(
             pid,
             application.image_path,
             application.process_started_at,
             params(),
+            None,
             None,
         )
     })

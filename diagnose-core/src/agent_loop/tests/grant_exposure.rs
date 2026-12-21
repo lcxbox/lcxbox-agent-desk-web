@@ -32,6 +32,7 @@ impl ToolSeam for GrantTools {
         Ok(ExecOutcome::Executed {
             data_envelope: None,
             output: ToolRunOutput {
+                ui_retirements: vec![],
                 directory_registration: false,
                 authorization: None,
                 format: crate::seam::ToolOutputFormat::Text,
@@ -46,6 +47,7 @@ impl ToolSeam for GrantTools {
         self.reads.set(self.reads.get() + 1);
         self.snapshot.borrow_mut().grants[0].remaining_uses = 0;
         Ok(ToolRunOutput {
+            ui_retirements: vec![],
             directory_registration: false,
             authorization: None,
             format: crate::seam::ToolOutputFormat::Text,
@@ -571,6 +573,7 @@ async fn workbench_coordinator_uses_reads_and_rejects_forged_writes_and_permissi
             self.0.borrow_mut().push(target);
             Ok(crate::seam::ReadOutcome::Completed {
                 output: ToolRunOutput {
+                    ui_retirements: vec![],
                     directory_registration: false,
                     authorization: None,
                     format: crate::seam::ToolOutputFormat::Text,
@@ -1197,6 +1200,7 @@ impl ToolSeam for StopThenGrant {
             original_call_id: "start".into(),
             failed: true,
             output: ToolRunOutput {
+                ui_retirements: vec![],
                 directory_registration: false,
                 authorization: None,
                 format: crate::seam::ToolOutputFormat::Text,

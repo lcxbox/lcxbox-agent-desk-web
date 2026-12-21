@@ -76,7 +76,7 @@ def protected(symbol):
         'process_goal', 'scan_goals_once', 'scan_once',
     ))) or any(word in symbol for word in (
         'lcxbox_agent_desk_manager::service::ai_agent::run_browser_ai_agent',
-        'save_response_with_event', 'tool_history', 'ui_delta', 'search_matcher',
+        'save_response_with_event', 'tool_history', 'ui_latest', 'ui_retirement', 'search_matcher',
         ' as desk_diagnose_core::seam::SessionSeam>::save', 'owner_question', 'decision_resume', 'wake_for_decision', 'agent_loop', 'ai_agent_orchestrator', 'remote_tool_edge', 'remote_tool_routing',
         'agent_model', 'agent_model', 'SignalModelSeam', 'capability_provider_work', 'capability_grant_store',
         'agent_approval_concrete', 'approval_reviewer', 'manager_provider_tools', 'agent_subagent_store',

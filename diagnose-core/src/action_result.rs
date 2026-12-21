@@ -1007,6 +1007,7 @@ mod tests {
             old_envelope
         );
         let output = ToolRunOutput {
+            ui_retirements: vec![],
             directory_registration: false,
             authorization: None,
             format: crate::seam::ToolOutputFormat::Text,
@@ -1088,6 +1089,7 @@ mod tests {
         )
         .unwrap();
         let output = ToolRunOutput {
+            ui_retirements: vec![],
             directory_registration: false,
             authorization: None,
             format: crate::seam::ToolOutputFormat::Text,
@@ -1131,6 +1133,7 @@ mod tests {
                     action(),
                     1,
                     &ToolRunOutput {
+                        ui_retirements: vec![],
                         directory_registration: false,
                         authorization: None,
                         format: crate::seam::ToolOutputFormat::Text,
@@ -1170,6 +1173,7 @@ mod tests {
         )
         .unwrap();
         let output = ToolRunOutput {
+            ui_retirements: vec![],
             directory_registration: false,
             authorization: None,
             format: crate::seam::ToolOutputFormat::Text,

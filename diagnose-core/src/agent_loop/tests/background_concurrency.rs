@@ -77,6 +77,7 @@ async fn wait_selects_second_task_and_keeps_first_running() {
         vec![],
         vec![WaitOutcome::Completed {
             output: ToolRunOutput {
+                ui_retirements: vec![],
                 directory_registration: false,
                 authorization: None,
                 format: crate::seam::ToolOutputFormat::Text,

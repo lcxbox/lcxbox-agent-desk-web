@@ -484,6 +484,19 @@ fn collect_foreground_selection_inner(
                     _ => false,
                 }
             });
+        if is_window_root
+            && window.window_handle != 0
+            && super::native_ui_identity::sample_deadline().is_none()
+        {
+            IDENTITIES.with(|store| {
+                store.borrow_mut().bind_window(&root_identity, || {
+                    let handle = windows::Win32::Foundation::HWND(window.window_handle as *mut _);
+                    let mut owner = 0;
+                    unsafe { GetWindowThreadProcessId(handle, Some(&mut owner)) };
+                    (owner == expected_process_id).then_some(window.window_handle)
+                });
+            });
+        }
         let window_config = WalkConfig {
             window_root: is_window_root.then_some(root_identity.as_str()),
             ..config
@@ -1253,8 +1266,35 @@ fn runtime_key(element: &IUIAutomationElement) -> Result<Vec<u8>, AgentError> {
 }
 
 pub(super) fn process_start(process_id: u32) -> Option<u64> {
+    let process =
+        unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, process_id) }.ok()?;
+    query_process_start(process)
+}
+
+pub(super) fn process_matches(pid: u32, started: u64) -> Option<bool> {
+    use windows::Win32::Foundation::ERROR_INVALID_PARAMETER;
+    match unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) } {
+        Ok(process) => query_process_start(process).map(|actual| actual == started),
+        Err(e) if e.code() == windows::core::HRESULT::from_win32(ERROR_INVALID_PARAMETER.0) => {
+            Some(false)
+        }
+        Err(_) => None,
+    }
+}
+
+pub(super) fn window_closed(pid: u32, started: u64, fingerprint: &str) -> bool {
+    use windows::Win32::{Foundation::HWND, UI::WindowsAndMessaging::IsWindow};
+    IDENTITIES.with(|store| {
+        store
+            .borrow()
+            .destroyed_window(fingerprint, pid, started, |handle| {
+                !unsafe { IsWindow(Some(HWND(handle as *mut _))) }.as_bool()
+            })
+    })
+}
+
+fn query_process_start(process: windows::Win32::Foundation::HANDLE) -> Option<u64> {
     unsafe {
-        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, process_id).ok()?;
         let mut created = FILETIME::default();
         let mut exited = FILETIME::default();
         let mut kernel = FILETIME::default();

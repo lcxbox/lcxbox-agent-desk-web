@@ -144,6 +144,7 @@ fn owned_window_semantic_scroll_moves_only_the_selected_control() {
         process_started_at: Some(native.process_started_at),
     };
     let params = UiInspectParams {
+        retirement_candidates: vec![],
         wait: None,
         root: None,
         scope: UiInspectScope::All,
@@ -156,7 +157,7 @@ fn owned_window_semantic_scroll_moves_only_the_selected_control() {
         max_nodes: 300,
         max_bytes: 262144,
     };
-    let tree = collect_application_selection(&selected, &params, None).unwrap();
+    let tree = collect_application_selection(&selected, &params, None, None).unwrap();
     let target = tree
         .nodes
         .iter()
@@ -239,6 +240,7 @@ fn broker_capture(password: bool) {
         )
         .unwrap();
     let mut params = UiInspectParams {
+        retirement_candidates: vec![],
         wait: None,
         root: Some(session.session),
         scope: Default::default(),
@@ -328,6 +330,7 @@ fn exercise_owned_windows(capture: bool) {
         process_started_at: Some(native.process_started_at),
     };
     let params = desk_agent_protocol::computer_use::UiInspectParams {
+        retirement_candidates: vec![],
         wait: None,
         root: None,
         scope: Default::default(),
@@ -340,7 +343,7 @@ fn exercise_owned_windows(capture: bool) {
         max_nodes: 128,
         max_bytes: 128 * 1024,
     };
-    let tree = collect_application_selection(&application, &params, None).unwrap();
+    let tree = collect_application_selection(&application, &params, None, None).unwrap();
     let alpha = tree
         .nodes
         .iter()
@@ -370,7 +373,7 @@ fn exercise_owned_windows(capture: bool) {
         image_path: target.image_path,
         process_started_at: Some(target.process_started_at),
     };
-    let tree = collect_application_selection(&selected, &params, Some(&beta_id)).unwrap();
+    let tree = collect_application_selection(&selected, &params, Some(&beta_id), None).unwrap();
     assert!(
         tree.nodes
             .iter()
@@ -382,6 +385,18 @@ fn exercise_owned_windows(capture: bool) {
             .iter()
             .any(|n| n.name.as_deref() == Some("Parity fixture alpha"))
     );
+    let closed = || {
+        let id = beta_id.clone();
+        super::super::native_ui_identity::run(move || {
+            Ok(window_closed(
+                native.process_id,
+                native.process_started_at,
+                &id,
+            ))
+        })
+        .unwrap()
+    };
+    assert!(!closed());
     if capture {
         use desk_capture_engine::image_capture::windows_window_capture::{
             WindowsWindowCaptureTarget, capture_independent_window,
@@ -406,10 +421,12 @@ fn exercise_owned_windows(capture: bool) {
             );
         }
         assert!(capture_independent_window(&target).is_err());
+        assert!(!closed());
         drop(fixture);
         assert!(capture_independent_window(&target).is_err());
     } else {
         drop(fixture);
     }
+    assert!(closed());
     assert!(application_for_element(native.process_id, &native.image_path, &beta_id).is_err());
 }

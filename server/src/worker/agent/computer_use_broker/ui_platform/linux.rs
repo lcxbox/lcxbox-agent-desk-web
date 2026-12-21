@@ -1,6 +1,13 @@
 use super::*;
 use crate::worker::agent::linux_desktop::atspi as native;
 
+pub(in crate::worker::agent::computer_use_broker) use native::process_matches;
+
+pub(crate) fn window_closed(_: u32, _: u64, _: &str) -> bool {
+    // AT-SPI bus and tree invalidations are not proof of window destruction.
+    false
+}
+
 pub(super) fn collect(
     application: &ObservedApplication,
     params: &UiInspectParams,

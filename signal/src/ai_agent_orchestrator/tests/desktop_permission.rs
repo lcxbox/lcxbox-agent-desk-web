@@ -707,6 +707,7 @@ async fn run_desktop_history_case(
         if read_name == "inspect_desktop_ui" {
             output.outcome = AgentOutcome::Ok(desk_agent_protocol::OperationOutput::ReadContext(
                 desk_agent_protocol::ReadContextOutput::DesktopUiInspect(UiInspectOutput {
+                    retirements: vec![],
                     application_token: None,
                     wait: None,
                     snapshot_id: "synthetic-original-marker".into(),
@@ -1054,6 +1055,7 @@ async fn run_desktop_history_case(
                 let wait_output = RemoteToolOutput {
                     outcome: AgentOutcome::Ok(desk_agent_protocol::OperationOutput::ReadContext(
                         desk_agent_protocol::ReadContextOutput::DesktopUiInspect(UiInspectOutput {
+                            retirements: vec![],
                             application_token: None,
                             wait: Some(UiWaitReport {
                                 status: UiWaitStatus::Matched,

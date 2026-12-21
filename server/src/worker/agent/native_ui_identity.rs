@@ -123,6 +123,7 @@ struct Entry<T> {
     key: Vec<u8>,
     element: T,
     id: String,
+    window: Option<isize>,
 }
 
 #[cfg(any(windows, target_os = "macos", test))]
@@ -159,6 +160,31 @@ impl<T: NativeElement> IdentityStore<T> {
     #[cfg(any(windows, target_os = "macos"))]
     pub(super) fn retained_ids(&self) -> std::collections::HashSet<String> {
         self.entries.iter().map(|entry| entry.id.clone()).collect()
+    }
+
+    /// Only native window roots can acquire this extra binding. Never use a
+    /// missing entry, a detached child, or an accessibility error as closure.
+    pub(super) fn bind_window(&mut self, id: &str, resolve: impl FnOnce() -> Option<isize>) {
+        if let Some(entry) = self.entries.iter_mut().find(|entry| entry.id == id)
+            && entry.window.is_none()
+        {
+            entry.window = resolve();
+        }
+    }
+
+    pub(super) fn destroyed_window(
+        &self,
+        id: &str,
+        pid: u32,
+        start: u64,
+        native_absent: impl FnOnce(isize) -> bool,
+    ) -> bool {
+        let Some(entry) = self.entries.iter().find(|entry| {
+            entry.id == id && entry.process_id == pid && entry.process_start == start
+        }) else {
+            return false;
+        };
+        entry.window.is_some_and(native_absent) && entry.element.definitely_destroyed()
     }
 
     pub(super) fn identify(
@@ -210,6 +236,7 @@ impl<T: NativeElement> IdentityStore<T> {
             key,
             element,
             id: id.clone(),
+            window: None,
         });
         Ok(id)
     }
@@ -238,6 +265,26 @@ mod tests {
             identity,
             dead: Rc::new(Cell::new(false)),
         }
+    }
+    #[test]
+    fn ui_retirement_requires_the_bound_window_and_original_process() {
+        let mut store = IdentityStore::new(4);
+        let root = element(1);
+        let child = element(2);
+        let id = store.identify(10, 20, vec![1], root.clone()).unwrap();
+        let other = store.identify(10, 20, vec![2], child.clone()).unwrap();
+        store.bind_window(&id, || Some(42));
+        let absent = |window| window == 42;
+        assert!(!store.destroyed_window(&id, 10, 20, absent));
+        root.dead.set(true);
+        child.dead.set(true);
+        assert!(!store.destroyed_window(&other, 10, 20, |_| panic!()));
+        assert!(!store.destroyed_window(&id, 10, 21, |_| panic!()));
+        assert!(!store.destroyed_window(&id, 11, 20, |_| panic!()));
+        assert!(!store.destroyed_window(&id, 10, 20, |_| false));
+        assert!(store.destroyed_window(&id, 10, 20, absent));
+        assert!(store.get(&id, 10, 20).is_none());
+        assert!(!store.destroyed_window(&id, 10, 20, |_| panic!()));
     }
     #[test]
     fn identity_survives_repeated_observation_but_not_destruction_or_process_restart() {

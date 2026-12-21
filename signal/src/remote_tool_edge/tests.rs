@@ -65,6 +65,7 @@ fn file_restores_target_the_directory_they_restore_into() {
 fn browser_read_failure_preserves_result_and_delivery_identity() {
     let outcome = browser_read_outcome(ExecOutcome::Failed {
         output: ToolRunOutput {
+            ui_retirements: vec![],
             directory_registration: false,
             authorization: None,
             format: desk_diagnose_core::seam::ToolOutputFormat::Text,
@@ -265,6 +266,7 @@ fn background_batch_preflight_targets_pass_signal_semantic_gate() {
 #[test]
 fn verified_read_label_rejects_changed_or_expired_result() {
     let output = ToolRunOutput {
+        ui_retirements: vec![],
         directory_registration: false,
         authorization: None,
         format: desk_diagnose_core::seam::ToolOutputFormat::Text,
@@ -283,6 +285,7 @@ fn verified_read_label_rejects_changed_or_expired_result() {
     assert!(
         verify_read_label(
             &ToolRunOutput {
+                ui_retirements: vec![],
                 directory_registration: false,
                 authorization: None,
                 format: desk_diagnose_core::seam::ToolOutputFormat::Text,
@@ -633,6 +636,7 @@ fn source_binding_rejects_a_different_host() {
 #[test]
 fn screen_envelope_fingerprint_binds_the_image_bytes() {
     let text_only = ToolRunOutput {
+        ui_retirements: vec![],
         directory_registration: false,
         authorization: None,
         format: desk_diagnose_core::seam::ToolOutputFormat::Text,
@@ -641,6 +645,7 @@ fn screen_envelope_fingerprint_binds_the_image_bytes() {
         document_preview: None,
     };
     let with_image = ToolRunOutput {
+        ui_retirements: vec![],
         directory_registration: false,
         authorization: None,
         format: desk_diagnose_core::seam::ToolOutputFormat::Text,
@@ -1042,6 +1047,7 @@ async fn target_version_gates_block_all_edge_entries_and_allow_central_and_targe
             &grant.limits,
             &desk_diagnose_core::file_model_input::CallAuthority::Grant(grant.grant_id.clone()),
             u64::MAX,
+            Vec::new(),
         )
         .await
         .unwrap_err();

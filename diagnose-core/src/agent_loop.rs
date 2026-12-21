@@ -1354,6 +1354,7 @@ async fn append_reviewed_tool_result_inner(
     data_envelope: Option<desk_agent_protocol::data_lineage::DataEnvelope>,
 ) -> Result<Option<ToolOutputSafetyFailure>, AgentError> {
     let crate::seam::ToolRunOutput {
+        ui_retirements,
         directory_registration: _,
         authorization,
         format,
@@ -1365,6 +1366,7 @@ async fn append_reviewed_tool_result_inner(
         // With no new image there is nothing to rotate: any previously retained
         // session image already satisfies the one-image invariant.
         let mut message = ChatMessage::tool_result(message_id, call_id, content);
+        message.ui_retirements = ui_retirements;
         message.set_label(data_envelope);
         message.authorization = authorization;
         if session.surface == AgentSessionSurface::AiAgent {
@@ -1863,7 +1865,7 @@ async fn prepare_model_context(
     pinned_context: &mut crate::model_context::PinnedContextPolicy,
     compression_attempted: &mut HashSet<String>,
     pressure_release_step: &mut Option<u32>,
-    history_calls: u32,
+    history_calls: Option<u32>,
     template: &ModelRequest,
     unavailable_attachment_ids: &std::collections::BTreeSet<String>,
     sink: &mut dyn TurnSink,
@@ -2010,11 +2012,7 @@ async fn prepare_model_context(
                 template,
                 &protection,
                 unavailable_attachment_ids,
-                if configuration_changed {
-                    0
-                } else {
-                    history_calls
-                },
+                history_calls.map(|calls| if configuration_changed { 0 } else { calls }),
             )? {
                 Some(plan) => {
                     measured = true;
@@ -2061,9 +2059,19 @@ async fn prepare_model_context(
         };
 
         match plan {
-            crate::model_context::ContextBuildPlan::Ready(ready) => {
+            crate::model_context::ContextBuildPlan::Ready(mut ready) => {
                 // Pressure planning has already measured this exact projection.
                 if !measured {
+                    // Preserve first-delivery tracking without creating new
+                    // omissions on an unmeasured or rejected projection.
+                    crate::model_context::ui_latest::select(
+                        &mut ready.view,
+                        template,
+                        &planning_policy,
+                        &protection,
+                        &session.ui_references,
+                        false,
+                    );
                     let active_cp = ready.next_state.checkpoint_for_key(&ready.view.policy_key);
                     let now_ms = if session.surface == crate::session::AgentSessionSurface::AiAgent
                     {
@@ -2071,7 +2079,7 @@ async fn prepare_model_context(
                     } else {
                         0
                     };
-                    let candidate = assemble_context_request(
+                    let mut candidate = assemble_context_request(
                         template,
                         &ready.view,
                         session,
@@ -2082,6 +2090,12 @@ async fn prepare_model_context(
                         planning_policy.history_context_bytes(),
                     )?
                     .request;
+                    pressure::sync_projection(
+                        &mut candidate,
+                        deps.registry,
+                        &ready.view,
+                        history_calls.is_some(),
+                    );
                     if let Some(prepared) = deps.model.prepare_request(&candidate)?
                         && prepared.context_bytes > prepared.maximum_context_bytes
                     {
@@ -3617,6 +3631,7 @@ fn push_mutating_result(
         )?,
         None => {
             let output = crate::seam::ToolRunOutput {
+                ui_retirements: vec![],
                 directory_registration: false,
                 authorization: None,
                 format: crate::seam::ToolOutputFormat::Text,

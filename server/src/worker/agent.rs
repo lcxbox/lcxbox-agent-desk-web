@@ -578,7 +578,11 @@ async fn dispatch_read_context(
             let output = run_blocking(move || {
                 ensure_read_unexpired(read_expiry)?;
                 let ceiling = settings.blocking_read().computer_use.clone();
-                computer_use_broker.inspect_desktop_ui(&params, &ceiling)
+                computer_use_broker.inspect_granted_ui(
+                    &params,
+                    &ceiling,
+                    read_expiry.map(|expiry| (expiry, settings.as_ref())),
+                )
             })
             .await??;
             Ok(OperationOutput::ReadContext(

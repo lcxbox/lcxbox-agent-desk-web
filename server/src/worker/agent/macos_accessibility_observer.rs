@@ -308,6 +308,7 @@ pub(super) fn collect_application_selection(
     element_only: bool,
 ) -> Result<CollectedUiTree, AgentError> {
     let params = desk_agent_protocol::computer_use::UiInspectParams {
+        retirement_candidates: vec![],
         wait: None,
         allow_unfiltered: true,
         overview: false,
@@ -2119,8 +2120,21 @@ fn read_node_location(
         return (location, None);
     };
     let fingerprint = element_identity(window.0, config).ok();
-    if fingerprint.is_none() {
+    let Some(id) = fingerprint.as_deref() else {
         return (location, None);
+    };
+    if super::native_ui_identity::sample_deadline().is_none() {
+        IDENTITIES.with(|store| {
+            store.borrow_mut().bind_window(id, || {
+                let mut pid = 0;
+                if unsafe { AXUIElementGetPid(window.0, &mut pid) } != AX_SUCCESS
+                    || pid as u32 != config.process_id
+                {
+                    return None;
+                }
+                ax_element_window_id(window.0).ok().map(|wid| wid as isize)
+            });
+        });
     }
     let Some(window_rect) = protection_bounds(window.0) else {
         return (location, fingerprint);
@@ -3212,6 +3226,32 @@ pub(super) fn process_start(process_id: u32) -> Result<u64, AgentError> {
                 )
             })
         })
+}
+
+pub(super) fn process_matches(pid: u32, started: u64) -> Option<bool> {
+    if unsafe { libc::kill(pid as i32, 0) } != 0 {
+        return (std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH))
+            .then_some(false);
+    }
+    process_start(pid).ok().map(|actual| actual == started)
+}
+
+pub(super) fn window_closed(pid: u32, started: u64, fingerprint: &str) -> bool {
+    IDENTITIES.with(|store| {
+        store
+            .borrow()
+            .destroyed_window(fingerprint, pid, started, |id| {
+                // Include hidden and minimized windows. Only a successful empty
+                // lookup of the original CG window corroborates AX destruction.
+                let list = OwnedCf(unsafe {
+                    CGWindowListCopyWindowInfo(
+                        core_graphics::window::kCGWindowListOptionIncludingWindow,
+                        id as u32,
+                    )
+                });
+                !list.0.is_null() && unsafe { CFArrayGetCount(list.0) } == 0
+            })
+    })
 }
 
 fn bounded_string(mut value: String) -> (String, bool) {

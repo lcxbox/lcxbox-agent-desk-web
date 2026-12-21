@@ -2536,6 +2536,7 @@ mod tests {
         session.conversation = vec![owner, proposal, receipt];
         let scoped = ResultFileRead::build(&session, &source, &destination, 1000).unwrap();
         let delivered = crate::seam::ToolRunOutput {
+            ui_retirements: vec![],
             directory_registration: false,
             authorization: None,
             format: crate::seam::ToolOutputFormat::Text,
@@ -3258,6 +3259,7 @@ mod tests {
             crate::session::WorkKind::CapabilityProvider,
         );
         let output = crate::seam::ToolRunOutput {
+            ui_retirements: vec![],
             directory_registration: false,
             authorization: None,
             format: crate::seam::ToolOutputFormat::Text,

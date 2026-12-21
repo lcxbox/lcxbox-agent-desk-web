@@ -729,6 +729,7 @@ fn desktop_ui_inspect_final_result_view_keeps_hints_negative_facts_and_short_ids
 
     let empty_truncated =
         OperationOutput::ReadContext(ReadContextOutput::DesktopUiInspect(UiInspectOutput {
+            retirements: vec![],
             application_token: None,
             wait: None,
             snapshot_id: "empty-snap".into(),
@@ -765,6 +766,7 @@ fn desktop_ui_inspect_final_result_view_keeps_hints_negative_facts_and_short_ids
 
     let catalog =
         OperationOutput::ReadContext(ReadContextOutput::DesktopUiInspect(UiInspectOutput {
+            retirements: vec![],
             application_token: None,
             wait: None,
             snapshot_id: "cat-snap".into(),

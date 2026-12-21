@@ -952,6 +952,7 @@ pub fn error_output(
     error: &desk_agent_protocol::AgentError,
 ) -> crate::seam::ToolRunOutput {
     crate::seam::ToolRunOutput {
+        ui_retirements: vec![],
         directory_registration: false,
         authorization: None,
         format: crate::seam::ToolOutputFormat::Text,

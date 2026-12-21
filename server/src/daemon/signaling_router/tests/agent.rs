@@ -307,6 +307,13 @@ async fn controller_reads_recheck_scope_and_current_collection_policy_before_for
                 "max_depth": 1, "max_nodes": 4, "max_bytes": 1024, "wait": {"condition":"appeared"}
             }),
         ),
+        frame(
+            "desktop_ui_inspect",
+            serde_json::json!({
+                "max_depth": 1, "max_nodes": 4, "max_bytes": 1024, "allow_unfiltered":true,
+                "retirement_candidates":[{"application":"untrusted"}]
+            }),
+        ),
     ] {
         handle_invoke_agent_capability_inbound(&ctx, &rejected)
             .await

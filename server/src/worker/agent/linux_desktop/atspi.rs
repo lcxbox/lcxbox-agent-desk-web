@@ -159,6 +159,14 @@ impl Bus {
     }
 }
 
+pub(in crate::worker::agent) fn process_matches(pid: u32, started: u64) -> Option<bool> {
+    if unsafe { libc::kill(pid as i32, 0) } != 0 {
+        return (std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH))
+            .then_some(false);
+    }
+    process(pid).ok().map(|(_, actual)| actual == started)
+}
+
 fn process(pid: u32) -> Result<(String, u64)> {
     use std::os::unix::fs::MetadataExt;
     let root = format!("/proc/{pid}");

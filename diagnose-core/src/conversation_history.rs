@@ -1291,6 +1291,7 @@ mod tests {
                     arguments_json: r#"{"command":"uptime"}"#.into(),
                 },
                 &crate::seam::ToolRunOutput {
+                    ui_retirements: vec![],
                     directory_registration: false,
                     authorization: None,
                     format: crate::seam::ToolOutputFormat::Text,
@@ -1342,6 +1343,7 @@ mod tests {
                     arguments_json: r#"{"command":"whoami"}"#.into(),
                 },
                 &crate::seam::ToolRunOutput {
+                    ui_retirements: vec![],
                     directory_registration: false,
                     authorization: None,
                     format: crate::seam::ToolOutputFormat::Text,
@@ -1495,6 +1497,7 @@ mod tests {
                     arguments_json: "{}".into(),
                 },
                 &crate::seam::ToolRunOutput {
+                    ui_retirements: vec![],
                     directory_registration: false,
                     authorization: None,
                     format: crate::seam::ToolOutputFormat::Text,

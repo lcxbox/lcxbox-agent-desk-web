@@ -1126,6 +1126,7 @@ mod tests {
     #[test]
     fn read_label_is_bounded_and_never_grants_export() {
         let output = ToolRunOutput {
+            ui_retirements: vec![],
             directory_registration: false,
             authorization: None,
             format: crate::seam::ToolOutputFormat::Text,
@@ -1158,6 +1159,7 @@ mod tests {
                 &registry,
                 &call("invented-tool"),
                 &ToolRunOutput {
+                    ui_retirements: vec![],
                     directory_registration: false,
                     authorization: None,
                     format: crate::seam::ToolOutputFormat::Text,

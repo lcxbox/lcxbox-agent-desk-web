@@ -482,6 +482,7 @@ impl ToolSeam for ExpiringTools<'_> {
         self.calls.set(self.calls.get() + 1);
         self.heartbeat.current.set(false);
         Ok(ToolRunOutput {
+            ui_retirements: vec![],
             directory_registration: false,
             authorization: None,
             format: crate::seam::ToolOutputFormat::Text,

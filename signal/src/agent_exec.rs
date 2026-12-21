@@ -1177,6 +1177,7 @@ impl SignalAgentTools {
             } => Ok(ExecOutcome::Executed {
                 data_envelope: None,
                 output: ToolRunOutput {
+                    ui_retirements: vec![],
                     directory_registration: false,
                     authorization: None,
                     format: desk_diagnose_core::seam::ToolOutputFormat::outcome(&outcome),
@@ -1272,6 +1273,7 @@ impl ToolSeam for SignalAgentTools {
         };
         match &entry.outcome {
             AgentOutcome::Ok(output) => Ok(ToolRunOutput {
+                ui_retirements: vec![],
                 directory_registration: false,
                 authorization: None,
                 format: desk_diagnose_core::seam::ToolOutputFormat::operation(output),
@@ -1557,6 +1559,7 @@ impl ToolSeam for SignalAgentTools {
             } => Ok(ExecOutcome::Executed {
                 data_envelope: None,
                 output: ToolRunOutput {
+                    ui_retirements: vec![],
                     directory_registration: false,
                     authorization: None,
                     format: desk_diagnose_core::seam::ToolOutputFormat::outcome(&outcome),
@@ -1616,6 +1619,7 @@ impl ToolSeam for SignalAgentTools {
         let store = crate::agent_exec_store::SignalAgentExecStore::new(self.db.clone());
         let completed = |task: crate::entity::agent_exec_task::Model| WaitOutcome::Completed {
             output: ToolRunOutput {
+                ui_retirements: vec![],
                 directory_registration: false,
                 authorization: None,
                 format: crate::agent_exec_store::output_format(&task),

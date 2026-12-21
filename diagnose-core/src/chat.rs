@@ -336,6 +336,9 @@ pub struct ChatMessage {
     /// to the AI gateway for this exact message.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sent_model_output: Option<SentModelOutput>,
+    /// Internal, bound to this observation. Never materialize as model or owner text.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) ui_retirements: Vec<desk_agent_protocol::computer_use::UiRetirementTarget>,
     /// Server-committed marker for an Assistant message that finalized the turn
     /// together with a terminal `update_task_status(..., finalize: true)` call.
     /// Never accepted from model or client input, and never sent to providers.
@@ -481,6 +484,7 @@ impl ChatMessage {
             runtime_context: None,
             owner_input_kind: None,
             sent_model_output: None,
+            ui_retirements: vec![],
             reasoning: None,
             final_answer: false,
         }
@@ -547,6 +551,7 @@ impl ChatMessage {
             runtime_context: None,
             owner_input_kind: None,
             sent_model_output: None,
+            ui_retirements: vec![],
             reasoning: None,
             final_answer: false,
         }
@@ -700,6 +705,7 @@ impl ChatMessage {
             runtime_context: None,
             owner_input_kind: None,
             sent_model_output: None,
+            ui_retirements: vec![],
             reasoning: None,
             final_answer: false,
         }
@@ -739,6 +745,7 @@ impl ChatMessage {
             runtime_context: None,
             owner_input_kind: None,
             sent_model_output: None,
+            ui_retirements: vec![],
             reasoning: None,
             final_answer: false,
         }
@@ -783,6 +790,7 @@ impl ChatMessage {
             runtime_context: None,
             owner_input_kind: None,
             sent_model_output: None,
+            ui_retirements: vec![],
             reasoning: None,
             final_answer: false,
         }

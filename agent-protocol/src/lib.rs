@@ -1449,6 +1449,7 @@ mod tests {
             ),
             (
                 ContextKind::DesktopUiInspect(computer_use::UiInspectParams {
+                    retirement_candidates: vec![],
                     wait: None,
                     allow_unfiltered: false,
                     overview: false,

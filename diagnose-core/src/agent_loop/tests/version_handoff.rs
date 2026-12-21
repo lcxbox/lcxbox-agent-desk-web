@@ -76,6 +76,7 @@ impl ToolSeam for TransactionalTools<'_> {
             _ => {}
         }
         let output = ToolRunOutput {
+            ui_retirements: vec![],
             directory_registration: false,
             authorization: None,
             format: crate::seam::ToolOutputFormat::Text,

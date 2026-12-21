@@ -1749,14 +1749,12 @@ mod tests {
             "handoff-envelope"
         );
 
-        let orphan = ChatMessage {
-            data_envelope: Some(envelope(
-                "orphan-envelope",
-                vec!["missing-envelope".into()],
-                'c',
-            )),
-            ..ChatMessage::text("orphan", ChatRole::Assistant, "hidden")
-        };
+        let mut orphan = ChatMessage::text("orphan", ChatRole::Assistant, "hidden");
+        orphan.data_envelope = Some(envelope(
+            "orphan-envelope",
+            vec!["missing-envelope".into()],
+            'c',
+        ));
         let incomplete = build_evidence_summary(&[orphan], &[]);
         assert!(!incomplete.graph_complete);
         assert_eq!(

@@ -605,6 +605,7 @@ async fn selected_terminal_read_clamps_bytes_and_rejects_expired_or_changed_dest
     };
     assert!(changed.bind(&call, &mut operation).is_err());
     let oversized = desk_diagnose_core::seam::ToolRunOutput {
+        ui_retirements: vec![],
         directory_registration: false,
         authorization: None,
         format: desk_diagnose_core::seam::ToolOutputFormat::Text,
@@ -618,6 +619,7 @@ async fn selected_terminal_read_clamps_bytes_and_rejects_expired_or_changed_dest
             .is_err()
     );
     let image = desk_diagnose_core::seam::ToolRunOutput {
+        ui_retirements: vec![],
         directory_registration: false,
         authorization: None,
         format: desk_diagnose_core::seam::ToolOutputFormat::Text,

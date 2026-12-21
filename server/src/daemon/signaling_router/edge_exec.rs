@@ -1116,14 +1116,14 @@ pub(super) async fn handle_invoke_agent_capability_inbound(
 
     if let OperationInput::ReadContext(input) = &request_data.operation.input
         && let desk_agent_protocol::ContextKind::DesktopUiInspect(params) = &input.kind
-        && params.wait.is_some()
+        && (params.wait.is_some() || !params.retirement_candidates.is_empty())
     {
         emit_agent_error(
             ctx,
             model,
             agent_error(
                 AgentErrorKind::UnsupportedCapability,
-                "conditional waits require the AI Agent read route",
+                "conditional waits and lifecycle checks require the AI Agent read route",
                 false,
                 true,
             ),

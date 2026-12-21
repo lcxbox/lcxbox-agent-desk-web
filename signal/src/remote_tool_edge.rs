@@ -123,6 +123,7 @@ fn browser_read_outcome(outcome: ExecOutcome) -> Result<ReadOutcome, AgentError>
         }),
         ExecOutcome::Dispatched(action) => Ok(ReadOutcome::Completed {
             output: ToolRunOutput {
+                ui_retirements: vec![],
                 directory_registration: false,
                 authorization: None,
                 format: desk_diagnose_core::seam::ToolOutputFormat::Text,

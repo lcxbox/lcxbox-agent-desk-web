@@ -197,6 +197,7 @@ pub mod conversation_image;
 pub mod thinking_context;
 pub mod ui_model_ids;
 pub mod ui_references;
+pub mod ui_retirement;
 
 pub mod file_model_input;
 pub mod model_input;

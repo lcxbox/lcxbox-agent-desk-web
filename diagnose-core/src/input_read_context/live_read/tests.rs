@@ -362,6 +362,7 @@ fn actual_read_binding_ignores_model_targets_and_preserves_original_source_and_d
                 .object_ref
         );
         let output = ToolRunOutput {
+            ui_retirements: vec![],
             directory_registration: false,
             authorization: None,
             format: crate::seam::ToolOutputFormat::Text,
@@ -404,6 +405,7 @@ fn actual_read_binding_ignores_model_targets_and_preserves_original_source_and_d
                 .contains(&reference.token)
         );
         let oversized = ToolRunOutput {
+            ui_retirements: vec![],
             directory_registration: false,
             authorization: None,
             format: crate::seam::ToolOutputFormat::Text,
@@ -413,6 +415,7 @@ fn actual_read_binding_ignores_model_targets_and_preserves_original_source_and_d
         };
         assert!(binding.label(&call, &oversized, envelope.clone()).is_err());
         let image = ToolRunOutput {
+            ui_retirements: vec![],
             directory_registration: false,
             authorization: None,
             format: crate::seam::ToolOutputFormat::Text,

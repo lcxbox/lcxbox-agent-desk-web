@@ -69,6 +69,7 @@ impl<'a> CommandTools<'a> {
 
 fn output(text: &str) -> ToolRunOutput {
     ToolRunOutput {
+        ui_retirements: vec![],
         directory_registration: false,
         authorization: None,
         format: crate::seam::ToolOutputFormat::Text,

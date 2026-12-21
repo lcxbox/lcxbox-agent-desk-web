@@ -179,6 +179,7 @@ impl ToolSeam for GatedTools {
     async fn run_read(&self, call: &ToolCall) -> Result<ToolRunOutput, AgentError> {
         self.reads.borrow_mut().push(call.name.clone());
         Ok(ToolRunOutput {
+            ui_retirements: vec![],
             directory_registration: false,
             authorization: None,
             format: crate::seam::ToolOutputFormat::Text,
@@ -642,6 +643,7 @@ impl ToolSeam for ScriptedReadTools {
         );
         self.calls.borrow_mut().push(call.name.clone());
         Ok(ToolRunOutput {
+            ui_retirements: vec![],
             directory_registration: false,
             authorization: None,
             format: crate::seam::ToolOutputFormat::Text,

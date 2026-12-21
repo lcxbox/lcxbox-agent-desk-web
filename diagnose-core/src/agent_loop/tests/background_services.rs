@@ -40,6 +40,7 @@ fn seeded(extra: Vec<ExecutionState>) -> MemSession {
 
 fn output(content: &str) -> ToolRunOutput {
     ToolRunOutput {
+        ui_retirements: vec![],
         directory_registration: false,
         authorization: None,
         format: crate::seam::ToolOutputFormat::Text,
@@ -686,6 +687,7 @@ async fn the_largest_read_is_delivered_whole_lines_first() {
         .borrow_mut()
         .push_back(crate::seam::TaskOutputRead {
             output: ToolRunOutput {
+                ui_retirements: vec![],
                 directory_registration: false,
                 authorization: None,
                 format: crate::seam::ToolOutputFormat::Json,

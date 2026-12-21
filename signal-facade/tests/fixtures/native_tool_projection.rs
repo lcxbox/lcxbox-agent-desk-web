@@ -330,3 +330,42 @@ pub fn result_overlap(render: impl Fn(&ModelRequest) -> Value) {
             .collect::<String>()
     );
 }
+
+pub fn ui_latest(render: impl Fn(&ModelRequest) -> Value) {
+    let request = desk_diagnose_core::result_model_ids::test_fixtures::ui_latest();
+    let body = render(&request);
+    let wire = body.to_string();
+    for forbidden in [
+        "Button prior",
+        "native-opaque-",
+        "native-owner",
+        "protected-field",
+        "retirements",
+    ] {
+        assert!(!wire.contains(forbidden), "leaked {forbidden}");
+    }
+    let messages = body["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 5);
+    let [old, new] = [1, 3].map(|i| {
+        let call = &messages[i]["content"][0];
+        let result = &messages[i + 1]["content"][0];
+        assert_eq!(call["name"], "inspect_desktop_ui");
+        assert_eq!(result["type"], "tool_result");
+        assert_eq!(result["tool_use_id"], call["id"]);
+        serde_json::from_str::<Value>(result["content"].as_str().unwrap()).unwrap()
+    });
+    assert_eq!(old["reason"], "superseded");
+    assert_eq!(old["nodes"], 1);
+    assert_eq!(old["historical_only"], true);
+    assert_eq!(old["result_message_id"], "msg1");
+    let tree = &new["ReadContext"]["DesktopUiInspect"];
+    assert_eq!(tree["observation_message_id"], "msg2");
+    assert_eq!(tree["nodes"][0]["name"], "Button current");
+    assert!(
+        tree["nodes"][0]["element_id"]
+            .as_str()
+            .unwrap()
+            .starts_with('e')
+    );
+    assert!(tree.get("changes").is_none());
+}

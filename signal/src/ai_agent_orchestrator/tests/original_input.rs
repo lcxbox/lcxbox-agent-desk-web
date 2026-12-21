@@ -3892,6 +3892,7 @@ async fn respond_to_selected_desktop(
         ));
         (
             ReadContextOutput::DesktopUiInspect(UiInspectOutput {
+                retirements: vec![],
                 application_token: None,
                 wait: None,
                 snapshot_id: "fixture-window-snapshot".into(),
@@ -5206,7 +5207,10 @@ async fn selected_native_flow(automatic: bool, artifact: bool, fixed: bool, rest
     }
     let owner = crate::control_authorizer::SINGLE_ACCOUNT_USER_ID;
     let actor = owner.to_string();
-    let client = "selected-browser-test";
+    // Parallel fixtures use separate databases but share the process-wide
+    // pending-action registry. Keep their derived dispatch IDs distinct.
+    let client_id = uuid::Uuid::new_v4().to_string();
+    let client = client_id.as_str();
     let storage = if fixed { target } else { "" };
     let run = if fixed {
         derive_conversation_key(&actor, target, Some(client), "selected-browser-input")

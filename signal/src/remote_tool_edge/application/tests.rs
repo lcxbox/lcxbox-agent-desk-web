@@ -1,16 +1,10 @@
 use super::*;
 
-#[tokio::test]
-async fn application_catalog_passes_observation_gate_and_reaches_remote_dispatch() {
-    let db = crate::config::test_support::Database::connect("sqlite::memory:")
-        .await
-        .unwrap();
-    let registry = desk_diagnose_core::ai_agent::ai_agent_provider_registry();
-    let capability = registry.capability_for_tool("list_applications").unwrap();
+fn observation_grant(registry: &ProviderRegistry, name: &str, now: u64) -> CapabilityGrant {
+    let capability = registry.capability_for_tool(name).unwrap();
     let provider = registry
         .provider_for_capability(&capability.wire.capability_id)
         .unwrap();
-    let now = jiff::Timestamp::now().as_millisecond() as u64;
     let grant = CapabilityGrant {
         schema_version: CAPABILITY_GRANT_SCHEMA_VERSION,
         grant_id: "catalog-read".into(),
@@ -22,7 +16,7 @@ async fn application_catalog_passes_observation_gate_and_reaches_remote_dispatch
         target_session_id: None,
         provider_id: provider.wire.provider_id.clone(),
         capability_id: capability.wire.capability_id.clone(),
-        tool_name: "list_applications".into(),
+        tool_name: name.into(),
         tool_schema_version: capability.wire.input_schema_version,
         effect: capability.wire.effect,
         risk_tier: CapabilityRiskTier::R1,
@@ -46,6 +40,44 @@ async fn application_catalog_passes_observation_gate_and_reaches_remote_dispatch
         revoked_reason: None,
     };
     grant.validate().unwrap();
+    grant
+}
+
+#[test]
+fn ui_latest_uses_only_broad_non_wait_observation_authority() {
+    use crate::remote_tool_edge::read_dispatch::allows_retirement_checks;
+    let registry = desk_diagnose_core::ai_agent::ai_agent_provider_registry();
+    let name = desk_diagnose_core::tool_names::INSPECT_DESKTOP_UI;
+    let mut grant = observation_grant(
+        &registry,
+        name,
+        jiff::Timestamp::now().as_millisecond() as u64,
+    );
+    let mut call = ToolCall {
+        id: "read".into(),
+        name: name.into(),
+        arguments_json: r#"{"query":"Save"}"#.into(),
+    };
+    assert!(allows_retirement_checks(&call, Some(&grant)));
+    assert!(!allows_retirement_checks(&call, None));
+    grant.canonical_input_digest_sha256 = Some("a".repeat(64));
+    assert!(!allows_retirement_checks(&call, Some(&grant)));
+    grant.canonical_input_digest_sha256 = None;
+    call.id = "toggle-readback-1".into();
+    assert!(!allows_retirement_checks(&call, Some(&grant)));
+    call.id = "wait".into();
+    call.arguments_json = r#"{"query":"Save","wait":{"timeout_ms":1000}}"#.into();
+    assert!(!allows_retirement_checks(&call, Some(&grant)));
+}
+
+#[tokio::test]
+async fn application_catalog_passes_observation_gate_and_reaches_remote_dispatch() {
+    let db = crate::config::test_support::Database::connect("sqlite::memory:")
+        .await
+        .unwrap();
+    let registry = desk_diagnose_core::ai_agent::ai_agent_provider_registry();
+    let now = jiff::Timestamp::now().as_millisecond() as u64;
+    let grant = observation_grant(&registry, "list_applications", now);
     let tools = SignalAiAgentTools::new(
         db,
         registry,
@@ -107,6 +139,7 @@ async fn application_catalog_passes_observation_gate_and_reaches_remote_dispatch
                 &grant.limits,
                 &desk_diagnose_core::file_model_input::CallAuthority::Grant(grant.grant_id.clone()),
                 now + 60_000,
+                Vec::new(),
             )
             .await;
         let Err(failure) = result else {
@@ -131,6 +164,7 @@ async fn application_catalog_passes_observation_gate_and_reaches_remote_dispatch
             &grant.limits,
             &desk_diagnose_core::file_model_input::CallAuthority::Grant(grant.grant_id.clone()),
             now + 60_000,
+            Vec::new(),
         )
         .await
     else {

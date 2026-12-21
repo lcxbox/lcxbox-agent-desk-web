@@ -25,6 +25,7 @@ impl ToolSeam for IssueTools {
         self.reads.borrow_mut().push(method);
         Ok(ReadOutcome::Completed {
             output: ToolRunOutput {
+                ui_retirements: vec![],
                 directory_registration: false,
                 authorization: None,
                 format: ToolOutputFormat::Text,

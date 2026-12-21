@@ -1290,6 +1290,7 @@ pub(crate) mod tests {
                 .collect();
             crate::ui_model_output::serialize(&OperationOutput::ReadContext(
                 ReadContextOutput::DesktopUiInspect(UiInspectOutput {
+                    retirements: vec![],
                     application_token: None,
                     wait: None,
                     snapshot_id: "snap-ui-0001".into(),

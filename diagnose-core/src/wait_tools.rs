@@ -666,6 +666,7 @@ pub fn task_output_read_with_meta(
     Ok((
         crate::seam::TaskOutputRead {
             output: crate::seam::ToolRunOutput {
+                ui_retirements: vec![],
                 directory_registration: false,
                 authorization: None,
                 format: crate::seam::ToolOutputFormat::Json,

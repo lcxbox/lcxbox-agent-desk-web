@@ -2241,6 +2241,11 @@ mod tests {
     }
 
     #[test]
+    fn ui_latest_keeps_the_full_observation_and_its_history_reference() {
+        native_projection::ui_latest(|request| build_anthropic_body("model", request));
+    }
+
+    #[test]
     fn result_overlap_preserves_both_wire_pairs() {
         native_projection::result_overlap(|request| build_anthropic_body("model", request));
     }

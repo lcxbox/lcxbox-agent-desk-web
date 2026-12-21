@@ -282,7 +282,7 @@ mod tests {
         };
         let app = json!({"object_kind":"application","token":"app","snapshot_id":"generation","expires_at":""});
         let element = json!({"object_kind":"ui_element","token":"element","snapshot_id":"generation","expires_at":""});
-        let observation=crate::seam::ToolRunOutput{
+        let observation=crate::seam::ToolRunOutput{ui_retirements: vec![],
             authorization:None,directory_registration:false,format:crate::seam::ToolOutputFormat::Json,image_data_url:None,document_preview:None,
             content:json!({"ReadContext":{"DesktopUiInspect":{"application_token":"app","nodes":[{"object_ref":app,"name":"Settings"},{"object_ref":element,"enabled":true,"is_protected":false,"supported_actions":["toggle"]}]}}}).to_string()
         };

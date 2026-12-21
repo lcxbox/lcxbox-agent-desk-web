@@ -232,6 +232,7 @@ fn decode(
             return Err(invalid());
         }
         let output = ToolRunOutput {
+            ui_retirements: vec![],
             directory_registration: terminal.receipt.directory_registration,
             authorization: None,
             format: desk_diagnose_core::seam::ToolOutputFormat::Json,
@@ -271,6 +272,7 @@ pub(super) fn terminal_result(
         work,
         original_call_id: binding.origin.tool_call_id.clone(),
         output: ToolRunOutput {
+            ui_retirements: vec![],
             directory_registration: terminal.receipt.directory_registration,
             authorization: payload.authorization,
             format: desk_diagnose_core::seam::ToolOutputFormat::Json,
@@ -534,6 +536,7 @@ impl SignalCapabilityGrantStore {
                     now_ms,
                     &ToolRunOutput {
                         directory_registration,
+                        ui_retirements: vec![],
                         authorization: None,
                         format: desk_diagnose_core::seam::ToolOutputFormat::Json,
                         content: projection.content.clone(),

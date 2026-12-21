@@ -1,5 +1,13 @@
 use super::*;
 
+pub(crate) fn process_matches(_: u32, _: u64) -> Option<bool> {
+    None
+}
+
+pub(crate) fn window_closed(_: u32, _: u64, _: &str) -> bool {
+    false
+}
+
 pub(super) fn collect(
     _: &ObservedApplication,
     _: &UiInspectParams,
