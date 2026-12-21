@@ -332,6 +332,7 @@ pub fn result_overlap(render: impl Fn(&ModelRequest) -> Value) {
 }
 
 pub fn ui_latest(render: impl Fn(&ModelRequest) -> Value) {
+    verify_desktop_definitions(&render);
     let request = desk_diagnose_core::result_model_ids::test_fixtures::ui_latest();
     let body = render(&request);
     let wire = body.to_string();
@@ -385,4 +386,153 @@ pub fn ui_latest(render: impl Fn(&ModelRequest) -> Value) {
         && l.contains("Button current")
         && l.contains(" protected")));
     assert!(!new.contains("changes"));
+
+    if body["messages"][2]["role"] == "tool" {
+        verify_desktop_replay(request, render);
+    }
+}
+
+// Run with each host's Chat Completions adapter. Exercise the same replay
+// after reopening messages, with an earlier tool chain and an owner follow-up.
+fn verify_desktop_replay(mut request: ModelRequest, render: impl Fn(&ModelRequest) -> Value) {
+    use desk_diagnose_core::{
+        model_profile::WireProtocol,
+        replay::{ProviderReplayEnvelope, ReplayCodec, ReplayDisposition, SourceContextKey},
+    };
+    let source = SourceContextKey::derive(
+        WireProtocol::OpenAiChatCompletions,
+        "test",
+        "model:1",
+        "test",
+    );
+    request.messages.insert(
+        3,
+        ChatMessage::text("follow-up", ChatRole::User, "Check again"),
+    );
+    let frame = json!({"ReadContext":{"ScreenCaptureCurrent":{"window":{
+        "object_kind":"window","snapshot_id":"desktop","token":"window-original-token","expires_at":"2030-01-01T00:00:00Z"
+    },"width":20,"height":10}}});
+    for (id, tool) in [
+        ("capture", "read_current_screen"),
+        ("recall", "read_conversation_attachment"),
+    ] {
+        request.messages.push(ChatMessage::agent_tool_calls(
+            format!("action-{id}"),
+            "",
+            vec![ToolCallRef {
+                id: id.into(),
+                name: tool.into(),
+                arguments_json: "{}".into(),
+            }],
+        ));
+        request.messages.push(ChatMessage::tool_result(
+            format!("result-{id}"),
+            id,
+            frame.to_string(),
+        ));
+    }
+    request
+        .ui_references
+        .as_mut()
+        .unwrap()
+        .observe(&request.messages)
+        .unwrap();
+    for i in [1, 4, 6, 8] {
+        request.messages[i].replay_disposition = Some(ReplayDisposition::Present {
+            envelope: ProviderReplayEnvelope::new(
+                ReplayCodec::OpenAiReasoningContent,
+                source.clone(),
+                json!(format!("synthetic-{i}")),
+            ),
+        });
+    }
+    let wire = render(&request);
+    for i in [1, 4, 6, 8] {
+        assert_eq!(
+            wire["messages"][i]["reasoning_content"],
+            format!("synthetic-{i}")
+        );
+    }
+    for i in [7, 9] {
+        let frame: Value =
+            serde_json::from_str(wire["messages"][i]["content"].as_str().unwrap()).unwrap();
+        assert_eq!(
+            frame["ReadContext"]["ScreenCaptureCurrent"]["window"]["id"],
+            "w1"
+        );
+    }
+    assert!(!wire.to_string().contains("window-original-token"));
+    request.messages =
+        serde_json::from_slice(&serde_json::to_vec(&request.messages).unwrap()).unwrap();
+    assert_eq!(wire, render(&request));
+}
+
+fn verify_desktop_definitions(render: impl Fn(&ModelRequest) -> Value) {
+    use desk_diagnose_core::{
+        ai_agent::{
+            ai_agent_provider_registry_ref, build_ai_agent_system_message,
+            scope_disclosed_instructions,
+        },
+        model_profile::ModelUseCase,
+        prompt_cache::wire_context_bytes,
+        ui_model_ids,
+    };
+    for last in ["send_background_input", "preview_computer_action"] {
+        let names = [
+            "execute_ui_actions",
+            "inspect_desktop_session",
+            "inspect_desktop_ui",
+            "launch_application",
+            "list_applications",
+            "read_current_screen",
+            last,
+        ];
+        let mut system = build_ai_agent_system_message(None);
+        scope_disclosed_instructions(&mut system, &names);
+        let mut request = ModelRequest::text_only(
+            vec![
+                system,
+                ChatMessage::text("owner", ChatRole::User, "Inspect the current window"),
+            ],
+            ResponseFormatSpec::None,
+        );
+        request.use_case = ModelUseCase::Agent;
+        request.tool_choice = ToolChoice::Auto;
+        request.tools = names
+            .iter()
+            .map(|name| {
+                ai_agent_provider_registry_ref()
+                    .capability_for_tool(name)
+                    .unwrap()
+                    .registered_tool()
+                    .spec
+            })
+            .collect();
+        let body = render(&request);
+        assert_eq!(body, render(&request));
+        let tools = body["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), names.len());
+        let expected = ui_model_ids::project_request(&request);
+        assert!(
+            !body["tools"]
+                .to_string()
+                .contains("x-canonical-omit-default")
+        );
+        for (item, spec) in tools.iter().zip(&expected.tools) {
+            let definition = item.get("function").unwrap_or(item);
+            assert_eq!(definition["name"], spec.name);
+            assert_eq!(definition["description"], spec.description);
+            assert_eq!(
+                definition
+                    .get("input_schema")
+                    .unwrap_or(&definition["parameters"]),
+                &spec.parameters_schema
+            );
+        }
+        eprintln!(
+            "desktop wire {last} context={} tools={}",
+            wire_context_bytes(&body),
+            body["tools"].to_string().len()
+        );
+    }
 }
