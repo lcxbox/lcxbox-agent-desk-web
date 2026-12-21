@@ -13,6 +13,33 @@ use std::time::Duration;
 const BATCH_SIZE: u64 = 32;
 const LOCAL_CONCURRENCY: usize = 4;
 
+/// A paused turn may outlive its socket. Only a unique, ready host can
+/// supply the current capabilities of the original device.
+pub(crate) async fn ready_device_connection(
+    connections: &SharedConnectionMap,
+    device_id: &str,
+) -> Option<String> {
+    if device_id.is_empty() {
+        return None;
+    }
+    let connection_id = {
+        let map = connections.read().await;
+        let mut targets = map.values().filter(|target| {
+            target.auth_context.auth_kind == AuthKind::TokenAuth
+                && target.auth_context.remote_desk_type == RemoteDeskTypeEnum::Server
+                && target.client_id.as_deref() == Some(device_id)
+        });
+        let target = targets.next()?;
+        if targets.next().is_some() {
+            return None;
+        }
+        target.model.connection_id.clone()
+    };
+    crate::computer_use_readiness::global_computer_use_readiness_cache()
+        .get_fresh(&connection_id, jiff::Timestamp::now())?;
+    Some(connection_id)
+}
+
 #[derive(Default, Debug)]
 pub struct ResumeScanReport {
     pub scanned: usize,
@@ -134,27 +161,11 @@ impl SignalPermissionResumeExecutor {
                     return Ok(false);
                 }
             }
-            let connection_id = {
-                let map = self.connections.read().await;
-                let mut targets = map.values().filter(|target| {
-                    target.auth_context.auth_kind == AuthKind::TokenAuth
-                        && target.auth_context.remote_desk_type == RemoteDeskTypeEnum::Server
-                        && target.client_id.as_deref() == Some(session.device_id.as_str())
-                });
-                let Some(target) = targets.next() else {
-                    return Ok(false);
-                };
-                if targets.next().is_some() {
-                    return Ok(false);
-                }
-                target.model.connection_id.clone()
-            };
-            if crate::computer_use_readiness::global_computer_use_readiness_cache()
-                .get_fresh(&connection_id, now)
-                .is_none()
-            {
+            let Some(connection_id) =
+                ready_device_connection(&self.connections, &session.device_id).await
+            else {
                 return Ok(false);
-            }
+            };
             connection_id
         };
         let Some(question) =

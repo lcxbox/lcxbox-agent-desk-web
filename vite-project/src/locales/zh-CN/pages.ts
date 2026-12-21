@@ -2053,6 +2053,7 @@ export default {
   'pages.aiAgent.staleSteer': '当前工作已更换，请重新选择发送方式。草稿已保留。',
   'pages.aiAgent.noSteer': '当前没有可调整的工作，可选择排队发送。',
   'pages.aiAgent.steerMainOnly': '仅调整主智能体，子任务继续运行。',
+  'pages.aiAgent.waitingToResume': '正在等待会话继续。',
   'pages.aiAgent.steerWaiting': '已收到调整，正在确认上一步结果。',
   'pages.aiAgent.steering': '正在调整…',
   'pages.aiAgent.steerFailed': '调整未生效，请查看最新队列。',

@@ -1137,6 +1137,9 @@ export function AiAgentWorkspace({
                             ) : chat.error === 'selected_context_expired' ? t('pages.aiAgent.selectedContextExpired') : chat.error}</AlertDescription>
                         </Alert>
                     )}
+                    {pause && chat.status === 'resuming' && !chat.turnRunning && !chat.mainStopped && !chat.error && (
+                        <p role="status" className="text-sm text-muted-foreground">{t('pages.aiAgent.waitingToResume')}</p>
+                    )}
                     {chat.sessionId && pause?.ownerQuestion && <AgentOwnerQuestion key={pause.ownerQuestion.waitId} session={chat.sessionId} wait={pause.ownerQuestion} refresh={chat.refreshSnapshot} />}
                     </div>
                     </div>

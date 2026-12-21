@@ -2807,6 +2807,60 @@ enum SelectedReadScenario {
     LiveDocument,
 }
 
+fn cache_selected_device_readiness(
+    device: &str,
+    capabilities: Vec<desk_agent_protocol::computer_use::ComputerUseCapabilityReadiness>,
+    live: bool,
+) {
+    use desk_agent_protocol::{Capability, computer_use::*};
+    let now = desk_agent_data_store::datetime::utc_now();
+    crate::computer_use_readiness::global_computer_use_readiness_cache()
+        .update(
+            &format!("live-{device}"),
+            ComputerUseReadiness {
+                schema_version: COMPUTER_USE_SCHEMA_VERSION,
+                revision: 1,
+                observed_at: now.to_rfc3339(),
+                expires_at: (now
+                    + desk_agent_data_store::datetime::database_interval(
+                        jiff::SignedDuration::from_mins(5),
+                    ))
+                .to_rfc3339(),
+                server_api_version: 1,
+                os: "macos".into(),
+                interactive_user_home: None,
+                exec_sandbox: desk_agent_protocol::exec::ExecSandboxSupport::Supported,
+                exec_identity: desk_agent_protocol::exec::ExecIdentity {
+                    elevated: false,
+                    system: false,
+                    root: false,
+                },
+                interactive_session_incarnation: "selected-desktop-worker".into(),
+                local_ceiling_revision: 1,
+                unattended_command_execution: false,
+                capabilities,
+                context_references: live
+                    .then(|| ComputerUseContextReference {
+                        capability: Capability::DocumentLiveInspect,
+                        object_ref: ObjectRef {
+                            token: "selected-live-pages".into(),
+                            snapshot_id: "selected-live-snapshot".into(),
+                            object_kind: ObjectKind::Document,
+                            expires_at: (now
+                                + desk_agent_data_store::datetime::database_interval(
+                                    jiff::SignedDuration::from_mins(5),
+                                ))
+                            .to_rfc3339(),
+                        },
+                    })
+                    .into_iter()
+                    .collect(),
+            },
+            desk_agent_data_store::datetime::from_database(now).unwrap(),
+        )
+        .unwrap();
+}
+
 async fn run_selected_device_reads(scenario: SelectedReadScenario) {
     use super::desktop_permission::concrete_review_reply;
     use super::permission_object::tool_reply_with_id;
@@ -2882,7 +2936,6 @@ async fn run_selected_device_reads(scenario: SelectedReadScenario) {
     } else {
         "Selected device read complete."
     };
-    let now = desk_agent_data_store::datetime::utc_now();
     let mut peers = std::collections::BTreeMap::new();
     for device in cases
         .iter()
@@ -2953,51 +3006,7 @@ async fn run_selected_device_reads(scenario: SelectedReadScenario) {
                 }
             })
             .collect();
-        crate::computer_use_readiness::global_computer_use_readiness_cache()
-            .update(
-                &format!("live-{device}"),
-                ComputerUseReadiness {
-                    schema_version: COMPUTER_USE_SCHEMA_VERSION,
-                    revision: 1,
-                    observed_at: now.to_rfc3339(),
-                    expires_at: (now
-                        + desk_agent_data_store::datetime::database_interval(
-                            jiff::SignedDuration::from_mins(5),
-                        ))
-                    .to_rfc3339(),
-                    server_api_version: 1,
-                    os: "macos".into(),
-                    interactive_user_home: None,
-                    exec_sandbox: desk_agent_protocol::exec::ExecSandboxSupport::Supported,
-                    exec_identity: desk_agent_protocol::exec::ExecIdentity {
-                        elevated: false,
-                        system: false,
-                        root: false,
-                    },
-                    interactive_session_incarnation: "selected-desktop-worker".into(),
-                    local_ceiling_revision: 1,
-                    unattended_command_execution: false,
-                    capabilities,
-                    context_references: live
-                        .then(|| ComputerUseContextReference {
-                            capability: Capability::DocumentLiveInspect,
-                            object_ref: ObjectRef {
-                                token: "selected-live-pages".into(),
-                                snapshot_id: "selected-live-snapshot".into(),
-                                object_kind: ObjectKind::Document,
-                                expires_at: (now
-                                    + desk_agent_data_store::datetime::database_interval(
-                                        jiff::SignedDuration::from_mins(5),
-                                    ))
-                                .to_rfc3339(),
-                            },
-                        })
-                        .into_iter()
-                        .collect(),
-                },
-                desk_agent_data_store::datetime::from_database(now).unwrap(),
-            )
-            .unwrap();
+        cache_selected_device_readiness(device, capabilities, live);
     }
     let needs_title = move |target: &str, name: &str| {
         if files {

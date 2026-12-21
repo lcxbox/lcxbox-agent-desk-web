@@ -2661,15 +2661,15 @@ async fn prepare_composed_turn(
                                     });
                                 }
                             }
-                            // A resume after a permission decision rebuilds the
+                            // A resume after a decision rebuilds the
                             // selection from the original input. A capability
                             // that is not ready now (e.g. desktop reads during a
                             // UAC prompt) must not hold the resume: the model
                             // still has to receive the decision.
-                            let after_permission_decision = resume_conversation_id
+                            let after_decision = resume_conversation_id
                                 .as_ref()
-                                .is_some_and(|resume| resume.permission_request_id.is_some());
-                            if after_permission_decision {
+                                .is_some_and(PermissionResume::is_decided);
+                            if after_decision {
                                 let unready =
                                     desk_diagnose_core::live_context::unready_selected_capabilities(
                                         &inventory,
@@ -2691,7 +2691,7 @@ async fn prepare_composed_turn(
                                 &target_device_id,
                                 &destination,
                                 now_unix_ms,
-                                after_permission_decision,
+                                after_decision,
                             ) {
                                 Ok(selection) => selection,
                                 Err(error) => {

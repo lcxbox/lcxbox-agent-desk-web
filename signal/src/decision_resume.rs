@@ -311,11 +311,18 @@ impl DecisionResumeExecutor {
             return self.finish(&record, decision_resume::SUPERSEDED).await;
         };
         let resume_id = format!("decision-resume:{}", record.id);
+        // Deliver the decision even when the device is unavailable.
+        let connection_id = crate::permission_resume_executor::ready_device_connection(
+            &self.connections,
+            &session.device_id,
+        )
+        .await
+        .unwrap_or_default();
         crate::ai_agent_orchestrator::resume_after_decision(
             self.connections.clone(),
             self.db.clone(),
             resume_id.clone(),
-            String::new(),
+            connection_id,
             crate::control_authorizer::SINGLE_ACCOUNT_USER_ID,
             session.device_id.clone(),
             session.conversation_id.clone(),

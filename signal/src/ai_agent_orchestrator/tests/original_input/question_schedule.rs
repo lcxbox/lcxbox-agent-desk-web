@@ -118,7 +118,16 @@ async fn stored(db: &sea_orm::DatabaseConnection) -> (String, PersistedAgentSess
     (row.conversation_id, session)
 }
 
-async fn scenario() {
+#[derive(Clone, Copy, PartialEq)]
+enum Desktop {
+    Unselected,
+    Online,
+    Disconnected,
+}
+
+async fn scenario(desktop: Desktop) {
+    use desk_agent_protocol::{Capability, computer_use::*};
+    use desk_signal_facade::model::os::OperationSystemEnum;
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let db = crate::config::test_support::Database::connect("sqlite::memory:")
         .await
@@ -142,19 +151,57 @@ async fn scenario() {
     .unwrap();
     let connections = web::Data::new(SharedConnectionMap::new());
     let owner = crate::control_authorizer::SINGLE_ACCOUNT_USER_ID;
+    let device = "question-device";
+    let host = format!("live-{device}");
+    let cache = crate::computer_use_readiness::global_computer_use_readiness_cache();
+    let selected = desktop != Desktop::Unselected;
+    let _peer = if selected {
+        crate::device_code_store::get_or_create(&db, device)
+            .await
+            .unwrap();
+        let peer =
+            register_request_device(&connections, device, device, OperationSystemEnum::Mac).await;
+        cache_selected_device_readiness(
+            device,
+            vec![ComputerUseCapabilityReadiness {
+                capability: Capability::DesktopSessionInspect,
+                adapter: ComputerUseAdapterRef {
+                    kind: ComputerUseAdapterKind::MacosAccessibility,
+                    version: desk_diagnose_core::ai_agent::MACOS_ACCESSIBILITY_ADAPTER_VERSION
+                        .into(),
+                },
+                supported: true,
+                ready: true,
+                reason: None,
+            }],
+            false,
+        );
+        Some(peer)
+    } else {
+        None
+    };
     let running = {
         let db = db.clone();
         let connections = connections.clone();
+        let target = if selected {
+            host.clone()
+        } else {
+            "offline-host".into()
+        };
         actix_web::rt::spawn(async move {
             run_turn_inner(
                 connections,
                 db,
                 "question-transport".into(),
                 "controller".into(),
-                "offline-host".into(),
+                target,
                 owner,
-                "device".into(),
+                device.into(),
                 AiAgentAsk {
+                    selected_capability_ids: selected
+                        .then(|| "desktop.session.inspect".to_owned())
+                        .into_iter()
+                        .collect(),
                     client_timezone: "UTC".into(),
                     question: "Set up reminders to check the backups".into(),
                     client_message_id: "question-input".into(),
@@ -187,6 +234,38 @@ async fn scenario() {
     );
     finish(&listener, running).await;
     let (conversation, paused) = stored(&db).await;
+    if selected {
+        let frozen = SignalAgentRunEventStore::new(db.clone())
+            .original_read_context(
+                InputSubject {
+                    run_id: &conversation,
+                    actor_id: &paused.actor_id,
+                    device_id: device,
+                    client_conversation_id: Some("question-schedule-entry"),
+                },
+                paused.input_revision,
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            frozen
+                .tool_names
+                .iter()
+                .any(|name| name == "inspect_desktop_session"),
+            "{:?}",
+            frozen.tool_names
+        );
+        assert!(
+            paused
+                .scope_snapshot
+                .granted
+                .contains(&Capability::DesktopSessionInspect)
+        );
+    }
+    if desktop == Desktop::Disconnected {
+        connections.write().await.remove(&host);
+    }
     let wait_id = paused.owner_question.as_ref().unwrap().view.wait_id.clone();
     assert_eq!(
         crate::decision_resume::settle_question(
@@ -265,6 +344,29 @@ async fn scenario() {
     let (_, session) = stored(&db).await;
     assert_eq!(session.trigger_origin, TriggerOrigin::ProposalDecision);
     assert!(session.decision_pause.is_none());
+    if selected {
+        use desk_diagnose_core::context_attachment::AttachmentState;
+        cache.remove_connection(&host);
+        let desktop_context = session
+            .context_attachments
+            .iter()
+            .find(|a| {
+                a.device_id == device
+                    && a.object_ref.source_capability_id == "desktop.session.inspect"
+            })
+            .unwrap();
+        assert_eq!(
+            matches!(desktop_context.state, AttachmentState::Active),
+            desktop == Desktop::Online
+        );
+        assert_eq!(
+            session
+                .scope_snapshot
+                .granted
+                .contains(&Capability::DesktopSessionInspect),
+            desktop == Desktop::Online
+        );
+    }
     assert_eq!(
         crate::entity::agent_decision_resume::Entity::find()
             .count(&db)
@@ -282,13 +384,22 @@ fn an_owner_answer_resumes_a_turn_that_creates_the_owner_timer_on_small_stacks()
             .stack_size(bytes)
             .spawn(|| {
                 actix_web::rt::System::new().block_on(async {
-                    tokio::time::timeout(SCENARIO_TIMEOUT, scenario())
+                    tokio::time::timeout(SCENARIO_TIMEOUT, scenario(Desktop::Unselected))
                         .await
                         .expect("question schedule scenario timed out")
                 })
             })
             .unwrap()
             .join()
+            .unwrap();
+    }
+}
+
+#[actix_web::test]
+async fn an_owner_answer_reprojects_the_selected_desktop_on_the_current_connection() {
+    for desktop in [Desktop::Online, Desktop::Disconnected] {
+        tokio::time::timeout(SCENARIO_TIMEOUT, scenario(desktop))
+            .await
             .unwrap();
     }
 }

@@ -323,6 +323,28 @@ it('keeps every owner question and its send button in the scrollable conversatio
     expect(within(scroller).getByRole('button', { name: 'Send' })).toBeEnabled();
 });
 
+it('shows a settled owner question as waiting until the server resumes the turn', async () => {
+    let active = false;
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => ({
+        success: true, data: {
+            ...fullSnapshotSections(), sessionId: 'answered', seq: active ? 2 : 1, inputRevision: 1,
+            controlRevision: 1, mainStopped: false, messages: [], active,
+            decisionPause: active ? null : { kind: 'owner_question', awaitingOwner: false, requestId: 'wait', toolCallId: 'call' },
+            subagents: { subagents: [], parent_session_id: null, subagent_id: null },
+        },
+    }) }));
+    vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
+    render(<QueryClientProvider client={new QueryClient()}><MemoryRouter initialEntries={['/ai-agent/conversation?conversation=answered']}>
+        <Routes><Route path="/ai-agent/conversation" element={<PersonalAiAgentPage />} /></Routes>
+    </MemoryRouter></QueryClientProvider>);
+
+    const waiting = await screen.findByText('Waiting for the conversation to resume.');
+    expect(waiting).toHaveAttribute('role', 'status');
+    active = true;
+    fireEvent(document, new Event('visibilitychange'));
+    await waitFor(() => expect(waiting).not.toBeInTheDocument());
+});
+
 it('points to the model settings while no model is configured', () => {
     provider.api_key_set = false;
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => ({}) }));

@@ -2056,6 +2056,7 @@ export default {
   'pages.aiAgent.staleSteer': 'The work has changed. Choose how to send this draft again.',
   'pages.aiAgent.noSteer': 'There is no work to adjust. You can queue this message.',
   'pages.aiAgent.steerMainOnly': 'Only the main agent will change course. Subtasks will keep running.',
+  'pages.aiAgent.waitingToResume': 'Waiting for the conversation to resume.',
   'pages.aiAgent.steerWaiting': 'Adjustment received. Checking the previous action.',
   'pages.aiAgent.steering': 'Adjusting…',
   'pages.aiAgent.steerFailed': 'Could not apply this change. Check the latest queue.',
