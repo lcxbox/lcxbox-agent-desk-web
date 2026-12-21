@@ -1118,7 +1118,7 @@ export function AiAgentWorkspace({
                     })}
                     {chat.steerWaiting && <p role="status" className="text-sm text-muted-foreground">{t('pages.aiAgent.steerWaiting')}</p>}
                     <AgentQueuedMessages items={chat.queuedMessages} onCancel={chat.cancelQueuedRequest}
-                        onSteer={chat.steerQueuedRequest} onCheck={chat.recoverInputs}
+                        onSteer={chat.steerQueuedRequest} onCheck={chat.inputCheck === 'checking' ? undefined : chat.recoverInputs}
                         steerTarget={composerDisabled || chat.stopping ? null : chat.steerTarget}
                         steerable={chat.steerableRequests} promotions={chat.promotions} />
                     {chat.error && (
@@ -1195,8 +1195,12 @@ export function AiAgentWorkspace({
 
 
                         {chat.checkingInputs && <div role="status" className="flex flex-wrap items-center gap-2 text-sm">
-                            <span className="flex-auto">{t('pages.aiAgent.unconfirmedInput')}</span>
-                            <Button type="button" size="sm" variant="outline" onClick={() => void chat.recoverInputs()}>
+                            <div className="w-full">
+                                <p>{t(chat.inputCheckKey)}</p>
+                                <p className="text-muted-foreground">{t('pages.aiAgent.inputCheckHint')}</p>
+                            </div>
+                            <Button type="button" size="sm" variant="outline" disabled={chat.inputCheck === 'checking'}
+                                onClick={() => void chat.recoverInputs()}>
                                 {t('pages.aiAgent.checkInput')}
                             </Button>
                             <Button type="button" size="sm" variant="ghost" onClick={chat.stopCheckingInputs}>

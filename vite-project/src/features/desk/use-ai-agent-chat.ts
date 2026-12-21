@@ -608,6 +608,17 @@ export function projectPersistedSnapshot(snapshot: Pick<PersistedSnapshot, 'mess
     };
 }
 
+type InputCheck = 'checking' | 'missing' | 'failed' | null;
+
+function inputCheckKey(status: InputCheck) {
+    switch (status) {
+        case 'checking': return 'pages.aiAgent.checkingInput';
+        case 'missing': return 'pages.aiAgent.inputNotFound';
+        case 'failed': return 'pages.aiAgent.inputCheckFailed';
+        case null: return 'pages.aiAgent.unconfirmedInput';
+    }
+}
+
 export function useAiAgentChat({
     deskId,
     targetRefs,
@@ -773,6 +784,8 @@ export function useAiAgentChat({
     const [steerTarget, setSteerTarget] = useState<SteerTarget | null>(null);
     const [steerWaiting, setSteerWaiting] = useState(false);
     const [recoveringInput, setRecoveringInput] = useState(false);
+    const [inputCheck, setInputCheck] = useState<InputCheck>(null);
+    const inputCheckOrder = useRef(0);
     const restoredInputs = useRef(new Map<string, PendingInputIdentity>());
     const [promotions, setPromotions] = useState<Record<string, Promotion>>({});
     const promotionLocks = useRef(new Map<string, PendingInputIdentity>());
@@ -789,6 +802,8 @@ export function useAiAgentChat({
         joinedRequests.current.clear();
         promotionLocks.current.clear();
         restoredInputs.current.clear();
+        inputCheckOrder.current++;
+        setInputCheck(null);
         setPromotions({});
         setSteerTarget(null);
         setSteerWaiting(false);
@@ -933,6 +948,13 @@ export function useAiAgentChat({
     const observeQueue = useCallback((conversation: string, queue: AiAgentMainRequestsDto, snapshotOrder?: number) => {
         queuedSession.current = { conversation, sessionId: queue.sessionId };
         for (const item of queue.items) {
+            // A matching queue receipt can arrive after the exact lookup failed.
+            const restored = restoredInputs.current.get(item.clientMessageId);
+            if (restored?.intent.kind === 'queue' && (!restored.session || restored.session === queue.sessionId)) {
+                restoredInputs.current.delete(item.clientMessageId);
+                storeInputIdentity(conversationStorageScope, conversation, item.clientMessageId);
+                setRecoveringInput(restoredInputs.current.size > 0);
+            }
             if (item.steerTarget && item.inputRevision != null) {
                 applySteer(conversation, item.requestId, item.clientMessageId, item.inputRevision, item.steeringHeadId);
             }
@@ -966,7 +988,7 @@ export function useAiAgentChat({
         removeSentInputs(item => item.conversation === conversation && (failed.has(item.id)
             || (snapshotOrder !== undefined && item.confirmedOrder !== undefined
                 && snapshotOrder > item.confirmedOrder && !waiting.has(item.id))));
-    }, [acknowledgeDelivery, applySteer, rememberQueueStream, removeSentInputs]);
+    }, [acknowledgeDelivery, applySteer, conversationStorageScope, rememberQueueStream, removeSentInputs]);
 
     const loadRequestQueue = useCallback(async (expectedConversation: string) => {
         const order = ++queueReadOrder.current;
@@ -1574,7 +1596,7 @@ export function useAiAgentChat({
         });
     }, [conversationStorageScope]);
 
-    const recoverInputs = useCallback(async (only?: string) => {
+    const recoverInputs = useCallback(async (only?: string, manual = false) => {
         const conversation = conversationId.current;
         if (!conversation) return;
         const pending = pendingDelivery.current;
@@ -1587,6 +1609,10 @@ export function useAiAgentChat({
             entries.push({ clientMessageId: pending.id, intent: pending.payload.intent,
                 session: snapshotWatermark.current?.sessionId });
         }
+        if (!entries.length) return;
+        const order = ++inputCheckOrder.current;
+        setInputCheck('checking');
+        let outcome: 'failed' | 'missing' | null = null;
         await Promise.all(entries.map(async identity => {
             const { intent, requestId, clientMessageId } = identity;
             if (only && clientMessageId !== only) return;
@@ -1600,9 +1626,16 @@ export function useAiAgentChat({
                 setRecoveringInput(true);
             }
             const receipt = await lookupInput(identity, conversation, deskId);
-            if (conversationId.current !== conversation || (identity.session && snapshotWatermark.current
-                && identity.session !== snapshotWatermark.current.sessionId)) return;
-            if (!receipt) return;
+            if (conversationId.current !== conversation) return;
+            if (receipt === undefined || (identity.session && snapshotWatermark.current
+                && identity.session !== snapshotWatermark.current.sessionId)) {
+                outcome = 'failed';
+                return;
+            }
+            if (receipt === null) {
+                outcome ??= 'missing';
+                return;
+            }
             if (requestId && intent.kind === 'steer') {
                 if (promotionLocks.current.get(requestId) !== identity) return;
                 const converted = sameSteerTarget(receipt.steerTarget, intent.expected);
@@ -1621,6 +1654,13 @@ export function useAiAgentChat({
             }
             refreshTimeline(true);
         }));
+        if (order !== inputCheckOrder.current || conversationId.current !== conversation) return;
+        const unresolved = restoredInputs.current.size > 0 || promotionLocks.current.size > 0;
+        setInputCheck(unresolved ? outcome : null);
+        if (manual) {
+            const key = unresolved ? inputCheckKey(outcome) : 'pages.aiAgent.inputChecked';
+            toastRef.current({ title: translate.current(key) });
+        }
     }, [acknowledgeDelivery, applySteer, conversationStorageScope, deskId, refreshTimeline, settlePromotion]);
 
     // A missing receipt can race a late write. Only the owner can abandon the lookup.
@@ -1629,6 +1669,8 @@ export function useAiAgentChat({
         if (!conversation) return;
         for (const id of restoredInputs.current.keys()) storeInputIdentity(conversationStorageScope, conversation, id);
         restoredInputs.current.clear();
+        inputCheckOrder.current++;
+        setInputCheck(null);
         setRecoveringInput(false);
         for (const [requestId, identity] of promotionLocks.current) {
             if (promotions[requestId]?.state === 'checking') settlePromotion(conversation, identity, false);
@@ -3317,7 +3359,9 @@ export function useAiAgentChat({
         steerQueuedRequest,
         recoveringInput,
         checkingInputs: recoveringInput || Object.values(promotions).some(value => value.state === 'checking'),
-        recoverInputs,
+        inputCheck,
+        inputCheckKey: inputCheckKey(inputCheck),
+        recoverInputs: () => recoverInputs(undefined, true),
         stopCheckingInputs,
         steerableRequests: new Set(requestQueue?.items.filter(item => item.canSteer && item.state === 'queued')
             .map(item => item.requestId)),

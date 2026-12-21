@@ -67,7 +67,7 @@ function QueuedMessage({ item, onCancel, onSteer, onCheck, target, promotion }: 
             {promotion && <span role="status">{t(promotion.state === 'sending' ? 'pages.aiAgent.steering'
                 : promotion.state === 'checking' ? 'pages.aiAgent.checkingSteer' : 'pages.aiAgent.steerFailed')}</span>}
             {promotion?.state === 'checking' && <Button type="button" variant="ghost" size="sm"
-                onClick={() => void onCheck?.()}>{t('pages.aiAgent.checkInput')}</Button>}
+                disabled={!onCheck} onClick={() => void onCheck?.()}>{t('pages.aiAgent.checkInput')}</Button>}
             {item.state === 'queued' && item.requestId && target && onSteer && !pending && <Button type="button"
                 variant="outline" size="sm" className="h-6 px-2 text-xs" disabled={cancelling} onClick={() => perform(true)}>
                 {t('pages.aiAgent.steer')}

@@ -12,6 +12,9 @@ import { fullSnapshotSections } from '@/test-utils/agent-snapshot';
 
 vi.mock('react-i18next', () => import('@/test-utils/i18n-mock').then(m => m.reactI18nextMock()));
 
+const notify = vi.hoisted(() => vi.fn());
+vi.mock('@/hooks/use-toast', () => ({ useToast: () => ({ toast: notify }) }));
+
 type Receipt = {
     requestId: string; clientMessageId: string; state: 'queued' | 'activated' | 'cancelled' | 'failed';
     canSteer?: boolean; inputRevision?: number; steerTarget?: object; steeringHeadId?: string;
@@ -104,9 +107,9 @@ async function setup(initial: Partial<Snapshot> = {}, options: { queueOnly?: boo
 const receipt = (requestId: string, clientMessageId: string, state: Receipt['state'], acceptedAtMs: number, question?: string): Receipt =>
     ({ requestId, clientMessageId, state, acceptedAtMs, ...(question === undefined ? {} : { question }) });
 
-describe('agent queued messages', () => {
-    afterEach(() => { vi.unstubAllGlobals(); sessionStorage.clear(); });
+afterEach(() => { vi.unstubAllGlobals(); sessionStorage.clear(); notify.mockClear(); });
 
+describe('agent queued messages', () => {
     it('keeps an idle send at the end of the conversation until it is saved', async () => {
         const chat = await setup({ messages: [{ id: 'earlier', role: 'user', text: 'Earlier' }] });
         try {
@@ -364,7 +367,6 @@ describe('immediate owner adjustments', () => {
     const adjusted = (id: string, revision: number) => ({
         ...receipt(id, 'message-' + id, 'activated', 1, id), inputRevision: revision, steerTarget: target, steeringHeadId: 'b',
     });
-    afterEach(() => { vi.unstubAllGlobals(); sessionStorage.clear(); });
 
     it('binds the displayed target and separates progress notifications from the submission response', async () => {
         const chat = await setup(running);
@@ -456,6 +458,8 @@ describe('immediate owner adjustments', () => {
         try {
             await act(async () => reopened.result.current.recoverInputs());
             expect(reopened.result.current.checkingInputs).toBe(true);
+            expect(reopened.result.current.inputCheck).toBe('missing');
+            expect(notify).toHaveBeenCalledExactlyOnceWith({ title: 'No receipt found yet. Check again shortly.' });
             expect(reopened.result.current.start('duplicate')).toBe(false);
             expect(reopened.sendMessage).not.toHaveBeenCalled();
             expect(JSON.stringify(sessionStorage)).toContain(id);
@@ -463,10 +467,43 @@ describe('immediate owner adjustments', () => {
                 .toBeGreaterThanOrEqual(2);
             act(() => reopened.result.current.stopCheckingInputs());
             expect(reopened.result.current.checkingInputs).toBe(false);
+            expect(reopened.result.current.inputCheck).toBeNull();
             expect(JSON.stringify(sessionStorage)).not.toContain(id);
             expect(reopened.sendMessage).not.toHaveBeenCalled();
             reopened.send('new message');
             expect(reopened.sendMessage).toHaveBeenCalledTimes(1);
+        } finally { reopened.unmount(); }
+    });
+
+    it('distinguishes a failed lookup from a missing receipt and accepts a later matching snapshot without replay', async () => {
+        const chat = await setup(running);
+        chat.send('Check delivery');
+        const id = chat.input(0).id;
+        chat.unmount();
+        const reopened = await setup(running);
+        try {
+            expect(reopened.result.current.inputCheck).toBe('missing');
+            reopened.fetchMock.mockRejectedValueOnce(new Error('offline'));
+            await act(async () => reopened.result.current.recoverInputs());
+            expect(reopened.result.current.inputCheck).toBe('failed');
+            expect(notify).toHaveBeenCalledExactlyOnceWith({ title: 'Could not check delivery. Check your connection and try again.' });
+            expect(reopened.result.current.start('duplicate')).toBe(false);
+            reopened.server.snapshot.mainRequests = [receipt('other', 'unrelated', 'queued', 1)];
+            await reopened.refresh();
+            expect(reopened.result.current.recoveringInput).toBe(true);
+            reopened.server.holdLists = true;
+            let check!: Promise<void>;
+            act(() => { check = reopened.result.current.recoverInputs(); });
+            expect(reopened.result.current.inputCheck).toBe('checking');
+            reopened.server.snapshot.mainRequests = [receipt('received', id, 'queued', 2, 'Check delivery')];
+            await reopened.refresh();
+            expect(reopened.result.current.recoveringInput).toBe(false);
+            await reopened.release();
+            await check;
+            expect(reopened.result.current.checkingInputs).toBe(false);
+            expect(reopened.result.current.inputCheck).toBeNull();
+            expect(JSON.stringify(sessionStorage)).not.toContain(id);
+            expect(reopened.sendMessage).not.toHaveBeenCalled();
         } finally { reopened.unmount(); }
     });
 
@@ -494,6 +531,8 @@ describe('immediate owner adjustments', () => {
             act(() => { next = chat.result.current.steerQueuedRequest('b', target); });
             await chat.release();
             await oldCheck;
+            expect(notify).not.toHaveBeenCalled();
+            expect(chat.result.current.inputCheck).toBeNull();
             expect(chat.result.current.promotions.b.state).toBe('sending');
             expect(JSON.stringify(sessionStorage)).toContain('message-b');
             await act(async () => { complete(adjusted('b', 2)); await next; });
@@ -519,6 +558,7 @@ describe('immediate owner adjustments', () => {
             expect(reopened.fetchMock.mock.calls.some(([url]) => url.includes('session=root&clientMessageId=' + id))).toBe(true);
             expect(reopened.result.current.recoveringInput).toBe(false);
             expect(reopened.result.current.acceptedInput).toBeNull();
+            expect(notify).toHaveBeenCalledExactlyOnceWith({ title: 'Status retrieved. Review the conversation and queue.' });
             expect(reopened.sendMessage).not.toHaveBeenCalled();
             expect(JSON.stringify(sessionStorage)).not.toContain(id);
         } finally { reopened.unmount(); }

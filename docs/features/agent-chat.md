@@ -35,7 +35,9 @@ If approval comes through as you tap, the adjustment can still take effect when 
 
 The agent considers adjustments in the order the server receives them. Messages received before the next model call are considered together. A later adjustment can change an answer already in progress. If the task has ended or changed, review the conversation before sending your saved draft.
 
-After a disconnect, you can check again to see whether a message or adjustment went through. **Stop checking** lets you continue, but the original request may still arrive. Check the conversation and queue before sending it again to avoid duplicates.
+After a disconnect, select **Check delivery** to see whether the server received your message or adjustment. Checking does not resend the message or send your draft. If there is no receipt yet, check again shortly. If the check fails, check your connection and try again.
+
+Select **Stop checking** to continue. The original message may still arrive. Review the conversation and queue before sending it again to avoid duplicates.
 
 Adjustments affect only the main agent. Commands already sent and delegated subtasks can keep running. A tracked command can move to the background early. If the agent is waiting for its result, that wait ends. To stop a command, cancel it in the background task panel. The agent may need to confirm an earlier action’s outcome before proceeding. This option is unavailable for long-running goals, scheduled runs and workbenches.
 
