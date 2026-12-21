@@ -13,6 +13,7 @@ import { AgentGoalPanel, goalPlanningAction } from './agent-goal-panel';
 import { AgentConversationMessages } from './agent-conversation-messages';
 import { AgentConversationHistory } from './agent-conversation-history';
 import { useAgentInputMode } from './agent-input-steering';
+import { AgentDeliveryCheck } from './agent-delivery-check';
 import { AgentQueuedMessages } from './agent-queued-messages';
 import { AgentCapabilityGrants } from './agent-capability-grants';
 import { AgentAttachments } from './agent-attachments';
@@ -590,6 +591,10 @@ export function AiAgentWorkspace({
         const accepted = chat.acceptedInput;
         if (!accepted || handledInput.current === accepted.id) return;
         handledInput.current = accepted.id;
+        if (!accepted.draftGeneration) {
+            setQuestion(current => current === accepted.question ? '' : current);
+            return;
+        }
         if (accepted.draftGeneration !== draftGeneration) return;
         setQuestion('');
         setSelectedSkills([]);
@@ -1118,7 +1123,7 @@ export function AiAgentWorkspace({
                     })}
                     {chat.steerWaiting && <p role="status" className="text-sm text-muted-foreground">{t('pages.aiAgent.steerWaiting')}</p>}
                     <AgentQueuedMessages items={chat.queuedMessages} onCancel={chat.cancelQueuedRequest}
-                        onSteer={chat.steerQueuedRequest} onCheck={chat.inputCheck === 'checking' ? undefined : chat.recoverInputs}
+                        onSteer={chat.steerQueuedRequest}
                         steerTarget={composerDisabled || chat.stopping ? null : chat.steerTarget}
                         steerable={chat.steerableRequests} promotions={chat.promotions} />
                     {chat.error && (
@@ -1194,31 +1199,15 @@ export function AiAgentWorkspace({
                         )}
 
 
-                        {chat.checkingInputs && <div role="status" className="flex flex-wrap items-center gap-2 text-sm">
-                            <div className="w-full">
-                                <p>{t(chat.inputCheckKey)}</p>
-                                <p className="text-muted-foreground">{t('pages.aiAgent.inputCheckHint')}</p>
-                            </div>
-                            <Button type="button" size="sm" variant="outline" disabled={chat.inputCheck === 'checking'}
-                                onClick={() => void chat.recoverInputs()}>
-                                {t('pages.aiAgent.checkInput')}
-                            </Button>
-                            <Button type="button" size="sm" variant="ghost" onClick={chat.stopCheckingInputs}>
-                                {t('pages.aiAgent.stopCheckingInputs')}
-                            </Button>
-                        </div>}
+                        {chat.checkingInputs && <AgentDeliveryCheck retrying={chat.retryingLookup} onCancel={chat.stopCheckingInputs} />}
                         {!startGoal && inputMode.disabled && <p role="status" className="text-sm text-muted-foreground">
                             {t(inputMode.stale ? 'pages.aiAgent.staleSteer' : 'pages.aiAgent.noSteer')}
                         </p>}
                         {chat.steerTarget && chat.subagents.subagents.some(child => child.unfinished_tasks > 0)
                             && <p className="text-sm text-muted-foreground">{t('pages.aiAgent.steerMainOnly')}</p>}
-                        {chat.deliveryState && <div role="status" className="flex items-center justify-between gap-2 text-sm">
-                            <span>{t(chat.deliveryState === 'sending' ? 'pages.aiAgent.deliverySending' : 'pages.aiAgent.deliveryUnconfirmed')}</span>
-                            {chat.deliveryState === 'unconfirmed' && <Button type="button" size="sm" variant="outline"
-                                disabled={!isConnected || !chat.sessionTargetReady} onClick={() => void chat.retryDelivery()}>
-                                {t('pages.aiAgent.deliveryRetry')}
-                            </Button>}
-                        </div>}
+                        {chat.deliveryState === 'sending' && <p role="status" className="text-sm">
+                            {t('pages.aiAgent.deliverySending')}
+                        </p>}
                         {startGoal && !offPageReminderAvailable && (
                             <p className="text-xs text-amber-700 dark:text-amber-300">{t('pages.aiAgent.goalNoOffPageReminder')}</p>
                         )}

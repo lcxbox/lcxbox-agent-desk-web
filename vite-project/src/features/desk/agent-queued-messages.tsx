@@ -13,7 +13,6 @@ const FOLDED_CHARACTERS = 280;
 type QueueActions = {
     onCancel: (requestId: string) => Promise<void>;
     onSteer?: (requestId: string, expected: SteerTarget) => Promise<void>;
-    onCheck?: () => Promise<void>;
 };
 export function AgentQueuedMessages({ items, steerTarget, steerable, promotions, ...actions }: QueueActions & {
     items: AiAgentQueuedMessage[];
@@ -29,7 +28,7 @@ export function AgentQueuedMessages({ items, steerTarget, steerable, promotions,
     </ol>;
 }
 
-function QueuedMessage({ item, onCancel, onSteer, onCheck, target, promotion }: QueueActions & {
+function QueuedMessage({ item, onCancel, onSteer, target, promotion }: QueueActions & {
     item: AiAgentQueuedMessage; target?: SteerTarget | null; promotion?: Promotion;
 }) {
     const { t } = useTranslation();
@@ -66,8 +65,6 @@ function QueuedMessage({ item, onCancel, onSteer, onCheck, target, promotion }: 
             <span>{t(`pages.aiAgent.queuedMessage.${item.state}`)}</span>
             {promotion && <span role="status">{t(promotion.state === 'sending' ? 'pages.aiAgent.steering'
                 : promotion.state === 'checking' ? 'pages.aiAgent.checkingSteer' : 'pages.aiAgent.steerFailed')}</span>}
-            {promotion?.state === 'checking' && <Button type="button" variant="ghost" size="sm"
-                disabled={!onCheck} onClick={() => void onCheck?.()}>{t('pages.aiAgent.checkInput')}</Button>}
             {item.state === 'queued' && item.requestId && target && onSteer && !pending && <Button type="button"
                 variant="outline" size="sm" className="h-6 px-2 text-xs" disabled={cancelling} onClick={() => perform(true)}>
                 {t('pages.aiAgent.steer')}

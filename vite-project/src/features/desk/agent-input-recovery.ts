@@ -1,3 +1,4 @@
+import { forgetSubmittedDraft } from './agent-draft';
 import type { AiAgentAsk, MainRequestReceipt, SteerTarget } from '@/services/types';
 
 export const REQUEST_QUEUE_PATH = '/api/my/ai-agent-session/requests';
@@ -28,6 +29,7 @@ export function storeInputIdentity(scope: string, conversation: string, id: stri
     const key = identityKey(scope, conversation);
     const identities = readInputIdentities(scope, conversation).filter(item => item.clientMessageId !== id);
     if (entry) identities.push(entry);
+    else forgetSubmittedDraft(scope, id);
     try {
         if (identities.length) sessionStorage.setItem(key, JSON.stringify(identities));
         else sessionStorage.removeItem(key);
@@ -49,12 +51,14 @@ export function clearPendingAgentInputs() {
 }
 
 /** Null means an authoritative lookup found no receipt. Undefined means the read failed. */
-export async function lookupInput(identity: PendingInputIdentity, conversation: string, deskId: string) {
+export async function lookupInput(identity: PendingInputIdentity, conversation: string, deskId: string, signal?: AbortSignal) {
     const query = identity.session ? new URLSearchParams({ session: identity.session })
         : new URLSearchParams(deskId ? { connection: deskId, conversation } : { conversation });
     if (identity.requestId) query.set('request', identity.requestId);
     else query.set('clientMessageId', identity.clientMessageId);
     const controller = new AbortController();
+    const abort = () => controller.abort();
+    signal?.addEventListener('abort', abort, { once: true });
     const timeout = window.setTimeout(() => controller.abort(), 30_000);
     try {
         const response = await fetch(`${REQUEST_QUEUE_PATH}?${query}`, {
@@ -67,5 +71,8 @@ export async function lookupInput(identity: PendingInputIdentity, conversation: 
         const receipt = (body.data.items as MainRequestReceipt[]).find(item => item.clientMessageId === identity.clientMessageId
             && (!identity.requestId || item.requestId === identity.requestId));
         return receipt ?? null;
-    } catch { return undefined; } finally { window.clearTimeout(timeout); }
+    } catch { return undefined; } finally {
+        window.clearTimeout(timeout);
+        signal?.removeEventListener('abort', abort);
+    }
 }

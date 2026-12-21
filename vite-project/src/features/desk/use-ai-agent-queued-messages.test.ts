@@ -2,6 +2,7 @@ import { act, fireEvent, render, renderHook, waitFor } from '@testing-library/re
 import { createElement } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { writeAgentDraft } from './agent-draft';
 import { AgentFailedRequests } from './agent-failed-requests';
 
 import { SIGNALING_TYPE_CODE_AI_AGENT_PROGRESS_CHANGED, SIGNALING_TYPE_CODE_AI_AGENT_UPDATED } from './constants';
@@ -25,14 +26,15 @@ type Snapshot = Record<string, unknown> & { seq: number; messages: unknown[]; ma
 const subagents = { subagents: [], parent_session_id: null, subagent_id: null };
 
 /** A server whose snapshot and queue list reads can be held to model in-flight responses. */
-async function setup(initial: Partial<Snapshot> = {}, options: { queueOnly?: boolean } = {}) {
+async function setup(initial: Partial<Snapshot> = {}, options: { queueOnly?: boolean; offline?: boolean; exact?: Receipt[] } = {}) {
     const server = {
         snapshot: { ...fullSnapshotSections(), controlRevision: 1, inputRevision: 1, mainStopped: false, subagents, sessionId: 'root',
             seq: 1, active: false, messages: [], mainRequests: [], ...initial } as Snapshot,
         /** List reads mirror the snapshot receipts unless set. */
         list: null as Receipt[] | null,
         promote: undefined as undefined | ((id: string) => Promise<unknown>),
-        exact: undefined as undefined | Receipt[],
+        exact: options.exact,
+        offline: options.offline ?? false,
         holdSnapshots: false,
         holdLists: false,
     };
@@ -51,6 +53,7 @@ async function setup(initial: Partial<Snapshot> = {}, options: { queueOnly?: boo
         }
         if (url.includes('/requests?')) {
             const exact = /[?&](request|clientMessageId)=/.test(url);
+            if (exact && server.offline) throw new Error('offline');
             const items = structuredClone((exact ? server.exact : undefined) ?? server.list ?? server.snapshot.mainRequests);
             if (server.holdLists) await hold();
             return { ok: true, json: async () => ({ success: true, data: { sessionId: 'root', items } }) };
@@ -107,7 +110,7 @@ async function setup(initial: Partial<Snapshot> = {}, options: { queueOnly?: boo
 const receipt = (requestId: string, clientMessageId: string, state: Receipt['state'], acceptedAtMs: number, question?: string): Receipt =>
     ({ requestId, clientMessageId, state, acceptedAtMs, ...(question === undefined ? {} : { question }) });
 
-afterEach(() => { vi.unstubAllGlobals(); sessionStorage.clear(); notify.mockClear(); });
+afterEach(() => { vi.unstubAllGlobals(); sessionStorage.clear(); notify.mockClear(); vi.useRealTimers(); });
 
 describe('agent queued messages', () => {
     it('keeps an idle send at the end of the conversation until it is saved', async () => {
@@ -171,11 +174,18 @@ describe('agent queued messages', () => {
         const chat = await setup({ active: true, requestId: 'running' });
         chat.sendMessage.mockImplementationOnce(() => { throw new Error('offline'); });
         try {
+            chat.server.offline = true;
             chat.send('Retry me');
             expect(chat.result.current.deliveryState).toBe('unconfirmed');
             await chat.refresh();
             expect(chat.view().queued).toEqual(['Retry me:sending']);
-            await act(async () => { await chat.result.current.retryDelivery(); });
+            chat.server.offline = false;
+            vi.useFakeTimers();
+            act(() => { void chat.deliver(chat.input(0).stream, { seq: 0, kind: 'error', error: {
+                message: 'retry', error_code: deskErrorCodeEnum.ACTION_NEED_RETRY, retryable: true,
+            } }); });
+            await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+            vi.useRealTimers();
             await chat.settle();
             expect(chat.view().queued).toEqual(['Retry me:sending']);
             await chat.deliver(chat.input(0).stream, { seq: 1, kind: 'error', error: { message: 'Stale rejection' } });
@@ -449,25 +459,61 @@ describe('immediate owner adjustments', () => {
         } finally { chat.unmount(); }
     });
 
-    it('checks an absent receipt without replay, then releases only the abandoned identity', async () => {
+    it.each(['same', 'edited', 'retyped'])('binds restored delivery to the original composer draft (%s)', async mode => {
+        const chat = await setup(running);
+        writeAgentDraft('queue-view', 'Draft');
+        act(() => { chat.result.current.start('Draft', 'en', [], false, null, [], undefined, [], [], [], [], undefined, {}); });
+        const id = chat.input(0).id;
+        chat.unmount();
+        if (mode !== 'same') writeAgentDraft('queue-view', 'Changed');
+        if (mode === 'retyped') writeAgentDraft('queue-view', 'Draft');
+        const reopened = await setup(running, { exact: [receipt('r', id, 'activated', 1)] });
+        try {
+            expect(reopened.result.current.checkingInputs).toBe(false);
+            if (mode === 'same') expect(reopened.result.current.acceptedInput).toEqual({ id, question: 'Draft' });
+            else expect(reopened.result.current.acceptedInput).toBeNull();
+            expect(reopened.sendMessage).not.toHaveBeenCalled();
+        } finally { reopened.unmount(); }
+    });
+
+    it('retries only the exact read with backoff and acknowledges the same generation when connectivity returns', async () => {
+        const chat = await setup(running);
+        const generation = {};
+        vi.useFakeTimers();
+        chat.sendMessage.mockImplementationOnce(() => { throw new Error('offline'); });
+        chat.server.offline = true;
+        try {
+            await act(async () => { chat.result.current.start('Draft', 'en', [], false, null, [], undefined,
+                [], [], [], [], undefined, generation); });
+            const id = chat.input(0).id;
+            const count = () => chat.fetchMock.mock.calls.filter(([url]) => url.includes('clientMessageId=' + id)).length;
+            expect(chat.result.current.retryingLookup).toBe(true);
+            expect(count()).toBe(1);
+            await act(async () => { await vi.advanceTimersByTimeAsync(999); });
+            expect(count()).toBe(1);
+            await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+            expect(count()).toBe(2);
+            chat.server.offline = false;
+            chat.server.exact = [receipt('r', id, 'queued', 1, 'Draft')];
+            await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+            expect(chat.result.current.checkingInputs).toBe(false);
+            expect(chat.result.current.acceptedInput?.draftGeneration).toBe(generation);
+            await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+            expect(count()).toBe(3);
+            expect(chat.sendMessage).toHaveBeenCalledTimes(1);
+        } finally { chat.unmount(); }
+    });
+
+    it('automatically releases a missing receipt on reopen and never sends the draft', async () => {
         const chat = await setup(running);
         chat.send('missing');
         const id = chat.input(0).id;
         chat.unmount();
         const reopened = await setup(running);
         try {
-            await act(async () => reopened.result.current.recoverInputs());
-            expect(reopened.result.current.checkingInputs).toBe(true);
-            expect(reopened.result.current.inputCheck).toBe('missing');
-            expect(notify).toHaveBeenCalledExactlyOnceWith({ title: 'No receipt found yet. Check again shortly.' });
-            expect(reopened.result.current.start('duplicate')).toBe(false);
-            expect(reopened.sendMessage).not.toHaveBeenCalled();
-            expect(JSON.stringify(sessionStorage)).toContain(id);
-            expect(reopened.fetchMock.mock.calls.filter(([url]) => url.includes('clientMessageId=' + id)).length)
-                .toBeGreaterThanOrEqual(2);
-            act(() => reopened.result.current.stopCheckingInputs());
             expect(reopened.result.current.checkingInputs).toBe(false);
-            expect(reopened.result.current.inputCheck).toBeNull();
+            expect(notify).toHaveBeenCalledExactlyOnceWith({ title: 'No receipt found yet. Review the conversation and queue before sending again.' });
+            expect(reopened.fetchMock.mock.calls.filter(([url]) => url.includes('clientMessageId=' + id))).toHaveLength(1);
             expect(JSON.stringify(sessionStorage)).not.toContain(id);
             expect(reopened.sendMessage).not.toHaveBeenCalled();
             reopened.send('new message');
@@ -475,35 +521,25 @@ describe('immediate owner adjustments', () => {
         } finally { reopened.unmount(); }
     });
 
-    it('distinguishes a failed lookup from a missing receipt and accepts a later matching snapshot without replay', async () => {
+    it('keeps retrying failed reads until a matching snapshot arrives without replay', async () => {
         const chat = await setup(running);
         chat.send('Check delivery');
         const id = chat.input(0).id;
         chat.unmount();
-        const reopened = await setup(running);
+        const reopened = await setup(running, { offline: true });
         try {
-            expect(reopened.result.current.inputCheck).toBe('missing');
-            reopened.fetchMock.mockRejectedValueOnce(new Error('offline'));
-            await act(async () => reopened.result.current.recoverInputs());
-            expect(reopened.result.current.inputCheck).toBe('failed');
-            expect(notify).toHaveBeenCalledExactlyOnceWith({ title: 'Could not check delivery. Check your connection and try again.' });
+            expect(reopened.result.current.retryingLookup).toBe(true);
             expect(reopened.result.current.start('duplicate')).toBe(false);
             reopened.server.snapshot.mainRequests = [receipt('other', 'unrelated', 'queued', 1)];
             await reopened.refresh();
             expect(reopened.result.current.recoveringInput).toBe(true);
-            reopened.server.holdLists = true;
-            let check!: Promise<void>;
-            act(() => { check = reopened.result.current.recoverInputs(); });
-            expect(reopened.result.current.inputCheck).toBe('checking');
             reopened.server.snapshot.mainRequests = [receipt('received', id, 'queued', 2, 'Check delivery')];
             await reopened.refresh();
             expect(reopened.result.current.recoveringInput).toBe(false);
-            await reopened.release();
-            await check;
             expect(reopened.result.current.checkingInputs).toBe(false);
-            expect(reopened.result.current.inputCheck).toBeNull();
             expect(JSON.stringify(sessionStorage)).not.toContain(id);
             expect(reopened.sendMessage).not.toHaveBeenCalled();
+            expect(notify).not.toHaveBeenCalled();
         } finally { reopened.unmount(); }
     });
 
@@ -511,15 +547,13 @@ describe('immediate owner adjustments', () => {
         const chat = await setup({ ...running, mainRequests: [item('b', 0)] });
         try {
             chat.server.promote = async () => { throw new Error('offline'); };
+            chat.server.holdLists = true;
+            chat.server.exact = [adjusted('b', 2)];
             await act(async () => chat.result.current.steerQueuedRequest('b', target));
             expect(chat.result.current.checkingInputs).toBe(true);
             expect(chat.result.current.promotions.b.state).toBe('checking');
             await act(async () => chat.result.current.steerQueuedRequest('b', target));
             expect(chat.fetchMock.mock.calls.filter(([url]) => url.endsWith('/steer'))).toHaveLength(1);
-            chat.server.holdLists = true;
-            chat.server.exact = [adjusted('b', 2)];
-            let oldCheck!: Promise<void>;
-            act(() => { oldCheck = chat.result.current.recoverInputs(); });
             act(() => chat.result.current.stopCheckingInputs());
             expect(chat.result.current.promotions.b).toBeUndefined();
             expect(chat.result.current.checkingInputs).toBe(false);
@@ -530,9 +564,8 @@ describe('immediate owner adjustments', () => {
             let next!: Promise<void>;
             act(() => { next = chat.result.current.steerQueuedRequest('b', target); });
             await chat.release();
-            await oldCheck;
-            expect(notify).not.toHaveBeenCalled();
-            expect(chat.result.current.inputCheck).toBeNull();
+            expect(notify).toHaveBeenCalledExactlyOnceWith({ title: 'Stopped checking. The original message may still arrive.' });
+            expect(chat.result.current.checkingInputs).toBe(false);
             expect(chat.result.current.promotions.b.state).toBe('sending');
             expect(JSON.stringify(sessionStorage)).toContain('message-b');
             await act(async () => { complete(adjusted('b', 2)); await next; });
@@ -550,15 +583,12 @@ describe('immediate owner adjustments', () => {
         expect(stored).toContain(id);
         expect(stored).not.toContain('Private note');
         expect(stored).not.toContain('never save this');
-        const reopened = await setup(running);
+        const reopened = await setup(running, { exact: [{ ...adjusted('b', 2), clientMessageId: id }] });
         try {
-            expect(reopened.result.current.recoveringInput).toBe(true);
-            reopened.server.exact = [{ ...adjusted('b', 2), clientMessageId: id }];
-            await act(async () => reopened.result.current.recoverInputs());
             expect(reopened.fetchMock.mock.calls.some(([url]) => url.includes('session=root&clientMessageId=' + id))).toBe(true);
             expect(reopened.result.current.recoveringInput).toBe(false);
             expect(reopened.result.current.acceptedInput).toBeNull();
-            expect(notify).toHaveBeenCalledExactlyOnceWith({ title: 'Status retrieved. Review the conversation and queue.' });
+            expect(notify).not.toHaveBeenCalled();
             expect(reopened.sendMessage).not.toHaveBeenCalled();
             expect(JSON.stringify(sessionStorage)).not.toContain(id);
         } finally { reopened.unmount(); }
@@ -632,12 +662,14 @@ describe('immediate owner adjustments', () => {
             await act(async () => chat.result.current.steerQueuedRequest('q-0', target));
             expect(chat.result.current.queuedMessages).toHaveLength(32);
             chat.server.promote = async () => { throw new Error('offline'); };
-            chat.server.exact = [];
+            chat.server.offline = true;
+            vi.useFakeTimers();
             await act(async () => chat.result.current.steerQueuedRequest('q-31', target));
             expect(chat.result.current.promotions['q-31'].state).toBe('checking');
             expect(JSON.stringify(sessionStorage)).not.toContain('message-q-31');
             chat.server.exact = [adjusted('q-31', 2)];
-            await act(async () => chat.result.current.recoverInputs());
+            chat.server.offline = false;
+            await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
             expect(chat.result.current.queuedMessages).toHaveLength(31);
             expect(chat.view().messages).toEqual(['q-31']);
             expect(chat.result.current.promotions['q-31']).toBeUndefined();

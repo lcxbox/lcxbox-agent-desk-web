@@ -16,6 +16,7 @@ import { AgentRequestDevices, type AgentRequestDevice } from './agent-request-de
 import { AgentApprovalModePicker, subscriptionApprovalMode, useAgentApprovalMode } from './agent-approval-mode';
 import { WorkbenchSubscriptions } from './agent-workbench-subscriptions';
 import { WorkbenchTasks } from './agent-workbench-tasks';
+import { AgentDeliveryCheck } from './agent-delivery-check';
 import { useAiAgentChat } from './use-ai-agent-chat';
 import { insertAtSelection, SecretAwareTextarea, SecretInsertButton, useAgentSecretsAvailable } from './agent-secret-input';
 import { nextSecretKey, secretKeysIn, secretMarker, serializeSecretTexts } from '@/lib/agent-secret-text';
@@ -199,16 +200,14 @@ export function WorkbenchComposer({ workbench, targetRefs }: { workbench: AiAgen
     const [text, setText] = useState('');
     // Inserted secret values stay in memory; the text keeps their markers.
     const [secretValues, setSecretValues] = useState<Map<number, string>>(() => new Map());
-    const secretValuesRef = useRef(secretValues);
-    secretValuesRef.current = secretValues;
+    const draftGeneration = useMemo(() => ({}), [text, secretValues]);
     const field = useRef<HTMLTextAreaElement | null>(null);
     const secretsAvailable = useAgentSecretsAvailable();
     const secretKeys = useMemo(() => secretKeysIn([text], secretValues), [text, secretValues]);
-    const [lastSubmitted, setLastSubmitted] = useState<string | null>(null);
+    const [lastSubmitted, setLastSubmitted] = useState<object | null>(null);
     useEffect(() => {
-        if (chat.acceptedInput?.question !== lastSubmitted) return;
-        setText(previous => serializeSecretTexts([previous], secretValuesRef.current).texts[0].trim() === lastSubmitted ? '' : previous);
-    }, [chat.acceptedInput, lastSubmitted]);
+        if (chat.acceptedInput?.draftGeneration === draftGeneration) setText('');
+    }, [chat.acceptedInput, draftGeneration]);
     useEffect(() => { if (!text) setSecretValues(current => current.size ? new Map() : current); }, [text]);
     const insertSecret = (value: string) => {
         const key = nextSecretKey([text], secretValues);
@@ -222,7 +221,8 @@ export function WorkbenchComposer({ workbench, targetRefs }: { workbench: AiAgen
         <form className="space-y-3" onSubmit={event => {
             event.preventDefault();
             const { texts: [wire], secretInputs } = serializeSecretTexts([text], secretValues);
-            if (targetRefs && chat.start(wire, i18n.language, [], false, null, [], undefined, secretInputs)) setLastSubmitted(wire.trim());
+            if (targetRefs && chat.start(wire, i18n.language, [], false, null, [], undefined,
+                secretInputs, [], [], [], undefined, draftGeneration)) setLastSubmitted(draftGeneration);
         }}>
             <Label htmlFor={id}>{t('pages.aiAgent.workbench.assign')}</Label>
             <SecretAwareTextarea ref={field} id={id} required value={text} secretKeys={secretKeys}
@@ -230,15 +230,13 @@ export function WorkbenchComposer({ workbench, targetRefs }: { workbench: AiAgen
             <div className="flex items-center gap-3">
                 {secretsAvailable && <SecretInsertButton className="h-9 w-9" target={field} count={secretKeys.size}
                     disabled={!targetRefs || !isConnected} onInsert={insertSecret} />}
-                <Button type="submit" disabled={!targetRefs || !isConnected || chat.hydrating || !!chat.deliveryState || !text.trim()}>
+                <Button type="submit" disabled={!targetRefs || !isConnected || chat.hydrating || chat.recoveringInput || !!chat.deliveryState || !text.trim()}>
                     {t('pages.aiAgent.workbench.assign')}
                 </Button>
-                {chat.deliveryState === 'unconfirmed' && <Button type="button" variant="outline" onClick={() => void chat.retryDelivery()}>
-                    {t('pages.aiAgent.workbench.retry')}
-                </Button>}
-                {lastSubmitted && chat.acceptedInput?.question === lastSubmitted && !chat.deliveryState &&
+                {lastSubmitted && chat.acceptedInput?.draftGeneration === lastSubmitted && !chat.deliveryState &&
                     <p role="status">{t('pages.aiAgent.workbench.accepted')}</p>}
             </div>
+            {chat.checkingInputs && <AgentDeliveryCheck retrying={chat.retryingLookup} onCancel={chat.stopCheckingInputs} />}
             {chat.error && <p role="alert" className="text-destructive">{chat.error}</p>}
         </form>
     </CardContent></Card>;

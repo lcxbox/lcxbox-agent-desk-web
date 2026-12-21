@@ -43,6 +43,24 @@ function expectRetry(next: unknown[], original: unknown[]) {
     expect(next[3]).not.toBe(original[3]);
 }
 
+function hostRetryHarness() {
+    let listener: SignalingSubscriber | undefined;
+    const subscribe = (handler: SignalingSubscriber) => {
+        listener = handler;
+        return () => { listener = undefined; };
+    };
+    return { subscribe, retry: async (id: string) => {
+        vi.useFakeTimers();
+        try {
+            stubSnapshotFetch(async () => ({ ok: true, json: async () => ({ data: null }) }));
+            act(() => listener?.({ request_id: id, signaling_type: SIGNALING_TYPE_CODE_AI_AGENT_UPDATED,
+                signaling_data: { request_id: id, seq: 0, kind: 'error',
+                    error: { message: 'retry', error_code: deskErrorCodeEnum.ACTION_NEED_RETRY, retryable: true } } }));
+            await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+        } finally { vi.useRealTimers(); }
+    } };
+}
+
 describe('useAiAgentChat', () => {
     it('submits to a workbench queue without a root chat snapshot and recovers its receipt', async () => {
         let accepted: { clientMessageId: string; requestId: string; state: 'queued' } | undefined;
@@ -63,13 +81,14 @@ describe('useAiAgentChat', () => {
         const input = sendMessage.mock.calls[0][1] as { client_message_id: string };
         expect(input).toMatchObject({ conversation_id: 'workbench-created', target_refs: ['mac'] });
         accepted = { clientMessageId: input.client_message_id, requestId: 'durable-request', state: 'queued' };
-        await act(async () => { await result.current.retryDelivery(); });
+        await waitFor(() => expect(result.current.deliveryState).toBeNull());
         expect(result.current.acceptedInput?.question).toBe('Reproduce the issue');
         expect(sendMessage).toHaveBeenCalledTimes(1);
         expect(fetchMock.mock.calls.every(([url]) => url.includes('/ai-agent-session/requests?'))).toBe(true);
     });
 
     it.each(['desk-1', ''])('keeps the unconfirmed input and its original fixed-device output across tab changes (%s)', async deskId => {
+        const host = hostRetryHarness();
         vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => ({ data: null }) }));
         const sendMessage = vi.fn((_type: number, _payload: unknown, _to?: string, request?: string) => request!)
             .mockImplementationOnce(() => { throw new Error('offline'); });
@@ -77,7 +96,7 @@ describe('useAiAgentChat', () => {
         let latest = first;
         const terminalOutput = vi.fn(() => latest);
         const { result } = renderHook(() => useAiAgentChat({ deskId, conversationStorageScope: 'terminal',
-            subscribe: () => () => undefined, sendMessage, terminalOutput }));
+            subscribe: host.subscribe, sendMessage, terminalOutput }));
         act(() => { expect(result.current.start('Explain')).toBe(true); });
         const conversation = result.current.conversationId;
         latest = { ...first, token: 'opaque-token-B' };
@@ -86,7 +105,7 @@ describe('useAiAgentChat', () => {
             expect(result.current.conversationId).toBe(conversation);
             expect(result.current.deliveryState).toBe('unconfirmed');
         }
-        await act(async () => { await result.current.retryDelivery(); });
+        await host.retry(sendMessage.mock.calls[0][3]!);
         expectRetry(sendMessage.mock.calls[1], sendMessage.mock.calls[0]);
         expect(terminalOutput).toHaveBeenCalledTimes(deskId ? 1 : 0);
         const [type, payload] = sendMessage.mock.calls[0];
@@ -112,15 +131,16 @@ describe('useAiAgentChat', () => {
     });
 
     it('freezes issue selections with the original message when delivery is retried', async () => {
+        const host = hostRetryHarness();
         vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => ({ data: null }) }));
         const sendMessage = vi.fn((_type: number, _payload: unknown, _to?: string, request?: string) => request!)
             .mockImplementationOnce(() => { throw new Error('offline'); });
         const { result } = renderHook(() => useAiAgentChat({ deskId: '', conversationStorageScope: 'personal:issue-sources',
-            subscribe: () => () => undefined, sendMessage }));
+            subscribe: host.subscribe, sendMessage }));
         const issue = { connection_ref: 'forge', owner: 'Org', repository: 'Project', issue_number: 4 };
         act(() => { expect(result.current.start('Read this issue', 'en-US', [], false, null, [issue])).toBe(true); });
         issue.issue_number = 5;
-        await act(async () => { await result.current.retryDelivery(); });
+        await host.retry(sendMessage.mock.calls[0][3]!);
         expect(sendMessage.mock.calls[0][1]).toMatchObject({ selected_issues: [{
             connection_ref: 'forge', owner: 'Org', repository: 'Project', issue_number: 4,
         }] });
@@ -128,22 +148,24 @@ describe('useAiAgentChat', () => {
     });
 
     it.each([false, true])('retries a personal request with its original device selection and temporary mode %s', async (temporary) => {
+        const host = hostRetryHarness();
         vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => ({ data: null }) }));
         const sendMessage = vi.fn((_type: number, _payload: unknown, _to?: string, request?: string) => request!)
             .mockImplementationOnce(() => { throw new Error('offline'); });
-        const subscribe = () => () => undefined;
+        const subscribe = host.subscribe;
         const { result, rerender } = renderHook(({ targets }) => useAiAgentChat({
             deskId: '', conversationStorageScope: 'personal:7', targetRefs: targets, subscribe, sendMessage,
         }), { initialProps: { targets: ['mac', 'linux'] } });
         act(() => { result.current.reset(temporary); });
         act(() => { expect(result.current.start('Compare these devices')).toBe(true); });
         rerender({ targets: ['linux'] });
-        await act(async () => { await result.current.retryDelivery(); });
+        await host.retry(sendMessage.mock.calls[0][3]!);
         expect(sendMessage.mock.calls[0][1]).toMatchObject({ target_refs: ['mac', 'linux'], temporary_conversation: temporary });
         expectRetry(sendMessage.mock.calls[1], sendMessage.mock.calls[0]);
     });
 
     it('samples the sending client timezone per input and freezes it for retries', async () => {
+        const host = hostRetryHarness();
         let timezone = 'Asia/Shanghai';
         const options = Intl.DateTimeFormat().resolvedOptions();
         const clock = vi.spyOn(Intl.DateTimeFormat.prototype, 'resolvedOptions')
@@ -155,13 +177,13 @@ describe('useAiAgentChat', () => {
             return request!;
         });
         const { result, unmount } = renderHook(() => useAiAgentChat({ deskId: 'client-timezone',
-            subscribe: () => () => undefined, sendMessage }));
+            subscribe: host.subscribe, sendMessage }));
         try {
             act(() => { expect(result.current.start('昨天做了什么？')).toBe(true); });
             expect(sendMessage.mock.calls[0][1]).toMatchObject({ client_timezone: 'Asia/Shanghai' });
             timezone = 'America/Los_Angeles';
             offline = false;
-            await act(async () => { await result.current.retryDelivery(); });
+            await host.retry(sendMessage.mock.calls[0][3]!);
             expectRetry(sendMessage.mock.calls[1], sendMessage.mock.calls[0]);
             act(() => result.current.reset());
             act(() => { expect(result.current.start('昨天做了什么？')).toBe(true); });
@@ -276,7 +298,10 @@ describe('useAiAgentChat', () => {
             expect(result.current.conversationId).toBe(expected);
             expect(result.current.historyRestoreFailed).toBe(mode === 'unavailable');
             if (mode === 'queued') expect(result.current.waitingRequestIds).toContain('queued-id');
-            if (mode === 'unconfirmed') expect(result.current.recoveringInput).toBe(true);
+            if (mode === 'unconfirmed') {
+                expect(result.current.recoveringInput).toBe(false);
+                expect(sessionStorage.getItem(identityKey)).toBeNull();
+            }
             expect(sendMessage).not.toHaveBeenCalled();
         } finally { unmount(); sessionStorage.removeItem(identityKey); }
     });
@@ -629,7 +654,7 @@ describe('useAiAgentChat', () => {
         expect(result.current.error).toBe('selected attachment is unavailable');
         expect(result.current.deliveryState).toBeNull();
         expect(result.current.acceptedInput).toBeNull();
-        await act(async () => { await result.current.retryDelivery(); });
+        act(() => result.current.refreshSnapshot());
         expect(sendMessage).toHaveBeenCalledTimes(1);
         act(() => { expect(result.current.start('Corrected requirement')).toBe(true); });
         expect(sendMessage.mock.calls.at(-1)?.[3]).not.toBe(original[3]);
@@ -678,23 +703,30 @@ describe('useAiAgentChat', () => {
         act(() => { expect(result.current.start('Restore a.txt')).toBe(true); });
         unmount();
     });
-    it('bounds the snapshot lookup before retrying an unconfirmed message', async () => {
+    it('bounds each receipt lookup and retries only the read until cancelled', async () => {
         vi.useFakeTimers();
-        vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => ({ data: null }) }));
-        const sendMessage = vi.fn((_type: number, _data: unknown, _to?: string, id?: string): string => { throw new Error('offline'); });
+        const sendMessage = vi.fn(() => { throw new Error('offline'); });
+        const reads: AbortSignal[] = [];
+        vi.stubGlobal('fetch', vi.fn((url: string, init: RequestInit) => new Promise((_resolve, reject) => {
+            if (url.includes('clientMessageId=')) reads.push(init.signal!);
+            init.signal?.addEventListener('abort', () => reject(new Error('aborted')));
+        })));
         const { result, unmount } = renderHook(() => useAiAgentChat({ deskId: 'delivery-query-timeout', subscribe: () => () => undefined, sendMessage }));
         try {
             act(() => { result.current.start('Retry after query timeout'); });
-            vi.stubGlobal('fetch', vi.fn((_url: string, init: RequestInit) => new Promise((_resolve, reject) => {
-                init.signal?.addEventListener('abort', () => reject(new Error('aborted')));
-            })));
-            await act(async () => {
-                const retry = result.current.retryDelivery();
-                await vi.advanceTimersByTimeAsync(30_000);
-                await retry;
-            });
-            expect(sendMessage).toHaveBeenCalledTimes(2);
-            expectRetry(sendMessage.mock.calls[1], sendMessage.mock.calls[0]);
+            expect(reads).toHaveLength(1);
+            await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+            expect(reads[0].aborted).toBe(true);
+            expect(result.current.retryingLookup).toBe(true);
+            await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+            expect(reads).toHaveLength(2);
+            act(() => result.current.stopCheckingInputs());
+            expect(reads[1].aborted).toBe(true);
+            await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+            expect(reads).toHaveLength(2);
+            expect(sendMessage).toHaveBeenCalledTimes(1);
+            expect(result.current.deliveryState).toBeNull();
+            expect(result.current.acceptedInput).toBeNull();
         } finally { unmount(); vi.useRealTimers(); }
     });
     it('shows a retry state when no server receipt arrives and ignores unrelated receipts', async () => {
@@ -717,6 +749,7 @@ describe('useAiAgentChat', () => {
         } finally { unmount(); vi.useRealTimers(); }
     });
     it('retains unconfirmed input and retries the exact payload and message ID', async () => {
+        const host = hostRetryHarness();
         let subscriber: SignalingSubscriber | null = null;
         vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => ({ data: null }) }));
         const sendMessage = vi.fn((_type: number, _data: unknown, _to?: string, id?: string): string => {
@@ -724,7 +757,7 @@ describe('useAiAgentChat', () => {
             return id!;
         });
         const { result, unmount } = renderHook(() => useAiAgentChat({ deskId: 'delivery-test',
-            subscribe: handler => { subscriber = handler; return () => undefined; }, sendMessage }));
+            subscribe: handler => { subscriber = handler; return host.subscribe(handler); }, sendMessage }));
         act(() => { result.current.reset(true); });
         expect(result.current.temporaryConversation).toBe(true);
         act(() => { expect(result.current.start('Keep this message')).toBe(true); });
@@ -733,7 +766,7 @@ describe('useAiAgentChat', () => {
         expect(result.current.acceptedInput).toBeNull();
         const original = sendMessage.mock.calls[0];
         expect(original[1]).toMatchObject({ temporary_conversation: true });
-        await act(async () => { await result.current.retryDelivery(); });
+        await host.retry(sendMessage.mock.calls[0][3]!);
         expectRetry(sendMessage.mock.calls[1], original);
         expect(result.current.messages.filter(m => m.role === 'user')).toHaveLength(1);
         act(() => subscriber?.({ request_id: original[3], signaling_type: SIGNALING_TYPE_CODE_AI_AGENT_UPDATED,
@@ -787,7 +820,7 @@ describe('useAiAgentChat', () => {
                 act(() => subscriber?.(retryEvent(sendMessage.mock.calls.at(-1)![3]!)));
                 await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
                 expect(sendMessage).toHaveBeenCalledTimes(8);
-                expect(result.current.deliveryState).toBe('unconfirmed');
+                expect(result.current.deliveryState).toBeNull();
                 expect(result.current.error).toBe('The send result is unknown. Check the conversation, then send again.');
                 expect(result.current.messages.some(message => message.role === 'user')).toBe(false);
                 expect(result.current.acceptedInput).toBeNull();
@@ -843,7 +876,8 @@ describe('useAiAgentChat', () => {
             sessionId: 'stored-session', seq: 1, active: false,
             messages: [{ id: payload.client_message_id, role: 'user', text: 'Already stored' }],
         } }) }));
-        await act(async () => { await result.current.retryDelivery(); });
+        act(() => result.current.refreshSnapshot());
+        await waitFor(() => expect(result.current.acceptedInput?.id).toBe(payload.client_message_id));
         expect(sendMessage).toHaveBeenCalledTimes(1);
         expect(result.current.deliveryState).toBeNull();
         expect(result.current.acceptedInput?.id).toBe(payload.client_message_id);
@@ -3354,13 +3388,14 @@ describe('sectioned snapshot reads', () => {
     });
 
     it('freezes upload_ids on send/retry, preserves snapshot uploads, and keeps draft/strip on AI_UPLOAD_UNAVAILABLE', async () => {
+        const host = hostRetryHarness();
         vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => ({ data: null }) }));
         let listener: SignalingSubscriber | null = null;
         const sendMessage = vi.fn((_type: number, _payload: unknown, _to?: string, request?: string) => request!)
             .mockImplementationOnce(() => { throw new Error('offline'); });
         const { result, unmount } = renderHook(() => useAiAgentChat({
             deskId: 'upload-chat',
-            subscribe: cb => { listener = cb; return () => { listener = null; }; },
+            subscribe: cb => { listener = cb; return host.subscribe(cb); },
             sendMessage,
         }));
         const preview = { attachmentId: '', fileName: 'app.log', mediaType: 'text/plain', sizeBytes: 42, lineCount: 2 };
@@ -3370,7 +3405,7 @@ describe('sectioned snapshot reads', () => {
         expect(sendMessage.mock.calls[0][1]).toMatchObject({ upload_ids: ['stg-1', 'stg-2'] });
         expect(result.current.messages.at(-1)?.uploads).toEqual([preview]);
 
-        await act(async () => { await result.current.retryDelivery(); });
+        await host.retry(sendMessage.mock.calls[0][3]!);
         expectRetry(sendMessage.mock.calls[1], sendMessage.mock.calls[0]);
         const reqId = sendMessage.mock.calls[1][3]!;
 
