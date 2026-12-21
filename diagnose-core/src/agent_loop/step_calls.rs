@@ -424,13 +424,7 @@ pub(super) async fn run<M: FnMut() -> String>(
                         issue: crate::model_observability::InputIssue::InvalidJson,
                         schema_path: None,
                     })
-                    .and_then(|mut input| {
-                        // Resolution verifies and drops an implied device selector.
-                        if crate::request_devices::implies_target(&call.name, session)
-                            && let Some(input) = input.as_object_mut()
-                        {
-                            input.remove("target_ref");
-                        }
+                    .and_then(|input| {
                         crate::model_input::validate_format_reported(
                             &call.name,
                             &spec.parameters_schema,

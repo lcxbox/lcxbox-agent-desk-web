@@ -264,6 +264,9 @@ pub fn project_schema(tool: &mut ToolSpec) {
         json!({"type":"array","minItems":1,"maxItems":max_steps,"items":{"type":"object","properties":{"element_id":p["element_id"],"action":p["action"]},"required":["element_id","action"],"additionalProperties":false}})
     };
     let mut properties = json!({"application_id":p["application_id"],"steps":steps_schema});
+    if let Some(selector) = p.get("target_ref") {
+        properties["target_ref"] = selector.clone();
+    }
     let mut required = vec!["application_id", "steps"];
     if background {
         properties["window_id"] = p["window_id"].clone();

@@ -826,3 +826,72 @@ fn search_hint_depends_on_accepted_query_and_actual_scan_limit() {
         assert_eq!(result["files_scanned"], 37);
     }
 }
+
+#[test]
+fn browser_pages_select_one_device_across_foreground_and_delivered_results() {
+    use crate::{
+        browser_model_ids::tests::{page_receipt, test_page},
+        request_devices::infer_single_target,
+    };
+    use desk_agent_protocol::agent_event::ToolStatus;
+    let mut s = session();
+    s.device_id.clear();
+    s.input_revision = 1;
+    s.bind_agent_request_targets(vec!["a".into(), "b".into()])
+        .unwrap();
+    let file = s
+        .ui_references
+        .ensure_handle(false, "b", "other", Some("data.xlsx"))
+        .unwrap();
+    let page = test_page();
+    let mut receipt = page_receipt("a", &page, "open");
+    let raw = receipt.text.clone();
+    let completion=json!({"work_id":"work","action_request_id":"action","execution_generation":"generation","result":"verified","facts":[],"message":null,
+        "output":{"kind":"browser","value":serde_json::from_str::<Value>(&raw).unwrap()}}).to_string();
+    let snapshot = ToolCall {
+        id: "read".into(),
+        name: "browser_take_snapshot".into(),
+        arguments_json: json!({"page_id":"p1"}).to_string(),
+    };
+    let explicit = ToolCall {
+        arguments_json: json!({"page_id":"p1","target_ref":"a"}).to_string(),
+        ..snapshot.clone()
+    };
+    let upload = ToolCall {
+        id: "upload".into(),
+        name: "browser_upload_file".into(),
+        arguments_json: json!({"page_id":"p1","file":file}).to_string(),
+    };
+    let observed = |mut receipts: Vec<ChatMessage>| {
+        let mut session = s.clone();
+        session.conversation.append(&mut receipts);
+        session.observe_references().unwrap();
+        session
+    };
+    let check = |receipt: &ChatMessage| {
+        let session = observed(vec![receipt.clone()]);
+        assert_eq!(
+            infer_single_target(&snapshot, &session).unwrap().unwrap(),
+            explicit
+        );
+        assert!(infer_single_target(&upload, &session).is_err());
+    };
+    check(&receipt);
+    let ambiguous = observed(vec![
+        receipt.clone(),
+        page_receipt("b", &page, "other-open"),
+    ]);
+    assert!(infer_single_target(&explicit, &ambiguous).is_err());
+    receipt.background_task_id = Some("work".into());
+    receipt.tool_ok = None;
+    receipt.tool_status = Some(ToolStatus::Completed);
+    receipt.text = completion;
+    check(&receipt);
+    receipt.role = ChatRole::UntrustedOutput;
+    check(&receipt);
+    receipt.tool_status = Some(ToolStatus::Failed);
+    assert!(infer_single_target(&explicit, &observed(vec![receipt.clone()])).is_err());
+    receipt.tool_status = Some(ToolStatus::Completed);
+    receipt.text = raw;
+    assert!(infer_single_target(&explicit, &observed(vec![receipt])).is_err());
+}

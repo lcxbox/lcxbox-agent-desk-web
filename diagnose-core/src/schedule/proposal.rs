@@ -101,6 +101,10 @@ pub fn spec() -> ToolSpec {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Input {
+    #[serde(
+        default,
+        deserialize_with = "crate::request_devices::deserialize_target_ref"
+    )]
     target_ref: Option<String>,
     kind: ScheduledTaskKind,
     title: String,
@@ -622,6 +626,18 @@ mod tests {
             ambiguous.as_object_mut().unwrap().remove("target_ref");
             call.arguments_json = ambiguous.to_string();
             assert!(creation(&session, &call, &Default::default()).is_err());
+            let mut single = session.clone();
+            single.input_revision += 1;
+            single.bind_agent_request_targets(vec!["a".into()]).unwrap();
+            assert_eq!(
+                creation(&single, &call, &Default::default())
+                    .unwrap()
+                    .target_device_id,
+                "a"
+            );
+            ambiguous["target_ref"] = json!(null);
+            call.arguments_json = ambiguous.to_string();
+            assert!(creation(&single, &call, &Default::default()).is_err());
         }
     }
 

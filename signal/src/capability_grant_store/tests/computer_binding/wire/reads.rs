@@ -581,11 +581,64 @@ async fn browser_wire_case_inner() {
         .await
         .unwrap()
         .unwrap();
-        if !late && !background {
+        let assert_verified = |content: &str| {
+            let completed: ComputerActionCompleted = serde_json::from_str(content).unwrap();
+            assert_eq!(completed.result, ComputerActionResultClass::Verified);
+            assert_eq!(completed.action_request_id, expected.call_id);
             assert_eq!(
-                serde_json::from_str::<BrowserActionResult>(&result.content).unwrap(),
-                expected
+                completed.output,
+                Some(ComputerActionOutput::Browser(expected.clone()))
             );
+        };
+        if !late && !background {
+            if durable {
+                assert_verified(&result.content);
+            } else {
+                assert_eq!(
+                    serde_json::from_str::<BrowserActionResult>(&result.content).unwrap(),
+                    expected
+                );
+                // Subsequent waits must be attributable to this actual page observation.
+                use desk_diagnose_core::model_message_labels::{
+                    ReadResultLabel, read_result_envelope,
+                };
+                let mut observed =
+                    ChatMessage::tool_result("snapshot-result", &call.id, &result.content);
+                observed.tool_ok = Some(true);
+                observed.data_envelope = Some(
+                    read_result_envelope(
+                        desk_diagnose_core::ai_agent::ai_agent_provider_registry_ref(),
+                        &call,
+                        &result,
+                        ReadResultLabel {
+                            envelope_id: "snapshot-envelope".into(),
+                            observation_id: "snapshot-observed".into(),
+                            source_object_id: Some(format!("device-1:{}", call.id)),
+                            observed_at_unix_ms: now.timestamp_millis().try_into().unwrap(),
+                        },
+                    )
+                    .unwrap(),
+                );
+                let row = agent_session::Entity::find()
+                    .one(&fixture.store.db)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                let mut session = PersistedAgentSession::decode_json(&row.state_json).unwrap();
+                let proposal = session.conversation.pop().unwrap();
+                session.conversation.extend([
+                    ChatMessage::agent_tool_calls("snapshot-call", "", vec![call.to_ref()]),
+                    observed,
+                    proposal,
+                ]);
+                session
+                    .ui_references
+                    .observe(&session.conversation)
+                    .unwrap();
+                let mut active: agent_session::ActiveModel = row.into();
+                active.state_json = Set(session.encode_json_for_storage().unwrap());
+                active.update(&fixture.store.db).await.unwrap();
+            }
         }
         if durable {
             let original = tokio::time::timeout(Duration::from_secs(5), async {
@@ -631,10 +684,8 @@ async fn browser_wire_case_inner() {
                 panic!("original result required")
             };
             assert_eq!(original_call_id, call.id);
-            assert_eq!(
-                serde_json::from_str::<BrowserActionResult>(&output.content).unwrap(),
-                expected
-            );
+            assert_verified(&output.content);
+            assert_eq!(output.content, original.output.content);
             assert_eq!(data_envelope, original.receipt.envelope);
             tools.ack_delivery(&event).await.unwrap();
         }

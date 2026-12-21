@@ -215,3 +215,19 @@ pub fn ui_latest() -> ModelRequest {
     request.result_locators[1].replay = Replay::Observation;
     request
 }
+
+/// Device-bound definitions before the host applies its model projection.
+pub fn request_device_tools(names: &[&str], multiple: bool) -> Vec<crate::chat::ToolSpec> {
+    let registry = crate::ai_agent::ai_agent_provider_registry_ref();
+    names
+        .iter()
+        .map(|name| {
+            let mut tool = registry
+                .capability_for_tool(name)
+                .unwrap()
+                .registered_tool();
+            crate::request_devices::add_target_selector(&mut tool, multiple);
+            tool.spec
+        })
+        .collect()
+}

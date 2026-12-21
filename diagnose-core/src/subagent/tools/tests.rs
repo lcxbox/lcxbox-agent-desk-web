@@ -9,7 +9,7 @@ fn call(name: &str, arguments: serde_json::Value) -> ToolCall {
 }
 
 fn parse(name: &str, arguments: serde_json::Value) -> Result<Operation, AgentError> {
-    parse_arguments(&call(name, arguments))
+    parse_arguments(&call(name, arguments), &[])
 }
 
 #[test]
@@ -306,4 +306,36 @@ fn evidence_aliases_are_durable_local_and_name_terminal_results_only() {
         .retain(|message| message.message_id != "first");
     assert!(update(&child, "msg1").is_err());
     assert_eq!(child.ui_references.message_alias("third"), Some("msg3"));
+}
+
+#[test]
+fn wait_device_can_omit_only_the_sole_admitted_reference() {
+    let mut child = PersistedAgentSession::subagent_for_test("child", "owner", "", "parent", &[]);
+    child.turn_state = crate::session::TurnState::Running;
+    let wait =
+        |child: &PersistedAgentSession, input| super::parse(child, &call(WAIT_DEVICE, input));
+    let targets = ["a", "b"].map(|id| crate::dynamic_run::AgentInputTarget {
+        reference: format!("ref-{id}"),
+        device_id: id.into(),
+        member_generation: Some(1),
+    });
+    for count in 0..=2 {
+        child.input_revision += 1;
+        child.bind_agent_input_targets(&targets[..count]).unwrap();
+        assert_eq!(available_for_session(WAIT_DEVICE, &child), count != 0);
+        let implicit = wait(&child, json!({}));
+        assert_eq!(implicit.is_ok(), count == 1);
+        if count == 1 {
+            assert!(
+                matches!(implicit,Ok(Operation::WaitDevice{target_ref}) if target_ref=="ref-a")
+            );
+        }
+        assert_eq!(
+            wait(&child, json!({"target_ref":"ref-a"})).is_ok(),
+            count != 0
+        );
+        for invalid in [json!(null), json!(""), json!("ref-c"), json!("a")] {
+            assert!(wait(&child, json!({"target_ref":invalid})).is_err());
+        }
+    }
 }

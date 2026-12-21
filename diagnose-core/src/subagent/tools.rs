@@ -315,8 +315,8 @@ pub fn registry() -> Vec<RegisteredTool> {
         ),
         tool(
             WAIT_DEVICE,
-            "End this turn until one of your devices is online again, then continue. Use it only as the turn's single call.",
-            json!({"type":"object","additionalProperties":false,"required":["target_ref"],"properties":{
+            "End this turn until one of your devices is online again, then continue. Omit target_ref only for a single assigned device. Use it only as the turn's single call.",
+            json!({"type":"object","additionalProperties":false,"properties":{
                 "target_ref":{"type":"string","minLength":1,"maxLength":256}}}),
         ),
     ]
@@ -435,7 +435,7 @@ pub fn parse_observed(
             "command completion interpretation has no subagent tools",
         ));
     }
-    let result = parse_arguments(call).and_then(|mut operation| {
+    let result = parse_arguments(call, session.admitted_agent_request_targets().unwrap_or_default()).and_then(|mut operation| {
         if let Operation::UpdateTask(update) = &mut operation {
             for (index, reference) in update.evidence_refs.iter_mut().enumerate() {
                 *reference = session.ui_references.expand_strict_message_id(reference)
@@ -458,7 +458,10 @@ pub fn parse_observed(
     result
 }
 
-fn parse_arguments(call: &ToolCall) -> Result<Operation, AgentError> {
+fn parse_arguments(
+    call: &ToolCall,
+    targets: &[crate::dynamic_run::AgentInputTarget],
+) -> Result<Operation, AgentError> {
     match call.name.as_str() {
         CREATE => {
             #[derive(Deserialize)]
@@ -704,12 +707,22 @@ fn parse_arguments(call: &ToolCall) -> Result<Operation, AgentError> {
             #[derive(Deserialize)]
             #[serde(deny_unknown_fields)]
             struct Target {
-                target_ref: String,
+                #[serde(
+                    default,
+                    deserialize_with = "crate::request_devices::deserialize_target_ref"
+                )]
+                target_ref: Option<String>,
             }
             let Target { target_ref } = decode(call)?;
-            if !valid_id(&target_ref) {
-                return Err(invalid("invalid target_ref"));
-            }
+            let target_ref = match (target_ref, targets) {
+                (None, [only]) => only.reference.clone(),
+                (Some(reference), _)
+                    if valid_id(&reference) && targets.iter().any(|d| d.reference == reference) =>
+                {
+                    reference
+                }
+                _ => return Err(invalid("Select one assigned device using target_ref")),
+            };
             Ok(Operation::WaitDevice { target_ref })
         }
         _ => Err(invalid("unknown subagent tool")),

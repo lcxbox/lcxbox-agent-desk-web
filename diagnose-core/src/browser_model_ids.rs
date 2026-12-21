@@ -32,7 +32,7 @@ pub(crate) fn supports(tool: &str) -> bool {
     )
 }
 
-fn browser_tool(tool: &str) -> bool {
+pub(crate) fn browser_tool(tool: &str) -> bool {
     supports(tool) && tool != "create_formula_workbook" && tool != "browser_open_page"
 }
 
@@ -488,7 +488,7 @@ pub(crate) fn project_result_message(message: &mut ChatMessage) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -588,12 +588,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn selected_browser_pages_require_current_receipts_from_the_physical_device() {
-        use crate::model_message_labels::model_bound_user_message;
-        use desk_agent_protocol::data_lineage::DestinationIdentity;
-
-        let page: BrowserPageRef = serde_json::from_value(json!({
+    pub(crate) fn test_page() -> BrowserPageRef {
+        serde_json::from_value(json!({
             "schema_version": desk_agent_protocol::browser_control::BROWSER_CONTROL_SCHEMA_VERSION,
             "adapter": {"engine":"chrome_extension","device_id":"native-browser",
                 "os_session_id":"session","browser_major_version":144,
@@ -603,7 +599,12 @@ mod tests {
             "origin":{"kind":"https","host_ascii":"example.com","port":443},
             "document_revision":1,"url_sha256":"a".repeat(64),"observed_at_unix_ms":1
         }))
-        .unwrap();
+        .unwrap()
+    }
+
+    pub(crate) fn page_receipt(device: &str, page: &BrowserPageRef, call_id: &str) -> ChatMessage {
+        use crate::model_message_labels::model_bound_user_message;
+        use desk_agent_protocol::data_lineage::DestinationIdentity;
         let owner = model_bound_user_message(
             "owner".into(),
             "Inspect the selected device".into(),
@@ -615,29 +616,35 @@ mod tests {
             },
         )
         .unwrap();
-        let receipt = |device: &str, page: &BrowserPageRef, call_id: &str| {
-            let body = json!({
-                "schema_version": desk_agent_protocol::browser_control::BROWSER_CONTROL_SCHEMA_VERSION,
-                "call_id":call_id,"outcome":"page_opened","page":page,"snapshot":null,
-                "form_readback":[],"completed_at_unix_ms":2
-            }).to_string();
-            let mut message = ChatMessage::tool_result(call_id, call_id, &body);
-            let mut envelope = crate::model_message_labels::named_envelope(
-                &crate::model_content::ModelContent::builder()
-                    .unverified(&crate::model_content::Unverified::new(&body))
-                    .build(),
-                owner.data_envelope.as_ref(),
-                call_id,
-                "browser_open_page",
-                false,
-            )
-            .unwrap()
-            .unwrap();
-            envelope.provenance.source_object_id = Some(format!("{device}:{call_id}"));
-            envelope.retention.expires_at_unix_ms = Some(100);
-            message.data_envelope = Some(envelope);
-            message
-        };
+        let body = json!({
+            "schema_version": desk_agent_protocol::browser_control::BROWSER_CONTROL_SCHEMA_VERSION,
+            "call_id":call_id,"outcome":"page_opened","page":page,"snapshot":null,
+            "form_readback":[],"completed_at_unix_ms":2
+        })
+        .to_string();
+        let mut message = ChatMessage::tool_result(call_id, call_id, &body);
+        let mut envelope = crate::model_message_labels::named_envelope(
+            &crate::model_content::ModelContent::builder()
+                .unverified(&crate::model_content::Unverified::new(&body))
+                .build(),
+            owner.data_envelope.as_ref(),
+            call_id,
+            "browser_open_page",
+            false,
+        )
+        .unwrap()
+        .unwrap();
+        envelope.provenance.source_object_id = Some(format!("{device}:{call_id}"));
+        envelope.retention.expires_at_unix_ms = Some(100);
+        message.data_envelope = Some(envelope);
+        message.tool_ok = Some(true);
+        message
+    }
+
+    #[test]
+    fn selected_browser_pages_require_current_receipts_from_the_physical_device() {
+        let page = test_page();
+        let receipt = page_receipt;
         let newer = BrowserPageRef {
             document_revision: 2,
             ..page.clone()

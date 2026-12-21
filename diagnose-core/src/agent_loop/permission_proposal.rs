@@ -1012,7 +1012,7 @@ pub(super) fn bind_request_device(
     if let Some(inferred) = crate::request_devices::infer_single_target(&planning, session)? {
         return Ok(inferred);
     }
-    if !crate::request_devices::implies_target(&call.name, session) {
+    if !crate::application_ui::supports(&call.name) {
         return Ok(planning);
     }
     let input: serde_json::Value = serde_json::from_str(&call.arguments_json)
@@ -1022,8 +1022,12 @@ pub(super) fn bind_request_device(
         .unwrap_or_default()
         .iter()
         .filter(|target| {
-            crate::request_devices::confirm_implied_target(session, &target.device_id, &input)
-                .is_ok()
+            crate::request_devices::require_desktop_action_target(
+                session,
+                &target.device_id,
+                &input,
+            )
+            .is_ok()
         });
     if let (Some(target), None) = (observed.next(), observed.next()) {
         arguments["target_ref"] = serde_json::json!(target.reference);

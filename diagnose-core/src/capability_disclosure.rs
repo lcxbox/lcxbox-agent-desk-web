@@ -544,20 +544,6 @@ fn detail_entries(
                     .find(|tool| tool.name() == name)?;
                 let mut model_spec = candidate.spec.clone();
                 crate::ui_model_ids::project_advertised_tool(&mut model_spec);
-                let selected = crate::request_devices::has_target_selector(&model_spec);
-                if selected {
-                    let schema = &mut model_spec.parameters_schema;
-                    schema
-                        .get_mut("properties")
-                        .and_then(serde_json::Value::as_object_mut)?
-                        .remove("target_ref");
-                    if let Some(required) = schema
-                        .get_mut("required")
-                        .and_then(serde_json::Value::as_array_mut)
-                    {
-                        required.retain(|field| field != "target_ref");
-                    }
-                }
                 return Some(json!({
                     "tool_name": name,
                     "state": "definition_requested",
@@ -1106,6 +1092,47 @@ mod tests {
         assert_eq!(budget.0, limit);
         assert!(budget.add(&file, limit).is_err());
         assert_eq!(budget.0, limit);
+    }
+
+    #[test]
+    fn device_details_match_the_advertised_schema_and_byte_budget() {
+        let (registry, inventory, _) = every_capability_ready();
+        for name in [
+            "read_system_info",
+            "inspect_desktop_ui",
+            "execute_ui_actions",
+            "browser_take_snapshot",
+            "convert_document",
+        ] {
+            let mut tool = registry
+                .capability_for_tool(name)
+                .unwrap()
+                .registered_tool();
+            crate::request_devices::add_target_selector(&mut tool, true);
+            let details = detail_entries(
+                &registry,
+                &inventory,
+                std::slice::from_ref(&tool),
+                &[],
+                &BTreeSet::new(),
+                &[name.into()],
+            );
+            let mut req = crate::seam::ModelRequest::text_only(
+                vec![],
+                crate::prompt::ResponseFormatSpec::None,
+            );
+            req.tools.push(tool.spec.clone());
+            let wire = crate::ui_model_ids::project_request(&req);
+            assert_eq!(
+                details[0]["input_schema"], wire.tools[0].parameters_schema,
+                "{name}"
+            );
+            let size = serde_json::to_vec(&wire.tools).unwrap().len();
+            assert!(AdvertisedBytes::measure([&tool], size).is_ok());
+            assert!(
+                matches!(AdvertisedBytes::measure([&tool],size-1), Err(CapabilityDisclosureError::AdvertisedToolsTooLarge{actual,..}) if actual==size)
+            );
+        }
     }
 
     #[test]

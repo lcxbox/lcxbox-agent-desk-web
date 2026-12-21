@@ -477,6 +477,47 @@ fn verify_desktop_definitions(render: impl Fn(&ModelRequest) -> Value) {
         prompt_cache::wire_context_bytes,
         ui_model_ids,
     };
+    for multiple in [false, true] {
+        let mut request = ModelRequest::text_only(
+            vec![ChatMessage::text(
+                "owner",
+                ChatRole::User,
+                "Inspect a device",
+            )],
+            ResponseFormatSpec::None,
+        );
+        request.tools = desk_diagnose_core::result_model_ids::test_fixtures::request_device_tools(
+            &[
+                "execute_ui_actions",
+                "send_background_input",
+                "read_text_file",
+                "browser_take_snapshot",
+                "inspect_desktop_ui",
+                "read_system_info",
+            ],
+            multiple,
+        );
+        let body = render(&request);
+        let tools = body["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), request.tools.len());
+        for item in tools {
+            let def = item.get("function").unwrap_or(item);
+            let schema = def.get("input_schema").unwrap_or(&def["parameters"]);
+            let name = def["name"].as_str().unwrap();
+            assert_eq!(
+                schema["properties"].get("target_ref").is_some(),
+                matches!(name, "inspect_desktop_ui" | "read_system_info"),
+                "{name}"
+            );
+            assert_eq!(
+                schema["required"]
+                    .as_array()
+                    .is_some_and(|fields| fields.contains(&json!("target_ref"))),
+                multiple && name == "read_system_info",
+                "{name}"
+            );
+        }
+    }
     for last in ["send_background_input", "preview_computer_action"] {
         let names = [
             "execute_ui_actions",

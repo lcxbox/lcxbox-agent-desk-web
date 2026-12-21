@@ -253,7 +253,7 @@ pub(super) fn permission_request(
     }
 }
 
-pub(super) fn require_desktop_action_target(
+pub(crate) fn require_desktop_action_target(
     session: &PersistedAgentSession,
     device: &str,
     input: &serde_json::Value,

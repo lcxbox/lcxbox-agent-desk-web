@@ -143,12 +143,7 @@ async fn plan_call(
     }
     if session.surface == AgentSessionSurface::AiAgent {
         let spec = planning.model_tool_definitions.get(&call.name)?;
-        let mut input = serde_json::from_str::<serde_json::Value>(&call.arguments_json).ok()?;
-        if crate::request_devices::implies_target(&call.name, session)
-            && let Some(input) = input.as_object_mut()
-        {
-            input.remove("target_ref");
-        }
+        let input = serde_json::from_str::<serde_json::Value>(&call.arguments_json).ok()?;
         crate::model_input::validate_format_reported(&call.name, &spec.parameters_schema, &input)
             .ok()?;
     }

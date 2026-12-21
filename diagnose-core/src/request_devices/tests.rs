@@ -215,7 +215,7 @@ async fn selected_file_reads_project_and_plan_only_on_the_directory_device() {
     let alias = session.ui_references.ensure_device_alias("a").unwrap();
     request.ui_references = Some(session.ui_references.clone());
     for spec in crate::ui_model_ids::project_request(&request).tools {
-        assert_eq!(has_target_selector(&spec), spec.name != name);
+        assert!(!has_target_selector(&spec), "{}", spec.name);
     }
     let original = crate::chat::ModelTurn {
         tool_calls: vec![tool(
@@ -395,11 +395,18 @@ async fn every_request_device_read_projects_parses_and_keeps_its_exact_target() 
         assert_eq!(registered.name(), name);
         let mut model_spec = registered.spec.clone();
         crate::ui_model_ids::project_tool(&mut model_spec);
-        assert!(
+        assert_eq!(
             model_spec.parameters_schema["required"]
                 .as_array()
-                .unwrap()
-                .contains(&json!("target_ref")),
+                .is_some_and(|fields| fields.contains(&json!("target_ref"))),
+            !matches!(
+                name,
+                "inspect_desktop_ui"
+                    | "read_current_screen"
+                    | "inspect_live_document"
+                    | "inspect_live_spreadsheet"
+                    | "inspect_live_presentation"
+            ),
             "{name}"
         );
         let mut fixed_spec = descriptor.tool_spec.clone();
@@ -1453,35 +1460,21 @@ fn a_copied_device_selector_on_a_native_ui_action_must_match_the_observed_applic
         ChatMessage::agent_tool_calls("observation", "", vec![observe.to_ref()]),
         message,
     ]);
-    let action = |target: Option<&str>| {
-        let mut input =
-            json!({"application":app,"steps":[{"action":{"kind":"invoke"},"element_id":"e1"}]});
-        if let Some(target) = target {
-            input["target_ref"] = json!(target);
+    let input = json!({"application":app,"steps":[{"action":{"kind":"invoke"},"element_id":"e1"}]});
+    let mut call = tool("execute_ui_actions", input);
+    for target in ["a", "b", "z"] {
+        let mut value: Value = serde_json::from_str(&call.arguments_json).unwrap();
+        value["target_ref"] = json!(target);
+        call.arguments_json = value.to_string();
+        if target == "a" {
+            assert_eq!(
+                selected_action_device(&session, &call).unwrap().as_deref(),
+                Some("a")
+            );
+        } else {
+            assert!(selected_action_device(&session, &call).is_err());
         }
-        tool("execute_ui_actions", input)
-    };
-    assert!(implies_target("execute_ui_actions", &session));
-    let (stripped, device) = strip_implied_target(&action(Some("a")), &session)
-        .unwrap()
-        .unwrap();
-    assert_eq!(stripped, action(None));
-    let input: Value = serde_json::from_str(&stripped.arguments_json).unwrap();
-    confirm_implied_target(&session, &device, &input).unwrap();
-    assert!(
-        strip_implied_target(&action(None), &session)
-            .unwrap()
-            .is_none()
-    );
-    // Another admitted device did not observe the application.
-    let (_, other) = strip_implied_target(&action(Some("b")), &session)
-        .unwrap()
-        .unwrap();
-    assert!(confirm_implied_target(&session, &other, &input).is_err());
-    // A device outside the request is refused outright.
-    assert!(strip_implied_target(&action(Some("z")), &session).is_err());
-    // Device tools keep their own selector.
-    assert!(!implies_target("inspect_desktop_ui", &session));
+    }
 }
 
 #[test]
@@ -2230,4 +2223,245 @@ fn prerequisite_hints_distinguish_each_subagents_file_selection_and_directory_to
     assert!(hints(&devices, true, 2048).contains("no_current_report"));
     devices[0].online = false;
     assert!(hints(&devices, true, 2048).contains("offline"));
+}
+
+#[test]
+fn device_routing_contract_covers_the_registered_inventory() {
+    let registry = crate::ai_agent::ai_agent_provider_registry_ref();
+    for descriptor in registry
+        .providers()
+        .flat_map(|p| &p.capabilities)
+        .filter(|d| d.target_binding == TargetBinding::RequestDevice)
+    {
+        let name = descriptor.wire.tool_name.as_str();
+        let (visible, required_in_multi) = match name {
+            "browser_activate_element"
+            | "browser_fill_form"
+            | "browser_navigate_page"
+            | "browser_take_snapshot"
+            | "browser_upload_file"
+            | "browser_wait_for"
+            | "convert_document"
+            | "delete_text_file"
+            | "execute_ui_actions"
+            | "execute_wayland_output_input"
+            | "inspect_document_file"
+            | "inspect_files"
+            | "inspect_presentation_file"
+            | "inspect_spreadsheet_cell"
+            | "inspect_spreadsheets"
+            | "patch_live_presentation_slide"
+            | "patch_live_spreadsheet_cell"
+            | "patch_presentation_copy"
+            | "patch_spreadsheet_copy"
+            | "preview_document"
+            | "preview_spreadsheet_merge"
+            | "read_text_file"
+            | "replace_document_copy_body"
+            | "replace_live_document_body"
+            | "restore_changes"
+            | "search_text_files"
+            | "send_background_input"
+            | "send_raw_input"
+            | "update_text_file" => (false, false),
+            "create_formula_workbook"
+            | "create_local_message_draft"
+            | "create_text_file"
+            | "create_word_report"
+            | "create_workbook"
+            | "inspect_desktop_ui"
+            | "inspect_live_document"
+            | "inspect_live_presentation"
+            | "inspect_live_spreadsheet"
+            | "materialize_skill_bundle"
+            | "read_current_screen" => (true, false),
+            "browser_open_page"
+            | "create_work_directory"
+            | "exec_command"
+            | "inspect_desktop_session"
+            | "launch_application"
+            | "list_applications"
+            | "prepare_outlook_draft"
+            | "read_container_list"
+            | "read_network_ports"
+            | "read_process_list"
+            | "read_service_status"
+            | "read_system_info"
+            | "read_terminal_output" => (true, true),
+            _ => panic!("Classify the device selection contract for {name}"),
+        };
+        for multi in [false, true] {
+            let mut tool = descriptor.registered_tool();
+            add_target_selector(&mut tool, multi);
+            let mut spec = tool.spec;
+            crate::ui_model_ids::project_tool(&mut spec);
+            assert!(has_target_selector(&spec), "{name}: internal binding");
+            crate::ui_model_ids::project_advertised_tool(&mut spec);
+            assert_eq!(has_target_selector(&spec), visible, "{name}: visibility");
+            let required = spec.parameters_schema["required"]
+                .as_array()
+                .is_some_and(|keys| keys.contains(&json!("target_ref")));
+            assert_eq!(required, multi && required_in_multi, "{name}: required");
+            let mut direct = descriptor.registered_tool();
+            add_target_selector(&mut direct, multi);
+            crate::ui_model_ids::project_advertised_tool(&mut direct.spec);
+            assert_eq!(
+                spec.parameters_schema, direct.spec.parameters_schema,
+                "{name}: repeated projection"
+            );
+        }
+    }
+}
+
+#[test]
+fn calendar_actions_route_through_both_ingress_paths() {
+    use crate::{
+        chat::ModelTurn,
+        model_input::lenient::{AgentTurnIngress, normalize_model_turn},
+        seam::ModelRequest,
+    };
+    let mut session = session();
+    session.input_revision += 1;
+    session
+        .bind_agent_input_targets(&["a", "b"].map(|id| crate::dynamic_run::AgentInputTarget {
+            reference: format!("ref-{id}"),
+            device_id: id.into(),
+            member_generation: Some(1),
+        }))
+        .unwrap();
+    for reference in ["ref-a", "ref-b", "old"] {
+        session
+            .ui_references
+            .ensure_device_alias(reference)
+            .unwrap();
+    }
+    let object = |id: &str, kind: &str| json!({"token":id,"snapshot_id":"desktop","object_kind":kind,"expires_at":"2030-01-01T00:00:00Z"});
+    let window = object("window", "window");
+    let mut observe = |device: &str, name: &str, id: &str, result: Value| {
+        let mut messages = crate::result_model_ids::test_fixtures::evidence(
+            name,
+            id,
+            json!({}),
+            json!({"ReadContext":result}),
+        );
+        let m = messages.last_mut().unwrap();
+        m.message_id = format!("receipt-{id}");
+        m.tool_ok = Some(true);
+        m.tool_status = Some(desk_agent_protocol::agent_event::ToolStatus::Completed);
+        m.data_envelope
+            .as_mut()
+            .unwrap()
+            .provenance
+            .source_object_id = Some(format!("{device}:{id}"));
+        messages[1].message_id = format!("read-{id}");
+        session.conversation.extend(messages.into_iter().skip(1));
+    };
+    observe(
+        "a",
+        "inspect_desktop_session",
+        "apps",
+        json!({"DesktopSessionInspect":{
+            "session":object("session","desktop_session"),"os":"macos","interactive_session_incarnation":"worker",
+            "active_application":object("calendar","application"),"active_application_name":"Calendar"
+        }}),
+    );
+    for device in ["a", "b"] {
+        observe(
+            device,
+            "inspect_desktop_ui",
+            &format!("ui-{device}"),
+            json!({"DesktopUiInspect":{
+                "snapshot_id":"desktop","application_token":"calendar","adapter":{"kind":"macos_accessibility","version":"test"},"nodes":[{
+                    "element_id":device,"object_ref":object(device,"ui_element"),"role":"AXButton","name":"Date","value":null,"enabled":true,"is_protected":false,"supported_actions":["invoke"]
+                }],"owner_selectable_windows":if device=="a"{vec![json!({"object_ref":window.clone()})]}else{vec![]},"truncated":false
+            }}),
+        );
+    }
+    observe(
+        "a",
+        "read_current_screen",
+        "capture",
+        json!({"ScreenCaptureCurrent":{"window":window,
+        "window_geometry":{"width_millipoints":600000,"height_millipoints":400000,"width_pixels":600,"height_pixels":400}}}),
+    );
+    session.observe_references().unwrap();
+    for multiple in [false, true] {
+        let mut session = session.clone();
+        if !multiple {
+            let only = session.agent_request_targets().unwrap()[0].clone();
+            session.input_revision += 1;
+            session.bind_agent_input_targets(&[only]).unwrap();
+        }
+        for (name, args) in [
+            (
+                "execute_ui_actions",
+                json!({"application_id":"a1","steps":[{"element_id":"e1","action":{"kind":"invoke"}}]}),
+            ),
+            (
+                "send_background_input",
+                json!({"application_id":"a1","window_id":"w1","steps":[{"kind":"scroll","position":{"x":400,"y":300},"horizontal_pixels":0,"vertical_pixels":-400}]}),
+            ),
+        ] {
+            let mut request =
+                ModelRequest::text_only(vec![], crate::prompt::ResponseFormatSpec::None);
+            request.tools =
+                crate::result_model_ids::test_fixtures::request_device_tools(&[name], multiple);
+            request.ui_references = Some(session.ui_references.clone());
+            let advertised = crate::ui_model_ids::project_request(&request);
+            assert!(!has_target_selector(&advertised.tools[0]));
+            let resolve = |args: Value| {
+                let mut manager = ModelTurn {
+                    tool_calls: vec![tool(name, args.clone())],
+                    ..Default::default()
+                };
+                let mut signal = manager.clone();
+                normalize_model_turn(&mut manager, &request);
+                AgentTurnIngress::capture(&request)
+                    .unwrap()
+                    .apply(&mut signal);
+                assert_eq!(manager.tool_calls, signal.tool_calls);
+                assert_eq!(
+                    manager.provider_meta.normalized_inputs,
+                    signal.provider_meta.normalized_inputs
+                );
+                let call = &manager.tool_calls[0];
+                if args["target_ref"] == "dev1" {
+                    assert_eq!(
+                        serde_json::from_str::<Value>(&call.arguments_json).unwrap()["target_ref"],
+                        "ref-a"
+                    );
+                    assert_eq!(
+                        manager.provider_meta.normalized_inputs[&call.id].original,
+                        args.to_string()
+                    );
+                }
+                crate::ui_model_ids::resolve_session_call_with_context(call, &session, 1, None)
+            };
+            let mut explicit = args.clone();
+            explicit["target_ref"] = json!("dev1");
+            let resolved = resolve(explicit.clone()).unwrap();
+            assert_eq!(resolved, resolve(args.clone()).unwrap());
+            let (reference, native) = split_device_call(&resolved).unwrap();
+            assert_eq!(reference, "ref-a");
+            assert!(!has_device_selector(&native));
+            for target in [
+                json!("dev2"),
+                json!("dev3"),
+                json!("dev9"),
+                json!(null),
+                json!(""),
+            ] {
+                explicit["target_ref"] = target;
+                assert!(resolve(explicit.clone()).is_err());
+            }
+            if name == "execute_ui_actions" {
+                let mut mixed = args;
+                mixed["steps"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(json!({"element_id":"e2","action":{"kind":"invoke"}}));
+                assert!(resolve(mixed).is_err());
+            }
+        }
+    }
 }

@@ -38,6 +38,10 @@ pub(crate) fn supports(tool: &str) -> bool {
     field(tool).is_some() || tool == "preview_computer_action"
 }
 
+pub(crate) fn requires_target(tool: &str) -> bool {
+    field(tool).is_some() && crate::input_read_context::live_read::target_kind(tool).is_none()
+}
+
 pub(crate) fn copy_tool(tool: &str) -> bool {
     matches!(
         tool,

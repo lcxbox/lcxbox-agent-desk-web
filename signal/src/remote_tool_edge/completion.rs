@@ -252,8 +252,17 @@ pub(crate) fn project(
     canonical_input: &str,
     completed: &ComputerActionCompleted,
 ) -> Result<Option<Projection>, AgentError> {
-    project_reported(plan, tool_name, run_id, canonical_input, completed)
-        .map(|value| value.projection)
+    let mut projection =
+        project_reported(plan, tool_name, run_id, canonical_input, completed)?.projection;
+    // Only inline reads return a bare page. Durable deliveries need the
+    // verified completion to identify a reusable page after the call closes.
+    if let Some(projected) = &mut projection
+        && completed.result == ComputerActionResultClass::Verified
+        && let Some(ComputerActionOutput::Browser(result)) = &completed.output
+    {
+        projected.content = serde_json::to_string(result).map_err(|_| invalid())?;
+    }
+    Ok(projection)
 }
 
 pub(crate) fn project_reported(
@@ -449,8 +458,6 @@ fn project_with_observation(
             completed,
         )?;
         serde_json::to_string(&settled).map_err(|_| invalid())?
-    } else if verified && matches!(action, ComputerActionKind::Browser(_)) {
-        browser_projection(completed)?.ok_or_else(invalid)?
     } else {
         content
     };
@@ -598,19 +605,6 @@ fn validate_output(
         _ => return Err(invalid()),
     }
     Ok(())
-}
-
-fn browser_projection(completion: &ComputerActionCompleted) -> Result<Option<String>, AgentError> {
-    completion
-        .output
-        .as_ref()
-        .and_then(|output| match output {
-            ComputerActionOutput::Browser(result) => Some(result),
-            _ => None,
-        })
-        .map(serde_json::to_string)
-        .transpose()
-        .map_err(|_| invalid())
 }
 
 #[cfg(test)]
