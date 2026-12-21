@@ -2076,7 +2076,7 @@ pub async fn prepare_permission_review_batch(
     now_unix_ms: u64,
 ) -> Result<Vec<desk_diagnose_core::approval_review::ApprovalReviewCandidate>, DbErr> {
     use desk_diagnose_core::approval_review::{
-        PermissionReviewInput, permission_review_candidate, permission_review_input_kind,
+        PermissionReviewInput, permission_review_base, permission_review_input_kind,
         trusted_permission_descriptor,
     };
     let central = kind == PendingRequestKind::Goal || kind.is_turn_proposal();
@@ -2215,7 +2215,7 @@ pub async fn prepare_permission_review_batch(
         let (descriptor_json, risk) =
             trusted_permission_descriptor(registry, item, surface).map_err(|_| invalid())?;
         let input_kind = permission_review_input_kind(item).map_err(|_| invalid())?;
-        let mut candidate = permission_review_candidate(PermissionReviewInput {
+        let mut candidate = permission_review_base(PermissionReviewInput {
             session: &session,
             request,
             item_id: &item.item_id,
@@ -2229,6 +2229,13 @@ pub async fn prepare_permission_review_batch(
         })
         .map_err(|_| invalid())?;
         if !restore_review_context_on(&txn, &mut candidate, &session).await? {
+            desk_diagnose_core::approval_review::prepare_new_permission(
+                &mut candidate,
+                &session,
+                now_unix_ms,
+                goal.as_ref(),
+            )
+            .map_err(|_| invalid())?;
             // A command using owner secrets quotes the records that entered
             // them; when one is gone the owner decides the request.
             let refs = desk_diagnose_core::approval_review::action_secret_refs(&candidate);

@@ -672,7 +672,21 @@ fn refusal(
             ToolStatus::Denied,
         ),
         Some(item) if item.actor == Actor::AiApproval => (
-            crate::approval_review::action_denial_content(item.reason_code),
+            if item.item_id == call_id
+                && let Some(proof) = &item.denial
+            {
+                let parent = crate::proposal_review::provenance::requesting_output(
+                    session, request_id, call_id,
+                );
+                crate::proposal_review::provenance::denial_base(
+                    session,
+                    parent,
+                    item.reason_code,
+                    proof,
+                )
+            } else {
+                crate::approval_review::action_denial_content(item.reason_code)
+            },
             ToolStatus::Denied,
         ),
         None if state.is_some_and(|s| {
@@ -1022,7 +1036,15 @@ mod tests {
                     model_config_revision: 1,
                     reason_code: "exceeds_task".into(),
                     reason: raw_secret_reviewer_text.into(),
-                    provenance: None,
+                    provenance: Some(crate::proposal_review::provenance::ReviewProvenance {
+                        verifiable: true,
+                        evidence: vec![],
+                        stored: vec![],
+                        feedback: Some(Box::new(crate::proposal_review::provenance::Feedback {
+                            text: "Verify which window is active".into(),
+                            linked: Default::default(),
+                        })),
+                    }),
                 }],
                 failures: Vec::new(),
                 goal_binding: None,
@@ -1062,12 +1084,24 @@ mod tests {
         session.permission_requests.push(req);
         session.permission_decisions.push(projection);
 
-        // Save and reload session JSON to verify reason_code persists cleanly.
+        session.conversation[0].data_envelope = Some(
+            crate::proposal_review::provenance::tests::label("assistant", "model"),
+        );
+        // The original invocation retains its feedback after a reload.
         let encoded = session.encode_json_for_storage().unwrap();
         let reloaded = crate::session::PersistedAgentSession::decode_json(&encoded).unwrap();
         let (content, status) = refusal(&reloaded, "req-1", "call").expect("refusal content");
         assert_eq!(status, ToolStatus::Denied);
+        assert_eq!(
+            content.review_feedback.as_deref(),
+            Some("Verify which window is active")
+        );
+        let (equivalent, status) = refusal(&reloaded, "req-1", "equivalent").unwrap();
+        assert_eq!(status, ToolStatus::Denied);
+        assert!(equivalent.review_feedback.is_none());
+        assert!(equivalent.text().contains("reason_code=exceeds_task"));
         let text = content.text();
+        assert!(!text.contains("Verify which window is active"));
         assert!(text.contains("reason_code=exceeds_task"));
         assert!(text.contains(ApprovalReasonCode::ExceedsTask.guidance()));
         assert!(

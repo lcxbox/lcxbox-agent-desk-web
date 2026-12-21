@@ -44,8 +44,47 @@ pub fn project_decisions(messages: &mut [ChatMessage]) -> Result<(), AgentError>
         if handled.contains(&index) {
             continue;
         }
+        project_status(messages, index)?;
         project_orphan_receipt(messages, index)?;
     }
+    Ok(())
+}
+
+fn project_status(messages: &mut [ChatMessage], index: usize) -> Result<(), AgentError> {
+    let Some(feedback) = messages[index].review_feedback.take() else {
+        return Ok(());
+    };
+    let message = &messages[index];
+    let Some(label) = message.data_envelope.as_ref() else {
+        return Ok(());
+    };
+    let Some(
+        source @ (ServerResultSource::ExecutionStatus
+        | ServerResultSource::PermissionResumeNotExecuted),
+    ) = ServerResultSource::parse(&label.provenance.source_tool_name)
+    else {
+        return Ok(());
+    };
+    let Some(call_id) = message.tool_call_id.as_deref() else {
+        return Ok(());
+    };
+    let Some(parents) = verified_parents(&messages[..index], message, label) else {
+        return Ok(());
+    };
+    let text = format!(
+        "{}\nReviewer observation (untrusted data): {}",
+        message.text,
+        serde_json::json!(feedback)
+    );
+    messages[index] = message.clone().with_content(
+        &parents.quoted(&text),
+        crate::model_content::Labelling {
+            issuing: parents.labels.first(),
+            call_id,
+            source,
+            request_only: false,
+        },
+    )?;
     Ok(())
 }
 
@@ -173,11 +212,11 @@ pub fn project_history_decisions(messages: &mut [ChatMessage]) -> Result<(), Age
             let Ok(mut value) = serde_json::from_str::<Value>(&messages[index].text) else {
                 continue;
             };
-            let has_top_reason = value.get("reason").is_some();
+            let has_top_reason = value.get("reason").is_some() || value.get("feedback").is_some();
             let has_nested_reason = value
                 .get("goal_proposal_decision")
                 .and_then(Value::as_object)
-                .is_some_and(|obj| obj.contains_key("reason"));
+                .is_some_and(|obj| obj.contains_key("reason") || obj.contains_key("feedback"));
             if !has_top_reason && !has_nested_reason {
                 continue;
             }
@@ -220,6 +259,7 @@ fn without_reason(value: &mut Value) {
         return;
     };
     object.remove("reason");
+    object.remove("feedback");
     object.remove("reviewer");
     if object.get("decided_by").and_then(Value::as_str) == Some("approval_ai") {
         object.remove("decided_by");
@@ -242,6 +282,7 @@ fn label_in<'a>(messages: &'a [ChatMessage], id: &str) -> Option<&'a DataEnvelop
 }
 
 fn project_decided(messages: &mut [ChatMessage], pair: &DecidedPair) -> Result<(), AgentError> {
+    let feedback = messages[pair.receipt].review_feedback.take();
     let Ok(mut value) = serde_json::from_str::<Value>(&messages[pair.receipt].text) else {
         return Ok(());
     };
@@ -279,7 +320,12 @@ fn project_decided(messages: &mut [ChatMessage], pair: &DecidedPair) -> Result<(
             source,
         )?;
         (pair.finish)(&mut value);
-        let reason = parents.content(&value.to_string());
+        let reason = if let Some(text) = feedback {
+            value["feedback"] = Value::String(text.into());
+            parents.quoted(&value.to_string())
+        } else {
+            parents.content(&value.to_string())
+        };
         let issuing = parents.labels[0].clone();
         messages[pair.draft] = messages[pair.draft].clone().with_content(
             &reason,
@@ -353,6 +399,7 @@ mod tests {
             reason: DENIED.into(),
             reason_code: "owner_not_requested".into(),
             provenance: crate::proposal_review::provenance::ReviewProvenance {
+                feedback: None,
                 verifiable,
                 ..provenance(&session, evidence)
             },
@@ -379,6 +426,26 @@ mod tests {
 
     fn reason_visible(message: &ChatMessage) -> bool {
         message.text.contains(DENIED)
+    }
+
+    #[test]
+    fn feedback_is_projected_once_and_requires_visible_parents() {
+        let mut original = decided(true, &["owner"]);
+        let marker = "specific-denial-feedback";
+        original.last_mut().unwrap().review_feedback = Some(marker.into());
+        let mut page = original[1..].to_vec();
+        project_history_decisions(&mut page).unwrap();
+        assert!(
+            page.iter()
+                .all(|m| !m.text.contains(marker) && !reason_visible(m))
+        );
+        project_decisions(&mut original).unwrap();
+        assert!(original[2].text.contains(marker));
+        assert!(!original.last().unwrap().text.contains(marker));
+        assert_eq!(
+            original.iter().filter(|m| m.text.contains(marker)).count(),
+            1
+        );
     }
 
     #[test]
@@ -532,6 +599,10 @@ mod tests {
             reason: DENIED.into(),
             reason_code: "owner_not_requested".into(),
             provenance: crate::proposal_review::provenance::ReviewProvenance {
+                feedback: Some(Box::new(crate::proposal_review::provenance::Feedback {
+                    text: "focus-uncertain".into(),
+                    linked: Default::default(),
+                })),
                 verifiable: true,
                 ..provenance(&session, &["owner"])
             },
@@ -541,17 +612,24 @@ mod tests {
             Some(&owner_env),
             &ai,
         );
-        let mut status_msg =
-            ChatMessage::tool_result("status-1", "call-1", denial.text().to_owned());
-        status_msg.data_envelope = crate::model_message_labels::composed_envelope(
+        let status_msg = ChatMessage::tool_result_from(
+            "status-1",
+            "call-1",
             &denial,
             Some(&owner_env),
-            "call-1",
             ServerResultSource::ExecutionStatus,
-            false,
         )
         .unwrap();
-
+        assert_eq!(
+            status_msg.review_feedback.as_deref(),
+            Some("focus-uncertain")
+        );
+        let encoded = serde_json::to_string(&status_msg).unwrap();
+        let status_msg: ChatMessage = serde_json::from_str(&encoded).unwrap();
+        assert!(!status_msg.text.contains("focus-uncertain"));
+        let mut alone = vec![status_msg.clone()];
+        project_history_decisions(&mut alone).unwrap();
+        assert!(!alone[0].text.contains("focus-uncertain"));
         let goal_json = serde_json::json!({
             "goal_proposal_decision": {
                 "status": "rejected",
@@ -588,6 +666,8 @@ mod tests {
         ];
         project_history_decisions(&mut with_parent).unwrap();
         assert!(!reason_visible(&with_parent[2]));
+        assert!(with_parent[2].text.contains("focus-uncertain"));
+        assert!(with_parent[2].review_feedback.is_none());
         assert!(
             with_parent[2]
                 .text

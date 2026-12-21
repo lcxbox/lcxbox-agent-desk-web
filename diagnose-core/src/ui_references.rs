@@ -1991,7 +1991,11 @@ impl UiReferenceState {
         (window["kind"] == "window" && entry.prefix == "w").then_some(id.as_str())
     }
 
-    fn projected_alias(&self, value: &Value) -> Option<&str> {
+    pub(crate) fn observed_reference(&self, alias: &str) -> Option<&Value> {
+        self.entries.get(alias).map(|entry| &entry.reference)
+    }
+
+    pub(crate) fn projected_alias(&self, value: &Value) -> Option<&str> {
         let (prefix, native) = native_reference(value)?;
         self.exact_alias(prefix, &native, value).map(String::as_str)
     }

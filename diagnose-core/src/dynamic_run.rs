@@ -1197,6 +1197,8 @@ pub enum PermissionDecisionActor {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PermissionItemDisposition {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub denial: Option<Box<crate::proposal_review::provenance::ReviewProvenance>>,
     pub item_id: String,
     pub approved: bool,
     pub actor: PermissionDecisionActor,
@@ -1234,6 +1236,20 @@ impl PermissionDecisionProjection {
                         _ => None,
                     };
                     PermissionItemDisposition {
+                        denial: match &event.decision_source {
+                            PermissionDecisionSource::AutomaticReview { reviews, .. }
+                                if matches!(item.decision, PermissionItemDecision::Deny) =>
+                            {
+                                reviews
+                                    .iter()
+                                    .find(|r| r.item_id == item.item_id)
+                                    .and_then(|r| r.provenance.as_ref())
+                                    .filter(|p| p.feedback.is_some())
+                                    .cloned()
+                                    .map(Box::new)
+                            }
+                            _ => None,
+                        },
                         item_id: item.item_id.clone(),
                         approved: matches!(&item.decision, PermissionItemDecision::Approve { .. }),
                         actor: event.decision_source.item_actor(&item.item_id),
@@ -1939,12 +1955,14 @@ mod tests {
             actor: PermissionDecisionActor::AiApproval,
             items: vec![
                 PermissionItemDisposition {
+                    denial: None,
                     item_id: "write-report".into(),
                     approved: true,
                     actor: PermissionDecisionActor::AiApproval,
                     reason_code: None,
                 },
                 PermissionItemDisposition {
+                    denial: None,
                     item_id: "other-item".into(),
                     approved: false,
                     actor: PermissionDecisionActor::AiApproval,

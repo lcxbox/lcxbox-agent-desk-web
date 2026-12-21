@@ -336,6 +336,7 @@ async fn an_ai_approval_is_recorded_on_the_task() {
                 reason: "The owner asked for it".into(),
                 reason_code: "owner_requested".into(),
                 provenance: desk_diagnose_core::proposal_review::provenance::ReviewProvenance {
+                    feedback: None,
                     verifiable: false,
                     evidence: Vec::new(),
                     stored: Vec::new(),
@@ -460,6 +461,7 @@ async fn exercise_live_review(selectable: bool) {
                     reason: "Not what the owner asked for".into(),
                     reason_code: "owner_not_requested".into(),
                     provenance: desk_diagnose_core::proposal_review::provenance::ReviewProvenance {
+                        feedback: None,
                         verifiable: false,
                         evidence: Vec::new(),
                         stored: Vec::new(),

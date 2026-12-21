@@ -20,6 +20,8 @@ use std::collections::BTreeMap;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReviewProvenance {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub feedback: Option<Box<Feedback>>,
     /// False when the reviewer saw text from outside the conversation whose
     /// source the candidate did not record.
     pub verifiable: bool,
@@ -49,7 +51,7 @@ impl ReviewedEvidence {
     }
 }
 
-fn text_digest(text: &str) -> String {
+pub(crate) fn text_digest(text: &str) -> String {
     use sha2::{Digest, Sha256};
     format!("{:x}", Sha256::digest(text.as_bytes()))
 }
@@ -162,12 +164,46 @@ pub(crate) fn command_confirmation_directory_roots(
     Ok(result)
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Feedback {
+    pub text: String,
+    pub linked: crate::approval_review::linked::LinkedEvidence,
+}
+
 impl ReviewProvenance {
+    pub(crate) fn from_review(
+        review: &crate::approval_review::ApprovalReviewDecision,
+        candidate: &ApprovalReviewCandidate,
+    ) -> Self {
+        let mut proof = Self::from_candidate(candidate);
+        if proof.verifiable
+            && review.verdict == crate::approval_review::ApprovalVerdict::Deny
+            && let Some(text) = review.feedback.as_deref()
+            && text.trim() != review.reason.trim()
+            && crate::redaction::classify_credentials(text)
+                == crate::redaction::CredentialSeverity::Clean
+            && !text.contains("<secret:")
+            && !text.contains("<redacted:")
+        {
+            proof.feedback = Some(Box::new(Feedback {
+                text: text.into(),
+                linked: candidate.context.linked.clone(),
+            }));
+        }
+        proof
+    }
+
     pub fn from_candidate(candidate: &ApprovalReviewCandidate) -> Self {
         let action =
             serde_json::from_str::<serde_json::Value>(&candidate.action_json).unwrap_or_default();
         let mut stored = Vec::new();
-        let mut verifiable = true;
+        // These projections include device-resolved or stored material for
+        // which the invoking model output alone is not a source.
+        let mut verifiable = candidate.context.secret_sources.is_empty()
+            && action["launch_confirmation"].is_null()
+            && action["skill_materialize_confirmation"].is_null()
+            && action["restore_changes"].is_null()
+            && action["text_change"].is_null();
         match command_confirmation_directory_roots(&action) {
             Ok(roots) => {
                 for (request_id, path) in roots {
@@ -218,14 +254,30 @@ impl ReviewProvenance {
                 _ => verifiable = false,
             }
         }
+        let mut evidence: Vec<_> = candidate
+            .context
+            .evidence
+            .iter()
+            .map(ReviewedEvidence::of)
+            .collect();
+        for source in candidate.context.linked.messages() {
+            if !evidence.contains(source) {
+                evidence.push(source.clone())
+            }
+        }
+        for (id, path) in candidate.context.linked.directories() {
+            let root = ReviewedStoredText::Directory {
+                request_id: id.clone(),
+                path: path.clone(),
+            };
+            if !stored.contains(&root) {
+                stored.push(root)
+            }
+        }
         Self {
+            feedback: None,
             verifiable,
-            evidence: candidate
-                .context
-                .evidence
-                .iter()
-                .map(ReviewedEvidence::of)
-                .collect(),
+            evidence,
             stored,
         }
     }
@@ -240,6 +292,17 @@ pub struct ReasonParents {
 }
 
 impl ReasonParents {
+    pub(super) fn quoted(&self, text: &str) -> crate::model_content::ModelContent {
+        use crate::model_content::{ModelContent, Stored};
+        let builder = ModelContent::builder().sourced_from(text, &self.labels);
+        self.roots
+            .iter()
+            .fold(builder, |b, r| {
+                b.stored(&Stored::new(String::new(), r.clone()))
+            })
+            .build()
+    }
+
     /// `text` built from all of these parents.
     pub fn content(&self, text: &str) -> crate::model_content::ModelContent {
         use crate::model_content::{ModelContent, ServerText, Sourced, Stored};
@@ -346,7 +409,12 @@ pub fn review_reason_parents(
     proposing: &DataEnvelope,
     provenance: &ReviewProvenance,
 ) -> Option<ReasonParents> {
-    if !provenance.verifiable {
+    if !provenance.verifiable
+        || provenance
+            .feedback
+            .as_ref()
+            .is_some_and(|f| f.linked.require_current(session).is_err())
+    {
         return None;
     }
     let mut parents = BTreeMap::new();
@@ -447,42 +515,53 @@ impl AiDecisionReason {
         Self {
             reason: review.reason.clone(),
             reason_code: review.reason_code.clone(),
-            provenance: ReviewProvenance::from_candidate(candidate),
+            provenance: ReviewProvenance::from_review(review, candidate),
         }
     }
 }
 
-/// What the executing model is told when the AI reviewer denied one exact
-/// action that `proposing` called for. The reviewer's own reason is shown
-/// when every parent of its provenance is still labelled in the session, and
-/// the content then derives from all of them; otherwise the closed reason
-/// code and its fixed guidance stand in for it.
+/// The persisted denial contains fixed guidance with verified sources.
 pub fn action_denial_content(
     session: &PersistedAgentSession,
     proposing: Option<&DataEnvelope>,
     ai: &AiDecisionReason,
 ) -> crate::model_content::ModelContent {
-    let code = crate::approval_review::ApprovalReasonCode::parse(&ai.reason_code);
-    let parents =
-        proposing.and_then(|proposing| review_reason_parents(session, proposing, &ai.provenance));
+    denial_base(
+        session,
+        proposing,
+        crate::approval_review::ApprovalReasonCode::parse(&ai.reason_code),
+        &ai.provenance,
+    )
+}
+
+pub(crate) fn denial_base(
+    session: &PersistedAgentSession,
+    proposing: Option<&DataEnvelope>,
+    code: Option<crate::approval_review::ApprovalReasonCode>,
+    proof: &ReviewProvenance,
+) -> crate::model_content::ModelContent {
+    let parents = proposing.and_then(|proposing| review_reason_parents(session, proposing, proof));
     let Some(parents) = parents else {
         return crate::approval_review::action_denial_content(code);
     };
     let (name, guidance) = crate::approval_review::reason_code_guidance(code);
     let reason = parents.content(guidance);
-    crate::model_content::ModelContent::builder()
+    let mut content = crate::model_content::ModelContent::builder()
         .text("not executed: this action was blocked. reason_code=")
         .text(name)
         .text(". ")
         .content(&reason)
         .text(" Do not repeat the blocked action.")
-        .build()
+        .build();
+    content.review_feedback = proof.feedback.as_ref().map(|f| f.text.as_str().into());
+    content
 }
 
 /// A decision receipt's label and the stored roots its reason cites, which
 /// the receipt message carries.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ReceiptLabel {
+    feedback: Option<Box<str>>,
     pub envelope: Option<DataEnvelope>,
     pub stored_roots: Vec<crate::model_content::StoredRoot>,
 }
@@ -491,6 +570,7 @@ impl ReceiptLabel {
     /// Labels `message` with this label and its roots.
     pub fn apply(self, message: &mut ChatMessage) {
         message.set_label_and_roots(self.envelope, self.stored_roots);
+        message.review_feedback = self.feedback;
     }
 }
 
@@ -511,6 +591,7 @@ pub fn decision_receipt_envelope(
     use crate::model_content::{ModelContent, Unverified};
     use crate::model_message_labels::composed_envelope;
     let only = |envelope: Option<DataEnvelope>| ReceiptLabel {
+        feedback: None,
         envelope,
         stored_roots: Vec::new(),
     };
@@ -540,6 +621,11 @@ pub fn decision_receipt_envelope(
                     match composed_envelope(&reason, parents.labels.first(), call_id, source, false)
                     {
                         Ok(envelope) => Ok(ReceiptLabel {
+                            feedback: ai
+                                .provenance
+                                .feedback
+                                .as_ref()
+                                .map(|f| f.text.as_str().into()),
                             envelope,
                             stored_roots: reason.stored_roots(),
                         }),
@@ -649,6 +735,7 @@ pub(crate) mod tests {
 
     pub(crate) fn provenance(session: &PersistedAgentSession, ids: &[&str]) -> ReviewProvenance {
         ReviewProvenance {
+            feedback: None,
             verifiable: true,
             evidence: ids
                 .iter()
@@ -770,6 +857,10 @@ pub(crate) mod tests {
             reason: "The owner only asked to read the page.".into(),
             reason_code: "exceeds_task".into(),
             provenance: ReviewProvenance {
+                feedback: Some(Box::new(Feedback {
+                    text: "verify the target".into(),
+                    linked: Default::default(),
+                })),
                 verifiable,
                 ..provenance(&session, &["owner", "device"])
             },
@@ -794,6 +885,10 @@ pub(crate) mod tests {
         );
         assert!(verified.text().contains("reason_code=exceeds_task"));
         assert!(!verified.is_unverified());
+        assert_eq!(
+            verified.review_feedback.as_deref(),
+            Some("verify the target")
+        );
         let verified = label(&verified);
         assert!(verified.envelope_id.starts_with(COMPOSED_RESULT_PREFIX));
         assert_eq!(
@@ -826,6 +921,7 @@ pub(crate) mod tests {
             action_denial_content(&session, Some(&proposing), &ai(false)),
             action_denial_content(&session, None, &ai(true)),
         ] {
+            assert!(fallback.review_feedback.is_none());
             assert!(!fallback.text().contains("read the page"));
             assert!(fallback.text().contains("reason_code=exceeds_task"));
             assert!(fallback.sources().is_server_only());
@@ -845,6 +941,7 @@ pub(crate) mod tests {
             reason: "The owner asked for it.".into(),
             reason_code: "within_scope".into(),
             provenance: ReviewProvenance {
+                feedback: None,
                 verifiable,
                 ..provenance(&session, &["owner"])
             },
@@ -1060,6 +1157,7 @@ pub(crate) mod tests {
             reason: "The goal is only about the disk.".into(),
             reason_code: "exceeds_task".into(),
             provenance: ReviewProvenance {
+                feedback: None,
                 stored: vec![ReviewedStoredText::Goal {
                     goal_id: "goal-1".into(),
                     text: "Keep the disk tidy".into(),

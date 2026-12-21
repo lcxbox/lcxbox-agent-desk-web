@@ -171,8 +171,6 @@ pub(super) async fn run<F: FnMut() -> String>(
         }
         Ok(ReadOutcome::ReviewDenied { reason }) => {
             tool_observation.permission(crate::model_observability::PermissionOutcome::Denied);
-            // The reviewer's reason is shown when its provenance holds, as for
-            // a denied action.
             let content = crate::proposal_review::provenance::action_denial_content(
                 session,
                 context.parent_envelope,

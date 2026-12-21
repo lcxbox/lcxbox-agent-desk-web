@@ -1663,6 +1663,7 @@ fn approved_command_of_an_unsettled_group_does_not_authorize() {
             input_revision: session.input_revision,
             actor: crate::dynamic_run::PermissionDecisionActor::Owner,
             items: vec![crate::dynamic_run::PermissionItemDisposition {
+                denial: None,
                 item_id: "command".into(),
                 approved: true,
                 actor: crate::dynamic_run::PermissionDecisionActor::Owner,

@@ -1,7 +1,7 @@
 //! Bounded server-generated feedback; model text never becomes an instruction.
 use super::*;
 
-pub const DECISION_TEMPLATE: &str = r#"Return exactly four fields, with no extra keys, wrappers, Markdown or code fences. verdict must be either "approve" or "deny". Example shape: {"verdict":"deny","reason_code":"owner_not_requested","reason":"Concrete justification","evidence_event_ids":["an actual supplied evidence ID"]}. reason_code is within_scope for approve and one of owner_not_requested, exceeds_task, narrower_alternative, wrong_target, unsafe_content, missing_fact, needs_owner for deny. Use only actual evidence supplied in the candidate. An approve decision must include at least one owner_instruction or main_agent_assignment evidence ID. A correction changes output format only, never the owner's instruction or the frozen action."#;
+pub const DECISION_TEMPLATE: &str = r#"Return four required fields and optional feedback (denial only, at most 512 UTF-8 bytes), with no extra keys, wrappers, Markdown or code fences. verdict must be either "approve" or "deny". Example shape: {"verdict":"deny","reason_code":"owner_not_requested","reason":"Concrete justification","evidence_event_ids":["an actual supplied evidence ID"]}. reason_code is within_scope for approve and one of owner_not_requested, exceeds_task, narrower_alternative, wrong_target, unsafe_content, missing_fact, needs_owner for deny. Use only actual evidence supplied in the candidate. An approve decision must include at least one owner_instruction or main_agent_assignment evidence ID. A correction changes output format only, never the owner's instruction or the frozen action."#;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -20,7 +20,7 @@ impl ReviewFormatIssue {
             Self::JsonSyntax => "The previous answer was not one complete valid JSON document.",
             Self::ObjectRequired => "The previous answer was not a JSON object.",
             Self::UnexpectedFields => {
-                "The previous answer included fields outside the four allowed fields."
+                "The previous answer included fields outside the allowed fields."
             }
             Self::MissingFields => {
                 "The previous answer omitted one or more of the four required fields."
@@ -102,7 +102,10 @@ fn classify_json(error: &serde_json::Error, response: &str) -> ReviewFormatIssue
         return ReviewFormatIssue::ObjectRequired;
     };
     let fields = ["verdict", "reason_code", "reason", "evidence_event_ids"];
-    if object.keys().any(|key| !fields.contains(&key.as_str())) {
+    if object
+        .keys()
+        .any(|key| key != "feedback" && !fields.contains(&key.as_str()))
+    {
         ReviewFormatIssue::UnexpectedFields
     } else if fields.iter().any(|key| !object.contains_key(*key)) {
         ReviewFormatIssue::MissingFields
@@ -134,6 +137,9 @@ pub fn parse_decision_diagnosed(
         ));
     }
     let decision = ApprovalReviewDecision {
+        feedback: model.feedback.filter(|text| {
+            model.verdict == ApprovalVerdict::Deny && text.trim() != model.reason.trim()
+        }),
         candidate_id: candidate.candidate_id.clone(),
         verdict: model.verdict,
         reason_code: model.reason_code,
@@ -178,7 +184,7 @@ pub fn format_feedback_overhead_bytes() -> usize {
         .unwrap_or(0)
 }
 const CORRECTION_PREFIX: &str = "SERVER FORMAT CORRECTION: ";
-const CORRECTION_CONSTRAINTS: &str = " Re-evaluate this same candidate and return a corrected decision. Either approve or deny is valid when justified. reason_code must be within_scope for approve, or one of owner_not_requested, exceeds_task, narrower_alternative, wrong_target, unsafe_content, missing_fact, needs_owner for deny; reason must contain 1..2048 UTF-8 bytes; evidence_event_ids must be an array of at most 32 strings.";
+const CORRECTION_CONSTRAINTS: &str = " Re-evaluate this same candidate and return a corrected decision. Either approve or deny is valid when justified. reason_code must be within_scope for approve, or one of owner_not_requested, exceeds_task, narrower_alternative, wrong_target, unsafe_content, missing_fact, needs_owner for deny; reason must contain 1..2048 UTF-8 bytes; evidence_event_ids must be an array of at most 32 strings. Only denials may include optional feedback (at most 512 UTF-8 bytes).";
 
 pub fn apply_format_feedback(request: &mut ModelRequest, issue: Option<ReviewFormatIssue>) {
     if let Some(system) = request.messages.first_mut() {
@@ -198,6 +204,67 @@ pub fn apply_format_feedback(request: &mut ModelRequest, issue: Option<ReviewFor
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_optional_denial_field_is_tolerant() {
+        use serde_json::json;
+        let c = super::super::tests::candidate();
+        let mut decision = json!({"verdict":"deny","reason_code":"missing_fact","reason":"Owner only","evidence_event_ids":[]});
+        for (input, expected) in [
+            (json!("界".repeat(170) + "ab"), true),
+            (json!("界".repeat(171)), false),
+            (json!(null), false),
+            (json!(7), false),
+            (json!({"danger":"x"}), false),
+            (json!("  "), false),
+            (json!("Owner only"), false),
+        ] {
+            decision["feedback"] = input;
+            let parsed = parse_decision_diagnosed(&c, &decision.to_string()).unwrap();
+            assert_eq!(parsed.verdict, ApprovalVerdict::Deny);
+            assert_eq!(parsed.feedback.is_some(), expected);
+            assert_eq!(parsed.reason, "Owner only");
+        }
+        let duplicate = decision
+            .to_string()
+            .replacen('{', r#"{"feedback":"other","#, 1);
+        assert!(parse_decision_diagnosed(&c, &duplicate).is_err());
+        decision["verdict"] = json!("approve");
+        decision["reason_code"] = json!("within_scope");
+        decision["feedback"] = json!("not a denial");
+        decision["evidence_event_ids"] = json!(["ev1"]);
+        assert!(
+            parse_decision_diagnosed(&c, &decision.to_string())
+                .unwrap()
+                .feedback
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn feedback_requires_a_separate_verifiable_source() {
+        use crate::proposal_review::provenance::ReviewProvenance;
+        let mut c = super::super::tests::candidate();
+        let review=parse_decision_diagnosed(&c,r#"{"verdict":"deny","reason_code":"missing_fact","reason":"Owner only","feedback":"Check the recipient","evidence_event_ids":[]}"#).unwrap();
+        assert!(
+            ReviewProvenance::from_review(&review, &c)
+                .feedback
+                .is_some()
+        );
+        for field in [
+            "launch_confirmation",
+            "skill_materialize_confirmation",
+            "text_change",
+            "restore_changes",
+        ] {
+            c.action_json = serde_json::json!({(field):{"source":"device"}}).to_string();
+            assert!(
+                ReviewProvenance::from_review(&review, &c)
+                    .feedback
+                    .is_none()
+            );
+        }
+    }
 
     #[test]
     fn reason_codes_are_closed_and_match_the_verdict() {

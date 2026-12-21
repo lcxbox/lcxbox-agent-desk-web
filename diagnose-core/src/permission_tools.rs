@@ -1776,6 +1776,7 @@ mod tests {
             input_revision: 3,
             actor,
             items: vec![PermissionItemDisposition {
+                denial: None,
                 item_id: "capture".into(),
                 approved: false,
                 actor,
@@ -1839,12 +1840,14 @@ mod tests {
             actor: PermissionDecisionActor::AiApproval,
             items: vec![
                 PermissionItemDisposition {
+                    denial: None,
                     item_id: "first".into(),
                     approved: true,
                     actor: PermissionDecisionActor::AiApproval,
                     reason_code: None,
                 },
                 PermissionItemDisposition {
+                    denial: None,
                     item_id: "second".into(),
                     approved: false,
                     actor: PermissionDecisionActor::AiApproval,

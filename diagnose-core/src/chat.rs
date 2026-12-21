@@ -251,6 +251,9 @@ impl SentModelOutput {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChatMessage {
+    /// Private decision data, projected only into a matching, authorized tool result.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) review_feedback: Option<Box<str>>,
     /// Request-only projected cost; durable source content is unchanged.
     #[serde(skip)]
     pub prepared_context_cost: crate::trim::PreparedContextCost,
@@ -480,6 +483,7 @@ impl ChatMessage {
             attachment_read: None,
             raw_result: None,
             pending_delivery_format: None,
+            review_feedback: None,
             resolved_result: None,
             runtime_context: None,
             owner_input_kind: None,
@@ -547,6 +551,7 @@ impl ChatMessage {
             attachment_read: None,
             raw_result: None,
             pending_delivery_format: None,
+            review_feedback: None,
             resolved_result: None,
             runtime_context: None,
             owner_input_kind: None,
@@ -701,6 +706,7 @@ impl ChatMessage {
             attachment_read: None,
             raw_result: None,
             pending_delivery_format: None,
+            review_feedback: None,
             resolved_result: None,
             runtime_context: None,
             owner_input_kind: None,
@@ -741,6 +747,7 @@ impl ChatMessage {
             attachment_read: None,
             raw_result: None,
             pending_delivery_format: None,
+            review_feedback: None,
             resolved_result: None,
             runtime_context: None,
             owner_input_kind: None,
@@ -786,6 +793,7 @@ impl ChatMessage {
             attachment_read: None,
             raw_result: None,
             pending_delivery_format: None,
+            review_feedback: None,
             resolved_result: None,
             runtime_context: None,
             owner_input_kind: None,

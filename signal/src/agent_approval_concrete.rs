@@ -21,7 +21,7 @@ use desk_diagnose_core::approval_review::{
     APPROVAL_REVIEW_STATUS_REVIEWING, APPROVAL_REVIEW_STATUS_UNAVAILABLE, ApprovalAuthorityFact,
     ApprovalAuthorityStatus, ApprovalInputKind, ApprovalReviewCandidate, ApprovalReviewDecision,
     ApprovalSource, ApprovalVerdict, SourceReviewInput, candidate_sha256,
-    concrete_call_review_identity, source_review_candidate_for_device,
+    concrete_call_review_identity, prepare_source_review,
 };
 use desk_diagnose_core::chat::ToolCall;
 use desk_diagnose_core::provider_registry::ProviderRegistry;
@@ -43,6 +43,7 @@ pub enum ConcreteReviewResult {
 }
 
 struct PreparedReview {
+    existing: Option<Box<review_row::Model>>,
     candidate: ApprovalReviewCandidate,
     authorized: Option<AuthorizedApprovalReview>,
     destination: desk_agent_protocol::data_lineage::DestinationIdentity,
@@ -270,7 +271,34 @@ async fn prepare_on_inner(
         "risk_tier": risk,
     })
     .to_string();
-    let expiry = expires_at.unwrap_or_else(|| now_unix_ms.saturating_add(5 * 60 * 1_000));
+    let existing = if frozen.is_none() {
+        desk_diagnose_core::future::boxed(|| async {
+            review_row::Entity::find()
+                .filter(review_row::Column::CandidateId.eq(&expected.candidate_id))
+                .one(txn)
+                .await
+        })
+        .await?
+        .map(Box::new)
+    } else {
+        None
+    };
+    let binding = existing
+        .as_ref()
+        .map(|row| {
+            let authority: desk_diagnose_core::subagent::reservation::ReviewCallAuthority =
+                serde_json::from_str(row.call_authority_json.as_deref().ok_or_else(invalid)?)
+                    .map_err(|_| invalid())?;
+            if authority.candidate_id != expected.candidate_id {
+                return Err(invalid());
+            }
+            Ok(authority.context_binding)
+        })
+        .transpose()?;
+    let expiry = match &existing {
+        Some(row) => u64::try_from(row.expires_at).map_err(|_| invalid())?,
+        None => expires_at.unwrap_or_else(|| now_unix_ms.saturating_add(5 * 60 * 1_000)),
+    };
     if expiry <= now_unix_ms {
         return Err(invalid());
     }
@@ -281,7 +309,7 @@ async fn prepare_on_inner(
     let mut candidate = if let Some(frozen) = frozen {
         frozen.clone()
     } else {
-        source_review_candidate_for_device(
+        prepare_source_review(
             SourceReviewInput {
                 session: &session,
                 delegation: &delegation,
@@ -304,6 +332,8 @@ async fn prepare_on_inner(
                 skill_base: None,
             },
             subject.device_id,
+            binding.as_ref(),
+            Some(&subject.call.id),
         )
         .map_err(|_| invalid())?
     };
@@ -312,7 +342,7 @@ async fn prepare_on_inner(
     {
         return Err(invalid());
     }
-    if frozen.is_none() {
+    if frozen.is_none() && existing.is_none() {
         // A call using owner secrets quotes the records that entered them; it
         // is never reviewed without them.
         let refs = desk_diagnose_core::approval_review::action_secret_refs(&candidate);
@@ -334,7 +364,7 @@ async fn prepare_on_inner(
         )
         .map_err(|_| invalid())?;
     }
-    let authorized = if frozen.is_some() {
+    let authorized = if frozen.is_some() || existing.is_some() {
         desk_diagnose_core::approval_egress::validate_source_review_current(
             &candidate,
             &SourceReviewBinding {
@@ -403,6 +433,7 @@ async fn prepare_on_inner(
         )
     };
     Ok(Some(PreparedReview {
+        existing,
         candidate,
         authorized,
         destination,
@@ -434,27 +465,21 @@ async fn claim_inner(
         crate::db::begin_write(db, delegation_row::Entity).await
     })
     .await?;
-    let Some(initial) = desk_diagnose_core::future::boxed(|| async {
+    let Some(mut initial) = desk_diagnose_core::future::boxed(|| async {
         prepare_on(&txn, subject, registry, None, None, now_unix_ms).await
     })
     .await?
     else {
         return Ok(ClaimState::NotRequired);
     };
-    let existing = desk_diagnose_core::future::boxed(|| async {
-        review_row::Entity::find()
-            .filter(review_row::Column::CandidateId.eq(&initial.candidate.candidate_id))
-            .one(&txn)
-            .await
-    })
-    .await?;
+    let existing = initial.existing.take();
     let prepared = if let Some(row) = &existing {
         prepare_on(
             &txn,
             subject,
             registry,
             Some(u64::try_from(row.expires_at).map_err(|_| invalid())?),
-            None,
+            Some(&initial.candidate),
             now_unix_ms,
         )
         .await?

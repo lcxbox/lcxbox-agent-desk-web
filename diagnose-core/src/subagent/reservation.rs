@@ -406,6 +406,7 @@ mod tests {
             source_planning_lease_token: None,
             candidate_sha256: "a".repeat(64),
             context_binding: crate::approval_review::ReviewContextBinding {
+                linked: Default::default(),
                 evidence_ids: vec![],
                 current_authority: vec![],
                 skipped_calls: vec![],

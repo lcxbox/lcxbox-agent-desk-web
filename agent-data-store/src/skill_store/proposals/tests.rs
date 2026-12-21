@@ -966,6 +966,7 @@ fn ai_decider(reason: &str) -> SkillDecider {
             reason: reason.into(),
             reason_code: "within_scope".into(),
             provenance: desk_diagnose_core::proposal_review::provenance::ReviewProvenance {
+                feedback: None,
                 verifiable: false,
                 evidence: Vec::new(),
                 stored: Vec::new(),

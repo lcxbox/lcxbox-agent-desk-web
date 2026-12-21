@@ -502,6 +502,12 @@ fn authorize_review_sources(
         expires_at_unix_ms: candidate.expires_at_unix_ms,
         max_bytes: MAX_APPROVAL_CONTEXT_BYTES as u64,
     };
+    let links = &candidate.context.linked;
+    links.require_current(session)?;
+    let source_ids = source_ids
+        .into_iter()
+        .chain(links.message_ids())
+        .collect::<BTreeSet<_>>();
     let mut source_payloads = Vec::with_capacity(source_ids.len());
     let mut exported = Vec::with_capacity(source_ids.len());
     let mut retention = RetentionBoundary {
@@ -582,7 +588,11 @@ fn authorize_review_sources(
     let frozen_roots =
         crate::proposal_review::provenance::command_confirmation_directory_roots(&action_value)
             .map_err(|()| ApprovalReviewError::InvalidContext)?;
-    for (request_id, path) in frozen_roots {
+    for (request_id, path) in frozen_roots
+        .into_iter()
+        .chain(links.directories().cloned())
+        .collect::<BTreeSet<_>>()
+    {
         let known = session.file_scope.records().iter().any(|record| {
             record.proposal.request_id == request_id && record.proposal.canonical_path == path
         });
@@ -922,6 +932,27 @@ mod tests {
         source: ApprovalSource,
         device_id: &str,
     ) -> Result<AuthorizedApprovalReview, ApprovalReviewError> {
+        let action_json = r#"{"shell":"powershell","command":"Get-Date"}"#;
+        let descriptor_json = r#"{"tool_name":"exec_command","provider_id":"manager.exec"}"#;
+        authorize_action(
+            session,
+            source,
+            device_id,
+            "exec_command",
+            action_json,
+            descriptor_json,
+        )
+        .map(|(_, review)| review)
+    }
+
+    fn authorize_action(
+        session: &PersistedAgentSession,
+        source: ApprovalSource,
+        device_id: &str,
+        tool_name: &str,
+        action_json: &str,
+        descriptor_json: &str,
+    ) -> Result<(ApprovalReviewCandidate, AuthorizedApprovalReview), ApprovalReviewError> {
         let delegation = ApprovalDelegation::new(
             "delegation".into(),
             "conversation".into(),
@@ -941,8 +972,6 @@ mod tests {
             model_id: "review-model".into(),
             profile_revision: 1,
         };
-        let action_json = r#"{"shell":"powershell","command":"Get-Date"}"#;
-        let descriptor_json = r#"{"tool_name":"exec_command","provider_id":"manager.exec"}"#;
         let concrete = matches!(source, ApprovalSource::ConcreteCall { .. });
         let input_kind = if concrete {
             ApprovalInputKind::ConcreteCall
@@ -955,7 +984,7 @@ mod tests {
                 delegation: &delegation,
                 goal: None,
                 source: source.clone(),
-                tool_name: "exec_command",
+                tool_name,
                 descriptor_json,
                 risk: CapabilityRiskTier::R3,
                 input_kind,
@@ -987,7 +1016,7 @@ mod tests {
             tool_call_id: "command-call",
             turn_id: "turn",
             lease_token: session.lease_token,
-            tool_name: "exec_command",
+            tool_name,
             action_json,
             descriptor_json,
             risk: CapabilityRiskTier::R3,
@@ -995,7 +1024,7 @@ mod tests {
             input_revision: 1,
             expires_at_unix_ms: 60_000,
         };
-        authorize_source_review_egress(
+        let review = authorize_source_review_egress(
             &candidate,
             &binding,
             session,
@@ -1004,7 +1033,90 @@ mod tests {
             &destination,
             10,
             &[],
+        )?;
+        Ok((candidate, review))
+    }
+
+    #[test]
+    fn reviewer_sees_bound_focus_beyond_recent_history_without_replaying_window_values() {
+        use crate::approval_review::{ReviewContextBinding, candidate_sha256};
+        use serde_json::json;
+        let mut session = source_review_session();
+        let mut agent = session.conversation.pop().unwrap();
+        let object = |kind, token| json!({"object_kind":kind,"token":token,"snapshot_id":"generation","expires_at":"2031-01-01T00:00:00Z"});
+        let app = object("application", "app-native");
+        let window = object("window", "window-native");
+        let mut query = ChatMessage::agent_tool_calls(
+            "query",
+            "",
+            vec![ToolCallRef {
+                id: "inspect".into(),
+                name: "inspect_desktop_ui".into(),
+                arguments_json: json!({"root":app,"focused_only":true}).to_string(),
+            }],
+        );
+        query.data_envelope = Some(envelope_for(&query, Sensitivity::UserContent));
+        let mut result = ChatMessage::tool_result(
+            "result",
+            "inspect",
+            json!({"ReadContext":{"DesktopUiInspect":{
+                "application_token":"app-native","nodes":[{"object_ref":app,"name":"Calendar"},
+                {"object_ref":window,"role":"window","value":"private-title","is_protected":false}]
+            }}})
+            .to_string(),
+        );
+        let mut source = envelope_for(&result, Sensitivity::UserContent);
+        source.provenance.source_object_id = Some("device:inspect".into());
+        result.data_envelope = Some(source);
+        session.conversation.extend([query, result]);
+        session
+            .ui_references
+            .observe(&session.conversation)
+            .unwrap();
+        let mut projected = session.conversation[2].clone();
+        crate::ui_model_ids::project_tool_message(&mut projected, Some(&session.ui_references));
+        assert!(!projected.text.contains("application_token"));
+        for i in 0..25 {
+            let mut other = ChatMessage::text(format!("other-{i}"), ChatRole::Assistant, "checked");
+            other.data_envelope = Some(envelope_for(&other, Sensitivity::UserContent));
+            session.conversation.push(other);
+        }
+        let tool = "send_background_input";
+        let action=json!({"application":app,"target":window,"steps":[{"kind":"type_text","text":"hello"}]}).to_string();
+        agent.tool_calls[0].name = tool.into();
+        agent.tool_calls[0].arguments_json = action.clone();
+        agent.data_envelope = Some(envelope_for(&agent, Sensitivity::UserContent));
+        session.conversation.push(agent);
+        let (mut candidate, authorized) = authorize_action(
+            &session,
+            ApprovalSource::ConcreteCall {
+                call_id: "command-call".into(),
+                grant_id: "grant".into(),
+            },
+            "device",
+            tool,
+            &action,
+            r#"{"tool_name":"send_background_input","provider_id":"device.computer"}"#,
         )
+        .unwrap();
+        let request = authorized.model_request(&candidate).unwrap();
+        let projected = crate::ui_model_ids::project_request(&request);
+        let prompt = &projected.messages[1].text;
+        for expected in ["linked_observations", "Calendar", "w1", "focused_only"] {
+            assert!(prompt.contains(expected), "{prompt}");
+        }
+        for private in ["app-native", "window-native", "private-title"] {
+            assert!(!prompt.contains(private), "{prompt}");
+        }
+        let binding = ReviewContextBinding::from_candidate(&candidate);
+        let before = candidate_sha256(&candidate).unwrap();
+        session
+            .conversation
+            .push(ChatMessage::text("later", ChatRole::Assistant, "later"));
+        binding.restore(&mut candidate, &session).unwrap();
+        assert_eq!(candidate_sha256(&candidate).unwrap(), before);
+        session.conversation[1].tool_calls[0].arguments_json = "{}".into();
+        assert!(binding.restore(&mut candidate, &session).is_err());
     }
 
     #[test]

@@ -262,6 +262,18 @@ impl UiReferenceState {
         .then_some(fact)
     }
 
+    pub(crate) fn desktop_review_source(
+        &self,
+        reference: &ObjectRef,
+        device: &str,
+    ) -> Option<(&str, Option<&str>)> {
+        let fact = self.fact(reference, device)?;
+        let ReferenceSource::Message(id) = &fact.source else {
+            return None;
+        };
+        Some((id, fact.application.as_deref()))
+    }
+
     pub(crate) fn desktop_element(&self, token: &str, device: &str) -> bool {
         self.native_index
             .get(&("e".into(), token.into()))

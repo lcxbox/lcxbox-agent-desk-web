@@ -214,7 +214,7 @@ impl FileHandles {
     }
 }
 
-fn record<'a>(
+pub(crate) fn record<'a>(
     session: &'a PersistedAgentSession,
     device: &str,
     id: &str,

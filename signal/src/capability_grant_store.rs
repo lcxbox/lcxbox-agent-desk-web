@@ -2727,6 +2727,7 @@ mod tests {
             .unwrap()
             .unwrap();
         let decision = ApprovalReviewDecision {
+            feedback: None,
             candidate_id: identity.candidate_id.clone(),
             verdict: ApprovalVerdict::Approve,
             reason_code: "safe_action".into(),

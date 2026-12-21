@@ -934,6 +934,10 @@ async fn run_desktop_history_case(
         let review_body: serde_json::Value =
             serde_json::from_slice(&reviewed.unwrap().unwrap()).unwrap();
         assert_eq!(review_body["max_tokens"], 128_000);
+        let reviewer_input = review_body["messages"][1]["content"].as_str().unwrap();
+        assert!(reviewer_input.contains("linked_observations"));
+        assert!(reviewer_input.contains("Calendar"));
+        assert!(!reviewer_input.contains("synthetic-original-marker"));
         use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
         let reviews = crate::entity::agent_approval_review::Entity::find()
             .filter(crate::entity::agent_approval_review::Column::SourceKind.eq("concrete_call"))
@@ -1130,6 +1134,16 @@ async fn run_desktop_history_case(
         .await
         .unwrap()
         .unwrap();
+    if concrete && !approve_concrete {
+        let resumed = String::from_utf8_lossy(bodies.last().unwrap());
+        assert!(!resumed.contains("Synthetic review of this exact action"));
+        assert_eq!(
+            resumed
+                .matches("Verify the intended calendar control")
+                .count(),
+            1
+        );
+    }
     let repeated = usize::from(repeats);
     assert_eq!(
         bodies.len(),
@@ -1622,9 +1636,12 @@ pub(super) fn concrete_review_reply(body: &[u8], approve: bool) -> String {
         .iter()
         .find(|e| e["trust"] == "owner_instruction")
         .unwrap();
-    let decision = serde_json::json!({"verdict":if approve {"approve"}else{"deny"},
+    let mut decision = serde_json::json!({"verdict":if approve {"approve"}else{"deny"},
         "reason_code":if approve {"within_scope"} else {"needs_owner"},"reason":"Synthetic review of this exact action",
         "evidence_event_ids":[owner["event_id"]]});
+    if !approve {
+        decision["feedback"] = serde_json::json!("Verify the intended calendar control");
+    }
     format!(
         "data: {}\n\ndata: {{\"choices\":[{{\"delta\":{{}},\"finish_reason\":\"stop\"}}]}}\n\ndata: {{\"choices\":[],\"usage\":{{\"prompt_tokens\":32,\"completion_tokens\":8}}}}\n\ndata: [DONE]\n\n",
         serde_json::json!({"choices":[{"delta":{"content":decision.to_string()}}]})

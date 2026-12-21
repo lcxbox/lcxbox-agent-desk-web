@@ -426,6 +426,7 @@ impl ToolSeam for DenyingTools {
                 reason: "reviewer refused".into(),
                 reason_code: "exceeds_task".into(),
                 provenance: crate::proposal_review::provenance::ReviewProvenance {
+                    feedback: None,
                     verifiable: true,
                     evidence: Vec::new(),
                     stored: Vec::new(),

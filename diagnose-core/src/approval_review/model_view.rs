@@ -16,6 +16,8 @@ pub struct ReviewModelView<'a> {
 
 #[derive(Serialize)]
 struct ReviewModelContext<'a> {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    linked_observations: Vec<&'a Value>,
     current_user_requirement: &'a str,
     goal_text: &'a Option<String>,
     current_authority: ReviewAuthority,
@@ -236,7 +238,17 @@ impl<'a> ReviewModelView<'a> {
                     "reason":proposal["reason"],"third_party_source_kinds":proposal["third_party_source_kinds"],
                     "device_actions_authorized":false});
             }
-            ApprovalSource::PermissionItem { .. } => permission_action(&mut action),
+            ApprovalSource::PermissionItem { .. } => {
+                permission_action(&mut action);
+                if let Some(object) = action.as_object_mut()
+                    && object.remove("selected_device_target").is_some()
+                {
+                    object.insert(
+                        "target_ref".into(),
+                        json!(candidate.context.linked.device_alias().unwrap_or("unknown")),
+                    );
+                }
+            }
             ApprovalSource::DirectoryProposal { .. } => {
                 let proposal = &action["directory_proposal"];
                 action = json!({"requested_path":proposal["requested_path"],"canonical_path":proposal["canonical_path"],"purpose":proposal["purpose"],"file_operation_authorized":false});
@@ -245,6 +257,13 @@ impl<'a> ReviewModelView<'a> {
                 action = json!({"validation_input":action["validation_input"],"sealed_draft":command_plan(&action["sealed_draft"]),"classification":action["classification"],"admission_policy":action["admission_policy"]});
             }
             _ => {}
+        }
+        if !matches!(
+            candidate.source,
+            ApprovalSource::GoalProposal { .. } | ApprovalSource::SkillProposal { .. }
+        ) && let Some(alias) = candidate.context.linked.device_alias()
+        {
+            action["target_ref"] = json!(alias);
         }
         Ok(Self {
             source_kind,
@@ -255,6 +274,7 @@ impl<'a> ReviewModelView<'a> {
             action_json: action.to_string(),
             expires_at_unix_ms: candidate.expires_at_unix_ms,
             context: ReviewModelContext {
+                linked_observations: candidate.context.linked.observations(),
                 current_user_requirement: &candidate.context.current_user_requirement,
                 goal_text: &candidate.context.goal_text,
                 current_authority: ReviewAuthority {
@@ -296,10 +316,21 @@ impl<'a> ReviewModelView<'a> {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct ModelDecision {
+    #[serde(default, deserialize_with = "optional_feedback")]
+    pub feedback: Option<String>,
     pub verdict: ApprovalVerdict,
     pub reason_code: String,
     pub reason: String,
     pub evidence_event_ids: Vec<String>,
+}
+
+fn optional_feedback<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Option<String>, D::Error> {
+    Ok(match Value::deserialize(de)? {
+        Value::String(text) if !text.trim().is_empty() && text.len() <= MAX_FEEDBACK_BYTES => {
+            Some(text)
+        }
+        _ => None,
+    })
 }
 
 #[cfg(test)]

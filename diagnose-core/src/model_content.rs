@@ -375,6 +375,9 @@ macro_rules! model_receipt {
 /// Model-visible text with the sources of every piece it contains.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModelContent {
+    /// Only direct tool results may project this optional, separately verified feedback.
+    /// Nested receipts, notices and generic builders never inherit it.
+    pub(crate) review_feedback: Option<Box<str>>,
     text: String,
     sources: Sources,
 }
@@ -397,6 +400,7 @@ impl ModelContent {
     /// A fixed server text.
     pub fn constant(text: &'static str) -> Self {
         Self {
+            review_feedback: None,
             text: text.into(),
             sources: Sources::default(),
         }
@@ -407,7 +411,11 @@ impl ModelContent {
         let text = serde_json::to_string(value).map_err(|_| invalid_content())?;
         let mut sources = Sources::default();
         value.collect(&mut sources);
-        Ok(Self { text, sources })
+        Ok(Self {
+            text,
+            sources,
+            review_feedback: None,
+        })
     }
 
     pub fn builder() -> ContentBuilder {
@@ -429,12 +437,17 @@ impl ModelContent {
     /// Assembles content from text and the sources gathered for it, such as
     /// runtime instructions appended piece by piece.
     pub(crate) fn from_parts(text: String, sources: Sources) -> Self {
-        Self { text, sources }
+        Self {
+            text,
+            sources,
+            review_feedback: None,
+        }
     }
 
     /// Server-built text alone; see [`ServerText`].
     pub fn server_text(text: impl Into<String>) -> Self {
         Self {
+            review_feedback: None,
             text: text.into(),
             sources: Sources::default(),
         }
@@ -556,6 +569,7 @@ impl ContentBuilder {
 
     pub fn build(self) -> ModelContent {
         ModelContent {
+            review_feedback: None,
             text: self.text,
             sources: self.sources,
         }
@@ -598,6 +612,7 @@ impl crate::chat::ChatMessage {
             labelling.source,
             labelling.request_only,
         )?;
+        self.review_feedback = content.review_feedback.clone();
         self.text = content.text().into();
         self.stored_roots = content.stored_roots();
         self.sent_model_output = None;

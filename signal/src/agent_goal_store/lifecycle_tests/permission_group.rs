@@ -72,6 +72,7 @@ async fn decide(db: &DatabaseConnection, cid: &str, request_id: &str) {
             input_revision: 1,
             actor: PermissionDecisionActor::Owner,
             items: vec![PermissionItemDisposition {
+                denial: None,
                 item_id,
                 approved: true,
                 actor: PermissionDecisionActor::Owner,
