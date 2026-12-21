@@ -4261,7 +4261,7 @@ impl UiInspectParams {
             && !self.allow_unfiltered
         {
             return Err(
-                r#"Search conditions are required. Use {"query":"Add event|Calendar"}, roles, focused_only=true, element_id, or overview=true on a window/control root. To read one known control, provide its complete UI element root and element_only=true. Only if a broader listing is necessary, explicitly set allow_unfiltered=true; normal bounds and overview behavior still apply. No UI was read."#,
+                r#"Search conditions are required. Use a targeted query (anchor the regex with ^ and $ for whole fields), roles, focused_only=true, element_id, or overview=true on a window/control root. To read one known control, provide its complete UI element root and element_only=true. Only if a broader listing is necessary, explicitly set allow_unfiltered=true; normal bounds and overview behavior still apply. No UI was read."#,
             );
         }
         Ok(())

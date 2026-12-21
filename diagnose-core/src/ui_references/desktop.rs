@@ -302,7 +302,7 @@ impl UiReferenceState {
             };
             let reject = |reason: &str| {
                 invalid(&format!(
-                    "Step {}: {reason}. Use inspect_desktop_ui on the same application and choose an enabled, unprotected control with the requested supported_actions. Focus takes only {{\"kind\":\"focus\"}}. No steps ran.",
+                    "Step {}: {reason}. Use inspect_desktop_ui on the same application and choose an enabled, unprotected control listing the requested action after +. Focus takes only {{\"kind\":\"focus\"}}. No steps ran.",
                     index + 1
                 ))
             };

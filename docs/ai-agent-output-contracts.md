@@ -2,6 +2,8 @@
 
 Generated from `diagnose-core/src/output_contracts.rs`. Catalog version describes this mapping, not a payload schema field. All errors may instead be returned as safe text; an externalized attachment must be read before interpreting its business payload.
 
+The Agent sees successful `inspect_desktop_ui` observations as a compact text tree. Each node keeps its short reference when available. Device and controller results stay structured. Use `load_conversation_history` with `field=nodes` for authorized details of a referenced observation. If a result exceeds the size limit, narrow the search and retry.
+
 `ask_user` returns `answered` with one entry per question in the original order. An entry has kind `choice`, `text` or `skipped`. Closing the card returns `declined`. Once the owner starts answering, the goal question stays open until they respond or stop the work. An untouched goal question that expires returns `timed_out` with the reason `user may be away`.
 
 `list_subagent_tasks` and `list_my_tasks` return an `AiAgentSubAgentTaskPage` with tasks newest first: title, details, acceptance criteria, state, revision and the result the subagent reported, with a next cursor. A result is the subagent's own report, not a verified fact.

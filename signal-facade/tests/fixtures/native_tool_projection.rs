@@ -344,28 +344,45 @@ pub fn ui_latest(render: impl Fn(&ModelRequest) -> Value) {
     ] {
         assert!(!wire.contains(forbidden), "leaked {forbidden}");
     }
-    let messages = body["messages"].as_array().unwrap();
-    assert_eq!(messages.len(), 5);
-    let [old, new] = [1, 3].map(|i| {
-        let call = &messages[i]["content"][0];
-        let result = &messages[i + 1]["content"][0];
-        assert_eq!(call["name"], "inspect_desktop_ui");
-        assert_eq!(result["type"], "tool_result");
-        assert_eq!(result["tool_use_id"], call["id"]);
-        serde_json::from_str::<Value>(result["content"].as_str().unwrap()).unwrap()
-    });
+    let [old, new] = if let Some(input) = body["input"].as_array() {
+        let results = input
+            .iter()
+            .filter(|v| v["type"] == "function_call_output")
+            .collect::<Vec<_>>();
+        assert_eq!(results.len(), 2);
+        [0, 1].map(|i| {
+            let result = results[i];
+            assert!(input.iter().any(|v| v["type"] == "function_call"
+                && v["name"] == "inspect_desktop_ui"
+                && v["call_id"] == result["call_id"]));
+            result["output"].as_str().unwrap()
+        })
+    } else {
+        let messages = body["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 5);
+        [1, 3].map(|i| {
+            if messages[i + 1]["role"] == "tool" {
+                let call = &messages[i]["tool_calls"][0];
+                assert_eq!(call["function"]["name"], "inspect_desktop_ui");
+                assert_eq!(messages[i + 1]["tool_call_id"], call["id"]);
+                return messages[i + 1]["content"].as_str().unwrap();
+            }
+            let call = &messages[i]["content"][0];
+            let result = &messages[i + 1]["content"][0];
+            assert_eq!(call["name"], "inspect_desktop_ui");
+            assert_eq!(result["type"], "tool_result");
+            assert_eq!(result["tool_use_id"], call["id"]);
+            result["content"].as_str().unwrap()
+        })
+    };
+    let old: Value = serde_json::from_str(old).unwrap();
     assert_eq!(old["reason"], "superseded");
     assert_eq!(old["nodes"], 1);
     assert_eq!(old["historical_only"], true);
     assert_eq!(old["result_message_id"], "msg1");
-    let tree = &new["ReadContext"]["DesktopUiInspect"];
-    assert_eq!(tree["observation_message_id"], "msg2");
-    assert_eq!(tree["nodes"][0]["name"], "Button current");
-    assert!(
-        tree["nodes"][0]["element_id"]
-            .as_str()
-            .unwrap()
-            .starts_with('e')
-    );
-    assert!(tree.get("changes").is_none());
+    assert!(new.contains("UI msg2 n=1 cut=0"), "{new}");
+    assert!(new.lines().any(|l| l.trim_start().starts_with('e')
+        && l.contains("Button current")
+        && l.contains(" protected")));
+    assert!(!new.contains("changes"));
 }

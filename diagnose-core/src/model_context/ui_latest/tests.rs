@@ -130,7 +130,7 @@ impl History {
     }
 }
 
-fn result(request: &ModelRequest, id: &str) -> Value {
+fn result_text<'a>(request: &'a ModelRequest, id: &str) -> &'a str {
     let msg = &request
         .messages
         .iter()
@@ -139,22 +139,27 @@ fn result(request: &ModelRequest, id: &str) -> Value {
         .text;
     assert!(!msg.contains("native-opaque-"));
     assert!(!msg.contains("protected-field"));
-    serde_json::from_str(msg).unwrap()
+    msg
+}
+
+fn result(request: &ModelRequest, id: &str) -> Value {
+    serde_json::from_str(result_text(request, id)).unwrap()
 }
 
 fn check_full(request: &ModelRequest, id: &str) {
-    let ui = &result(request, id)["ReadContext"]["DesktopUiInspect"];
-    let nodes = ui["nodes"].as_array().unwrap();
-    assert_eq!(nodes.len(), 8);
-    assert_eq!(nodes[3]["enabled"], false);
-    assert!(nodes[0]["element_id"].as_str().unwrap().starts_with('e'));
-    assert!(ui.get("changes").is_none());
-    assert!(
-        ui["observation_message_id"]
-            .as_str()
-            .unwrap()
-            .starts_with("msg")
-    );
+    let tree = result_text(request, id);
+    assert!(tree.contains("UI msg"), "{tree}");
+    assert!(tree.contains(" n=8 cut="));
+    for i in 0..8 {
+        let line = tree
+            .lines()
+            .find(|l| l.contains(&format!("Button {id} {i}")))
+            .unwrap();
+        assert!(line.trim_start().starts_with('e'), "{line}");
+        assert_eq!(line.contains(" disabled"), i == 3);
+        assert!(line.contains(" protected"));
+    }
+    assert!(!tree.contains("changes"));
 }
 
 #[test]
@@ -208,6 +213,19 @@ fn interleaved_scopes_leave_one_tree_and_precise_history() {
     assert!(page.content.contains("Button first 2"));
     assert!(!page.content.contains("Button first 3"));
     assert!(!page.content.contains("protected-field"));
+    let result: Value = serde_json::from_str(&page.content).unwrap();
+    assert_eq!(result["source_truncated"], false);
+    assert_eq!(result["has_more"], false);
+    let selected: Value = serde_json::from_str(result["text_fragment"].as_str().unwrap()).unwrap();
+    assert_eq!(selected[0]["supported_actions"], json!([]));
+    assert_eq!(selected[0]["enabled"], true);
+    assert_eq!(selected[0]["is_protected"], true);
+    let mut full = call;
+    full.arguments_json = json!({"result_message_id":"first"}).to_string();
+    let page = exact::load(&full, &h.messages, None, None, &ctx, history, "session").unwrap();
+    assert!(page.content.contains("n=8 cut=0"));
+    assert_eq!(page.content.matches("Button first ").count(), 8);
+    assert!(!page.content.contains("native-opaque-"));
 }
 
 #[test]
@@ -300,13 +318,9 @@ fn at_capacity_rewrite_uses_no_new_slot_and_never_orphans_the_successor() {
     h.add("third", "a", json!({"query":"Save"}), false);
     let visible = h.accept();
     check_full(&visible, "second");
-    assert_eq!(
-        result(&visible, "third")["ReadContext"]["DesktopUiInspect"]["nodes"]
-            .as_array()
-            .unwrap()
-            .len(),
-        8
-    );
+    let untracked = result_text(&visible, "third");
+    assert!(untracked.contains("UI n=8 cut=0"), "{untracked}");
+    assert_eq!(untracked.matches("Button third ").count(), 8);
     let active = &h.state.entries[0].tools.active;
     assert_eq!(active.len(), ACTIVE_LIMIT);
     assert!(!active.contains_key("third"));
@@ -398,9 +412,7 @@ fn interleaved_replay_measures_tool_text_and_preserves_the_other_process() {
                 let views = projected
                     .messages
                     .iter()
-                    .filter(|m| {
-                        m.role == ChatRole::Tool && m.text.contains("\"observation_message_id\"")
-                    })
+                    .filter(|m| m.role == ChatRole::Tool && m.text.contains("UI msg"))
                     .count();
                 assert_eq!(views, [16, 3, 2, 1][stage]);
             }

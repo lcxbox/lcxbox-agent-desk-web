@@ -198,6 +198,12 @@ fn collect_tool_message_handles(
     references: &UiReferenceState,
     out: &mut Vec<DeliveredHandle>,
 ) {
+    // Window titles and control text never establish file capabilities.
+    if crate::model_context::tool_history::name(message)
+        == Some(crate::tool_names::INSPECT_DESKTOP_UI)
+    {
+        return;
+    }
     if let Ok(value) = crate::image_input::structured_tool_result(&message.text) {
         walk_tool_json(&value, &message.message_id, None, references, out);
         return;

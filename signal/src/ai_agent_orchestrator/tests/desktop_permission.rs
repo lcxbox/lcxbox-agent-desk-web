@@ -1052,6 +1052,10 @@ async fn run_desktop_history_case(
                         kind: ContextKind::DesktopUiInspect(params)
                     } if params.wait.is_some()
                 ));
+                // A matched wait returns only the selected control, without its parent.
+                let mut target = concrete_ui_nodes().pop().unwrap();
+                target.parent_index = None;
+                target.object_ref.snapshot_id = "same-turn-wait-snapshot".into();
                 let wait_output = RemoteToolOutput {
                     outcome: AgentOutcome::Ok(desk_agent_protocol::OperationOutput::ReadContext(
                         desk_agent_protocol::ReadContextOutput::DesktopUiInspect(UiInspectOutput {
@@ -1070,7 +1074,7 @@ async fn run_desktop_history_case(
                                     desk_diagnose_core::ai_agent::MACOS_ACCESSIBILITY_ADAPTER_VERSION
                                         .into(),
                             },
-                            nodes: concrete_ui_nodes(),
+                            nodes: vec![target],
                             owner_selectable_windows: vec![],
                             truncated: false,
                         }),
@@ -1137,7 +1141,30 @@ async fn run_desktop_history_case(
     }
     let model_body = String::from_utf8_lossy(&bodies[2 + repeated]);
     if read_name == "inspect_desktop_ui" {
-        assert!(model_body.contains("DesktopUiInspect"));
+        if concrete {
+            assert!(model_body.contains(" n=2 cut=0"));
+            assert!(model_body.contains("AXApplication") && model_body.contains("Button"));
+            assert!(model_body.contains("+s"));
+        } else {
+            assert!(model_body.contains(" n=0 cut=0"));
+            assert!(model_body.contains("No matching nodes in this scope."));
+        }
+        if same_turn_wait {
+            let after_wait = String::from_utf8_lossy(bodies.last().unwrap());
+            assert!(
+                after_wait.contains(" n=1 cut=0 wait="),
+                "{}",
+                after_wait
+                    .split("call-ui-wait")
+                    .last()
+                    .unwrap()
+                    .chars()
+                    .take(600)
+                    .collect::<String>()
+            );
+            assert!(after_wait.contains("visited_nodes") && after_wait.contains("matched"));
+            assert!(!after_wait.contains("same-turn-wait-snapshot"));
+        }
         assert!(!model_body.contains("synthetic-original-marker"));
     } else {
         assert!(model_body.contains("DesktopSessionInspect"));

@@ -2243,6 +2243,19 @@ mod tests {
     #[test]
     fn ui_latest_keeps_the_full_observation_and_its_history_reference() {
         native_projection::ui_latest(|request| build_anthropic_body("model", request));
+        native_projection::ui_latest(|request| build_openai_body("model", request));
+        let mut profile = test_profile();
+        profile.output_limit_field =
+            desk_diagnose_core::model_profile::OutputLimitField::MaxOutputTokens;
+        native_projection::ui_latest(|request| {
+            responses::render(
+                request,
+                "model",
+                &profile,
+                PositiveOutputLimit::new(2048).unwrap(),
+            )
+            .unwrap()
+        });
     }
 
     #[test]

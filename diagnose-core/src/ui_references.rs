@@ -1974,6 +1974,12 @@ impl UiReferenceState {
         matches.next().is_none().then_some(first.0.as_str())
     }
 
+    pub(crate) fn observation_alias(&self, id: &str, source: &str, prefix: &str) -> bool {
+        self.entries.get(id).is_some_and(|entry| {
+            entry.prefix == prefix && self.alias(prefix, &entry.native_id, Some(source)) == Some(id)
+        })
+    }
+
     fn projected_alias(&self, value: &Value) -> Option<&str> {
         let (prefix, native) = native_reference(value)?;
         self.exact_alias(prefix, &native, value).map(String::as_str)

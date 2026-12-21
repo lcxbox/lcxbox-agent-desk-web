@@ -888,9 +888,12 @@ fn inspect_desktop_ui_projection_does_not_induce_wait_and_preserves_negative_fac
         "first search running apps",
         "increasing UI depth cannot find a non-running app",
         "missing window entries do not mean capture is unavailable",
-        "Missing name/value/parent means null; missing supported_actions means empty",
-        "enabled=null means unknown, so inspect again before acting",
-        "Non-available locations omit bounds and do not imply that semantic ID-based actions are unsupported",
+        "No + means no actions",
+        "Omitted names, values and parents give no additional information",
+        "enabled=? (refresh if unknown)",
+        "loc=hidden/outside_visible_area/unavailable omits bounds and does not rule out semantic actions",
+        "case_sensitive=true",
+        "regex=false for literal substrings",
     ] {
         assert!(without_wait.description.contains(fact), "missing {fact}");
     }

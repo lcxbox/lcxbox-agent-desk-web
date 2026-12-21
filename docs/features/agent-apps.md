@@ -112,6 +112,8 @@ On Web and Tauri, pages open to the same conversation sync saved messages, appro
 
 ## Review the agent’s work
 
+Expand a desktop control query to see the compact text tree sent to the model. Each line shows a control’s name, available short reference and supported actions. Repeated static labels can share a line, with a separate reference and value for each item. To distinguish controls with the same name, ask the agent to focus on one window or control. If the result exceeds the size limit, the agent receives a prompt to narrow the search.
+
 On Web and Tauri, adjacent reasoning and tool calls appear in order in a **Work process** group. Open the group to expand individual reasoning sections and tool details. A group at the end of the conversation opens by default and collapses by default when a reply arrives. Groups with screenshots open by default, including when screenshots arrive later. If you open or close a group yourself, the page keeps your choice. Agent prose always stays visible, including text sent with a tool call; prose and user messages separate groups.
 
 A single activity appears on its own.

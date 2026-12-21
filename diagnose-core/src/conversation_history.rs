@@ -520,6 +520,7 @@ fn apply_projection_and_redaction(
     if let Some(layout) = layout {
         layout.format(message, ctx.result_locators);
     }
+    let tree = !data_read && crate::ui_model_tree::format(message, ctx.ui_references);
     if !data_read {
         crate::ui_model_ids::project_call_facts(message);
         if let Some(references) = ctx.ui_references {
@@ -527,7 +528,25 @@ fn apply_projection_and_redaction(
         }
     }
     if message.role == ChatRole::Tool {
-        let truncated = truncate_utf8_text(&message.text, MAX_HISTORY_TOOL_RESULT_BYTES);
+        let truncated = if tree && message.text.len() > MAX_HISTORY_TOOL_RESULT_BYTES {
+            let note = if let Some(alias) = ctx
+                .ui_references
+                .and_then(|r| r.message_alias(&message.message_id))
+            {
+                format!(
+                    "\n[History preview shortened. Use load_conversation_history result_message_id={alias} field=nodes.]"
+                )
+            } else {
+                "\n[History preview shortened.]".into()
+            };
+            let end = message
+                .text
+                .floor_char_boundary(MAX_HISTORY_TOOL_RESULT_BYTES - note.len());
+            let whole = message.text[..end].rfind('\n').unwrap_or(0);
+            format!("{}{}", &message.text[..whole], note)
+        } else {
+            truncate_utf8_text(&message.text, MAX_HISTORY_TOOL_RESULT_BYTES)
+        };
         message.replace_identifiers(truncated);
     }
     for call in &mut message.tool_calls {
@@ -894,6 +913,38 @@ fn invalid(message: &str) -> AgentError {
 mod tests {
     use super::*;
     use std::collections::BTreeSet;
+    #[test]
+    fn ui_preview_only_cuts_whole_lines_and_keeps_source_completeness() {
+        let request = crate::result_model_ids::test_fixtures::ui_latest();
+        let mut message = request.messages.last().unwrap().clone();
+        let mut value: serde_json::Value = serde_json::from_str(&message.text).unwrap();
+        let nodes = value["ReadContext"]["DesktopUiInspect"]["nodes"]
+            .as_array_mut()
+            .unwrap();
+        let mut long = nodes[0].clone();
+        long["name"] = "界".repeat(2000).into();
+        nodes.push(long);
+        message.replace_identifiers(value.to_string());
+        let ctx = HistoryLoadContext {
+            ui_references: request.ui_references.as_ref(),
+            result_locators: &request.result_locators,
+            ..Default::default()
+        };
+        apply_projection_and_redaction(
+            &mut message,
+            false,
+            false,
+            "inspect_desktop_ui",
+            true,
+            &ctx,
+            &CustomRules::none(),
+            &KnownSecrets::default(),
+        );
+        assert!(message.text.len() <= MAX_HISTORY_TOOL_RESULT_BYTES);
+        assert!(message.text.contains("n=2 cut=0") && message.text.contains("Button current"));
+        assert!(message.text.contains("History preview shortened") && !message.text.contains('界'));
+    }
+
     #[test]
     fn attachment_query_field_discloses_json_restriction() {
         let tools = conversation_history_tool_registry();

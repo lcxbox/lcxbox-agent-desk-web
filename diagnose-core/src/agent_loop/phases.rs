@@ -1692,6 +1692,10 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                     crate::model_profile::ModelUseCase::Agent,
                 );
                 projected.redact_credentials(&custom_redaction, &known_secrets);
+                if crate::ui_model_tree::format(&mut projected, Some(&session.ui_references)) {
+                    crate::ui_model_ids::project_call_facts(&mut projected);
+                    session.ui_references.label_evidence(&mut projected);
+                }
                 crate::thinking_context::project_replay(
                     &mut projected,
                     pinned_context.reasoning_contract,

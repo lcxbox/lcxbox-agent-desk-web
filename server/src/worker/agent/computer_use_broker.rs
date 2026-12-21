@@ -7340,6 +7340,32 @@ mod tests {
     }
 
     #[test]
+    fn compact_tree_roles_and_whole_field_queries_match_native_controls() {
+        use desk_diagnose_core::search_matcher::SearchMatcher;
+        for (native, display) in [
+            ("AXStaticText", "StaticText"),
+            ("AXButton", "Button"),
+            ("AXTextField", "TextField"),
+            ("AXTextField/AXSearchField", "SearchField"),
+            ("AXRadioButton/AXSegment", "RadioButton"),
+        ] {
+            assert!(ui_role_matches(native, display), "{native} => {display}");
+        }
+        let matches = |q: &str, regex, case, label: &str| {
+            SearchMatcher::build(q, regex, case)
+                .unwrap()
+                .ui_fields(Some(label), None, "AXButton")
+        };
+        assert!(matches(r"^(A\.B|确认)$", true, false, "a.b"));
+        assert!(matches(r"^(A\.B|确认)$", true, true, "确认"));
+        for other in ["a.b", "A0B", "确认全部", "请确认"] {
+            assert!(!matches(r"^(A\.B|确认)$", true, true, other));
+        }
+        assert!(!matches("^A$", false, false, "A"));
+        assert!(matches("^A$", false, false, "text ^A$ here"));
+    }
+
+    #[test]
     fn roles_query_matches_or_within_roles_and_requires_and_with_queries() {
         use desk_agent_protocol::computer_use::UiInspectQuery;
         assert!(ui_role_matches("AXButton", "Button"));

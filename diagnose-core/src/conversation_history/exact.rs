@@ -129,7 +129,7 @@ impl Exact {
                     let attrs: &[&str] = match field {
                         "matches" => &["text"],
                         "entries" => &["name", "display_name", "relative_path"],
-                        _ => &["name", "role", "value", "text", "description"],
+                        _ => &["name", "role", "native_id", "value", "text", "description"],
                     };
                     let mut available = false;
                     for key in keys {
@@ -405,6 +405,13 @@ pub(crate) fn load(
     {
         layout.format(message, ctx.result_locators);
     }
+    match input.field.as_deref() {
+        None => {
+            crate::ui_model_tree::format(message, ctx.ui_references);
+        }
+        Some("nodes") => crate::ui_model_tree::exact_nodes(message, ctx.ui_references),
+        _ => {}
+    }
     let text = input.select(&a.source_tool_name, &message.text)?;
     // Numbered output can include either end of a split line. Only whole
     // source lines seen in one page count towards the next checkpoint.
@@ -453,6 +460,22 @@ mod tests {
             max_response_bytes: Some(1024),
             remaining_calls: Some(2),
         }
+    }
+
+    #[test]
+    fn exact_ui_nodes_match_native_id_without_searching_reference_fields() {
+        let select = Exact {
+            field: Some("nodes".into()),
+            query: Some("^save-field$".into()),
+            ..Default::default()
+        };
+        let source = json!({"ReadContext":{"DesktopUiInspect":{"nodes":[{"native_id":"save-field","role":"AXButton","location":{"window":{"id":"w3"}}},{"native_id":"save-field-copy"},{"element_id":"save-field"}]}}});
+        let result = select
+            .select("inspect_desktop_ui", &source.to_string())
+            .unwrap();
+        let selected: Value = serde_json::from_str(&result).unwrap();
+        assert_eq!(selected.as_array().unwrap().len(), 1);
+        assert_eq!(selected[0]["location"]["window"]["id"], "w3");
     }
 
     #[test]

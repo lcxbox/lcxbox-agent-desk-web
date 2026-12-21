@@ -449,6 +449,11 @@ mod result_overlap;
 
 #[tokio::test]
 async fn ui_latest_fits_fifty_observations_without_a_checkpoint_or_early_commit() {
+    ui_fifty_observations(65536).await;
+    ui_fifty_observations(40960).await;
+}
+
+async fn ui_fifty_observations(maximum: usize) {
     use crate::agent_loop::{
         assemble_context_request,
         pressure::{sync_projection, try_fit},
@@ -460,7 +465,7 @@ async fn ui_latest_fits_fifty_observations_without_a_checkpoint_or_early_commit(
         tool_history::{Accepted, Replay},
         ui_latest::tests::batch,
     };
-    let maximum = 65536;
+
     let overhead = 4096;
     let model = capacity_model(maximum);
     let policy = model
@@ -526,9 +531,15 @@ async fn ui_latest_fits_fifty_observations_without_a_checkpoint_or_early_commit(
         )
         .unwrap()
     };
-    // Initially blocked by tool restrictions or quota, the full view cannot fit.
-    assert!(assess(None).is_none());
-    assert!(assess(Some(0)).is_none());
+    // The compact full view now fits the original budget even without history.
+    if maximum == 65536 {
+        assert!(matches!(assess(None), Some(ContextBuildPlan::Ready(_))));
+        assert!(matches!(assess(Some(0)), Some(ContextBuildPlan::Ready(_))));
+    } else {
+        // With a tighter budget, tool restrictions or quota block the full view.
+        assert!(assess(None).is_none());
+        assert!(assess(Some(0)).is_none());
+    }
     let Some(ContextBuildPlan::Ready(ready)) = assess(Some(1)) else {
         panic!("expected active UI replacement before compression")
     };
@@ -563,21 +574,18 @@ async fn ui_latest_fits_fifty_observations_without_a_checkpoint_or_early_commit(
         .messages
         .iter()
         .filter(|m| m.role == ChatRole::Tool)
-        .map(|m| serde_json::from_str::<serde_json::Value>(&m.text).unwrap())
+        .map(|m| m.text.as_str())
         .collect::<Vec<_>>();
     assert_eq!(results.len(), 50);
-    assert!(
-        results[..49]
-            .iter()
-            .all(|value| value["reason"] == "superseded" && value["result_message_id"].is_string())
-    );
-    assert_eq!(
-        results[49]["ReadContext"]["DesktopUiInspect"]["nodes"]
-            .as_array()
-            .unwrap()
-            .len(),
-        8
-    );
+    for old in &results[..49] {
+        let receipt: serde_json::Value = serde_json::from_str(old).unwrap();
+        assert_eq!(receipt["reason"], "superseded");
+        assert!(receipt["result_message_id"].is_string());
+    }
+    assert!(results[49].contains("UI msg"));
+    assert!(results[49].contains(" n=8 cut=0"));
+    assert_eq!(results[49].matches(" protected").count(), 8);
+    assert!(!results[49].contains("native-opaque-"));
     assert_eq!(session.model_context_state, before);
     session.model_context_state = ready.next_state;
     let acceptance =

@@ -2,6 +2,8 @@
 
 由 `diagnose-core/src/output_contracts.rs` 生成。目录版本是映射版本，并不表示每个业务对象都有 `schema_version` 字段。错误可能以安全文本返回；结果外置时须先读取附件，再判断业务内容。
 
+智能体以紧凑文本树查看 `inspect_desktop_ui` 的成功结果，节点保留可用的短引用。设备和控制端继续使用结构化结果。需要查看带历史引用的观察详情时，可在授权范围内调用 `load_conversation_history` 并指定 `field=nodes`。结果超限时请缩小查询范围后重试。
+
 `ask_user` 的 `answered` 结果按原题顺序逐项返回答案，每项类型为 `choice`、`text` 或 `skipped`。用户关闭提问卡时返回 `declined`。开始作答后，目标提问会保持打开，等待用户提交、关闭或停止工作。一直未操作且等待到期时返回 `timed_out`，并附上 `reason` 字段，其值为 `user may be away`。
 
 `list_subagent_tasks` 和 `list_my_tasks` 返回 `AiAgentSubAgentTaskPage`，任务按创建时间由新到旧排列：标题、说明、验收标准、状态、版本号和子智能体报告的结果，并给出下一页游标。结果是子智能体自己的报告，不是已核验的事实。

@@ -191,6 +191,7 @@ pub const MIN_SAME_TOOL_PER_TURN: u32 = 1;
 pub const MAX_SAME_TOOL_PER_TURN_LIMIT: u32 = 500;
 
 pub mod ui_model_output;
+mod ui_model_tree;
 
 pub mod conversation_image;
 

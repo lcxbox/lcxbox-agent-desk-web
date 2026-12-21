@@ -3730,7 +3730,7 @@ const PROMPT_FRAGMENTS: &[(Option<&[&str]>, &str)] = &[
     ),
     (
         Some(DESKTOP),
-        "\n\nFor the requested Windows Office window or unsaved state, inspect the desktop and UI tree. Use observed controls; never substitute UI after file failure. Desktop applications: discovery -> launch if absent -> inspection. inspect_desktop_session reports only the foreground. Reuse its ID if it matches, else use the session ID as inspect_desktop_ui root_id with localized and English queries. Inspect windows and controls under the observed app ID. Never relaunch a running app or switch to an unrelated root. A miss does not prove absence: try a known alternate name if uncertain, list_applications for unknown installations, launch_application with an exact target, then locate the new ID. Use fresh observations from this session. Refresh invalid IDs after a rebuild, restart or session change. An empty owner_selectable_windows list is not evidence of invalid IDs. Browser connections must be verified or user-selected.",
+        "\n\nFor the requested Windows Office window or unsaved state, inspect the desktop and UI tree. Use observed controls; never substitute UI after file failure. Desktop applications: discovery -> launch if absent -> inspection. inspect_desktop_session reports only the foreground. Reuse its ID if it matches, else use the session ID as inspect_desktop_ui root_id with localized and English queries. Inspect windows and controls under the observed app ID. Never relaunch a running app or switch to an unrelated root. A miss does not prove absence: try a known alternate name if uncertain, list_applications for unknown installations, launch_application with an exact target, then locate the new ID. Use fresh observations from this session. Refresh invalid IDs after a rebuild, restart or session change. An absence of window lines is not evidence of invalid IDs. Browser connections must be verified or user-selected.",
     ),
     (
         Some(DOCUMENT_READ),
@@ -3775,7 +3775,7 @@ const PROMPT_FRAGMENTS: &[(Option<&[&str]>, &str)] = &[
     ),
     (
         Some(UI_ACTIONS),
-        "\n\nContinue the authorized GUI workflow without substituting shell calculations or asking the user to perform ordinary steps. A completed batch proves dispatch only. Before proceeding, read the exact affected UI yourself; if read-back disagrees, report and correct within authorization. A quick-entry field is not the title field and matching words in another event do not prove success. Never infer save state or claim input not supported by the submitted steps.",
+        "\n\nContinue the authorized GUI workflow without substituting shell calculations or asking the user to perform ordinary steps. A completed batch proves dispatch only. Before proceeding, read the exact affected UI yourself; if read-back disagrees, report and correct within authorization. Verify the intended field on the intended object. Matching text elsewhere cannot confirm success. Never infer save state or claim input not supported by the submitted steps.",
     ),
     (
         Some(BROWSER),
@@ -4654,12 +4654,12 @@ mod tests {
             ("inspect_desktop_ui", "invoke it yourself"),
             (
                 "inspect_desktop_ui",
-                "empty owner_selectable_windows list is not evidence",
+                "absence of window lines is not evidence",
             ),
             ("read_current_screen", "never authorizes input"),
             (
                 "execute_ui_actions",
-                "quick-entry field is not the title field",
+                "Verify the intended field on the intended object",
             ),
             ("execute_ui_actions", "belong only to send_background_input"),
             ("send_background_input", "read-back disagrees"),
@@ -4724,18 +4724,24 @@ mod tests {
             ),
             (
                 "inspect_desktop_ui",
-                "collapsed_children marks omitted descendants",
+                "collapsed=N marks omitted descendants",
             ),
             ("inspect_desktop_ui", "max_depth at least 12"),
+            ("inspect_desktop_ui", "^label$ or ^(one|two)$"),
+            (
+                "inspect_desktop_ui",
+                "An oversized result fails without nodes",
+            ),
+            (
+                "inspect_desktop_ui",
+                "i invoke, t toggle, s select, v set_value, r scroll, f focus",
+            ),
             ("inspect_desktop_ui", "query=窗口|window"),
             (
                 "inspect_desktop_session",
                 "not a list of running applications",
             ),
-            (
-                "read_current_screen",
-                "owner_selectable_windows[].object_ref.id",
-            ),
+            ("read_current_screen", "wN from a window line"),
             (
                 "list_applications",
                 "does not prove an application is uninstalled",
