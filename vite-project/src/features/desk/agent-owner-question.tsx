@@ -154,7 +154,7 @@ export function AgentOwnerQuestion({ session, wait, refresh }: {
         }
     };
     if (closed) return null;
-    return <section className="agent-owner-question space-y-3 rounded-md border bg-card p-3" aria-label={t('pages.aiAgent.ownerQuestions')}
+    return <section className="agent-owner-question min-w-0 max-w-full space-y-3 rounded-md border bg-card p-3 [overflow-wrap:anywhere]" aria-label={t('pages.aiAgent.ownerQuestions')}
         onClick={event => {
             if (!(event.target instanceof Element && event.target.closest('[data-owner-decision]'))) void interact();
         }}>
@@ -166,10 +166,11 @@ export function AgentOwnerQuestion({ session, wait, refresh }: {
             </div>
             {questions.map((q, i) => {
                 const answer = answers[i];
-                return <fieldset key={i} disabled={sending} className="space-y-2">
-                    <legend className="whitespace-pre-wrap text-sm font-medium"><SecretText text={q.question} /></legend>
+                return <fieldset key={i} disabled={sending} className="min-w-0 space-y-2">
+                    <legend className="max-w-full whitespace-pre-wrap text-sm font-medium"><SecretText text={q.question} /></legend>
                     <div className="flex flex-wrap gap-2">
                         {q.options?.map(option => <Button type="button" size="sm" key={option}
+                            className="h-auto min-h-8 max-w-full whitespace-pre-wrap py-1.5 text-left"
                             aria-pressed={answer?.kind === 'choice' && answer.value === option}
                             variant={answer?.kind === 'choice' && answer.value === option ? 'default' : 'outline'}
                             onClick={() => setAnswer(i, { kind: 'choice', value: option })}>{option}</Button>)}

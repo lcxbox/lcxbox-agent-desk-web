@@ -117,6 +117,26 @@ describe('AgentOwnerQuestion', () => {
         expect(screen.queryByTestId('secret-highlights')).not.toBeInTheDocument();
     });
 
+    it('wraps long choices in a shrinkable group and submits the full selected value', async () => {
+        const choice = '按你的本地时间（北京时间 12月22日 10:00，设备上会显示为 12月21日 18:00）';
+        const prompt = { kind: 'questions' as const, questions: [{ question: '选择时区', options: [choice, 'UTC'] }] };
+        respond.mockResolvedValueOnce({ success: true, data: 'answered' });
+        render(<AgentOwnerQuestion wait={{ waitId: 'long-choice', prompt }} session="work-1" refresh={vi.fn()} />);
+        const group = screen.getByRole('group', { name: '选择时区' });
+        expect(group).toHaveClass('min-w-0');
+        const button = within(group).getByRole('button', { name: choice });
+        expect(button).toHaveClass('max-w-full', 'h-auto', 'whitespace-pre-wrap');
+        expect(button).not.toHaveClass('whitespace-nowrap');
+        fireEvent.click(button);
+        expect(button).toHaveAttribute('aria-pressed', 'true');
+        expect(within(group).getByRole('button', { name: 'Skip this question' })).toBeEnabled();
+        expect(within(group).getByRole('textbox')).toBeEnabled();
+        await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Send' })); });
+        expect(respond).toHaveBeenCalledWith(expect.objectContaining({
+            action: { kind: 'answer', answers: [{ kind: 'choice', value: choice }] },
+        }));
+    });
+
     it('submits one complete response in question order after answering out of order', async () => {
         respond.mockResolvedValue({ success: true, data: 'answered' });
         const refresh = vi.fn();
