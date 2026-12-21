@@ -186,7 +186,7 @@ pub fn ui_latest() -> ModelRequest {
                 "snapshot_id":id, "truncated":false,"nodes":[{
                     "object_ref":{"object_kind":"ui_element","token":token,"snapshot_id":id,"expires_at":""},
                     "location":{"status":"unavailable"},"element_id":token,"name":format!("Button {id}"),"role":"button",
-                    "enabled":true,"is_protected":true,"value":"protected-field","supported_actions":[]
+                    "enabled":"enabled","is_protected":true,"value":"protected-field","supported_actions":[]
                 }]
             }}}),
         );

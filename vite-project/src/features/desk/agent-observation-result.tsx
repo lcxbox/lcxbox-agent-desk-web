@@ -15,6 +15,9 @@ export function AgentObservationResult({ data }: { data: unknown }) {
     const screenshot = record(context.ScreenCaptureCurrent);
     const frame = record(screenshot.frame_observation);
     const ui = record(context.DesktopUiInspect);
+    const defaults = record(ui.node_defaults);
+    const adapter = record(ui.adapter).kind;
+    const supportsMissingEnabled = adapter === 'macos_accessibility' || adapter === 'windows_uia';
     const nodes = Array.isArray(ui.nodes) ? ui.nodes.map(record) : null;
     const roles: Record<string, string> = {
         application: 'application', window: 'window', button: 'button', textbox: 'text',
@@ -41,13 +44,17 @@ export function AgentObservationResult({ data }: { data: unknown }) {
             <ul className="max-h-96 space-y-2 overflow-auto" aria-label={label('controls')}>
                 {nodes.map((node, index) => {
                     const role = typeof node.role === 'string' ? node.role.toLowerCase().replace(/^ax/, '').replace(/[_\s-]/g, '') : '';
-                    const actions = Array.isArray(node.supported_actions) ? node.supported_actions.filter((action): action is string => typeof action === 'string' && knownActions.includes(action)) : [];
+                    const enabled = node.enabled === undefined ? defaults.enabled : node.enabled;
+                    const protectedControl = (node.is_protected === undefined ? defaults.is_protected : node.is_protected) !== false;
+                    const eligible = !protectedControl && (enabled === 'enabled' || (enabled === 'unsupported' && supportsMissingEnabled));
+                    const actions = eligible && Array.isArray(node.supported_actions) ? node.supported_actions.filter((action): action is string => typeof action === 'string' && knownActions.includes(action)) : [];
                     return <li key={index} className="space-y-1 rounded-md border p-3">
                         <p className="break-words font-medium">{typeof node.name === 'string' && node.name.trim() ? node.name : label('unnamed')}
                             <span className="ml-2 text-xs font-normal text-muted-foreground">{label(`role.${roles[role] ?? 'control'}`)}</span>
                         </p>
-                        {node.is_protected === true ? <p>{label('protected')}</p> : typeof node.value === 'string' && node.value !== '' && <p className="whitespace-pre-wrap break-words">{label('value', { value: node.value })}</p>}
-                        {node.enabled === false && <p className="text-muted-foreground">{label('disabled')}</p>}
+                        {protectedControl ? <p>{label('protected')}</p> : typeof node.value === 'string' && node.value !== '' && <p className="whitespace-pre-wrap break-words">{label('value', { value: node.value })}</p>}
+                        {enabled === 'unknown' && role !== 'application' && role !== 'window' && <p className="text-muted-foreground">{label('enabledUnknown')}</p>}
+                        {enabled === 'disabled' && <p className="text-muted-foreground">{label('disabled')}</p>}
                         {typeof node.application_state === 'string' && ['foreground', 'background', 'hidden'].includes(node.application_state) && <p>{label(node.application_state === 'foreground' ? 'stateForeground' : node.application_state)}</p>}
                         {actions.length > 0 && <p className="text-xs text-muted-foreground">{label('actions', { value: actions.map(action => label(`action.${action}`)).join(' / ') })}</p>}
                     </li>;

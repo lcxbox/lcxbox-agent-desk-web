@@ -37,7 +37,7 @@ pub(crate) fn batch(
         let token = format!("native-opaque-{window}-{i}");
         json!({"object_ref":{"object_kind":"ui_element","token":token,"snapshot_id":"generation","expires_at":""},
             "location":{"status":"unavailable"},"element_id":token,"name":format!("Button {id} {i}"),"role":"button",
-            "enabled":i!=3,"is_protected":true,"value":"protected-field","supported_actions":[]})
+            "enabled":if i!=3 {"enabled"} else {"disabled"},"is_protected":true,"value":"protected-field","supported_actions":[]})
     }).collect::<Vec<_>>();
     let mut messages = crate::result_model_ids::test_fixtures::evidence(
         "inspect_desktop_ui",
@@ -218,7 +218,7 @@ fn interleaved_scopes_leave_one_tree_and_precise_history() {
     assert_eq!(result["has_more"], false);
     let selected: Value = serde_json::from_str(result["text_fragment"].as_str().unwrap()).unwrap();
     assert_eq!(selected[0]["supported_actions"], json!([]));
-    assert_eq!(selected[0]["enabled"], true);
+    assert_eq!(selected[0]["enabled"], "enabled");
     assert_eq!(selected[0]["is_protected"], true);
     let mut full = call;
     full.arguments_json = json!({"result_message_id":"first"}).to_string();

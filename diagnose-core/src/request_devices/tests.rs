@@ -2373,7 +2373,7 @@ fn calendar_actions_route_through_both_ingress_paths() {
             &format!("ui-{device}"),
             json!({"DesktopUiInspect":{
                 "snapshot_id":"desktop","application_token":"calendar","adapter":{"kind":"macos_accessibility","version":"test"},"nodes":[{
-                    "element_id":device,"object_ref":object(device,"ui_element"),"role":"AXButton","name":"Date","value":null,"enabled":true,"is_protected":false,"supported_actions":["invoke"]
+                    "element_id":device,"object_ref":object(device,"ui_element"),"role":"AXButton","name":"Date","value":null,"enabled":"enabled","is_protected":false,"supported_actions":["invoke"]
                 }],"owner_selectable_windows":if device=="a"{vec![json!({"object_ref":window.clone()})]}else{vec![]},"truncated":false
             }}),
         );

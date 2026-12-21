@@ -34,7 +34,14 @@ fn evaluate(wait: &UiWait, tree: &CollectedUiTree) -> UiWaitStatus {
         [] if wait.condition == UiWaitCondition::Appeared => Some(false),
         [node] if !node.is_protected => match wait.condition {
             UiWaitCondition::Appeared => Some(true),
-            UiWaitCondition::Enabled => node.enabled,
+            UiWaitCondition::Enabled => {
+                use desk_agent_protocol::computer_use::UiEnabledState::*;
+                match node.enabled {
+                    Enabled => Some(true),
+                    Disabled => Some(false),
+                    Unknown | Unsupported => None,
+                }
+            }
             UiWaitCondition::ToggleIs => node.toggle_state.map(|v| Some(v) == wait.desired),
         },
         _ => None,
@@ -184,7 +191,7 @@ mod tests {
             name: Some("on".into()),
             value: Some("true".into()),
             is_protected: false,
-            enabled: Some(true),
+            enabled: desk_agent_protocol::computer_use::UiEnabledState::Enabled,
             toggle_state: None,
             supported_actions: vec![],
             ancestor_path: vec![],
@@ -215,9 +222,12 @@ mod tests {
         tree.nodes[0].is_protected = false;
         wait.condition = UiWaitCondition::Enabled;
         wait.desired = None;
-        tree.nodes[0].enabled = None;
+        use desk_agent_protocol::computer_use::UiEnabledState::*;
+        tree.nodes[0].enabled = Unsupported;
         assert_eq!(evaluate(&wait, &tree), UiWaitStatus::Indeterminate);
-        tree.nodes[0].enabled = Some(true);
+        tree.nodes[0].enabled = Unknown;
+        assert_eq!(evaluate(&wait, &tree), UiWaitStatus::Indeterminate);
+        tree.nodes[0].enabled = Enabled;
         assert_eq!(evaluate(&wait, &tree), UiWaitStatus::Matched);
         wait.condition = UiWaitCondition::Appeared;
         tree.truncated = true;

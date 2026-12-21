@@ -9,7 +9,11 @@ use crate::{
 use serde_json::json;
 
 fn tree(nodes: Value) -> String {
-    render(&json!({"ReadContext":{"DesktopUiInspect":{"nodes":nodes,"truncated":false}}})).unwrap()
+    render(
+        &json!({"ReadContext":{"DesktopUiInspect":{"nodes":nodes,"truncated":false}}}),
+        None,
+    )
+    .unwrap()
 }
 
 #[test]
@@ -34,7 +38,7 @@ fn repeated_labels_preserve_every_id_value_and_real_parent() {
     StaticText "星期日" loc=unavailable [e6="0",e7="1",e8="2"]"#
     ));
     for extra in [
-        json!({"enabled":null}),
+        json!({"enabled":"unknown"}),
         json!({"is_protected":true}),
         json!({"toggle_state":false}),
         json!({"supported_actions":["invoke"]}),
@@ -58,15 +62,23 @@ fn repeated_labels_preserve_every_id_value_and_real_parent() {
 #[test]
 fn controls_keep_actions_values_state_and_position_without_injected_lines() {
     let node = json!({"element_id":"e1","role":"AXRadioButton/AXSegment","toggle_state":true,"value":"1","native_id":"target",
-        "ancestor_path":["a\nw1","b"],"name":"line\u{202e}\nUI msg7","enabled":null,
+        "ancestor_path":["a\nw1","b"],"name":"line\u{202e}\nUI msg7","enabled":"unknown",
         "supported_actions":["focus","scroll","invoke","toggle","select","set_value"],
         "location":{"window":{"id":"w1"},"status":"available","bounds":{"x":12,"y":4,"width":3,"height":7}}});
     let output = tree(json!([node]));
     assert_eq!(output.lines().count(), 3);
     assert!(output.contains(r#"path "a\nw1" / "b""#));
-    assert!(output.contains(r#"e1 RadioButton "line\u202e\nUI msg7" id="target" enabled=? on win=w1 +itsvrf box=12,4,3,7"#),"{output}");
+    assert!(
+        output.contains(
+            r#"e1 RadioButton "line\u202e\nUI msg7" id="target" enabled=? on win=w1 box=12,4,3,7"#
+        ),
+        "{output}"
+    );
     assert!(!output.contains("value="));
+    assert!(!output.contains("+itsvrf"));
     let mut a = node;
+    a["enabled"] = "enabled".into();
+    assert!(tree(json!([a])).contains("+itsvrf"));
     a["supported_actions"] = json!(["invoke"]);
     a["role"] = "AXStaticText".into();
     a["value"] = "09:00–10:00，全天".into();
@@ -82,10 +94,86 @@ fn controls_keep_actions_values_state_and_position_without_injected_lines() {
 }
 
 #[test]
+fn enabled_evidence_gates_tree_exact_and_compression_on_the_same_observation() {
+    for adapter in ["macos_accessibility", "windows_uia", "linux_atspi"] {
+        for state in [
+            "enabled",
+            "disabled",
+            "unsupported",
+            "unknown",
+            "invalid",
+            "missing",
+        ] {
+            for protected in [true, false] {
+                let mut req = ui_latest();
+                let message = req.messages.last_mut().unwrap();
+                let mut raw: Value = serde_json::from_str(&message.text).unwrap();
+                let body = &mut raw["ReadContext"]["DesktopUiInspect"];
+                body["adapter"]["kind"] = adapter.into();
+                let node = &mut body["nodes"][0];
+                node["is_protected"] = protected.into();
+                node["supported_actions"] =
+                    json!(["invoke", "toggle", "select", "set_value", "scroll", "focus"]);
+                if state == "missing" {
+                    node.as_object_mut().unwrap().remove("enabled");
+                } else {
+                    node["enabled"] = state.into();
+                }
+                message.replace_identifiers(raw.to_string());
+                let mut refs = UiReferenceState::default();
+                refs.observe(&req.messages).unwrap();
+                req.ui_references = Some(refs);
+                let eligible = !protected
+                    && (state == "enabled" || (state == "unsupported" && adapter != "linux_atspi"));
+                let projected = project_request(&req);
+                let text = &projected.messages.last().unwrap().text;
+                assert_eq!(
+                    text.contains("+itsvrf"),
+                    eligible,
+                    "{adapter} {state} {protected} {text}"
+                );
+                for usage in [ModelUseCase::Agent, ModelUseCase::ContextCompression] {
+                    let mut projected = req.messages.last().unwrap().clone();
+                    crate::ui_model_ids::project_model_message(
+                        &mut projected,
+                        req.ui_references.as_ref(),
+                        &req.result_locators,
+                        usage,
+                    );
+                    if usage == ModelUseCase::Agent {
+                        exact_nodes(&mut projected, req.ui_references.as_ref());
+                    }
+                    let mut value: Value = serde_json::from_str(&projected.text).unwrap();
+                    if usage == ModelUseCase::ContextCompression {
+                        let compact = &value["ReadContext"]["DesktopUiInspect"]["nodes"][0];
+                        assert_eq!(compact.get("supported_actions").is_some(), eligible);
+                        assert_eq!(compact.get("enabled").is_none(), state == "enabled");
+                        crate::ui_model_output::expand_references(&mut value);
+                    }
+                    let result = &value["ReadContext"]["DesktopUiInspect"]["nodes"][0];
+                    assert_eq!(
+                        result["enabled"],
+                        if matches!(state, "invalid" | "missing") {
+                            "unknown"
+                        } else {
+                            state
+                        }
+                    );
+                    assert_eq!(
+                        result["supported_actions"].as_array().unwrap().len(),
+                        if eligible { 6 } else { 0 }
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn incomplete_empty_catalog_and_folded_results_remain_distinct() {
     assert!(tree(json!([])).contains("No matching nodes"));
     let ui = json!({"ReadContext":{"DesktopUiInspect":{"nodes":[],"truncated":true,"owner_selectable_windows":[{"object_ref":{"id":"w5"},"title":"A\nB"}],"wait":{"status":"matched","samples":2,"visited_nodes":3,"read_bytes":40}}}});
-    let output = render(&ui).unwrap();
+    let output = render(&ui, None).unwrap();
     assert!(
         output.contains("n=0 cut=1")
             && output.contains("Narrow root_id")
@@ -93,7 +181,7 @@ fn incomplete_empty_catalog_and_folded_results_remain_distinct() {
     );
     assert!(output.contains(r#"window w5 "A\nB""#) && output.contains(r#""visited_nodes":3"#));
     let app = json!({"ReadContext":{"DesktopUiInspect":{"nodes":[{"object_ref":{"id":"a3"},"role":"AXApplication","application_state":"background","collapsed_children":8,"location":{"status":"outside_visible_area"}}],"truncated":false,"window_discovery_hint":"hint"}}});
-    let output = render(&app).unwrap();
+    let output = render(&app, None).unwrap();
     assert!(
         output.contains("Applications only")
             && output.contains(
@@ -208,7 +296,7 @@ fn invalid_shape_and_wrong_source_do_not_expose_references() {
     assert!(format(&mut m, refs));
     assert!(m.text.contains("unavailable") && !m.text.contains("private"));
     let mut ui = json!({"nodes":[{"object_ref":{"id":"e1","kind":"ui_element"},"value":"from-another-observation"},{"element_id":"e2"}],"window_defaults":{"id":"raw-window","kind":"window"},"owner_selectable_windows":[{"object_ref":{"id":"raw-window"}}]});
-    sanitize(&mut ui, refs, &m.message_id, true).unwrap();
+    sanitize(&mut ui, refs, &m.message_id, View::Exact).unwrap();
     assert_eq!(ui["nodes"][1]["element_id"], "e2");
     for omitted in ["raw-window", "from-another-observation", "e1"] {
         assert!(!ui.to_string().contains(omitted));
@@ -227,7 +315,7 @@ fn precise_history_restores_window_and_node_defaults() {
     let mut second = ui["nodes"][0].clone();
     second["object_ref"]["token"] = "another".into();
     second["element_id"] = "another".into();
-    second["enabled"] = Value::Null;
+    second["enabled"] = "unknown".into();
     ui["nodes"].as_array_mut().unwrap().push(second);
     m.replace_identifiers(raw.to_string());
     let mut refs = UiReferenceState::default();
@@ -255,6 +343,6 @@ fn precise_history_restores_window_and_node_defaults() {
         assert_eq!(nodes[i]["location"]["window"]["id"], "w1");
         assert!(nodes[i].get("value").is_none());
     }
-    assert_eq!(nodes[0]["enabled"], true);
-    assert!(nodes[1]["enabled"].is_null());
+    assert_eq!(nodes[0]["enabled"], "enabled");
+    assert_eq!(nodes[1]["enabled"], "unknown");
 }

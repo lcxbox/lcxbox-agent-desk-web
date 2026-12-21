@@ -6,7 +6,9 @@ use crate::{
     tool_names::INSPECT_DESKTOP_UI,
     ui_references::UiReferenceState,
 };
-use desk_agent_protocol::computer_use::UiSemanticActionKind;
+use desk_agent_protocol::computer_use::{
+    ComputerUseAdapterKind, UiEnabledState, UiSemanticActionKind,
+};
 use serde_json::Value;
 use std::{collections::HashMap, fmt::Write};
 
@@ -84,7 +86,42 @@ fn path(node: &Value) -> String {
         .join(" / ")
 }
 
-fn details(node: &Value, show_bounds: bool, line: &mut String) -> Option<()> {
+fn action_state(node: &Value, adapter: Option<ComputerUseAdapterKind>) -> bool {
+    let state: UiEnabledState = node.get("enabled").map_or(UiEnabledState::Enabled, |v| {
+        serde_json::from_value(v.clone()).unwrap_or(UiEnabledState::Unknown)
+    });
+    let element = node_id(node).is_some_and(|id| id.starts_with('e'));
+    state
+        .check_action(adapter, node["is_protected"] == true, element)
+        .is_ok()
+}
+
+fn available_actions(
+    node: &Value,
+    adapter: Option<ComputerUseAdapterKind>,
+    refs: Option<&UiReferenceState>,
+) -> Vec<UiSemanticActionKind> {
+    if !action_state(node, adapter) {
+        return Vec::new();
+    }
+    let mut actions: Vec<UiSemanticActionKind> =
+        serde_json::from_value(node["supported_actions"].clone()).unwrap_or_default();
+    if let Some(refs) = refs
+        && let Some(id) = node_id(node)
+    {
+        let current = refs.observed_actions(id);
+        actions.retain(|kind| current.contains(kind));
+    }
+    actions
+}
+
+fn details(
+    node: &Value,
+    adapter: Option<ComputerUseAdapterKind>,
+    refs: Option<&UiReferenceState>,
+    show_bounds: bool,
+    line: &mut String,
+) -> Option<()> {
     if let Some(name) = node["name"].as_str() {
         write!(line, " {}", quoted(name)).ok()?;
     }
@@ -94,9 +131,11 @@ fn details(node: &Value, show_bounds: bool, line: &mut String) -> Option<()> {
     if let Some(id) = node["native_id"].as_str() {
         write!(line, " id={}", quoted(id)).ok()?;
     }
-    match node.get("enabled") {
-        Some(Value::Bool(false)) => line.push_str(" disabled"),
-        Some(Value::Null) => line.push_str(" enabled=?"),
+    match node["enabled"].as_str() {
+        Some("disabled") => line.push_str(" disabled"),
+        Some("unknown") if node_id(node).is_some_and(|id| id.starts_with('e')) => {
+            line.push_str(" enabled=?")
+        }
         _ => {}
     }
     if let Some(toggle) = node["toggle_state"].as_bool() {
@@ -123,10 +162,10 @@ fn details(node: &Value, show_bounds: bool, line: &mut String) -> Option<()> {
     if let Some(win) = location["window"]["id"].as_str() {
         write!(line, " win={win}").ok()?;
     }
-    let mut codes = String::new();
-    for a in node["supported_actions"].as_array().into_iter().flatten() {
-        codes.push(action_code(serde_json::from_value(a.clone()).ok()?));
-    }
+    let codes = available_actions(node, adapter, refs)
+        .into_iter()
+        .map(action_code)
+        .collect::<String>();
     let actions = "itsvrf"
         .chars()
         .filter(|&c| codes.contains(c))
@@ -137,7 +176,9 @@ fn details(node: &Value, show_bounds: bool, line: &mut String) -> Option<()> {
     match location["status"].as_str() {
         Some("available")
             if show_bounds
-                || actions.contains('r')
+                || node["supported_actions"]
+                    .as_array()
+                    .is_some_and(|a| a.iter().any(|v| v == "scroll"))
                 || node["role"].as_str().is_some_and(|r| r.contains("Scroll")) =>
         {
             let b = &location["bounds"];
@@ -211,8 +252,9 @@ fn group(nodes: &[Value], start: usize, parents: &[bool]) -> Option<(usize, Stri
     })
 }
 
-fn render(value: &Value) -> Option<String> {
+fn render(value: &Value, refs: Option<&UiReferenceState>) -> Option<String> {
     let ui = value.pointer("/ReadContext/DesktopUiInspect")?;
+    let adapter = serde_json::from_value(ui["adapter"]["kind"].clone()).ok();
     let nodes = ui["nodes"].as_array()?;
     let mut text = String::from("UI");
     if let Some(msg) = ui["observation_message_id"].as_str() {
@@ -312,7 +354,13 @@ fn render(value: &Value) -> Option<String> {
         write!(text, "{id} {}", role(node["role"].as_str()?)).ok()?;
         let ambiguous =
             node["location"]["status"] == "available" && occurrences[&identity(node)] > 1;
-        details(node, nodes.len() == 1 || ambiguous, &mut text)?;
+        details(
+            node,
+            adapter,
+            refs,
+            nodes.len() == 1 || ambiguous,
+            &mut text,
+        )?;
         if parents[i] {
             stack.push((i, indent));
         }
@@ -324,7 +372,14 @@ fn render(value: &Value) -> Option<String> {
     Some(text)
 }
 
-fn project(message: &ChatMessage, refs: Option<&UiReferenceState>, exact: bool) -> Option<Value> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum View {
+    Tree,
+    Exact,
+    Compression,
+}
+
+fn project(message: &ChatMessage, refs: Option<&UiReferenceState>, view: View) -> Option<Value> {
     if message.role != ChatRole::Tool
         || !message.is_tool_evidence()
         || tool_history::name(message) != Some(INSPECT_DESKTOP_UI)
@@ -333,12 +388,12 @@ fn project(message: &ChatMessage, refs: Option<&UiReferenceState>, exact: bool) 
         return None;
     }
     let mut value = serde_json::from_str::<Value>(&message.text).ok()?;
-    if exact {
+    if view == View::Exact {
         crate::ui_model_output::expand_references(&mut value);
     }
     let ui = value.pointer_mut("/ReadContext/DesktopUiInspect")?;
     // A recognized observation must never fall back to the structured payload.
-    if sanitize(ui, refs, &message.message_id, exact).is_none() {
+    if sanitize(ui, refs, &message.message_id, view).is_none() {
         return Some(Value::Null);
     }
     Some(value)
@@ -348,8 +403,11 @@ fn sanitize(
     ui: &mut Value,
     refs: Option<&UiReferenceState>,
     source: &str,
-    exact: bool,
+    view: View,
 ) -> Option<()> {
+    let enabled_default = ui["node_defaults"]["enabled"] == "enabled";
+    let unprotected_default = ui["node_defaults"]["is_protected"] == false;
+    let adapter = serde_json::from_value(ui["adapter"]["kind"].clone()).ok();
     let ui = ui.as_object_mut()?;
     let registered = |id: &Value, prefix: &str| {
         id.as_str()
@@ -384,6 +442,21 @@ fn sanitize(
     }
     for node in ui.get_mut("nodes")?.as_array_mut()? {
         let fields = node.as_object_mut()?;
+        if !enabled_default && !fields.contains_key("enabled")
+            || fields.get("enabled").is_some_and(|v| {
+                !matches!(
+                    v.as_str(),
+                    Some("enabled" | "disabled" | "unsupported" | "unknown")
+                )
+            })
+        {
+            fields.insert("enabled".into(), "unknown".into());
+        }
+        if !unprotected_default && !fields.contains_key("is_protected")
+            || fields.get("is_protected").is_some_and(|v| !v.is_boolean())
+        {
+            fields.insert("is_protected".into(), true.into());
+        }
         if let Some(loc) = fields.get_mut("location") {
             check_window(loc, "window");
         }
@@ -409,29 +482,36 @@ fn sanitize(
         {
             fields.remove("value");
         }
-        if exact {
-            fields.entry("enabled").or_insert(true.into());
-            fields.entry("is_protected").or_insert(false.into());
-            fields
-                .entry("supported_actions")
-                .or_insert(Value::Array(vec![]));
+        if view != View::Tree {
+            let actions = available_actions(node, adapter, refs);
+            if actions.is_empty() && view == View::Compression {
+                node.as_object_mut()?.remove("supported_actions");
+            } else {
+                node["supported_actions"] = serde_json::to_value(actions).ok()?;
+            }
         }
     }
     Some(())
 }
 
+pub(crate) fn compression_nodes(message: &mut ChatMessage, refs: Option<&UiReferenceState>) {
+    if let Some(value) = project(message, refs, View::Compression) {
+        message.replace_identifiers(value.to_string());
+    }
+}
+
 pub(crate) fn exact_nodes(message: &mut ChatMessage, refs: Option<&UiReferenceState>) {
-    if let Some(value) = project(message, refs, true) {
+    if let Some(value) = project(message, refs, View::Exact) {
         message.replace_identifiers(value.to_string());
     }
 }
 
 pub(crate) fn format(message: &mut ChatMessage, refs: Option<&UiReferenceState>) -> bool {
-    let Some(value) = project(message, refs, false) else {
+    let Some(value) = project(message, refs, View::Tree) else {
         return false;
     };
     message.replace_identifiers(
-        render(&value)
+        render(&value, refs)
             .unwrap_or_else(|| "UI observation unavailable. Inspect the target again.".into()),
     );
     true

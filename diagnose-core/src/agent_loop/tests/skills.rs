@@ -173,7 +173,7 @@ async fn pure_action_preview_completes_without_a_device_executor_on_both_entries
         seed.bind_agent_input_targets(&[]).unwrap();
         let app = serde_json::json!({"token":"app","snapshot_id":"ui","object_kind":"application","expires_at":""});
         let target = serde_json::json!({"token":"button","snapshot_id":"ui","object_kind":"ui_element","expires_at":""});
-        let node = |reference: serde_json::Value, role: &str| serde_json::json!({"object_ref":reference,"parent_index":null,"role":role,"name":"Calendar","value":null,"is_protected":false,"enabled":true,"supported_actions":["invoke"],"location":{"status":"unavailable"}});
+        let node = |reference: serde_json::Value, role: &str| serde_json::json!({"object_ref":reference,"parent_index":null,"role":role,"name":"Calendar","value":null,"is_protected":false,"enabled":"enabled","supported_actions":["invoke"],"location":{"status":"unavailable"}});
         seed.conversation = crate::result_model_ids::tests::evidence(
             "inspect_desktop_ui",
             "ui-read",
@@ -280,7 +280,7 @@ async fn pure_action_preview_skips_grant_disclosure_and_never_proposes_permissio
     snapshot.grants.clear();
     let app = serde_json::json!({"token":"app","snapshot_id":"ui","object_kind":"application","expires_at":""});
     let target = serde_json::json!({"token":"button","snapshot_id":"ui","object_kind":"ui_element","expires_at":""});
-    let node = |reference: serde_json::Value, role: &str| serde_json::json!({"object_ref":reference,"parent_index":null,"role":role,"name":"Allow","value":null,"is_protected":false,"enabled":true,"supported_actions":["invoke"],"location":{"status":"unavailable"}});
+    let node = |reference: serde_json::Value, role: &str| serde_json::json!({"object_ref":reference,"parent_index":null,"role":role,"name":"Allow","value":null,"is_protected":false,"enabled":"enabled","supported_actions":["invoke"],"location":{"status":"unavailable"}});
     seed.conversation = crate::result_model_ids::tests::evidence(
         "inspect_desktop_ui",
         "ui-read",

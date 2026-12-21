@@ -1,6 +1,6 @@
 //! Keep action facts beside retained aliases. Original message order also orders late attachments.
 use super::*;
-use desk_agent_protocol::computer_use::{ComputerActionKind, UiSemanticActionKind};
+use desk_agent_protocol::computer_use::{ComputerActionKind, UiEnabledState, UiSemanticActionKind};
 
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Desktop {
@@ -17,7 +17,7 @@ struct Fact {
     device: String,
     application: Option<String>,
     name: Option<String>,
-    enabled: Option<bool>,
+    enabled: UiEnabledState,
     protected: bool,
     actions: Vec<UiSemanticActionKind>,
 }
@@ -61,6 +61,7 @@ impl UiReferenceState {
                 .find(|node| node["object_ref"]["object_kind"] == "application")
                 .and_then(|node| node["object_ref"]["token"].as_str())
         });
+        let adapter = serde_json::from_value(ui["adapter"]["kind"].clone()).ok();
         let mut save = |reference: &Value, node: &Value, name: &Value| {
             let Some((prefix, token)) = native_reference(reference) else {
                 return;
@@ -76,6 +77,15 @@ impl UiReferenceState {
             {
                 return;
             }
+            let enabled: UiEnabledState =
+                serde_json::from_value(node["enabled"].clone()).unwrap_or(UiEnabledState::Unknown);
+            let protected = node["is_protected"].as_bool().unwrap_or(true);
+            let actions = if prefix == "e" && enabled.check_action(adapter, protected, true).is_ok()
+            {
+                serde_json::from_value(node["supported_actions"].clone()).unwrap_or_default()
+            } else {
+                Vec::new()
+            };
             self.desktop.facts.insert(
                 alias,
                 Fact {
@@ -86,10 +96,9 @@ impl UiReferenceState {
                     name: (prefix == "a")
                         .then(|| name.as_str().map(str::to_owned))
                         .flatten(),
-                    enabled: node["enabled"].as_bool(),
-                    protected: node["is_protected"].as_bool().unwrap_or(true),
-                    actions: serde_json::from_value(node["supported_actions"].clone())
-                        .unwrap_or_default(),
+                    enabled,
+                    protected,
+                    actions,
                 },
             );
             changed = true;
@@ -196,6 +205,15 @@ impl UiReferenceState {
             &reference.token,
             &serde_json::to_value(reference).ok()?,
         )?;
+        self.fact_by_alias(id, device)
+    }
+
+    pub(crate) fn observed_actions(&self, id: &str) -> &[UiSemanticActionKind] {
+        self.fact_by_alias(id, "")
+            .map_or(&[], |fact| fact.actions.as_slice())
+    }
+
+    fn fact_by_alias(&self, id: &str, device: &str) -> Option<&Fact> {
         let entry = self.entries.get(id)?;
         let fact = self.desktop.facts.get(id)?;
         (entry.sources.contains(&fact.source)
@@ -204,7 +222,7 @@ impl UiReferenceState {
                 .desktop
                 .identities
                 .get(&fact.device)
-                .is_none_or(|mark| *mark == reference.snapshot_id))
+                .is_none_or(|mark| entry.reference["snapshot_id"] == *mark))
         .then_some(fact)
     }
 
@@ -260,7 +278,7 @@ impl UiReferenceState {
             };
             let reject = |reason: &str| {
                 invalid(&format!(
-                    "Step {}: {reason}. Use inspect_desktop_ui on the same application and choose an enabled, unprotected control listing the requested action after +. Focus takes only {{\"kind\":\"focus\"}}. No steps ran.",
+                    "Step {}: {reason}. Choose an unprotected control in the same application listing the requested action after +. No steps ran.",
                     index + 1
                 ))
             };
@@ -279,9 +297,13 @@ impl UiReferenceState {
                 return Err(reject("Protected control"));
             }
             match node.enabled {
-                Some(true) => {}
-                Some(false) => return Err(reject("Control is disabled")),
-                None => return Err(reject("Control enabled state is unknown")),
+                UiEnabledState::Enabled | UiEnabledState::Unsupported => {}
+                UiEnabledState::Disabled => return Err(reject("Control is disabled")),
+                UiEnabledState::Unknown => {
+                    return Err(reject(
+                        "Control enabled state is unknown. Inspect the target again",
+                    ));
+                }
             }
             use desk_agent_protocol::computer_use::UiSemanticAction as Action;
             let kind = match action {
@@ -308,7 +330,7 @@ mod tests {
 
     fn message(id: &str, enabled: Value, protected: bool, supported: Value) -> ChatMessage {
         ChatMessage::tool_result(id,id,json!({"ReadContext":{"DesktopUiInspect":{
-            "application_token":"owner", "nodes":[
+            "application_token":"owner", "adapter":{"kind":"macos_accessibility"}, "nodes":[
                 {"object_ref":reference("application","owner"),"name":"Calendar"},
                 {"object_ref":reference("ui_element","item"),"enabled":enabled,"is_protected":protected,"supported_actions":supported}
             ]
@@ -344,8 +366,8 @@ mod tests {
                     })
                     .to_vec(),
             ),
-            message("z", json!(true), false, json!(["invoke"])),
-            message("a", json!(false), false, json!(["focus"])),
+            message("z", json!("enabled"), false, json!(["invoke"])),
+            message("a", json!("disabled"), false, json!(["focus"])),
         ]
     }
 
@@ -384,9 +406,10 @@ mod tests {
         let mut history = history();
         history.pop();
         for (enabled, protected, expected) in [
-            (json!(null), false, "unknown"),
-            (json!(true), true, "Protected"),
-            (json!(true), false, "does not support"),
+            (json!("unknown"), false, "unknown"),
+            (json!("enabled"), true, "Protected"),
+            (json!("enabled"), false, "does not support"),
+            (json!("unsupported"), false, "does not support"),
         ] {
             history[1] = message("z", enabled, protected, json!(["focus"]));
             let mut refs = UiReferenceState::default();

@@ -128,7 +128,7 @@ impl ComputerUseBroker {
                 value: None,
                 is_protected: false,
                 toggle_state: None,
-                enabled: Some(true),
+                enabled: desk_agent_protocol::computer_use::UiEnabledState::Unknown,
                 supported_actions: Vec::new(),
             });
             if inspect_output_serialized_len(&output)? > effective_max_bytes {

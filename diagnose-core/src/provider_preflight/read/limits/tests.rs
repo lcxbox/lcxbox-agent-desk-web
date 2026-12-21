@@ -164,7 +164,7 @@ fn desktop_ui_limits_narrow_request_and_count_returned_nodes() {
         value: None,
         is_protected: false,
         toggle_state: None,
-        enabled: Some(true),
+        enabled: desk_agent_protocol::computer_use::UiEnabledState::Enabled,
         supported_actions: vec![],
     };
     let ui_output = output(ReadContextOutput::DesktopUiInspect(UiInspectOutput {
@@ -459,7 +459,7 @@ fn exact_ui_read_checks_identity_and_distinguishes_filtered_empty() {
         value: None,
         is_protected: false,
         toggle_state: None,
-        enabled: Some(true),
+        enabled: desk_agent_protocol::computer_use::UiEnabledState::Enabled,
         supported_actions: vec![],
     };
     let mut tree = UiInspectOutput {
@@ -493,6 +493,37 @@ fn exact_ui_read_checks_identity_and_distinguishes_filtered_empty() {
     tree.truncated = false;
     tree.nodes.push(node.clone());
     assert!(valid(&request, tree.clone()));
+    let mut wait_call = call("inspect_desktop_ui");
+    wait_call.arguments_json=r#"{"element_id":"known","element_only":true,"wait":{"condition":"enabled","timeout_ms":500}}"#.into();
+    let mut matched = tree.clone();
+    matched.wait = Some(UiWaitReport {
+        status: UiWaitStatus::Matched,
+        samples: 1,
+        visited_nodes: 1,
+        read_bytes: 128,
+    });
+    for change in 0..10 {
+        use desk_agent_protocol::computer_use::UiEnabledState::*;
+        let mut candidate = matched.clone();
+        match change {
+            0 => {}
+            1 => candidate.nodes[0].enabled = Disabled,
+            2 => candidate.nodes[0].enabled = Unknown,
+            3 => candidate.nodes[0].enabled = Unsupported,
+            4 => candidate.nodes[0].element_id = None,
+            5 => candidate.nodes[0].object_ref.object_kind = ObjectKind::Window,
+            6 => candidate.nodes[0].parent_index = Some(0),
+            7 => candidate.nodes.push(node.clone()),
+            8 => candidate.truncated = true,
+            _ => candidate.nodes[0].object_ref.token = "other".into(),
+        }
+        let result = output(ReadContextOutput::DesktopUiInspect(candidate.clone()));
+        assert_eq!(valid(&wait_call, candidate), change == 0);
+        assert_eq!(
+            verified_ui_wait_status(&wait_call, &result),
+            (change == 0).then_some(UiWaitStatus::Matched)
+        );
+    }
     for change in 0..4 {
         let mut wrong = tree.clone();
         match change {

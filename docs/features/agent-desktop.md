@@ -20,6 +20,8 @@ The agent suggests Gmail or Slack skills when a selected device can both inspect
 
 Try “Wait until Save is enabled in this window. Do not click it.” The agent can wait for a control to appear in a window, for a known control to become enabled or for a switch to reach a specific state. Check the scope of repeated observation and the time limit before approving. The default wait is two seconds and the maximum is three. Waiting sends no clicks or keystrokes.
 
+The observation card lists actions the agent can try at that moment. It shows no actions for disabled or protected controls, or when the enabled state could not be read reliably. Some macOS and Windows controls explicitly offer actions without providing an enabled property. The agent can try those actions with authorization. A request to wait until a control is enabled still requires a confirmed enabled state.
+
 A timeout means the requested state was not observed within the time limit. Multiple matches, protected controls and unreadable states can make the result indeterminate. Select the window again or ask for a fresh inspection. A match tells you the state at the time of observation.
 
 If preflight rejects a batch, none of its steps ran. If execution stopped partway through, check which steps completed. A switch already in the desired state needs no change. If a change was submitted but remains unverified, check the current screen before deciding what to do next.

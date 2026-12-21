@@ -11,10 +11,31 @@ vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string, opti
 
 describe('observation summaries', () => {
     it('shows semantic scrolling only when advertised by the observed control', () => {
-        const { rerender } = render(<AgentObservationResult data={{ ReadContext: { DesktopUiInspect: { nodes: [{ role: 'list', name: '列表', supported_actions: ['scroll'] }] } } }} />);
+        const { rerender } = render(<AgentObservationResult data={{ ReadContext: { DesktopUiInspect: { nodes: [{ role: 'list', enabled: 'enabled', is_protected: false, name: '列表', supported_actions: ['scroll'] }] } } }} />);
         expect(screen.getByText('支持操作：滚动内容')).toBeTruthy();
-        rerender(<AgentObservationResult data={{ ReadContext: { DesktopUiInspect: { nodes: [{ role: 'list', name: '列表', supported_actions: [] }] } } }} />);
+        rerender(<AgentObservationResult data={{ ReadContext: { DesktopUiInspect: { nodes: [{ role: 'list', enabled: 'enabled', is_protected: false, name: '列表', supported_actions: [] }] } } }} />);
         expect(screen.queryByText('支持操作：滚动内容')).toBeNull();
+    });
+    it('only shows actions with an eligible state and adapter even with compact defaults', () => {
+        const observation = (kind: string, state: unknown, protectedControl = false) =>
+            <AgentObservationResult data={{ ReadContext: { DesktopUiInspect: {
+                adapter: { kind }, node_defaults: { enabled: 'enabled', is_protected: false },
+                nodes: [{ role: 'list', name: '列表', enabled: state, is_protected: protectedControl || undefined, supported_actions: ['scroll'] }],
+            } } }} />;
+        const { rerender } = render(observation('linux_atspi', undefined));
+        const action = () => screen.queryByText('支持操作：滚动内容');
+        expect(action()).toBeTruthy();
+        for (const kind of ['macos_accessibility', 'windows_uia', 'linux_atspi']) {
+            rerender(observation(kind, 'unsupported'));
+            expect(Boolean(action())).toBe(kind !== 'linux_atspi');
+            for (const state of ['disabled', 'unknown', true, null]) {
+                rerender(observation(kind, state));
+                expect(action()).toBeNull();
+                if (state === 'unknown') expect(screen.getByText('启用状态未知')).toBeTruthy();
+            }
+            rerender(observation(kind, 'enabled', true));
+            expect(action()).toBeNull();
+        }
     });
     it('shows desktop facts with native references confined to collapsed details', () => {
         const { container } = render(<AgentObservationResult data={{ ReadContext: { DesktopSessionInspect: { os: 'macos', active_application_name: 'Calculator', session: { token: 'internal-token' } } } }} />);
@@ -29,8 +50,8 @@ describe('observation summaries', () => {
     });
     it('shows native control labels, values and incomplete results without exposing protected values in the summary', () => {
         const { container } = render(<AgentObservationResult data={{ ReadContext: { DesktopUiInspect: { truncated: true, nodes: [
-            { role: 'AXButton', name: '计算', enabled: true, supported_actions: ['invoke'] },
-            { role: 'text_field', name: '结果', value: '42', enabled: false },
+            { role: 'AXButton', name: '计算', enabled: 'enabled', is_protected: false, supported_actions: ['invoke'] },
+            { role: 'text_field', name: '结果', value: '42', enabled: 'disabled', is_protected: false },
             { role: 'text_field', name: '密码', value: 'must-not-render', is_protected: true },
         ] } } }} />);
         expect(screen.getByText('按钮')).toBeTruthy();

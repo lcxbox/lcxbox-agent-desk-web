@@ -628,7 +628,7 @@ mod tests {
         let target =
             json!({"token":"button","snapshot_id":"ui","object_kind":"ui_element","expires_at":""});
         let adapter = json!({"kind":"macos_accessibility","version":crate::ai_agent::MACOS_ACCESSIBILITY_ADAPTER_VERSION});
-        let node = |reference: Value, role: &str| json!({"object_ref":reference,"parent_index":null,"role":role,"name":"Calendar","value":null,"is_protected":false,"enabled":true,"supported_actions":["invoke"],"location":{"status":"unavailable"}});
+        let node = |reference: Value, role: &str| json!({"object_ref":reference,"parent_index":null,"role":role,"name":"Calendar","value":null,"is_protected":false,"enabled":"enabled","supported_actions":["invoke"],"location":{"status":"unavailable"}});
         let output = json!({"ReadContext":{"DesktopUiInspect":{"snapshot_id":"ui","adapter":adapter,"nodes":[node(app,"application"),node(target,"button")],"truncated":false}}});
         session.conversation = crate::result_model_ids::tests::evidence(
             "inspect_desktop_ui",

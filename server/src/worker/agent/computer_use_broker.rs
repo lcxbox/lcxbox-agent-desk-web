@@ -4667,7 +4667,7 @@ impl CompactUiBudgetEstimator {
             #[serde(skip_serializing_if = "Option::is_none")]
             is_protected: Option<bool>,
             #[serde(skip_serializing_if = "Option::is_none")]
-            enabled: Option<Option<bool>>,
+            enabled: Option<desk_agent_protocol::computer_use::UiEnabledState>,
             #[serde(skip_serializing_if = "Option::is_none")]
             toggle_state: Option<bool>,
             #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -4715,7 +4715,9 @@ impl CompactUiBudgetEstimator {
             name: projection.name.as_deref(),
             value: projection.value.as_deref(),
             is_protected: projection.is_protected.then_some(true),
-            enabled: if projection.enabled == Some(true) {
+            enabled: if projection.enabled
+                == desk_agent_protocol::computer_use::UiEnabledState::Enabled
+            {
                 None
             } else {
                 Some(projection.enabled)
@@ -4761,7 +4763,7 @@ pub(super) struct CollectedUiNode {
     pub(super) name: Option<String>,
     pub(super) value: Option<String>,
     pub(super) is_protected: bool,
-    pub(super) enabled: Option<bool>,
+    pub(super) enabled: desk_agent_protocol::computer_use::UiEnabledState,
     pub(super) toggle_state: Option<bool>,
     pub(super) supported_actions: Vec<desk_agent_protocol::computer_use::UiSemanticActionKind>,
     pub(super) fingerprint: String,
@@ -5123,7 +5125,7 @@ mod tests {
             value: None,
             is_protected: false,
             toggle_state: None,
-            enabled: Some(true),
+            enabled: desk_agent_protocol::computer_use::UiEnabledState::Enabled,
             supported_actions: vec![],
             ancestor_path: vec![],
             fingerprint: id.into(),
@@ -5241,7 +5243,7 @@ mod tests {
             value: None,
             is_protected: false,
             toggle_state: None,
-            enabled: Some(true),
+            enabled: desk_agent_protocol::computer_use::UiEnabledState::Enabled,
             supported_actions: vec![],
             ancestor_path: vec![],
             fingerprint: "date".into(),
@@ -5292,7 +5294,7 @@ mod tests {
             value: Some("16".into()),
             is_protected: false,
             toggle_state: None,
-            enabled: Some(true),
+            enabled: desk_agent_protocol::computer_use::UiEnabledState::Enabled,
             supported_actions: vec![],
             ancestor_path: vec![],
             fingerprint: "opaque".into(),
@@ -7450,7 +7452,7 @@ mod tests {
             value: None,
             is_protected: false,
             toggle_state: None,
-            enabled: Some(true),
+            enabled: desk_agent_protocol::computer_use::UiEnabledState::Enabled,
             supported_actions: vec![],
             ancestor_path: vec![],
             fingerprint: "btn".into(),
@@ -7572,7 +7574,7 @@ mod tests {
                     value: None,
                     is_protected: false,
                     toggle_state: None,
-                    enabled: Some(true),
+                    enabled: desk_agent_protocol::computer_use::UiEnabledState::Enabled,
                     supported_actions: vec![],
                     ancestor_path: vec![],
                     fingerprint: "win".into(),
@@ -7589,7 +7591,7 @@ mod tests {
                     value: None,
                     is_protected: false,
                     toggle_state: None,
-                    enabled: Some(true),
+                    enabled: desk_agent_protocol::computer_use::UiEnabledState::Enabled,
                     supported_actions: vec![],
                     ancestor_path: vec![],
                     fingerprint: "table".into(),
@@ -7606,7 +7608,7 @@ mod tests {
                     value: None,
                     is_protected: false,
                     toggle_state: None,
-                    enabled: Some(true),
+                    enabled: desk_agent_protocol::computer_use::UiEnabledState::Enabled,
                     supported_actions: vec![],
                     ancestor_path: vec![],
                     fingerprint: "nested".into(),
@@ -7639,7 +7641,7 @@ mod tests {
         let mut raw_total = 0usize;
         let mut truncated = false;
 
-        for idx in 0..160u32 {
+        for idx in 0..200u32 {
             let elem_token = format!("element-token-long-opaque-{idx:04}-0123456789abcdef");
             let projection = UiNodeProjection {
                 location: desk_agent_protocol::computer_use::UiNodeLocation {
@@ -7668,7 +7670,10 @@ mod tests {
                 name: Some(format!("Action {idx}")),
                 value: None,
                 is_protected: false,
-                enabled: Some(true),
+                enabled: {
+                    use desk_agent_protocol::computer_use::UiEnabledState::*;
+                    [Enabled, Disabled, Unsupported, Unknown][idx as usize % 4]
+                },
                 toggle_state: None,
                 supported_actions: Vec::new(),
             };

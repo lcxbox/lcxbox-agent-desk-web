@@ -54,8 +54,15 @@ fn valid_exact_read(
                 .filter(|r| r.object_kind == ObjectKind::UiElement)
                 .map(|r| r.token.as_str())
         });
+    exact_node(node, id)
+}
+
+fn exact_node(
+    node: &desk_agent_protocol::computer_use::UiNodeProjection,
+    id: Option<&str>,
+) -> bool {
     node.parent_index.is_none()
-        && node.object_ref.object_kind == ObjectKind::UiElement
+        && node.object_ref.object_kind == desk_agent_protocol::computer_use::ObjectKind::UiElement
         && node.element_id.as_deref() == Some(node.object_ref.token.as_str())
         && id.is_none_or(|id| id == node.object_ref.token)
 }
@@ -90,9 +97,9 @@ fn matches_wait_target(
             else {
                 return false;
             };
-            selected == &node.object_ref.token
+            exact_node(node, Some(selected))
                 && (if wait.condition == UiWaitCondition::Enabled {
-                    node.enabled == Some(true)
+                    node.enabled == desk_agent_protocol::computer_use::UiEnabledState::Enabled
                 } else {
                     node.toggle_state == wait.desired
                 })

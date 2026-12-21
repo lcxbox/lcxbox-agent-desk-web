@@ -391,6 +391,56 @@ impl Default for UiNodeLocation {
     }
 }
 
+/// Native evidence for the enabled property, independent of action support.
+#[derive(
+    Debug, Copy, Clone, PartialEq, Eq, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum UiEnabledState {
+    Enabled,
+    Disabled,
+    Unsupported,
+    Unknown,
+}
+
+impl UiEnabledState {
+    pub fn from_bool(value: bool) -> Self {
+        if value { Self::Enabled } else { Self::Disabled }
+    }
+
+    /// Only positive native evidence may substitute for an unavailable property.
+    pub fn check_action(
+        self,
+        adapter: Option<ComputerUseAdapterKind>,
+        protected: bool,
+        supported: bool,
+    ) -> Result<(), &'static str> {
+        if protected {
+            return Err("Protected control");
+        }
+        match self {
+            Self::Disabled => return Err("Control is disabled"),
+            Self::Unknown => return Err("Control enabled state is unknown"),
+            Self::Unsupported
+                if !matches!(
+                    adapter,
+                    Some(
+                        ComputerUseAdapterKind::MacosAccessibility
+                            | ComputerUseAdapterKind::WindowsUia
+                    )
+                ) =>
+            {
+                return Err("Control enabled state is unknown");
+            }
+            _ => {}
+        }
+        if !supported {
+            return Err("Control does not support this action");
+        }
+        Ok(())
+    }
+}
+
 #[derive(
     Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
 )]
@@ -418,8 +468,7 @@ pub struct UiNodeProjection {
     /// and set `is_protected` instead.
     pub value: Option<String>,
     pub is_protected: bool,
-    /// Null means the native API did not provide a reliable enabled state.
-    pub enabled: Option<bool>,
+    pub enabled: UiEnabledState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub toggle_state: Option<bool>,
     pub supported_actions: Vec<UiSemanticActionKind>,
@@ -4460,13 +4509,57 @@ mod required_ui_search_tests {
             name: Some("Row".into()),
             value: None,
             is_protected: false,
-            enabled: Some(true),
+            enabled: UiEnabledState::Enabled,
             toggle_state: None,
             supported_actions: vec![],
         };
-        let n_bytes = wincode::config::serialize(&node, cfg).unwrap();
-        let n_decoded: UiNodeProjection = wincode::config::deserialize(&n_bytes, cfg).unwrap();
-        assert_eq!(n_decoded, node);
+        use UiEnabledState::*;
+        for enabled in [Enabled, Disabled, Unsupported, Unknown] {
+            let node = UiNodeProjection {
+                enabled,
+                ..node.clone()
+            };
+            let json = serde_json::to_value(&node).unwrap();
+            assert_eq!(
+                serde_json::from_value::<UiNodeProjection>(json).unwrap(),
+                node
+            );
+            for adapter in [
+                ComputerUseAdapterKind::MacosAccessibility,
+                ComputerUseAdapterKind::WindowsUia,
+                ComputerUseAdapterKind::LinuxAtspi,
+            ] {
+                for protected in [true, false] {
+                    for supported in [true, false] {
+                        assert_eq!(
+                            enabled
+                                .check_action(Some(adapter), protected, supported)
+                                .is_ok(),
+                            !protected
+                                && supported
+                                && (enabled == Enabled
+                                    || (enabled == Unsupported
+                                        && adapter != ComputerUseAdapterKind::LinuxAtspi))
+                        );
+                    }
+                }
+            }
+            let n_bytes = wincode::config::serialize(&node, cfg).unwrap();
+            let n_decoded: UiNodeProjection = wincode::config::deserialize(&n_bytes, cfg).unwrap();
+            assert_eq!(n_decoded, node);
+        }
+        let mut invalid = serde_json::to_value(&node).unwrap();
+        invalid.as_object_mut().unwrap().remove("enabled");
+        assert!(serde_json::from_value::<UiNodeProjection>(invalid.clone()).is_err());
+        for bad in [
+            serde_json::json!(false),
+            serde_json::json!(true),
+            serde_json::json!(null),
+            serde_json::json!("other"),
+        ] {
+            invalid["enabled"] = bad;
+            assert!(serde_json::from_value::<UiNodeProjection>(invalid.clone()).is_err());
+        }
 
         // validate_actions strictly enforces 20 for UI and 64 for BackgroundInput.
         let app = ObjectRef {

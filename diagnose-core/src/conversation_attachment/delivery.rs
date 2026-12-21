@@ -1283,7 +1283,7 @@ pub(crate) mod tests {
                     name: Some(format!("Btn{i}_{}", "x".repeat(extra_name_len))),
                     value: None,
                     is_protected: false,
-                    enabled: Some(true),
+                    enabled: desk_agent_protocol::computer_use::UiEnabledState::Enabled,
                     toggle_state: None,
                     supported_actions: vec![],
                 })

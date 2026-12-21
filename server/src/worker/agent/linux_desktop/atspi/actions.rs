@@ -35,11 +35,13 @@ pub(super) async fn supported(
     role: &str,
     states: &[u32],
 ) -> Result<Vec<UiSemanticActionKind>> {
-    if role == "password text"
-        || state(states, 6)
-        || state(states, 27)
-        || !state(states, 8)
-        || !state(states, 25)
+    if enabled_state(states)
+        .check_action(
+            Some(desk_agent_protocol::computer_use::ComputerUseAdapterKind::LinuxAtspi),
+            role == "password text",
+            state(states, SHOWING),
+        )
+        .is_err()
     {
         return Ok(Vec::new());
     }

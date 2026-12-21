@@ -1914,6 +1914,7 @@ export default {
   'pages.aiAgent.observation.protected': 'Sensitive content hidden',
   'pages.aiAgent.observation.value': 'Value: {{value}}',
   'pages.aiAgent.observation.disabled': 'Disabled',
+  'pages.aiAgent.observation.enabledUnknown': 'Enabled state unknown',
   'pages.aiAgent.observation.stateForeground': 'Foreground',
   'pages.aiAgent.observation.background': 'Background',
   'pages.aiAgent.observation.hidden': 'Hidden',

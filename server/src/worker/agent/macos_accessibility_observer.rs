@@ -8,7 +8,9 @@ use std::time::{Duration, Instant};
 use super::native_ui_identity::{IdentityStore, NativeElement, check_mutation};
 use super::ui_readback::{AppliedUiAction, ReadbackBudget};
 use core_graphics::geometry::{CGPoint, CGRect, CGSize};
-use desk_agent_protocol::computer_use::{UiSemanticAction, UiSemanticActionKind};
+use desk_agent_protocol::computer_use::{
+    ComputerUseAdapterKind, UiEnabledState, UiSemanticAction, UiSemanticActionKind,
+};
 use desk_agent_protocol::{AgentError, AgentErrorKind};
 use desk_diagnose_core::application_batch::UiCheckState;
 use objc2::rc::autoreleasepool;
@@ -932,7 +934,7 @@ fn preflight_action_inner(
         scoped_window_id,
         target_fingerprint,
     )?;
-    validate_action_target(element.0, action)
+    validate_action_target(element.0, action).map(|_| ())
 }
 
 pub(super) fn resolve_window_capture_target_scoped(
@@ -1120,7 +1122,7 @@ fn apply_action_inner_with_effect(
         target_fingerprint,
     )
     .map_err(|err| (err, false))?;
-    validate_action_target(element.0, action).map_err(|err| (err, false))?;
+    let invoke = validate_action_target(element.0, action).map_err(|err| (err, false))?;
     let confirm_identity = || {
         // The retained element must still belong to the original process and window.
         let current = locate_action_target(
@@ -1174,12 +1176,7 @@ fn apply_action_inner_with_effect(
     };
     match action {
         UiSemanticAction::Invoke => {
-            let names = action_names(element.0);
-            let name = if names.iter().any(|name| name == "AXPress") {
-                "AXPress"
-            } else {
-                "AXConfirm"
-            };
+            let name = invoke.expect("validated invoke has a native action");
             check_mutation().map_err(|err| (err, false))?;
             perform_action(element.0, name).map_err(|err| (err, true))?;
             Ok(AppliedUiAction::accepted())
@@ -1347,13 +1344,24 @@ pub(super) fn control_roles(element: AxUiElementRef) -> (String, String, bool) {
     }
 }
 
+// Semantic actions and values require a known role, even when AXEnabled is absent.
+fn semantic_protected(role: &str, subrole: &str, protected: bool) -> bool {
+    protected || role.is_empty() || role == "AXUnknown" || subrole == "AXUnknown"
+}
+
 fn guarded_control_read<T>(
     element: AxUiElementRef,
     read: impl FnOnce() -> Option<T>,
 ) -> Result<Option<T>, AgentError> {
     check_mutation()?;
-    if attribute_bool(element, "AXEnabled") != Some(true)
-        || !matches!(read_control_roles(element), Ok((role, subrole, false)) if !role.is_empty() && role != "AXUnknown" && subrole != "AXUnknown")
+    let (role, subrole, protected) = control_roles(element);
+    if enabled_state(element)
+        .check_action(
+            Some(ComputerUseAdapterKind::MacosAccessibility),
+            semantic_protected(&role, &subrole, protected),
+            true,
+        )
+        .is_err()
     {
         return Ok(None);
     }
@@ -1363,35 +1371,37 @@ fn guarded_control_read<T>(
     Ok(result)
 }
 
+fn invoke_name(names: &[String]) -> Option<&'static str> {
+    ["AXPress", "AXConfirm"]
+        .into_iter()
+        .find(|candidate| names.iter().any(|name| name == candidate))
+}
+
 fn validate_action_target(
     element: AxUiElementRef,
     action: &UiSemanticAction,
-) -> Result<(), AgentError> {
-    let (_, _, protected) = control_roles(element);
-    if protected {
+) -> Result<Option<&'static str>, AgentError> {
+    let (role, subrole, protected) = control_roles(element);
+    if semantic_protected(&role, &subrole, protected) {
         return Err(failure(
             AgentErrorKind::PermissionDenied,
             "secure Accessibility fields cannot receive semantic actions",
             false,
         ));
     }
-    if !attribute_bool(element, "AXEnabled").ok_or_else(|| {
-        failure(
-            AgentErrorKind::InvalidInput,
-            "Cannot determine whether this Accessibility target is enabled. Inspect it again.",
-            false,
+    enabled_state(element)
+        .check_action(
+            Some(ComputerUseAdapterKind::MacosAccessibility),
+            protected,
+            true,
         )
-    })? {
-        return Err(failure(
-            AgentErrorKind::InvalidInput,
-            "the Accessibility target is disabled",
-            false,
-        ));
-    }
+        .map_err(|reason| failure(AgentErrorKind::InvalidInput, reason, false))?;
+    let mut invoke = None;
     let supported = match action {
-        UiSemanticAction::Invoke => action_names(element)
-            .iter()
-            .any(|name| name == "AXPress" || name == "AXConfirm"),
+        UiSemanticAction::Invoke => {
+            invoke = invoke_name(&action_names(element));
+            invoke.is_some()
+        }
         UiSemanticAction::Select => attribute_settable(element, "AXSelected"),
         UiSemanticAction::SetValue { .. } => {
             attribute_settable(element, "AXValue")
@@ -1406,7 +1416,7 @@ fn validate_action_target(
         UiSemanticAction::Scroll { .. } => false,
     };
     if supported {
-        Ok(())
+        Ok(invoke)
     } else {
         Err(failure(
             AgentErrorKind::UnsupportedCapability,
@@ -1526,6 +1536,7 @@ fn read_node_stage1(element: AxUiElementRef) -> Result<Stage1Meta, i32> {
         Err(AX_ERROR_INVALID_UI_ELEMENT) => return Err(AX_ERROR_INVALID_UI_ELEMENT),
         Err(_) => ("AXUnknown".into(), String::new(), true),
     };
+    let is_protected = semantic_protected(&raw_role, &subrole, is_protected);
     let identifier = attribute_string(element, "AXIdentifier").unwrap_or_default();
     let (role, role_truncated) = bounded_string(if subrole.is_empty() {
         raw_role.clone()
@@ -1579,7 +1590,7 @@ fn read_node_stage2(
     ancestor_path: Vec<String>,
     config: &WalkConfig,
 ) -> (CollectedUiNode, bool) {
-    let enabled = attribute_bool(element, "AXEnabled");
+    let enabled = enabled_state(element);
     let (value, value_truncated) = if stage1.is_protected {
         (None, false)
     } else {
@@ -1594,10 +1605,7 @@ fn read_node_stage2(
     let mut toggle_state = None;
     if !stage1.is_protected {
         let actions = action_names(element);
-        if actions
-            .iter()
-            .any(|name| name == "AXPress" || name == "AXConfirm")
-        {
+        if invoke_name(&actions).is_some() {
             supported_actions.push(UiSemanticActionKind::Invoke);
         }
         if actions.iter().any(|name| name == "AXPress")
@@ -3093,6 +3101,28 @@ fn native_value_matches(expected: CfTypeRef, actual: CfTypeRef) -> Option<bool> 
     Some(number(expected)? == number(actual)?)
 }
 
+fn classify_enabled(status: i32, value: Option<bool>) -> UiEnabledState {
+    match status {
+        AX_SUCCESS => value.map_or(UiEnabledState::Unknown, UiEnabledState::from_bool),
+        -25205 => UiEnabledState::Unsupported,
+        _ => UiEnabledState::Unknown,
+    }
+}
+
+fn enabled_state(element: AxUiElementRef) -> UiEnabledState {
+    let Some(attribute) = create_string("AXEnabled") else {
+        return UiEnabledState::Unknown;
+    };
+    let mut raw = std::ptr::null();
+    let status = unsafe { AXUIElementCopyAttributeValue(element, attribute.0, &mut raw) };
+    let value = OwnedCf(raw);
+    let flag = (status == AX_SUCCESS
+        && !value.0.is_null()
+        && unsafe { CFGetTypeID(value.0) == CFBooleanGetTypeID() })
+    .then(|| unsafe { CFBooleanGetValue(value.0) });
+    classify_enabled(status, flag)
+}
+
 fn attribute_bool(element: AxUiElementRef, attribute: &str) -> Option<bool> {
     let value = copy_attribute(element, attribute)?;
     if unsafe { CFGetTypeID(value.0) } != unsafe { CFBooleanGetTypeID() } {
@@ -3414,6 +3444,29 @@ fn failure(kind: AgentErrorKind, message: &str, retryable: bool) -> AgentError {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn enabled_evidence_and_explicit_invoke_names() {
+        assert!(!semantic_protected("AXStaticText", "", false));
+        assert!(semantic_protected("AXUnknown", "", false));
+        assert!(semantic_protected("AXStaticText", "AXUnknown", false));
+        assert!(semantic_protected("AXTextField", "", true));
+        use UiEnabledState::*;
+        assert_eq!(classify_enabled(AX_SUCCESS, Some(true)), Enabled);
+        assert_eq!(classify_enabled(AX_SUCCESS, Some(false)), Disabled);
+        assert_eq!(classify_enabled(-25205, None), Unsupported);
+        for status in [AX_SUCCESS, -25212, -25204, AX_ERROR_INVALID_UI_ELEMENT] {
+            assert_eq!(classify_enabled(status, None), Unknown);
+        }
+        for (names, expected) in [
+            (vec![], None),
+            (vec!["AXShowMenu"], None),
+            (vec!["AXConfirm"], Some("AXConfirm")),
+            (vec!["AXConfirm", "AXPress"], Some("AXPress")),
+        ] {
+            let names = names.into_iter().map(String::from).collect::<Vec<_>>();
+            assert_eq!(invoke_name(&names), expected);
+        }
+    }
     #[test]
     #[ignore = "requires running Calendar and macOS Accessibility permission"]
     fn live_calendar_search_returns_window_relative_location() {

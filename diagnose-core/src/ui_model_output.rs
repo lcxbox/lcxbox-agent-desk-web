@@ -3,6 +3,22 @@
 use desk_agent_protocol::{OperationOutput, ReadContextOutput};
 use serde_json::{Value, json};
 
+pub(crate) fn node_defaults() -> Value {
+    json!({"enabled":"enabled","is_protected":false})
+}
+
+pub(crate) fn compact_node(fields: &mut serde_json::Map<String, Value>) {
+    // A malformed node must never inherit the defaults when compacted a second time.
+    fields.entry("enabled").or_insert(json!("unknown"));
+    fields.entry("is_protected").or_insert(json!(true));
+    fields.retain(|key, value| match key.as_str() {
+        "enabled" => value != "enabled",
+        "is_protected" => value != false,
+        "supported_actions" => !value.as_array().is_some_and(Vec::is_empty),
+        _ => !value.is_null(),
+    });
+}
+
 pub fn serialize(output: &OperationOutput) -> Result<String, serde_json::Error> {
     let OperationOutput::ReadContext(ReadContextOutput::DesktopUiInspect(ui)) = output else {
         return serde_json::to_string(output);
@@ -28,7 +44,7 @@ pub fn serialize(output: &OperationOutput) -> Result<String, serde_json::Error> 
         });
         body["reference_defaults"] = defaults.clone();
         body["element_id_is_reference_token"] = json!(true);
-        body["node_defaults"] = json!({"enabled":true,"is_protected":false});
+        body["node_defaults"] = crate::ui_model_output::node_defaults();
         for node in body["nodes"].as_array_mut().expect("serialized UI nodes") {
             let element_id = node.get("element_id").cloned();
             let reference = node["object_ref"]
@@ -46,14 +62,7 @@ pub fn serialize(output: &OperationOutput) -> Result<String, serde_json::Error> 
                 }
             }
             let fields = node.as_object_mut().expect("serialized UI node");
-            fields.retain(|key, value| {
-                // A null enabled state must survive expansion of the true default.
-                let redundant = (key != "enabled" && value.is_null())
-                    || (key == "enabled" && value == &Value::Bool(true))
-                    || (key == "is_protected" && value == &Value::Bool(false))
-                    || (key == "supported_actions" && value.as_array().is_some_and(Vec::is_empty));
-                !redundant
-            });
+            compact_node(fields);
         }
         compact_model_windows(&mut value);
     }
@@ -144,8 +153,8 @@ pub fn deserialize(text: &str) -> Result<OperationOutput, serde_json::Error> {
     serde_json::from_value(value)
 }
 
-/// Expand internal reference defaults while preserving model-facing guidance hints.
-pub(crate) fn expand_references(value: &mut Value) {
+/// Resolve aliases without undoing compact node fields for model delivery.
+pub(crate) fn expand_reference_ids(value: &mut Value) {
     if let Some(body) = value
         .pointer_mut("/ReadContext/DesktopUiInspect")
         .and_then(Value::as_object_mut)
@@ -162,29 +171,42 @@ pub(crate) fn expand_references(value: &mut Value) {
                 }
             }
         }
-        if let Some(defaults) = body.remove("reference_defaults") {
-            body.remove("node_defaults");
-            if let Some(nodes) = body.get_mut("nodes").and_then(Value::as_array_mut) {
-                for node in nodes {
-                    let element_id = node.get("element_id").cloned();
-                    if let (Some(base), Some(reference)) = (
-                        defaults.as_object(),
-                        node.get_mut("object_ref").and_then(Value::as_object_mut),
-                    ) {
-                        if stable_token && let Some(id) = element_id {
-                            reference.entry("token").or_insert(id);
-                        }
-                        for (key, value) in base {
-                            reference.entry(key.clone()).or_insert(value.clone());
-                        }
+        if let Some(defaults) = body.remove("reference_defaults")
+            && let Some(base) = defaults.as_object()
+            && let Some(nodes) = body.get_mut("nodes").and_then(Value::as_array_mut)
+        {
+            for node in nodes {
+                let element_id = node.get("element_id").cloned();
+                if let Some(reference) = node.get_mut("object_ref").and_then(Value::as_object_mut) {
+                    if stable_token && let Some(id) = element_id {
+                        reference.entry("token").or_insert(id);
                     }
-                    if let Some(fields) = node.as_object_mut() {
-                        fields.entry("enabled").or_insert(json!(true));
-                        fields.entry("is_protected").or_insert(json!(false));
-                        fields.entry("supported_actions").or_insert(json!([]));
+                    for (key, value) in base {
+                        reference.entry(key.clone()).or_insert(value.clone());
                     }
                 }
             }
+        }
+    }
+}
+
+/// Typed readers and exact history need node defaults even without reference defaults.
+pub(crate) fn expand_references(value: &mut Value) {
+    expand_reference_ids(value);
+    if let Some(body) = value
+        .pointer_mut("/ReadContext/DesktopUiInspect")
+        .and_then(Value::as_object_mut)
+        && let Some(header) = body.remove("node_defaults")
+        && let Some(nodes) = body.get_mut("nodes").and_then(Value::as_array_mut)
+    {
+        for fields in nodes.iter_mut().filter_map(Value::as_object_mut) {
+            if header["enabled"] == "enabled" {
+                fields.entry("enabled").or_insert(json!("enabled"));
+            }
+            if header["is_protected"] == false {
+                fields.entry("is_protected").or_insert(json!(false));
+            }
+            fields.entry("supported_actions").or_insert(json!([]));
         }
     }
 }
@@ -256,7 +278,7 @@ mod tests {
                         value: None,
                         is_protected: false,
                         toggle_state: None,
-                        enabled: Some(true),
+                        enabled: desk_agent_protocol::computer_use::UiEnabledState::Enabled,
                         supported_actions: vec![],
                     }],
                     owner_selectable_windows: vec![],
@@ -313,6 +335,25 @@ mod tests {
     }
 
     #[test]
+    fn compact_defaults_are_independent_of_reference_defaults() {
+        for defaults in [
+            json!({"enabled":"enabled","is_protected":false}),
+            json!({}),
+            json!({"enabled":true}),
+        ] {
+            let mut value = json!({"ReadContext":{"DesktopUiInspect":{"node_defaults":defaults,"nodes":[{},{"enabled":"unknown"},{"enabled":"unsupported"}]}}});
+            expand_references(&mut value);
+            let nodes = &value["ReadContext"]["DesktopUiInspect"]["nodes"];
+            assert_eq!(
+                nodes[0]["enabled"] == "enabled",
+                defaults["enabled"] == "enabled"
+            );
+            assert_eq!(nodes[1]["enabled"], "unknown");
+            assert_eq!(nodes[2]["enabled"], "unsupported");
+        }
+    }
+
+    #[test]
     fn compact_receipt_preserves_exact_references_and_non_default_states() {
         let nodes = (0..100)
             .map(|i| UiNodeProjection {
@@ -338,7 +379,11 @@ mod tests {
                 name: Some(i.to_string()),
                 value: None,
                 is_protected: i == 99,
-                enabled: (i != 98).then_some(i != 99),
+                enabled: match i {
+                    98 => UiEnabledState::Unknown,
+                    97 => UiEnabledState::Unsupported,
+                    _ => UiEnabledState::from_bool(i != 99),
+                },
                 toggle_state: (i == 97).then_some(false),
                 supported_actions: vec![],
             })
@@ -374,8 +419,9 @@ mod tests {
                 raw["ReadContext"]["DesktopUiInspect"]["nodes"][i]["object_ref"]
             );
         }
-        assert_eq!(body["nodes"][99]["enabled"], false);
-        assert_eq!(body["nodes"][98].get("enabled"), Some(&Value::Null));
+        assert_eq!(body["nodes"][99]["enabled"], "disabled");
+        assert_eq!(body["nodes"][98]["enabled"], "unknown");
+        assert_eq!(body["nodes"][97]["enabled"], "unsupported");
         assert_eq!(body["nodes"][97]["toggle_state"], false);
         assert_eq!(body["nodes"][99]["is_protected"], true);
         assert!(encoded.len() < serde_json::to_string(&output).unwrap().len() * 2 / 3);
@@ -444,7 +490,7 @@ mod tests {
                     value: None,
                     is_protected: false,
                     toggle_state: None,
-                    enabled: Some(true),
+                    enabled: desk_agent_protocol::computer_use::UiEnabledState::Enabled,
                     supported_actions: vec![],
                 }],
                 owner_selectable_windows: vec![],
@@ -515,7 +561,7 @@ mod tests {
             name: Some(format!("B{index}")),
             value: None,
             is_protected: false,
-            enabled: Some(true),
+            enabled: desk_agent_protocol::computer_use::UiEnabledState::Enabled,
             toggle_state: None,
             supported_actions: vec![],
         };

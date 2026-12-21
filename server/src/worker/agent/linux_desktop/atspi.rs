@@ -10,7 +10,7 @@ use crate::worker::agent::{
 pub(crate) use actions::{apply_action, preflight_action};
 use desk_agent_protocol::{
     AgentError, AgentErrorKind,
-    computer_use::{UiInspectParams, UiNodeLocation},
+    computer_use::{UiEnabledState, UiInspectParams, UiNodeLocation},
 };
 use std::{collections::HashSet, future::Future, time::Duration};
 use zbus::{Connection, Proxy, zvariant::OwnedObjectPath};
@@ -234,6 +234,39 @@ pub(in crate::worker::agent) fn application_by_pid(pid: u32) -> Result<ObservedA
         .ok_or_else(|| error("Selected AT-SPI application is unavailable"))
 }
 
+const DEFUNCT: usize = 6;
+const ENABLED: usize = 8;
+const SHOWING: usize = 25;
+const STALE: usize = 27;
+
+fn enabled_state(states: &[u32]) -> UiEnabledState {
+    if states.is_empty() || state(states, STALE) || state(states, DEFUNCT) {
+        UiEnabledState::Unknown
+    } else {
+        UiEnabledState::from_bool(state(states, ENABLED))
+    }
+}
+
+#[test]
+fn atspi_enabled_is_independent_of_sensitive_and_showing() {
+    const SENSITIVE: usize = 24;
+    use UiEnabledState::*;
+    assert_eq!(enabled_state(&[]), Unknown);
+    for other in [
+        0,
+        1 << SENSITIVE,
+        1 << SHOWING,
+        (1 << SHOWING) | (1 << SENSITIVE),
+    ] {
+        assert_eq!(enabled_state(&[other, 0]), Disabled);
+        let enabled = other | (1 << ENABLED);
+        assert_eq!(enabled_state(&[enabled, 0]), Enabled);
+        for bad in [DEFUNCT, STALE] {
+            assert_eq!(enabled_state(&[enabled | (1 << bad), 0]), Unknown);
+        }
+    }
+}
+
 fn state(states: &[u32], index: usize) -> bool {
     states
         .get(index / 32)
@@ -243,7 +276,7 @@ fn state(states: &[u32], index: usize) -> bool {
 // AT-SPI stores CHECKED (4) in word zero and INDETERMINATE (32) in word
 // one. Never interpret a missing word, STALE (27) or a mixed value as off.
 fn checked(states: &[u32]) -> Option<bool> {
-    (states.len() >= 2 && !state(states, 27) && !state(states, 32)).then(|| state(states, 4))
+    (states.len() >= 2 && !state(states, STALE) && !state(states, 32)).then(|| state(states, 4))
 }
 
 #[test]
@@ -322,7 +355,7 @@ pub(in crate::worker::agent) fn collect(
                     truncated = true;
                     break;
                 }
-                if state(&states, 6) {
+                if state(&states, DEFUNCT) {
                     truncated |= params.wait.is_some();
                     continue;
                 }
@@ -391,7 +424,7 @@ pub(in crate::worker::agent) fn collect(
                     && matches
                     && scope_match
                     && focus_matches
-                    && (depth == 0 || state(&states, 25))
+                    && (depth == 0 || state(&states, SHOWING))
                 {
                     let supported_actions =
                         actions::supported(&bus, &object, &role, &states).await?;
@@ -416,8 +449,7 @@ pub(in crate::worker::agent) fn collect(
                         name: name.clone(),
                         value: None,
                         is_protected: protected,
-                        enabled: (!states.is_empty() && !state(&states, 27))
-                            .then(|| state(&states, 8)),
+                        enabled: enabled_state(&states),
                         toggle_state,
                         supported_actions,
                         ancestor_path: if include_ancestors {

@@ -17,8 +17,9 @@ pub(super) use application::{
     resolve_foreground_application, running_applications,
 };
 
-use desk_agent_protocol::computer_use::UiInspectScope;
+use desk_agent_protocol::computer_use::{ComputerUseAdapterKind, UiEnabledState, UiInspectScope};
 use std::time::{Duration, Instant};
+use windows::Win32::System::Variant::{VARIANT, VT_BOOL};
 
 use super::native_ui_identity::{IdentityStore, NativeElement, check_mutation};
 use super::ui_readback::{AppliedUiAction, ReadbackBudget};
@@ -67,6 +68,8 @@ impl ComGuard {
 struct LocatedElement {
     // COM interface fields must be dropped before the apartment guard.
     element: IUIAutomationElement,
+    automation: IUIAutomation,
+    walker: IUIAutomationTreeWalker,
     window_handle: isize,
     _com: ComGuard,
 }
@@ -87,6 +90,8 @@ impl Drop for ComGuard {
 
 struct WalkConfig<'a> {
     window_root: Option<&'a str>,
+    automation: &'a IUIAutomation,
+    window_handle: isize,
     selection: Option<&'a str>,
     matcher: &'a super::computer_use_broker::UiMatcher,
     query: Option<&'a desk_agent_protocol::computer_use::UiInspectQuery>,
@@ -306,6 +311,8 @@ fn collect_foreground_selection_inner(
     };
     let config = WalkConfig {
         window_root: None,
+        automation: &automation,
+        window_handle: foreground.window_handle,
         matcher,
         selection,
         query,
@@ -385,7 +392,7 @@ fn collect_foreground_selection_inner(
                     }
                     ancestors.reverse();
                     let identity = element_identity(&focused)?;
-                    let (node, _) = read_node(&focused, identity, None, ancestors);
+                    let (node, _) = read_node(&focused, identity, None, ancestors, &config);
                     if super::computer_use_broker::ui_query_matches(
                         config.matcher,
                         config.query,
@@ -499,6 +506,7 @@ fn collect_foreground_selection_inner(
             });
         }
         let window_config = WalkConfig {
+            window_handle: window.window_handle,
             window_root: is_window_root.then_some(root_identity.as_str()),
             ..config
         };
@@ -607,7 +615,7 @@ fn preflight_action_inner(
 ) -> Result<(), AgentError> {
     let target =
         locate_action_target(expected_process_id, expected_image_path, target_fingerprint)?;
-    validate_action_target(&target.element, action)
+    validate_action_target(&target, action)
 }
 
 pub(super) fn apply_action(
@@ -640,7 +648,7 @@ fn apply_action_inner(
 ) -> Result<AppliedUiAction, AgentError> {
     let target =
         locate_action_target(expected_process_id, expected_image_path, target_fingerprint)?;
-    validate_action_target(&target.element, action)?;
+    validate_action_target(&target, action)?;
     let confirm_identity = || {
         let current =
             application_for_element(expected_process_id, expected_image_path, target_fingerprint)?;
@@ -654,7 +662,7 @@ fn apply_action_inner(
     let mut submitted = |read: &mut dyn FnMut() -> Option<bool>| {
         let check = budget.verify_sync(|| {
             confirm_identity()?;
-            let observed = guarded_control_read(&target.element, &mut *read)?;
+            let observed = guarded_control_read(&target, &mut *read)?;
             confirm_identity()?;
             Ok(observed)
         })?;
@@ -676,7 +684,7 @@ fn apply_action_inner(
                     .ok()
                     .and_then(toggle_state)
             };
-            let before = guarded_control_read(&target.element, current)?.ok_or_else(|| {
+            let before = guarded_control_read(&target, current)?.ok_or_else(|| {
                 unsupported("the UI Automation toggle has an indeterminate or unknown state")
             })?;
             if before != *desired {
@@ -756,13 +764,111 @@ fn value_matches(actual: &BSTR, expected: &BSTR) -> bool {
     actual[..] == expected[..]
 }
 
-fn guarded_control_read<T>(
+fn classify_enabled(value: &VARIANT, not_supported: impl FnOnce() -> bool) -> UiEnabledState {
+    if value.vt() == VT_BOOL {
+        bool::try_from(value).map_or(UiEnabledState::Unknown, UiEnabledState::from_bool)
+    } else if not_supported() {
+        UiEnabledState::Unsupported
+    } else {
+        UiEnabledState::Unknown
+    }
+}
+
+fn native_enabled(element: &IUIAutomationElement, automation: &IUIAutomation) -> UiEnabledState {
+    use windows::Win32::UI::Accessibility::UIA_IsEnabledPropertyId;
+    let Ok(value) = (unsafe { element.GetCurrentPropertyValueEx(UIA_IsEnabledPropertyId, true) })
+    else {
+        return UiEnabledState::Unknown;
+    };
+    classify_enabled(&value, || {
+        unsafe { automation.CheckNotSupported(&value) }.is_ok_and(|v| v.as_bool())
+    })
+}
+
+// Only an explicit unsupported property needs an ancestor check. The caller must
+// prove membership of the bound top-level window, even for a filtered subtree.
+fn inherited_enabled(mut next: impl FnMut() -> Option<(UiEnabledState, bool)>) -> UiEnabledState {
+    use UiEnabledState::*;
+    for _ in 0..64 {
+        match next() {
+            Some((Disabled, _)) => return Disabled,
+            None | Some((Unknown, _)) => return Unknown,
+            Some((_, true)) => return Unsupported,
+            Some((_, false)) => {}
+        }
+    }
+    Unknown
+}
+
+fn effective_enabled(
     element: &IUIAutomationElement,
+    automation: &IUIAutomation,
+    walker: &IUIAutomationTreeWalker,
+    window: isize,
+    pid: u32,
+    deadline: Instant,
+    check_parents: bool,
+) -> UiEnabledState {
+    let state = native_enabled(element, automation);
+    if state != UiEnabledState::Unsupported || !check_parents {
+        return state;
+    }
+    if window == 0 {
+        return UiEnabledState::Unknown;
+    }
+    let Ok(root) = (unsafe {
+        automation.ElementFromHandle(windows::Win32::Foundation::HWND(window as *mut _))
+    }) else {
+        return UiEnabledState::Unknown;
+    };
+    let mut current = element.clone();
+    let mut first = true;
+    inherited_enabled(|| {
+        if Instant::now() >= deadline {
+            return None;
+        }
+        let enabled = if first {
+            first = false;
+            state
+        } else {
+            current = unsafe { walker.GetParentElement(&current) }.ok()?;
+            if unsafe { current.CurrentProcessId() }.ok()? as u32 != pid {
+                return None;
+            }
+            native_enabled(&current, automation)
+        };
+        let root_reached = unsafe { automation.CompareElements(&current, &root) }
+            .ok()?
+            .as_bool();
+        Some((enabled, root_reached))
+    })
+}
+
+impl LocatedElement {
+    fn check_enabled(&self) -> Result<(), AgentError> {
+        let pid = unsafe { self.element.CurrentProcessId() }
+            .map_err(|_| action_failure("UI Automation target lost"))? as u32;
+        effective_enabled(
+            &self.element,
+            &self.automation,
+            &self.walker,
+            self.window_handle,
+            pid,
+            Instant::now() + HARD_DEADLINE,
+            true,
+        )
+        .check_action(Some(ComputerUseAdapterKind::WindowsUia), false, true)
+        .map_err(|reason| failure_with_kind(AgentErrorKind::InvalidInput, reason, false))
+    }
+}
+
+fn guarded_control_read<T>(
+    target: &LocatedElement,
     read: impl FnOnce() -> Option<T>,
 ) -> Result<Option<T>, AgentError> {
     check_mutation()?;
-    if !unsafe { element.CurrentIsEnabled() }.is_ok_and(|value| value.as_bool())
-        || !unsafe { element.CurrentIsPassword() }.is_ok_and(|value| !value.as_bool())
+    if !unsafe { target.element.CurrentIsPassword() }.is_ok_and(|value| !value.as_bool())
+        || target.check_enabled().is_err()
     {
         return Ok(None);
     }
@@ -793,17 +899,25 @@ fn locate_action_target(
         foreground.process_id,
         foreground.process_started_at,
     )?;
+    let automation: IUIAutomation =
+        unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) }
+            .map_err(|_| failure("Windows UI Automation is unavailable", true))?;
+    let walker = unsafe { automation.ControlViewWalker() }
+        .map_err(|_| failure("cannot create a UI Automation tree walker", true))?;
     Ok(LocatedElement {
         element,
+        automation,
+        walker,
         window_handle: foreground.window_handle,
         _com: com,
     })
 }
 
 fn validate_action_target(
-    element: &IUIAutomationElement,
+    target: &LocatedElement,
     action: &UiSemanticAction,
 ) -> Result<(), AgentError> {
+    let element = &target.element;
     let is_password = unsafe { element.CurrentIsPassword() }
         .map(|value| value.as_bool())
         .unwrap_or(true);
@@ -814,28 +928,13 @@ fn validate_action_target(
             false,
         ));
     }
-    if !unsafe { element.CurrentIsEnabled() }
-        .map(|value| value.as_bool())
-        .map_err(|_| {
-            failure_with_kind(
-                AgentErrorKind::InvalidInput,
-                "Cannot determine whether the UI Automation target is enabled. Inspect it again.",
-                false,
-            )
-        })?
-    {
-        return Err(failure_with_kind(
-            AgentErrorKind::InvalidInput,
-            "the UI Automation target is disabled",
-            false,
-        ));
-    }
+    target.check_enabled()?;
     match action {
         UiSemanticAction::Invoke => invoke_pattern(element).map(|_| ()),
         UiSemanticAction::Toggle { .. } => {
             let pattern = toggle_pattern(element)?;
             let state =
-                guarded_control_read(element, || unsafe { pattern.CurrentToggleState() }.ok())?
+                guarded_control_read(target, || unsafe { pattern.CurrentToggleState() }.ok())?
                     .ok_or_else(|| action_failure("cannot read the UI Automation toggle state"))?;
             toggle_state(state).map(|_| ()).ok_or_else(|| {
                 unsupported("the UI Automation toggle has an indeterminate or unknown state")
@@ -1016,6 +1115,7 @@ fn walk(
             identity.clone(),
             parent.as_ref().and_then(|(index, _)| *index),
             ancestor_path,
+            config,
         );
         let next_ancestors = if include_ancestors && !node.is_protected {
             if let Some(ref label) = node.name {
@@ -1129,6 +1229,7 @@ fn read_node(
     fingerprint: String,
     parent_index: Option<u32>,
     ancestor_path: Vec<String>,
+    config: &WalkConfig<'_>,
 ) -> (CollectedUiNode, bool) {
     unsafe {
         let control_type = element
@@ -1143,7 +1244,7 @@ fn read_node(
             .CurrentIsPassword()
             .map(|value| value.as_bool())
             .unwrap_or(true);
-        let enabled = element.CurrentIsEnabled().map(|value| value.as_bool()).ok();
+
         let (role, role_truncated) = bounded_string(
             element
                 .CurrentLocalizedControlType()
@@ -1236,6 +1337,15 @@ fn read_node(
             supported_actions.push(UiSemanticActionKind::Focus);
         }
 
+        let enabled = effective_enabled(
+            element,
+            config.automation,
+            config.walker,
+            config.window_handle,
+            config.process_id,
+            config.deadline,
+            !is_protected && !supported_actions.is_empty(),
+        );
         (
             CollectedUiNode {
                 location: Default::default(),
@@ -1427,6 +1537,39 @@ fn failure_with_kind(kind: AgentErrorKind, message: &str, retryable: bool) -> Ag
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn explicit_enabled_values_and_bounded_control_ancestors() {
+        use UiEnabledState::*;
+        for value in [true, false] {
+            assert_eq!(
+                classify_enabled(&VARIANT::from(value), || panic!(
+                    "boolean must not use default"
+                )),
+                UiEnabledState::from_bool(value)
+            );
+        }
+        assert_eq!(classify_enabled(&VARIANT::from(1i32), || false), Unknown);
+        assert_eq!(classify_enabled(&VARIANT::default(), || true), Unsupported);
+        for (chain, expected) in [
+            (vec![(Unsupported, false), (Enabled, true)], Unsupported),
+            (vec![(Disabled, false), (Enabled, true)], Disabled),
+            (vec![(Enabled, false)], Unknown),
+            (vec![(Unknown, true)], Unknown),
+        ] {
+            let mut iter = chain.into_iter();
+            assert_eq!(inherited_enabled(|| iter.next()), expected);
+        }
+        let mut calls = 0;
+        assert_eq!(
+            inherited_enabled(|| {
+                calls += 1;
+                Some((Enabled, false))
+            }),
+            Unknown
+        );
+        assert_eq!(calls, 64);
+    }
+
     use super::*;
 
     #[test]

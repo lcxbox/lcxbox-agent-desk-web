@@ -1911,6 +1911,7 @@ export default {
   'pages.aiAgent.observation.protected': '敏感内容已隐藏',
   'pages.aiAgent.observation.value': '内容：{{value}}',
   'pages.aiAgent.observation.disabled': '不可操作',
+  'pages.aiAgent.observation.enabledUnknown': '启用状态未知',
   'pages.aiAgent.observation.stateForeground': '前台',
   'pages.aiAgent.observation.background': '后台',
   'pages.aiAgent.observation.hidden': '隐藏',

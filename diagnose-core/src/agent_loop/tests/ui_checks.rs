@@ -24,10 +24,10 @@ fn observed_session() -> PersistedAgentSession {
     session.conversation.push(ChatMessage::tool_result("observed","observe",json!({
         "ReadContext":{"DesktopUiInspect":{"application_token":"app","nodes":[
             {"object_ref":reference("application","app"),"name":"Form"},
-            {"object_ref":reference("ui_element","field"),"enabled":true,"is_protected":false,"supported_actions":["set_value","toggle","select","focus"]},
-            {"object_ref":reference("ui_element","button"),"enabled":true,"is_protected":false,"supported_actions":["invoke"]},
-            {"object_ref":reference("ui_element","date"),"enabled":true,"is_protected":false,"supported_actions":["set_value"]},
-            {"object_ref":reference("ui_element","alert"),"enabled":true,"is_protected":false,"supported_actions":["toggle"]}
+            {"object_ref":reference("ui_element","field"),"enabled":"enabled","is_protected":false,"supported_actions":["set_value","toggle","select","focus"]},
+            {"object_ref":reference("ui_element","button"),"enabled":"enabled","is_protected":false,"supported_actions":["invoke"]},
+            {"object_ref":reference("ui_element","date"),"enabled":"enabled","is_protected":false,"supported_actions":["set_value"]},
+            {"object_ref":reference("ui_element","alert"),"enabled":"enabled","is_protected":false,"supported_actions":["toggle"]}
         ]}}
     }).to_string()));
     session
