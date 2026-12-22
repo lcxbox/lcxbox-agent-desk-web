@@ -1605,7 +1605,15 @@ pub fn project_tool(tool: &mut crate::chat::ToolSpec) {
     for (internal, model) in fields(&tool.name) {
         if let Some(properties) = schema.get_mut("properties").and_then(Value::as_object_mut) {
             properties.remove(*internal);
-            properties.insert((*model).into(), json!({"type":"string","minLength":1,"maxLength":512,"description":"Short object ID (s1/a1/w1/e1/o1) observed in this desktop session; never from another session."}));
+            let description = if *model == "root_id" {
+                r#"Use a session, app, window or control ID (s1/a1/w1/e1) observed in this desktop session only. To search descendants, set root_id to the parent control's ID and omit element_only. Prefer the smallest known container. For example, {"root_id":"e1","query":"Save|保存"}"#
+            } else {
+                "Short object ID (s1/a1/w1/e1/o1) observed in this desktop session; never from another session."
+            };
+            properties.insert(
+                (*model).into(),
+                json!({"type":"string","minLength":1,"maxLength":512,"description":description}),
+            );
         }
         if let Some(required) = schema.get_mut("required").and_then(Value::as_array_mut) {
             for field in required {
@@ -2012,6 +2020,25 @@ mod tests {
             )
             .is_ok()
         );
+    }
+
+    #[test]
+    fn ui_root_parameter_explains_parent_scoped_search() {
+        let mut tool = crate::read_tools::ai_agent_read_tool_registry()
+            .into_iter()
+            .map(|registered| registered.spec)
+            .find(|tool| tool.name == crate::tool_names::INSPECT_DESKTOP_UI)
+            .unwrap();
+        project_tool(&mut tool);
+        let description = tool.parameters_schema["properties"]["root_id"]["description"]
+            .as_str()
+            .unwrap();
+        assert!(description.contains("parent control's ID"));
+        assert!(description.contains("omit element_only"));
+        assert!(description.contains("smallest known container"));
+        let example: Value =
+            serde_json::from_str(&description[description.find('{').unwrap()..]).unwrap();
+        assert_eq!(example, json!({"root_id":"e1","query":"Save|保存"}));
     }
 
     #[test]
