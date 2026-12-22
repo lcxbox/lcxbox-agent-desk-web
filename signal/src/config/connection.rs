@@ -383,6 +383,10 @@ impl DatabaseTransaction {
     pub(crate) fn name_holder(&mut self, caller: &'static std::panic::Location<'static>) {
         self.hold.caller = Some(caller);
     }
+    pub(crate) fn began_at(&self) -> std::time::Instant {
+        self.hold.began
+    }
+
     /// Records a named point in the slow-transaction log line.
     pub(crate) fn mark_phase(&self, phase: &'static str) {
         self.hold.mark(phase);

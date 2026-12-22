@@ -57,7 +57,10 @@ pub(in crate::agent_loop) async fn prepare(
         .retain(|message| !current_memory::is_projection(message));
     base.preparation = None;
     base.agent_data = None;
-    let Some(baseline) = deps.model.prepare_request(&base)? else {
+    let Some(baseline) = request
+        .timing
+        .measure("memory_prepare", || deps.model.prepare_request(&base))?
+    else {
         // An optional read cannot consume unmeasured provider context. The
         // original request keeps its existing projection and budget contracts.
         omit(deps, session, request, base).await?;
@@ -136,9 +139,9 @@ pub(in crate::agent_loop) async fn prepare(
             at += 1;
         }
         candidate.messages.insert(at, message.clone());
-        let after = deps
-            .model
-            .prepare_request(&candidate)?
+        let after = request
+            .timing
+            .measure("memory_prepare", || deps.model.prepare_request(&candidate))?
             .ok_or_else(|| changed("current memory lost the exact model projection"))?;
         if after.maximum_context_bytes != baseline.maximum_context_bytes {
             return Err(changed(
@@ -181,6 +184,7 @@ pub(in crate::agent_loop) async fn prepare(
             data.read_uses = references;
             // Candidate measurements are pure. Publish the body only after the
             // original source-reference CAS succeeds; no model call occurs here.
+            let _save = request.timing.scope("save");
             deps.session_seam.save(session).await?;
         }
         *request = *candidate;
@@ -213,6 +217,7 @@ async fn omit(
     if had_memories || data.read_uses.len() != before_uses {
         // Existing tool projections and producer dependencies survive. Omission is not
         // forgetting, source revocation or permission to relabel older output.
+        let _save = request.timing.scope("save");
         deps.session_seam.save(session).await?;
     }
     *request = *base;

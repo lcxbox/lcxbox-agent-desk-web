@@ -1893,7 +1893,10 @@ async fn prepare_model_context(
             floor_advanced: false,
         }));
     }
-    if let Some(base) = deps.model.prepare_request(template)? {
+    if let Some(base) = template
+        .timing
+        .measure("base", || deps.model.prepare_request(template))?
+    {
         base.require_fit()?;
         if base.context_bytes == base.maximum_context_bytes
             && deps.model.command_completion_event_id().is_none()
@@ -1916,7 +1919,10 @@ async fn prepare_model_context(
             .map_err(model_context_error)?;
     }
     if session.repair_recovery_result_labels()? {
-        deps.session_seam.save(session).await?;
+        {
+            let _save = template.timing.scope("save");
+            deps.session_seam.save(session).await
+        }?;
     }
     loop {
         let snapshot = serde_json::to_string(&(
@@ -2093,7 +2099,9 @@ async fn prepare_model_context(
                         &ready.view,
                         history_calls.is_some(),
                     );
-                    if let Some(prepared) = deps.model.prepare_request(&candidate)?
+                    if let Some(prepared) = template
+                        .timing
+                        .measure("candidate", || deps.model.prepare_request(&candidate))?
                         && prepared.context_bytes > prepared.maximum_context_bytes
                     {
                         let excess = prepared.context_bytes - prepared.maximum_context_bytes;
@@ -2140,7 +2148,10 @@ async fn prepare_model_context(
                     );
                 }
                 if (changed || floor_advanced)
-                    && let Err(error) = deps.session_seam.save(session).await
+                    && let Err(error) = {
+                        let _save = template.timing.scope("save");
+                        deps.session_seam.save(session).await
+                    }
                 {
                     session.model_context_state = previous_state;
                     session.context_notices = previous_notices;
@@ -2162,7 +2173,12 @@ async fn prepare_model_context(
                     crate::model_context::ContextNotice::adjusted(turn_id, plan.notice_kind),
                     (deps.clock)(),
                 );
-                if deps.session_seam.save(session).await.is_err() {
+                if {
+                    let _save = template.timing.scope("save");
+                    deps.session_seam.save(session).await
+                }
+                .is_err()
+                {
                     session.model_context_state = previous_state;
                     session.context_notices = previous_notices;
                     return Err(report_context_compression_failure(
@@ -2192,6 +2208,7 @@ async fn prepare_model_context(
                     *pressure_release_step = Some(session.current_turn_steps);
                     return Ok(None);
                 }
+                template.timing.step("compression");
                 crate::future::phase(|| {
                     compression::apply_checkpoint(
                         deps,

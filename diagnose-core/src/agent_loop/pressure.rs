@@ -158,7 +158,12 @@ pub(super) fn try_fit(
     {
         return Ok(None);
     }
-    let Some(mut measured) = deps.model.prepare_request(&request)? else {
+    let measure = |candidate: &crate::seam::ModelRequest| {
+        template
+            .timing
+            .measure("candidate", || deps.model.prepare_request(candidate))
+    };
+    let Some(mut measured) = measure(&request)? else {
         return Ok(None);
     };
     // A first receipt also adds the history tool. Compare actual wire forms
@@ -179,7 +184,7 @@ pub(super) fn try_fit(
             ready.view.tools.active.get_mut(&change.old).unwrap().replay = Replay::Observation;
         }
         let baseline = build(&ready.view)?;
-        let Some(full) = deps.model.prepare_request(&baseline)? else {
+        let Some(full) = measure(&baseline)? else {
             return Ok(None);
         };
         if full.context_bytes <= measured.context_bytes {
@@ -214,7 +219,7 @@ pub(super) fn try_fit(
     let (changed, more) =
         candidates.shorten(history, measured.context_bytes.saturating_sub(target));
     if changed > 0 {
-        let Some(next) = deps.model.prepare_request(build(&ready.view)?.as_ref())? else {
+        let Some(next) = measure(build(&ready.view)?.as_ref())? else {
             return Ok(None);
         };
         measured = next;
@@ -240,7 +245,7 @@ pub(super) fn try_fit(
         }
         slack
     };
-    if let Some(next) = deps.model.prepare_request(build(&ready.view)?.as_ref())?
+    if let Some(next) = measure(build(&ready.view)?.as_ref())?
         && next.context_bytes <= limit.saturating_sub(slack)
     {
         return Ok(Some(ContextBuildPlan::Ready(ready)));

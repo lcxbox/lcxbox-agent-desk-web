@@ -62,6 +62,8 @@ impl MeteredModel {
         ordinary_id: String,
         export_authorization_id: &str,
     ) -> Result<DispatchReceipt, ModelAdmissionError<DbErr>> {
+        let timing = &authorized.request.timing;
+        timing.step("snapshot");
         let input_snapshot = authorized.input_snapshot().map_err(|_| denied())?;
         if let Some(reservation) = authorized.request.delegation_call.as_ref() {
             let (_, units) = self
@@ -78,15 +80,19 @@ impl MeteredModel {
             if self.inner.dispatch_cancelled() || !settings.enabled {
                 return Err(denied().into());
             }
+            timing.step("db_begin");
             let txn = desk_diagnose_core::future::boxed(|| async {
                 crate::db::begin_write(&self.db, crate::entity::agent_session::Entity).await
             })
             .await?;
+            timing.step_at("writer", txn.began_at());
+            timing.step("source");
             let agent_data = desk_diagnose_core::future::boxed(|| {
                 model_gate::prepare_on(&txn, &authorized.request)
             })
             .await
             .map_err(model_gate::admission_error)?;
+            timing.step("dispatch_check");
             desk_diagnose_core::future::boxed(|| async {
                 self.inner.validate_current_on(&txn).await
             })
@@ -105,20 +111,23 @@ impl MeteredModel {
                 .await?;
             }
             desk_diagnose_core::future::boxed(|| async {
-                crate::model_egress_store::SignalModelEgressStore::record_snapshot_intent_on(
+                crate::model_egress_store::SignalModelEgressStore::record_timed_snapshot_intent_on(
                     &txn,
                     ordinary_id.clone(),
                     export_authorization_id.to_owned(),
                     ordinal,
                     &input_snapshot,
+                    timing,
                 )
                 .await
             })
             .await?;
+            timing.step("link");
             desk_diagnose_core::future::boxed(|| {
                 link_dispatch_context_on(&txn, &authorized.request, &ordinary_id)
             })
             .await?;
+            timing.step("source_authorize");
             let agent_data_deadline = desk_diagnose_core::future::boxed(|| {
                 model_gate::authorize_on(
                     &txn,
@@ -132,6 +141,7 @@ impl MeteredModel {
             if self.inner.dispatch_cancelled() || gate.snapshot() != settings {
                 return Err(denied().into());
             }
+            timing.step("commit");
             desk_diagnose_core::future::boxed(|| async { txn.commit().await }).await?;
             return Ok(DispatchReceipt {
                 receipt_id: ordinary_id,
@@ -147,14 +157,18 @@ impl MeteredModel {
             .inner
             .task_request_budget(&authorized.request)
             .map_err(|_| denied())?;
+        timing.step("db_begin");
         let txn = desk_diagnose_core::future::boxed(|| async {
             crate::db::begin_write(&self.db, crate::entity::agent_session::Entity).await
         })
         .await?;
+        timing.step_at("writer", txn.began_at());
+        timing.step("source");
         let agent_data =
             desk_diagnose_core::future::boxed(|| model_gate::prepare_on(&txn, &authorized.request))
                 .await
                 .map_err(model_gate::admission_error)?;
+        timing.step("dispatch_check");
         desk_diagnose_core::future::boxed(|| async {
             desk_agent_data_store::schedule::lock_run_authority(
                 &txn,
@@ -209,12 +223,13 @@ impl MeteredModel {
             })
             .await?;
             desk_diagnose_core::future::boxed(|| async {
-                crate::model_egress_store::SignalModelEgressStore::record_snapshot_intent_on(
+                crate::model_egress_store::SignalModelEgressStore::record_timed_snapshot_intent_on(
                     &txn,
                     ordinary_id.clone(),
                     export_authorization_id.to_owned(),
                     ordinal,
                     &input_snapshot,
+                    timing,
                 )
                 .await
             })
@@ -222,6 +237,7 @@ impl MeteredModel {
             ordinary_id
         } else {
             desk_diagnose_core::future::boxed(|| async {
+                timing.step("scheduled_receipt");
                 ScheduleStore::reserve_fresh_model_dispatch_on(
                     &txn,
                     &held,
@@ -256,10 +272,12 @@ impl MeteredModel {
             .receipt
             .receipt_id
         };
+        timing.step("link");
         desk_diagnose_core::future::boxed(|| {
             link_dispatch_context_on(&txn, &authorized.request, &receipt_id)
         })
         .await?;
+        timing.step("source_authorize");
         let agent_data_deadline = desk_diagnose_core::future::boxed(|| {
             model_gate::authorize_on(
                 &txn,
@@ -274,6 +292,7 @@ impl MeteredModel {
         if self.inner.dispatch_cancelled() || task.gate.snapshot() != settings {
             return Err(denied().into());
         }
+        timing.step("commit");
         desk_diagnose_core::future::boxed(|| async { txn.commit().await }).await?;
         Ok(DispatchReceipt {
             receipt_id,

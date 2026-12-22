@@ -27,6 +27,8 @@ use crate::session::{PersistedAgentSession, SubjectMismatch};
 /// wire shape (OpenAI vs Anthropic) is the [`ModelSeam`] implementation's concern.
 #[derive(Debug, Clone)]
 pub struct ModelRequest {
+    /// Local preparation clock shared by candidate views, never sent to the provider.
+    pub timing: crate::request_timing::RequestTiming,
     /// Host-only selected-source manifest; the physical receipt gate mints the
     /// actual send authorization. Never serialized as a provider parameter.
     pub agent_data: Option<Box<crate::ai_agent::seam::AgentModelDataManifest>>,
@@ -173,6 +175,7 @@ impl ModelRequest {
             observation: None,
             preparation: None,
             agent_data: None,
+            timing: Default::default(),
             compression_identity: None,
             issue_reply: None,
             messages,
@@ -2095,6 +2098,7 @@ mod tests {
             delegation_call: None,
             preparation: None,
             agent_data: None,
+            timing: Default::default(),
             compression_identity: None,
             issue_reply: None,
             caller_output_hard_cap: None,

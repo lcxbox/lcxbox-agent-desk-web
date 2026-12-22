@@ -37,6 +37,7 @@ fn build_compression_request(
         delegation_call: None,
         preparation: None,
         agent_data: None,
+        timing: Default::default(),
         compression_identity: None,
         issue_reply: None,
         caller_output_hard_cap: Some(i64::from(plan.policy.summary_max_output_tokens)),

@@ -1864,19 +1864,23 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
             // message is in this request is cleared once the model reacts to it (the
             // agent answer / tool-call save below), so it never fires an automation
             // turn for a result the model already handled.
+            let observation = deps
+                .model
+                .observation_context(
+                    crate::model_profile::ModelUseCase::Agent,
+                    crate::model_observability::Origin::from(session.trigger_origin),
+                )
+                .map(|mut context| {
+                    if deps.model.command_completion_event_id().is_none() {
+                        context.bind_session(&session.conversation_id, &session.created_at);
+                    }
+                    context
+                });
             let request = Box::new(ModelRequest {
-                observation: deps
-                    .model
-                    .observation_context(
-                        crate::model_profile::ModelUseCase::Agent,
-                        crate::model_observability::Origin::from(session.trigger_origin),
-                    )
-                    .map(|mut context| {
-                        if deps.model.command_completion_event_id().is_none() {
-                            context.bind_session(&session.conversation_id, &session.created_at);
-                        }
-                        context
-                    }),
+                timing: crate::request_timing::RequestTiming::start(
+                    observation.as_ref().map(|context| context.call_id.as_str()),
+                ),
+                observation,
                 messages,
                 native_tools: native.then(|| {
                     crate::native_tools::NativeTools::seed(search, &specs, session, &pinned_context)
@@ -1927,7 +1931,10 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
             };
             let context: ContextPhase<'a> = crate::future::phase(|| async move {
                 let permission_candidates = owned_permission_candidates.as_slice();
-                let base_preparation = deps.model.prepare_request(&request)?;
+                let base_preparation = request
+                    .timing
+                    .measure("base", || deps.model.prepare_request(&request))?;
+                request.timing.step("attachments");
                 let unavailable_attachment_ids = if session.owner_uploads.is_empty() {
                     std::collections::BTreeSet::new()
                 } else {
@@ -1941,6 +1948,7 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                     })
                     .await?
                 };
+                request.timing.step("context");
                 let context_view = match crate::future::boxed(|| {
                     prepare_model_context(
                         deps,
@@ -1980,6 +1988,7 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                     }
                     Err(error) => return Err(error),
                 };
+                request.timing.step("project");
                 // Both checkpoints and inline historical receipts require recall.
                 let adopted_checkpoint = context_view
                     .messages
@@ -2021,6 +2030,7 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                     )?;
                 }
                 if alias_changed {
+                    let _save = request.timing.scope("save");
                     deps.session_seam.save(session).await?;
                 }
                 request.ui_references = Some(session.ui_references.clone());
@@ -2085,10 +2095,12 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                         added_work_state_bytes = crate::trim::model_context_cost(&projected);
                     }
                 }
+                request.timing.step("memory");
                 let current_memory_bytes = crate::future::boxed(|| {
                     agent_data::current::prepare(deps, session, &mut request, turn_id)
                 })
                 .await?;
+                request.timing.step("finalize");
                 // Current memory preparation may have reloaded the committed alias
                 // table. Keep candidate aliases private until this reply is saved.
                 if let Some(refs) = &mut request.ui_references {
@@ -2116,7 +2128,9 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                         .saturating_add(added_work_state_bytes)
                         .saturating_add(current_memory_bytes);
                 }
-                let preparation = deps.model.prepare_request(&request)?;
+                let preparation = request
+                    .timing
+                    .measure("final", || deps.model.prepare_request(&request))?;
                 if let Some(prepared) = &preparation {
                     prepared.require_fit()?;
                 }
@@ -2298,6 +2312,7 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                         )),
                     });
 
+                request.timing.step("revision");
                 if let Some(current_input_revision) = deps
                     .session_seam
                     .model_input_revision(session)
@@ -2344,10 +2359,12 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                             crate::subagent::invalid("physical model attempt counter exhausted")
                         })?;
                     let identity = format!("model:{turn_id}:{}", state.physical_model_attempt);
+                    request.timing.step("manifest");
                     crate::future::boxed(|| {
                         agent_data::prepare_request(deps, session, &mut request)
                     })
                     .await?;
+                    request.timing.step("budget");
                     let budget = match call_budget::reserve_model(
                         deps,
                         session,
@@ -2360,6 +2377,7 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                         Ok(budget) => budget,
                         Err(error) => return Err(error),
                     };
+                    request.timing.step("controls");
                     let mut model_controls = crate::model_controls::FrozenModelControls::capture(
                         session,
                         &request

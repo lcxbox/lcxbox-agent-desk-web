@@ -222,6 +222,7 @@ impl ModelSeam for MeteredModel {
             *self.completed_compression_receipt.borrow_mut() = None;
         }
         preflight.reason(desk_diagnose_core::model_observability::NotStartedReason::Admission);
+        request.timing.step("admission");
         let permit =
             desk_diagnose_core::future::boxed(|| async {
                 tokio::select! {
@@ -239,6 +240,7 @@ impl ModelSeam for MeteredModel {
                     }
                 })?;
         preflight.reason(desk_diagnose_core::model_observability::NotStartedReason::Permission);
+        request.timing.step("authorize");
         let policy = self
             .model_egress_policy()?
             .ok_or_else(|| transport_error("AI agent model egress policy is unavailable"))?;
@@ -249,9 +251,11 @@ impl ModelSeam for MeteredModel {
             log::warn!("[ai-agent] model egress denied: {error}");
             error.agent_error()
         })?);
+        authorized.request.timing.step("verify");
         if let Some(prepared) = self.inner.prepare_request(&authorized.request)? {
             prepared.verify_request(&authorized.request)?;
         }
+        authorized.request.timing.step("identity");
         let model_call_ordinal = self
             .model_call_ordinal
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
@@ -305,6 +309,7 @@ impl ModelSeam for MeteredModel {
                 }
             })
         })?;
+        authorized.request.timing.step("post_commit");
         desk_agent_data_store::main_request::steering::stream::dispatched(
             authorized.request.use_case,
         );

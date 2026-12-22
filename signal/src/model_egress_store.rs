@@ -185,6 +185,26 @@ impl SignalModelEgressStore {
         model_call_ordinal: u64,
         input_snapshot: &desk_diagnose_core::model_egress::NativeModelInputSnapshot,
     ) -> Result<model_egress_receipt::Model, DbErr> {
+        Self::record_timed_snapshot_intent_on(
+            txn,
+            receipt_id,
+            export_authorization_id,
+            model_call_ordinal,
+            input_snapshot,
+            &Default::default(),
+        )
+        .await
+    }
+
+    pub(crate) async fn record_timed_snapshot_intent_on(
+        txn: &crate::config::connection::DatabaseTransaction,
+        receipt_id: String,
+        export_authorization_id: String,
+        model_call_ordinal: u64,
+        input_snapshot: &desk_diagnose_core::model_egress::NativeModelInputSnapshot,
+        timing: &desk_diagnose_core::request_timing::RequestTiming,
+    ) -> Result<model_egress_receipt::Model, DbErr> {
+        timing.step("snapshot_encode");
         let audit = input_snapshot
             .audit()
             .map_err(|_| DbErr::Custom("invalid native input snapshot".into()))?;
@@ -216,6 +236,7 @@ impl SignalModelEgressStore {
         let ordinal = i32::try_from(model_call_ordinal)
             .map_err(|_| DbErr::Custom("model call ordinal exceeds i32".into()))?;
         let now = desk_agent_data_store::datetime::utc_now();
+        timing.step("receipt_insert");
         model_egress_receipt::ActiveModel {
             receipt_id: Set(receipt_id),
             export_authorization_id: Set(export_authorization_id),

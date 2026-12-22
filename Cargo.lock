@@ -2925,6 +2925,7 @@ dependencies = [
  "hmac 0.12.1",
  "jiff 1.0.2",
  "jiff-tzdb",
+ "log",
  "regex",
  "regex-syntax",
  "serde",

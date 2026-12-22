@@ -536,6 +536,7 @@ impl SignalModelSeam {
         // and a plaintext dial to a public endpoint is refused when enforcement is
         // on. The scheme is fixed for this dial (the provider base_url), so bake it
         // in — no second lookup.
+        request.timing.step("client");
         let tcp = actix_tls::connect::Connector::new(actix_tls::connect::Resolver::custom(
             SsrfResolver {
                 mode: configured_ssrf_mode(),
@@ -573,6 +574,7 @@ impl SignalModelSeam {
             self.dialect,
             request.tools.len()
         );
+        request.timing.step("wire");
         let ProjectedBody {
             body,
             thinking_prefix,
@@ -648,6 +650,9 @@ impl SignalModelSeam {
                 )
                 .into(),
             );
+        }
+        request.timing.outbound();
+        if let Some(observation) = observation {
             observation.outbound(jiff::Timestamp::now().as_millisecond());
         }
         sink.on_provider_request(&body);
@@ -3119,6 +3124,7 @@ mod tests {
             delegation_call: None,
             preparation: None,
             agent_data: None,
+            timing: Default::default(),
             compression_identity: None,
             issue_reply: None,
             caller_output_hard_cap: None,
@@ -4216,6 +4222,7 @@ mod tests {
                 delegation_call: None,
                 preparation: None,
                 agent_data: None,
+                timing: Default::default(),
                 compression_identity: None,
                 issue_reply: None,
                 caller_output_hard_cap: Some(1024),
@@ -4669,6 +4676,7 @@ mod tests {
                 delegation_call: None,
                 preparation: None,
                 agent_data: None,
+                timing: Default::default(),
                 compression_identity: None,
                 issue_reply: None,
                 caller_output_hard_cap: Some(1024),

@@ -30,6 +30,7 @@ mod issue_reply;
 mod native_loading;
 mod original_results;
 mod p1_small_stack;
+mod request_timing;
 mod response_commit;
 mod retrieval_accounting;
 mod skills;
