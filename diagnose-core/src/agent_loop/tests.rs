@@ -10532,8 +10532,9 @@ fn exercise_g1_compaction_and_recall_pipeline() {
     let recall_call = ToolCall {
         id: "recall-1".into(),
         name: LOAD_CONVERSATION_HISTORY_TOOL_NAME.into(),
-        arguments_json: serde_json::json!({ "around_message_id": omitted_alias, "limit": 4 })
-            .to_string(),
+        arguments_json:
+            serde_json::json!({ "around_message_id": omitted_alias, "limit": 4, "max_bytes":8192 })
+                .to_string(),
     };
     let (expanded, _) = reloaded.ui_references.expand_call(&recall_call).unwrap();
     let recall_ctx = crate::conversation_history::HistoryLoadContext {

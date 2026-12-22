@@ -43,8 +43,17 @@ struct HistoryInput {
     around_message_id: Option<String>,
     #[serde(default = "default_limit")]
     limit: usize,
+    #[serde(default, deserialize_with = "explicit_bytes")]
+    max_bytes: Option<usize>,
     #[serde(default)]
     include_tool_results: bool,
+}
+
+// Omission retains the host budget. An explicit null is not an integer.
+fn explicit_bytes<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<usize>, D::Error> {
+    usize::deserialize(deserializer).map(Some)
 }
 
 fn default_limit() -> usize {
@@ -143,7 +152,7 @@ pub fn conversation_history_tool_registry() -> Vec<RegisteredTool> {
                     "context_lines":{"type":"integer","minimum":0,"maximum":5},
                     "start_line":{"type":"integer","minimum":1},
                     "max_lines":{"type":"integer","minimum":1},
-                    "max_bytes":{"type":"integer","minimum":1,"maximum":8192},
+                    "max_bytes":{"type":"integer","minimum":1,"maximum":8192,"description":"For message history, caps the entire framed UTF-8 response. Omit to use the available page budget. For saved results, bounds the selected content chunk."},
                     "before_message_id": {
                         "description": "Copy a registered msgN alias shown in a history page, work_state, or summary (mutually exclusive with around_message_id).",
                         "type": "string",
@@ -204,6 +213,12 @@ pub fn load_history_page_bounded(
     }
     let input: HistoryInput =
         serde_json::from_str(&call.arguments_json).map_err(|_| invalid("invalid history input"))?;
+    if input
+        .max_bytes
+        .is_some_and(|bytes| !(1..=8192).contains(&bytes))
+    {
+        return Err(invalid("max_bytes must be 1..8192"));
+    }
     if input.limit == 0 || input.limit > MAX_HISTORY_MESSAGES_PER_CALL {
         return Err(invalid("history limit is out of range"));
     }
@@ -248,6 +263,7 @@ pub fn load_history_page_bounded(
         orig_has_more,
         input.around_message_id.is_some(),
         input.include_tool_results,
+        input.max_bytes,
         ctx,
         custom_redaction,
         known_secrets,
@@ -644,12 +660,14 @@ fn pack_history_page(
     orig_has_more: bool,
     anchor_first: bool,
     include_tool_results: bool,
+    requested_bytes: Option<usize>,
     ctx: &HistoryLoadContext<'_>,
     custom_redaction: &CustomRules,
     known_secrets: &KnownSecrets,
 ) -> Result<HistoryLoadResult, AgentError> {
-    let max_page_bytes =
-        MAX_HISTORY_RESULT_BYTES.min(ctx.max_response_bytes.unwrap_or(MAX_HISTORY_RESULT_BYTES));
+    let max_page_bytes = requested_bytes
+        .unwrap_or(MAX_HISTORY_RESULT_BYTES)
+        .min(ctx.max_response_bytes.unwrap_or(MAX_HISTORY_RESULT_BYTES));
     if prepared.is_empty() {
         let page = HistoryPage {
             messages: Vec::new(),
@@ -660,7 +678,7 @@ fn pack_history_page(
             remaining_calls: ctx.remaining_calls,
         };
         let content = serialize_and_check_fit(&page, ctx.call_id, max_page_bytes)?
-            .ok_or_else(|| invalid("history page exceeds the byte limit"))?;
+            .ok_or_else(|| invalid("history page exceeds the byte limit. Increase or omit max_bytes, or omit tool results"))?;
         return Ok(HistoryLoadResult {
             content,
             source_envelopes: Vec::new(),
@@ -689,13 +707,19 @@ fn pack_history_page(
         } else {
             active[pos] = false;
             if best.is_none() {
-                return Err(invalid("history page exceeds the byte limit"));
+                return Err(invalid(
+                    "history page exceeds the byte limit. Increase or omit max_bytes, or omit tool results",
+                ));
             }
             break;
         }
     }
 
-    best.ok_or_else(|| invalid("history page exceeds the byte limit"))
+    best.ok_or_else(|| {
+        invalid(
+            "history page exceeds the byte limit. Increase or omit max_bytes, or omit tool results",
+        )
+    })
 }
 
 fn packing_order(prepared: &[AuthorizedCandidate], anchor_first: bool) -> Vec<usize> {
@@ -1160,6 +1184,64 @@ mod tests {
             arguments_json: r#"{"limit":1}"#.into(),
         };
         assert!(load_history_page(&first, &oversized, None, 0).is_err());
+    }
+
+    #[test]
+    fn explicit_page_bytes_bound_framed_history_and_preserve_the_anchor() {
+        let messages = (1..=8)
+            .map(|i| labeled(&format!("m{i}"), ChatRole::User, &"查阅日程".repeat(45)))
+            .collect::<Vec<_>>();
+        let load = |args: serde_json::Value, budget: Option<usize>| {
+            let call = ToolCall {
+                id: "recall".into(),
+                name: LOAD_CONVERSATION_HISTORY_TOOL_NAME.into(),
+                arguments_json: args.to_string(),
+            };
+            let ctx = HistoryLoadContext {
+                call_id: &call.id,
+                max_response_bytes: budget,
+                ..Default::default()
+            };
+            load_history_page_bounded(&call, &messages, None, Some("m8"), &ctx, 0)
+        };
+        let args = json!({"around_message_id":"m4","limit":8,"include_tool_results":true,"max_bytes":8192});
+        let result = load(args.clone(), None).unwrap();
+        let paged = load(json!({"max_bytes":1500,"around_message_id":"m4","include_tool_results":true,"limit":8}),None).unwrap();
+        assert!(result.content.len() > paged.content.len());
+        assert_eq!(load(args, Some(1500)).unwrap().content, paged.content);
+        assert!(
+            crate::ai_agent::history::serialized_tool_response_bytes(
+                "recall",
+                &paged.content,
+                None
+            )
+            .unwrap()
+                <= 1500
+        );
+        let page: HistoryPage = serde_json::from_str(&paged.content).unwrap();
+        assert!(page.messages.iter().any(|m| m.message_id == "m4"));
+        assert!(page.has_more);
+        let before = page.next_before_message_id.unwrap();
+        let previous = load(json!({"before_message_id":before,"max_bytes":1500}), None).unwrap();
+        let previous: HistoryPage = serde_json::from_str(&previous.content).unwrap();
+        assert!(previous.messages.iter().all(|m| m.message_id < before));
+        for value in [
+            json!(null),
+            json!(-1),
+            json!("8192"),
+            json!(0),
+            json!(8193),
+            json!(32768),
+        ] {
+            assert!(load(json!({"max_bytes":value}), None).is_err());
+        }
+        assert!(
+            load(json!({"max_bytes":1}), None)
+                .err()
+                .unwrap()
+                .message
+                .contains("byte limit")
+        );
     }
 
     #[test]
