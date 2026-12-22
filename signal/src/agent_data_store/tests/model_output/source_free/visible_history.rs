@@ -991,8 +991,7 @@ async fn native_inventory_save_counts_a_claimed_command_and_its_execution_once()
 }
 
 #[tokio::test]
-async fn skill_proposals_take_the_retained_proof_of_their_model_output() {
-    use desk_diagnose_core::skills::authoring::AuthoredSkillSource;
+async fn native_model_output_still_preserves_copy_restrictions_for_task_sources() {
     for capture_input in [true, false] {
         let (store, session, output) = fixture("native-skill-source", capture_input).await;
         let parent = session
@@ -1006,12 +1005,15 @@ async fn skill_proposals_take_the_retained_proof_of_their_model_output() {
             crate::schedule_store::ScheduleStore::model_output_source_on(&txn, &session, &parent)
                 .await
                 .unwrap();
-        // Only a retainable output proves an AI-authored skill.
-        let accepted = source.and_then(|(policy, native)| {
+        if let Some((policy, native)) = &source {
             assert_eq!(native.output_envelope_id, output.envelope_id);
-            AuthoredSkillSource::new(&session.actor_id, policy, native).ok()
-        });
-        assert_eq!(accepted.is_some(), capture_input, "capture {capture_input}");
+            assert_eq!(policy.derived_visible_text_allowed, capture_input);
+        }
+        assert_eq!(
+            source
+                .is_some_and(|(policy, _)| !policy.no_copy && policy.derived_visible_text_allowed),
+            capture_input
+        );
         // A temporary conversation has no proof.
         let mut temporary = session.clone();
         temporary.agent_data.as_mut().unwrap().temporary = true;

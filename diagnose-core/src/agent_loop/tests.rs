@@ -11220,6 +11220,9 @@ async fn compaction_cas_failure_rolls_back_capability_disclosure_working_set() {
     existing
         .capability_disclosure
         .record_use(&["read_system_info".into()]);
+    existing
+        .capability_disclosure
+        .record_model_use(target.name(), true);
     existing.capability_disclosure.loaded_tool_names = vec![target.name().into()];
     existing.conversation = vec![
         ChatMessage::text("old-a", ChatRole::User, "a".repeat(15_000)),
@@ -11299,6 +11302,12 @@ async fn compaction_cas_failure_rolls_back_capability_disclosure_working_set() {
         vec!["read_system_info"]
     );
     assert_eq!(stored.capability_disclosure.definition_revision, 2);
+    assert!(
+        stored
+            .capability_disclosure
+            .used_tool_names
+            .contains("browser_open_page")
+    );
 }
 
 #[tokio::test]

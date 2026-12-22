@@ -38,6 +38,7 @@ fn child_session(
         .begin_turn("turn", None, None, 1, scope(), "2026-09-30T00:00:00Z")
         .unwrap();
     child.turn_state = TurnState::Running;
+    child.agent_data = main_session(TriggerOrigin::User).agent_data;
     child.adopt_trigger(TriggerOrigin::SubAgentMailbox, "turn");
     child
 }
@@ -366,48 +367,23 @@ fn the_serialized_review_action_bounds_a_proposal() {
     assert!(action(&session, &escaped).is_err());
 }
 
-fn native_source(policy: Option<SourceUsePolicy>) -> NativeDerivedInputPolicy {
-    NativeDerivedInputPolicy {
-        actor_id: "owner".into(),
-        conversation_id: "run".into(),
-        physical_call_id: "call".into(),
-        output_envelope_id: "output".into(),
-        output_digest_sha256: "a".repeat(64),
-        output_label_sha256: "b".repeat(64),
-        actor_input_seq: 1,
-        input_revision: 1,
-        source_contract_revision: crate::ai_agent::source_registry::SOURCE_CONTRACT_REVISION,
-        policy_revision: 1,
-        text_policy: policy,
-    }
-}
-
 #[test]
-fn only_retainable_content_can_be_authored() {
-    let retained = crate::ai_agent::source::owner_text_policy(1, false);
-    let source = AuthoredSkillSource::new(
-        "owner",
-        retained.clone(),
-        native_source(Some(retained.clone())),
-    )
-    .unwrap();
-    assert!(!source.policy.independent_fact_allowed);
-    source.validate("owner").unwrap();
-    assert!(source.validate("someone-else").is_err());
-    let mut no_copy = retained.clone();
-    no_copy.no_copy = true;
-    no_copy.derived_visible_text_allowed = false;
-    no_copy.no_export = true;
-    assert!(AuthoredSkillSource::new("owner", no_copy, native_source(None)).is_err());
-    let mut media = retained.clone();
-    media.class = desk_agent_protocol::ai_agent::source::SourcePolicyClass::Media;
-    assert!(AuthoredSkillSource::new("owner", media, native_source(None)).is_err());
-    let mut transient = retained;
-    transient.history_retention_allowed = false;
+fn authoring_needs_owner_data_but_not_a_model_archive() {
+    let mut session = main_session(TriggerOrigin::User);
+    let draft =
+        call(json!({"name":"example","description":"sample","body":"steps","reason":"asked"}));
+    assert!(parse(&session, &draft, &Default::default()).is_ok());
+    session.agent_data.as_mut().unwrap().temporary = true;
+    assert!(!exposed(&session));
     assert_eq!(
-        AuthoredSkillSource::new("owner", transient, native_source(None)).unwrap_err(),
-        NOT_RETAINABLE
+        parse(&session, &draft, &Default::default()).unwrap_err(),
+        UNAVAILABLE
     );
+    assert!(temporary_call(&session, PROPOSE_TOOL));
+    assert!(!temporary_call(&session, REMOVE_TOOL));
+    session.agent_data = None;
+    assert!(!exposed(&session));
+    assert!(parse(&session, &draft, &Default::default()).is_err());
 }
 
 #[test]
@@ -533,12 +509,22 @@ fn a_removal_is_reviewed_as_its_own_operation() {
     let mut update = proposal("body");
     update.kind = SkillProposalKind::Update;
     update.base_version = Some(2);
-    assert_eq!(
-        candidate(&session, &update, &delegation(), NOW)
-            .unwrap()
-            .tool_name,
-        PROPOSE_TOOL
-    );
+    update.files.push(SkillFileInput {
+        path: "scripts/check.sh".into(),
+        text: "df -h".into(),
+    });
+    let candidate = candidate(&session, &update, &delegation(), NOW).unwrap();
+    assert_eq!(candidate.tool_name, PROPOSE_TOOL);
+    let view = crate::approval_review::ReviewModelView::from_candidate(&candidate).unwrap();
+    let wire = serde_json::to_value(view).unwrap();
+    let action: serde_json::Value =
+        serde_json::from_str(wire["action_json"].as_str().unwrap()).unwrap();
+    assert_eq!(action["operation"], "update_personal_skill");
+    assert_eq!(action["base_version"], 2);
+    assert_eq!(action["skill_md"], update.skill_md);
+    assert_eq!(action["files"], json!(update.files));
+    assert_eq!(action["reason"], update.reason);
+    assert_eq!(action["device_actions_authorized"], false);
     assert!(APPROVAL_REVIEW_SYSTEM_PROMPT.contains("delete_personal_skill"));
 }
 

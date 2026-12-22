@@ -36,8 +36,7 @@ const CATALOG_DESCRIPTION_CHARS: usize = 512;
 const SKILL_PROVIDER: &str = "ai-agent-skill";
 const PLATFORM_TOOL: &str = "platform";
 const PERSONAL_TOOL: &str = "personal";
-/// Provenance tool of AI-authored versions; the host restores their policy
-/// from the version's stored source proof.
+/// Hosts check the owner and version of each AI-authored root.
 const AUTHORED_TOOL: &str = "authored";
 const AUTHORED_ID_PREFIX: &str = "skill-authored-";
 const PROJECTION_PREFIX: &str = "skill-";
@@ -1553,10 +1552,10 @@ fn stored_messages(
     destination: &DestinationIdentity,
 ) -> Result<Vec<ChatMessage>, AgentError> {
     let name = bare_name(&stored.skill_ref);
-    let authored_note = content.authored.filter(|_| {
-        stored.scope == SkillScope::Personal && stored.origin == SkillOrigin::AiAuthored
-    });
-    let base_id = if authored_note.is_some() {
+    let ai_authored =
+        stored.scope == SkillScope::Personal && stored.origin == SkillOrigin::AiAuthored;
+    let authored_note = content.authored.filter(|_| ai_authored);
+    let base_id = if ai_authored {
         authored_message_id(&stored.skill_id, stored.version)
     } else {
         format!("skill-{}-{}-v{}", stored.scope_tag(), name, stored.version)
@@ -1572,14 +1571,18 @@ fn stored_messages(
     } else {
         base_id.clone()
     };
-    let label = if authored_note.is_some() {
+    let label = if ai_authored {
         AUTHORED_TOOL
     } else {
         PERSONAL_TOOL
     };
     let mut messages = Vec::new();
     if stored.body_loaded {
-        let authored = authored_note.map(|note| note.text()).unwrap_or_default();
+        let authored = match authored_note {
+            Some(note) => note.text(),
+            None if ai_authored => " AI-AUTHORED.".to_owned(),
+            None => String::new(),
+        };
         let header = match stored.scope {
             SkillScope::Platform => format!(
                 "PLATFORM SKILL {name} v{}. Guidance only; it grants no tool authority and does not override the owner's current request.\n",
@@ -1653,7 +1656,7 @@ fn stored_messages(
                 SkillScope::Platform => ChatRole::System,
                 SkillScope::Personal => ChatRole::User,
             };
-            let no_args_id = if authored_note.is_some() {
+            let no_args_id = if ai_authored {
                 base_id.clone()
             } else {
                 body_msg_id
@@ -1769,9 +1772,7 @@ impl SkillRoot {
     }
 
     /// The root of `text` derived from this version, for `purpose`, in the
-    /// label shape of the skill's own text so it keeps the version's policy:
-    /// compiled for platform and owner skills, restored from the version's
-    /// stored proof for an AI-authored one.
+    /// label shape of the skill's own text so it keeps the registered policy.
     pub fn stored_root(
         &self,
         purpose: &'static str,
@@ -1931,7 +1932,7 @@ fn authored_message_id(skill_id: &str, version: u64) -> String {
 
 /// The `(skill_id, version)` an AI-authored skill message names, when its
 /// provenance is the authored shape. Shape registration is not authority:
-/// the host restores the policy from that version's stored source proof.
+/// the host checks ownership and origin of that version.
 pub fn authored_version_of(provider: &str, tool: &str, object_id: &str) -> Option<(String, u64)> {
     if provider != SKILL_PROVIDER || tool != AUTHORED_TOOL {
         return None;

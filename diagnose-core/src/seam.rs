@@ -73,6 +73,8 @@ pub struct ModelRequest {
     /// frozen with `custom_redaction`; the egress projection puts their
     /// placeholders back. Never serialized.
     pub known_secrets: std::sync::Arc<crate::redaction::KnownSecrets>,
+    /// Host-only current definitions for model ingress. Never sent or budgeted.
+    pub recovery_tools: Option<std::sync::Arc<[crate::registry::RegisteredTool]>>,
     /// Host-only: every tool-call id the session's conversation holds. A
     /// response repeating one gets a fresh id at the host's ingress
     /// ([`crate::tool_call_ids`]). Never serialized.
@@ -196,6 +198,7 @@ impl ModelRequest {
             caller_output_hard_cap: None,
             custom_redaction: crate::redaction::custom::installed(),
             known_secrets: Default::default(),
+            recovery_tools: None,
             issued_call_ids: Default::default(),
             authorization_history: None,
         }
@@ -2104,6 +2107,7 @@ mod tests {
             caller_output_hard_cap: None,
             custom_redaction: crate::redaction::CustomRules::none(),
             known_secrets: Default::default(),
+            recovery_tools: None,
             issued_call_ids: Default::default(),
             authorization_history: None,
         };

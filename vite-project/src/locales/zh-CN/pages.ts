@@ -3707,6 +3707,7 @@ export default {
     'pages.agentSkills.proposal.reject': "拒绝",
     'pages.agentSkills.proposal.conflictedNote': "Skill 已被修改，请让智能体基于新版本重新提议。",
     'pages.agentSkills.proposal.removalConflictedNote': "Skill 已改动、删除或不再由 AI 编写，未执行。",
+    'pages.agentSkills.proposal.fullContent': "完整内容",
     'pages.agentSkills.proposal.deleteIrreversible': "删除后无法恢复",
     'pages.agentSkills.proposal.changed': "提议状态已变化，已重新加载。",
     'pages.agentSkills.proposal.pendingTitle': "待你决定的 Skill 提议",

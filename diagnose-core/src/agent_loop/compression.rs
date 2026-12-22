@@ -43,6 +43,7 @@ fn build_compression_request(
         caller_output_hard_cap: Some(i64::from(plan.policy.summary_max_output_tokens)),
         custom_redaction: crate::redaction::custom::installed(),
         known_secrets: deps.known_secrets.clone(),
+        recovery_tools: None,
         issued_call_ids: Default::default(),
         authorization_history: None,
     })

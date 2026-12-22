@@ -262,13 +262,19 @@ pub fn normalize_model_turn(
             .as_ref()
             .map(crate::ui_references::UiReferenceState::device_alias_map)
             .unwrap_or_default();
-        normalize_turn_tools_with_devices(turn, &request.tools, &device_aliases);
+        normalize_turn_tools_with_devices(
+            turn,
+            &request.tools,
+            request.recovery_tools.as_deref().unwrap_or_default(),
+            &device_aliases,
+        );
     }
 }
 
 /// What [`normalize_model_turn`] needs from an agent request, captured before
 /// a seam moves the request into its provider call.
 pub struct AgentTurnIngress {
+    recovery_tools: Option<std::sync::Arc<[crate::registry::RegisteredTool]>>,
     tools: Vec<crate::chat::ToolSpec>,
     issued_call_ids: std::collections::BTreeSet<String>,
     device_aliases: std::collections::BTreeMap<String, String>,
@@ -279,6 +285,7 @@ impl AgentTurnIngress {
     pub fn capture(request: &crate::seam::ModelRequest) -> Option<Self> {
         (request.use_case == crate::model_profile::ModelUseCase::Agent).then(|| Self {
             tools: request.tools.clone(),
+            recovery_tools: request.recovery_tools.clone(),
             issued_call_ids: request.issued_call_ids.clone(),
             device_aliases: request
                 .ui_references
@@ -290,21 +297,31 @@ impl AgentTurnIngress {
 
     pub fn apply(&self, turn: &mut crate::chat::ModelTurn) {
         crate::tool_call_ids::make_unique(turn, &self.issued_call_ids);
-        normalize_turn_tools_with_devices(turn, &self.tools, &self.device_aliases);
+        normalize_turn_tools_with_devices(
+            turn,
+            &self.tools,
+            self.recovery_tools.as_deref().unwrap_or_default(),
+            &self.device_aliases,
+        );
     }
 }
 
 pub fn normalize_turn_tools(turn: &mut crate::chat::ModelTurn, tools: &[crate::chat::ToolSpec]) {
-    normalize_turn_tools_with_devices(turn, tools, &std::collections::BTreeMap::new());
+    normalize_turn_tools_with_devices(turn, tools, &[], &std::collections::BTreeMap::new());
 }
 
 fn normalize_turn_tools_with_devices(
     turn: &mut crate::chat::ModelTurn,
     tools: &[crate::chat::ToolSpec],
+    recovery_tools: &[crate::registry::RegisteredTool],
     device_aliases: &std::collections::BTreeMap<String, String>,
 ) {
     for call in &mut turn.tool_calls {
-        let Some(spec) = tools.iter().find(|tool| tool.name == call.name) else {
+        let Some(spec) = tools
+            .iter()
+            .chain(recovery_tools.iter().map(|tool| &tool.spec))
+            .find(|tool| tool.name == call.name)
+        else {
             continue;
         };
         let Ok(mut value) = serde_json::from_str::<Value>(&call.arguments_json) else {
@@ -637,6 +654,44 @@ mod turn_tests {
                 })
                 .collect(),
             ..Default::default()
+        }
+    }
+
+    #[test]
+    fn both_ingress_paths_use_only_the_current_recovery_definitions() {
+        let mut request = request(&[]);
+        let mut tool = crate::ai_agent::ai_agent_provider_registry()
+            .capability_for_tool("inspect_desktop_ui")
+            .unwrap()
+            .registered_tool();
+        crate::request_devices::add_target_selector(&mut tool, false);
+        request.recovery_tools = Some(vec![tool].into());
+        request.issued_call_ids.insert("call-0".into());
+        let input = json!({"target_ref":"a","query":"test","extra":true});
+        for capture in [true, false] {
+            let mut turn = turn(&[
+                ("inspect_desktop_ui", input.clone()),
+                ("unknown", input.clone()),
+            ]);
+            if capture {
+                AgentTurnIngress::capture(&request)
+                    .unwrap()
+                    .apply(&mut turn);
+            } else {
+                normalize_model_turn(&mut turn, &request);
+            }
+            let first = &turn.tool_calls[0];
+            assert_ne!(first.id, "call-0");
+            assert_eq!(
+                serde_json::from_str::<Value>(&first.arguments_json).unwrap(),
+                json!({"target_ref":"a","query":"test"})
+            );
+            assert_eq!(
+                turn.provider_meta.normalized_inputs[&first.id].original,
+                input.to_string()
+            );
+            assert_eq!(turn.tool_calls[1].arguments_json, input.to_string());
+            assert!(request.tools.is_empty());
         }
     }
 

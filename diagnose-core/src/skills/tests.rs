@@ -612,13 +612,28 @@ fn ai_authored_versions_carry_their_note_and_the_authored_label_shape() {
             ),
             Some(("abc123".to_owned(), 2))
         );
-        // Shape registration only; the host restores the stored proof.
+        // The host also checks the stored version and owner.
         let registered = registered_leaf(label, 1, SOURCE_CONTRACT_REVISION)
             .unwrap()
             .unwrap();
         assert_eq!(registered.contract, RegisteredSourceContract::AuthoredSkill);
         assert!(!registered.policy.history_retention_allowed);
     }
+    let mut without_note = catalog.clone();
+    without_note.loaded[0].authored = None;
+    let messages = state
+        .project(1, owner_proof(), &destination(), &without_note)
+        .unwrap();
+    assert!(messages[1].text.contains("AI-AUTHORED"));
+    assert_eq!(
+        messages[1]
+            .data_envelope
+            .as_ref()
+            .unwrap()
+            .provenance
+            .source_tool_name,
+        "authored"
+    );
     // Owner-saved content keeps the personal shape, and forged ids are refused.
     assert!(authored_version_of(SKILL_PROVIDER, PERSONAL_TOOL, "skill-authored-abc-v1").is_none());
     for forged in [
@@ -636,7 +651,7 @@ fn ai_authored_versions_carry_their_note_and_the_authored_label_shape() {
 
 /// Stored skill names and descriptions keep their skill's policy: the
 /// catalogue cites each skill's root, and an AI-authored skill's root names
-/// its version so hosts restore that version's proof.
+/// its version so hosts can check ownership.
 #[test]
 fn the_catalogue_cites_each_stored_skill_root() {
     use crate::ai_agent::source_registry::{

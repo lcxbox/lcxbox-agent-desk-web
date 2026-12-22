@@ -62,6 +62,58 @@ fn session(call_id: &str, arguments: &serde_json::Value) -> PersistedAgentSessio
         "2026-11-14T00:00:00Z",
     );
     session.surface = AgentSessionSurface::AiAgent;
+    use desk_agent_protocol::ai_agent::user_instructions::{AgentDataSettings, UserInstructions};
+    use desk_diagnose_core::ai_agent::{
+        data_control::AgentDataSession, history::AgentRetrievalBudget,
+    };
+    let (actor, root, device) = (ACTOR, "chat", "device");
+    session.agent_data = Some(Box::new(AgentDataSession {
+        limits: Box::default(),
+        temporary: false,
+        source_device_ref: device.into(),
+        source_instance_id: None,
+        current_actor_input_seq: 1,
+        current_input_recorded_at_unix_ms: 100,
+        current_input_timezone: "UTC".into(),
+        instructions: desk_diagnose_core::ai_agent::settings::freeze_instructions(
+            &UserInstructions::default(),
+            1,
+            100,
+        )
+        .unwrap(),
+        memory_state_generation: 1,
+        control_generation: 1,
+        current_memories: Vec::new(),
+        retrieval_budget: AgentRetrievalBudget::new("episode-1".into()).unwrap(),
+        retrieval_task_id: None,
+        history_access_scope: desk_diagnose_core::ai_agent::data_access::owner_history_scope(
+            actor,
+            root,
+            device,
+            1,
+            100,
+            "episode-1",
+            1,
+            &AgentDataSettings::default(),
+            "UTC",
+            false,
+        )
+        .unwrap(),
+        memory_access_scope: desk_diagnose_core::ai_agent::memory_access::owner_memory_scope(
+            actor,
+            root,
+            device,
+            1,
+            100,
+            "episode-1",
+            1,
+            &AgentDataSettings::default(),
+            false,
+        )
+        .unwrap(),
+        read_uses: Vec::new(),
+    }));
+
     session
         .begin_turn(
             "turn",
@@ -194,7 +246,7 @@ fn paused(waiting: &PersistedAgentSession) -> PersistedAgentSession {
 }
 
 #[tokio::test]
-async fn a_proposal_is_saved_with_its_proof_and_waits_in_its_turn() {
+async fn a_proposal_is_saved_and_waits_in_its_turn() {
     let db = db().await;
     let (receipt, next) = propose(&db, "call-1", args("disk-report", "Run df -h."), true)
         .await
@@ -211,8 +263,7 @@ async fn a_proposal_is_saved_with_its_proof_and_waits_in_its_turn() {
         (row.status.as_str(), row.kind.as_str()),
         ("pending", "create")
     );
-    let proof: AuthoredSkillSource = serde_json::from_str(&row.source_policy_json).unwrap();
-    proof.validate(ACTOR).unwrap();
+    assert_eq!(row.actor_id, ACTOR);
     assert_eq!(pending_count(&db).await, 1);
     let projected = review_proposal_on(&db, &next, &id).await.unwrap().unwrap();
     assert!(projected.skill_md.contains("Run df -h."));
@@ -224,20 +275,12 @@ async fn a_proposal_is_saved_with_its_proof_and_waits_in_its_turn() {
 }
 
 #[tokio::test]
-async fn a_proposal_without_a_retainable_proof_is_refused() {
+async fn content_is_reviewable_without_archived_output_but_requires_owner_data() {
     let db = db().await;
-    assert_eq!(
-        rejected_with(propose(&db, "call-1", args("a-skill", "x"), false).await),
-        authoring::NO_PROOF
-    );
-    let arguments = args("a-skill", "x");
+    let arguments = args("sample", "General guidance");
     let session = session("call-2", &arguments);
     let mut host = host(session.clone(), true);
-    let mut no_copy = policy();
-    no_copy.no_copy = true;
-    no_copy.no_export = true;
-    no_copy.derived_visible_text_allowed = false;
-    host.skill_source = Some((no_copy, native()));
+    host.data_eligible = false;
     let result = propose_on(
         &host,
         &db,
@@ -246,8 +289,55 @@ async fn a_proposal_without_a_retainable_proof_is_refused() {
         &Default::default(),
     )
     .await;
-    assert_eq!(rejected_with(result), authoring::NOT_RETAINABLE);
-    assert!(proposal::Entity::find().one(&db).await.unwrap().is_none());
+    assert_eq!(rejected_with(result), authoring::UNAVAILABLE);
+    assert_eq!(pending_count(&db).await, 0);
+    host.data_eligible = true;
+    let mut restricted = policy();
+    restricted.no_copy = true;
+    restricted.no_export = true;
+    restricted.derived_visible_text_allowed = false;
+    host.skill_source = Some((restricted, native()));
+    propose_on(
+        &host,
+        &db,
+        &session,
+        &call("call-2", &arguments),
+        &Default::default(),
+    )
+    .await
+    .unwrap();
+    propose(
+        &db,
+        "call-3",
+        args("without-archive", "Verify the result."),
+        false,
+    )
+    .await
+    .unwrap();
+    assert_eq!(pending_count(&db).await, 2);
+}
+
+#[tokio::test]
+async fn sensitive_fields_and_unreviewable_files_fail_before_review() {
+    let db = db().await;
+    for (i, path) in [
+        "references/.DS_Store",
+        "assets/icon.png",
+        "scripts/ghp_abcdefghijklmnopqrstuvwxyz0123456789.sh",
+        "references/normal.md",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let mut input = args("example", "Verify the result.");
+        input["files"][0]["path"] = serde_json::json!(path);
+        if i == 3 {
+            input["reason"] = serde_json::json!("TOKEN=ghp_abcdefghijklmnopqrstuvwxyz0123456789");
+        }
+        let reason = rejected_with(propose(&db, &format!("c{i}"), input, false).await);
+        assert!(!reason.contains("ghp_"));
+    }
+    assert_eq!(pending_count(&db).await, 0);
 }
 
 #[tokio::test]
@@ -350,10 +440,6 @@ async fn an_approved_proposal_becomes_an_ai_authored_version_and_tells_the_turn(
         version.proposal_id.as_deref(),
         Some(row.proposal_id.as_str())
     );
-    assert_eq!(
-        version.source_policy_json.as_deref(),
-        Some(row.source_policy_json.as_str())
-    );
     // The waiting turn receives exactly one decision receipt.
     assert!(host.calls().contains(&Call::Lock("chat".into())));
     let written = host.written_states.lock().unwrap().clone();
@@ -394,19 +480,12 @@ async fn an_approved_proposal_becomes_an_ai_authored_version_and_tells_the_turn(
     .unwrap();
     label.provenance.source_provider_id = "ai-agent-skill".into();
     label.provenance.source_tool_name = "authored".into();
-    assert_eq!(
-        authored_policy_on(&db, ACTOR, &label).await.unwrap(),
-        Some(
-            AuthoredSkillSource::new(ACTOR, policy(), native())
-                .unwrap()
-                .policy
-        )
-    );
-    assert_eq!(authored_policy_on(&db, "2", &label).await.unwrap(), None);
+    assert!(owns_authored_version_on(&db, ACTOR, &label).await.unwrap());
+    assert!(!owns_authored_version_on(&db, "2", &label).await.unwrap());
     // A manual edit is owner content again and restores no AI policy.
     update_from_manual(&db, "disk-report", &skill.skill_id, skill.revision as u64).await;
     label.provenance.source_object_id = Some(format!("skill-authored-{}-v2", skill.skill_id));
-    assert_eq!(authored_policy_on(&db, ACTOR, &label).await.unwrap(), None);
+    assert!(!owns_authored_version_on(&db, ACTOR, &label).await.unwrap());
 }
 
 async fn update_from_manual(db: &DatabaseConnection, name: &str, skill_id: &str, revision: u64) {
@@ -442,7 +521,7 @@ async fn update_from_manual(db: &DatabaseConnection, name: &str, skill_id: &str,
         .await
         .unwrap()
         .unwrap();
-    assert!(version.source_policy_json.is_none());
+    assert!(version.proposal_id.is_none());
 }
 
 #[tokio::test]
@@ -883,7 +962,7 @@ async fn only_agent_written_versions_can_be_removed() {
         .unwrap()
         .unwrap();
     assert_eq!(row.reason, "");
-    assert_eq!(row.source_policy_json, "null");
+    assert!(row.base_version.is_some());
     // An AI decision keeps only the reviewer's closed code; its receipt in
     // the conversation carries the full reason.
     let (decided, recorder) = decide(&db, &waiting, true, ai_decider("The owner named it.")).await;

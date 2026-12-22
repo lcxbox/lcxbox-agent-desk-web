@@ -97,7 +97,6 @@ fn invalid_row() -> SkillStoreError {
 pub struct VersionSource {
     pub origin: SkillOrigin,
     pub proposal_id: Option<String>,
-    pub source_policy_json: Option<String>,
     pub scan_summary_json: Option<String>,
 }
 
@@ -106,7 +105,6 @@ impl VersionSource {
         Self {
             origin,
             proposal_id: None,
-            source_policy_json: None,
             scan_summary_json,
         }
     }
@@ -233,7 +231,6 @@ fn version_row(
         version: Set(number),
         origin: Set(origin_name(source.origin).into()),
         proposal_id: Set(source.proposal_id.clone()),
-        source_policy_json: Set(source.source_policy_json.clone()),
         scan_summary_json: Set(source.scan_summary_json.clone()),
         description: Set(package.description.clone()),
         compatibility: Set(package.compatibility.clone()),

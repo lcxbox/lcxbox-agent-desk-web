@@ -24,6 +24,8 @@ Nested `metadata`, `compatibility` lists, `disable-model-invocation`, `user-invo
 
 You can ask the agent to save what it learned as a personal skill. Its proposal shows as a card in the conversation and is decided by the conversation's approval mode: AI review by default, otherwise you approve or reject on the card. Once it is decided, the card is removed and the agent's proposal shows the result. The turn ends when the proposal is submitted, and the agent continues once it is decided; new messages you send meanwhile wait in the queue, and Stop withdraws the proposal.
 
+The agent can turn lessons from device checks or screenshots into reusable steps for a personal skill. Check the instructions, scripts and files for private details, device identifiers and credentials. The system blocks recognized credentials. AI review checks the proposed content as part of the same decision. When reviewing an update yourself, expand the full content below the changes to check retained files before approving.
+
 You can also ask the agent to disable or delete a skill it wrote, with the same approval; skills you imported or edited are not included. A disabled skill can be enabled again, while deletion cannot be undone. Your own requests can propose, including the agent continuing one after a permission decision, a command or task result, a subagent report, or your answer to its questions; so can subagents you delegate directly. Continuations after a skill, scheduled task or directory decision and temporary conversations cannot.
 
 Misleading text in pages, issues, files, or logs could be written into a skill, so review AI-written skills in **My skills**.

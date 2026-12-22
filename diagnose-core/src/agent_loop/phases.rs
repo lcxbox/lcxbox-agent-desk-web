@@ -605,6 +605,8 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
     // A load earlier in the batch may already have promoted a pending name.
     // Recheck current eligibility without ever expanding the issuing request.
     let mut unadvertised = HashSet::new();
+    let mut resume_recovered = HashSet::new();
+    let mut recoverable = Vec::<RegisteredTool>::new();
     let released_tool = session
         .released_permission_call
         .as_ref()
@@ -614,6 +616,15 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
             for call in &session.conversation[issuing].tool_calls {
                 if session.unadvertised_call_ids.contains(&call.id) {
                     unadvertised.insert(call.name.clone());
+                    if (call.id == released.tool_call_id
+                        || released.pending_call_ids.contains(&call.id))
+                        && session
+                            .capability_disclosure
+                            .recovered_call_ids
+                            .contains(&call.id)
+                    {
+                        resume_recovered.insert(call.name.clone());
+                    }
                     continue;
                 }
                 if (call.id == released.tool_call_id
@@ -683,7 +694,7 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                     ))
                 || (active_delegation && crate::subagent::tools::effect(name).is_some())
                 || (planning_goal_pin && name == crate::goal_tools::REQUEST_GOAL_TOOL_NAME);
-            proactively_pinned
+            let shown = proactively_pinned
                 || session
                     .capability_disclosure
                     .loaded_tool_names
@@ -692,7 +703,13 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                 || session
                     .capability_disclosure
                     .recent_events
-                    .contains_key(name)
+                    .contains_key(name);
+            if (!shown || resume_recovered.contains(name))
+                && session.capability_disclosure.used_tool_names.contains(name)
+            {
+                recoverable.push((*tool).clone());
+            }
+            shown
         });
     }
     let mut raw_provider_exposed = exposed
@@ -882,8 +899,35 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
         exposed.extend(
             definition_registry
                 .iter()
-                .filter(|tool| selected.iter().any(|name| name == tool.name())),
+                .filter(|tool| selected.advertised.iter().any(|name| name == tool.name())),
         );
+        // Only current, callable or requestable definitions can be reinstated.
+        // Historical entries added solely for prefix stability carry no authority.
+        if !adjustment && !goal_control_only && planning_goal.is_none() {
+            recoverable.extend(
+                definition_registry
+                    .iter()
+                    .filter(|tool| {
+                        let name = tool.name();
+                        session.capability_disclosure.used_tool_names.contains(name)
+                            && (selected.budget_omitted.contains(name)
+                                || resume_recovered.contains(name))
+                            && step_inventory.as_deref().is_some_and(|items| {
+                                items
+                                    .iter()
+                                    .any(|item| item.tool_name == name && item.callable())
+                            })
+                            && raw_provider_exposed
+                                .iter()
+                                .chain(&permission_candidates)
+                                .any(|current| current.name() == name)
+                            && deps
+                                .provider_registry
+                                .is_some_and(|r| r.capability_for_tool(name).is_some())
+                    })
+                    .cloned(),
+            );
+        }
         // Definition state participates in the same fenced session contract.
         deps.session_seam.save(session).await?;
     }
@@ -917,6 +961,7 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
     };
     if let Some((tool, _)) = &offered_command_tool {
         exposed.retain(|candidate| candidate.name() != tool.name());
+        recoverable.retain(|candidate| candidate.name() != tool.name());
         exposed.push(tool);
     }
     if adjustment {
@@ -926,9 +971,9 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
         entry.policy_key == pinned_context.key()
             && (entry.checkpoint.is_some() || entry.tools.needs_history())
     }) {
-        exposed.retain(|tool| {
-            tool.name() != crate::conversation_history::LOAD_CONVERSATION_HISTORY_TOOL_NAME
-        });
+        let history = crate::conversation_history::LOAD_CONVERSATION_HISTORY_TOOL_NAME;
+        exposed.retain(|tool| tool.name() != history);
+        recoverable.retain(|tool| tool.name() != history);
     }
     let has_session_attachments = !session.owner_uploads.is_empty()
         || !session.visual_evidence.is_empty()
@@ -940,7 +985,12 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                 || message.attachment_read.is_some()
         })
         || session.ui_references.has_attachment_aliases();
+    if terminal_input_selected {
+        recoverable.retain(|tool| tool.name() != terminal_input::TOOL);
+    }
     if !has_session_attachments {
+        recoverable
+            .retain(|tool| tool.name() != crate::conversation_attachment::READ_ATTACHMENT_TOOL);
         exposed.retain(|tool| tool.name() != crate::conversation_attachment::READ_ATTACHMENT_TOOL);
     }
     let require_tool_choice = goal_control_only;
@@ -972,6 +1022,11 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
             exposed.push(tool);
         }
         exposed.retain(|tool| !unadvertised.contains(tool.name()));
+        exposed.extend(
+            recoverable
+                .iter()
+                .filter(|tool| resume_recovered.contains(tool.name())),
+        );
         let mut display_sink =
             crate::device_display::DisplaySink::from_session(sink, session, &request_devices, None);
         let outcome = crate::future::checked_boxed(|| {
@@ -1919,6 +1974,7 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                 caller_output_hard_cap: None,
                 custom_redaction,
                 known_secrets,
+                recovery_tools: None,
                 issued_call_ids: session.issued_call_ids(),
                 authorization_history: None,
             });
@@ -2391,7 +2447,21 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                         .model
                         .model_egress_policy()?
                         .map(|policy| policy.export_authorization_id);
-                    let model_tool_definitions = request
+                    // Context preparation may have committed a checkpoint in this step.
+                    if !completion_only {
+                        recoverable.retain(|tool| {
+                            session
+                                .capability_disclosure
+                                .used_tool_names
+                                .contains(tool.name())
+                                && !request.tools.iter().any(|spec| spec.name == tool.name())
+                        });
+                        if !recoverable.is_empty() {
+                            request.recovery_tools = Some(recoverable.into());
+                        }
+                    }
+                    let recovery_tools = request.recovery_tools.clone();
+                    let mut model_tool_definitions = request
                         .tools
                         .iter()
                         .cloned()
@@ -2519,6 +2589,18 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                         control_export_authorization.as_deref(),
                     );
                     model_controls.retain_called_targets(&session.ui_references, &turn.tool_calls);
+                    let advertised_count = owned_exposed.len();
+                    let mut recovered_names = HashSet::new();
+                    for tool in recovery_tools.as_deref().unwrap_or_default() {
+                        if turn.tool_calls.iter().any(|call| call.name == tool.name())
+                            && recovered_names.insert(tool.name().to_owned())
+                        {
+                            let mut spec = tool.spec.clone();
+                            crate::ui_model_ids::project_tool(&mut spec);
+                            model_tool_definitions.insert(spec.name.clone(), spec);
+                            owned_exposed.push(tool.clone());
+                        }
+                    }
                     let tool_batch = crate::model_observability::tool::ToolBatch::new(
                         observation.clone(),
                         &turn.tool_calls,
@@ -2801,7 +2883,7 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                     }
 
                     let tools: ToolPhase<'a> = crate::future::phase(|| async move {
-                        let exposed = owned_exposed.iter().collect::<Vec<_>>();
+                        let exposed = owned_exposed[..advertised_count].iter().collect::<Vec<_>>();
                         let permission_candidates = owned_permission_candidates.as_slice();
                         let deferred_builtin_tools = owned_deferred_builtins.as_slice();
                         let _observation_preflight = _observation_preflight;
@@ -2854,7 +2936,16 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                                 staged.unadvertised_call_ids = turn
                                     .tool_calls
                                     .iter()
-                                    .filter(|call| !model_tool_definitions.contains_key(&call.name))
+                                    .filter(|call| {
+                                        recovered_names.contains(&call.name)
+                                            || !model_tool_definitions.contains_key(&call.name)
+                                    })
+                                    .map(|call| call.id.clone())
+                                    .collect();
+                                staged.capability_disclosure.recovered_call_ids = turn
+                                    .tool_calls
+                                    .iter()
+                                    .filter(|call| recovered_names.contains(&call.name))
                                     .map(|call| call.id.clone())
                                     .collect();
                                 ChatMessage::agent_tool_calls_with_replay(

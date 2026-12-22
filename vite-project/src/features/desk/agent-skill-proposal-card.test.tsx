@@ -15,8 +15,8 @@ const created: SkillProposalView = {
     createdAtMs: 0, revision: 3, awaitingOwner: true,
 };
 const updated: SkillProposalView = {
-    ...created, proposalId: 'p2', kind: 'update', baseSkillId: 's1', baseVersion: 2, skillMd: '', files: [],
-    diff: [{ path: 'SKILL.md', change: 'modified', truncated: false,
+    ...created, proposalId: 'p2', kind: 'update', baseSkillId: 's1', baseVersion: 2,
+    diff: [{ path: 'SKILL.md', change: 'modified', truncated: true,
         hunks: [{ oldStart: 3, newStart: 3, lines: [{ op: 'remove', text: 'Old step' }, { op: 'add', text: 'New step' }] }] }],
 };
 const disabling: SkillProposalView = {
@@ -62,6 +62,15 @@ describe('skill proposal card', () => {
         render(<SkillProposalCard proposal={updated} onRefresh={vi.fn()} />);
         const card = screen.getByRole('article', { name: 'disk-cleanup' });
         expect(within(card).getByText('New version')).toBeInTheDocument();
+        const full = within(card).getByRole('button', { name: 'Full content' });
+        expect(full).toHaveAttribute('aria-expanded', 'false');
+        fireEvent.click(full);
+        expect(full).toHaveAttribute('aria-expanded', 'true');
+        expect(within(card).getByText(/Free space safely/)).toBeInTheDocument();
+        fireEvent.click(within(card).getByRole('button', { name: 'scripts/clean.sh' }));
+        expect(within(card).getByText('du -sh /tmp')).toBeInTheDocument();
+        fireEvent.click(full);
+        expect(full).toHaveAttribute('aria-expanded', 'false');
         const diff = within(card).getByRole('group', { name: 'SKILL.md' });
         expect(diff.querySelector('[data-op="remove"]')).toHaveTextContent('Old step');
         expect(diff.querySelector('[data-op="add"]')).toHaveTextContent('New step');
@@ -69,6 +78,12 @@ describe('skill proposal card', () => {
         fireEvent.click(within(card).getByRole('button', { name: 'Reject' }));
         await waitFor(() => expect(api.decideAiAgentSkillProposal).toHaveBeenCalledWith({ proposalId: 'p2', approve: false, expectedRevision: 3 }));
         expect(await within(card).findByText('Rejected')).toBeInTheDocument();
+    });
+
+    it('shows the complete update directly when there is no diff', () => {
+        render(<SkillProposalCard proposal={{ ...updated, diff: [] }} onRefresh={vi.fn()} />);
+        expect(screen.getByRole('button', { name: 'SKILL.md' })).toHaveAttribute('aria-expanded', 'true');
+        expect(screen.queryByRole('button', { name: 'Full content' })).toBeNull();
     });
 
     it('refreshes a stale proposal after a revision conflict', async () => {

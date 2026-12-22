@@ -124,6 +124,16 @@ async fn approval_exposes_without_load_and_last_use_refreshes_next_request() {
     .await
     .unwrap();
     assert_eq!(tools.reads.get(), 1);
+    assert!(
+        session
+            .inner
+            .borrow()
+            .as_ref()
+            .unwrap()
+            .capability_disclosure
+            .used_tool_names
+            .contains("inspect_desktop_session")
+    );
     let requests = requests.borrow();
     assert_eq!(requests[0].messages[0].text, requests[1].messages[0].text);
     for request in requests.iter() {
@@ -176,72 +186,101 @@ async fn approval_exposes_without_load_and_last_use_refreshes_next_request() {
 /// name from the capability index.
 #[tokio::test]
 async fn callable_tools_beyond_the_definition_budget_do_not_fail_the_turn() {
-    let (mut initial, providers, snapshot) = crate::grant_disclosure::tests::fixture();
-    initial.latest_input_seq = 1;
-    initial.focus_epoch.input_revision = 1;
-    let scope = initial.scope_snapshot.clone();
-    let target = providers
-        .capability_for_tool("inspect_desktop_session")
-        .unwrap()
-        .registered_tool();
-    let inventory = vec![crate::capability_availability::CapabilityAvailability {
-        provider_id: snapshot.grants[0].provider_id.clone(),
-        capability_id: snapshot.grants[0].capability_id.clone(),
-        tool_name: target.name().into(),
-        compiled: true,
-        enabled: true,
-        connected: true,
-        ready: true,
-        reason: None,
-    }];
-    let session = MemSession {
-        inner: RefCell::new(Some(initial)),
-        ..Default::default()
-    };
-    let requests = Rc::new(RefCell::new(vec![]));
-    let model = ScriptModel {
-        turns: RefCell::new([answer("done")].into()),
-        requests: requests.clone(),
-    };
-    // The granted, callable tool's definition alone exceeds the byte budget.
-    let mut target = target;
-    target
-        .spec
-        .description
-        .push_str(&" ".repeat(crate::capability_disclosure::MAX_ADVERTISED_PROVIDER_TOOL_BYTES));
-    let tools = GrantTools {
-        snapshot: RefCell::new(snapshot),
-        reads: std::cell::Cell::new(0),
-    };
-    let mut registry = vec![target];
-    registry.extend(crate::capability_disclosure::capability_discovery_tool_registry());
-    let clock = || "1970-01-01T00:00:00.500Z".to_string();
-    let mut deps = deps(&session, &model, &tools, &registry, &clock);
-    deps.provider_registry = Some(&providers);
-    deps.capability_inventory = Some(&inventory);
-    let outcome = run_agent_turn(
-        &deps,
-        ClaimTurnParams {
-            current_pdp_scope: scope,
-            ..claim()
-        },
-        ChatMessage::text("u", ChatRole::User, "inspect the session"),
-        &mut NullTurnSink,
-    )
-    .await
-    .unwrap();
-    assert_eq!(outcome, LoopOutcome::Answered("done".into()));
-    let requests = requests.borrow();
-    assert!(
-        !requests[0]
-            .tools
-            .iter()
-            .any(|tool| tool.name == "inspect_desktop_session")
-    );
-    assert!(requests[0].messages.iter().any(|message| {
-        message.text.contains("callable_when_loaded_now")
-            && message.text.contains("inspect_desktop_session")
-    }));
+    for (used, compacted) in [(false, false), (true, false), (true, true)] {
+        let (mut initial, providers, snapshot) = crate::grant_disclosure::tests::fixture();
+        initial.latest_input_seq = 1;
+        initial.focus_epoch.input_revision = 1;
+        let scope = initial.scope_snapshot.clone();
+        let target = providers
+            .capability_for_tool("inspect_desktop_session")
+            .unwrap()
+            .registered_tool();
+        let inventory = vec![crate::capability_availability::CapabilityAvailability {
+            provider_id: snapshot.grants[0].provider_id.clone(),
+            capability_id: snapshot.grants[0].capability_id.clone(),
+            tool_name: target.name().into(),
+            compiled: true,
+            enabled: true,
+            connected: true,
+            ready: true,
+            reason: None,
+        }];
+        if used {
+            initial
+                .capability_disclosure
+                .record_model_use(target.name(), true);
+        }
+        if compacted {
+            initial.capability_disclosure.compact_working_set(6);
+        }
+        let session = MemSession {
+            inner: RefCell::new(Some(initial)),
+            ..Default::default()
+        };
+        let requests = Rc::new(RefCell::new(vec![]));
+        let model = ScriptModel {
+            turns: RefCell::new([direct_read("budget"), answer("done")].into()),
+            requests: requests.clone(),
+        };
+        // The granted, callable tool's definition alone exceeds the byte budget.
+        let mut target = target;
+        target.spec.description.push_str(
+            &" ".repeat(crate::capability_disclosure::MAX_ADVERTISED_PROVIDER_TOOL_BYTES),
+        );
+        let tools = GrantTools {
+            snapshot: RefCell::new(snapshot),
+            reads: std::cell::Cell::new(0),
+        };
+        let mut registry = vec![target];
+        registry.extend(crate::capability_disclosure::capability_discovery_tool_registry());
+        let clock = || "1970-01-01T00:00:00.500Z".to_string();
+        let mut deps = deps(&session, &model, &tools, &registry, &clock);
+        deps.provider_registry = Some(&providers);
+        deps.capability_inventory = Some(&inventory);
+        let outcome = run_agent_turn(
+            &deps,
+            ClaimTurnParams {
+                current_pdp_scope: scope,
+                ..claim()
+            },
+            ChatMessage::text("u", ChatRole::User, "inspect the session"),
+            &mut NullTurnSink,
+        )
+        .await
+        .unwrap();
+        assert_eq!(outcome, LoopOutcome::Answered("done".into()));
+        let requests = requests.borrow();
+        assert!(
+            !requests[0]
+                .tools
+                .iter()
+                .any(|tool| tool.name == "inspect_desktop_session")
+        );
+        assert!(requests[0].messages.iter().any(|message| {
+            message.text.contains("callable_when_loaded_now")
+                && message.text.contains("inspect_desktop_session")
+        }));
+
+        let expected = used && !compacted;
+        assert_eq!(tools.reads.get(), usize::from(expected));
+        assert_eq!(requests[0].recovery_tools.is_some(), expected);
+        let saved = session.inner.borrow();
+        let stored = saved.as_ref().unwrap();
+        assert!(stored.unadvertised_call_ids.iter().any(|id| id == "budget"));
+        assert_eq!(
+            stored
+                .capability_disclosure
+                .recovered_call_ids
+                .contains("budget"),
+            expected
+        );
+        assert!(stored.capability_disclosure.loaded_tool_names.is_empty());
+        assert!(tool_result(stored, "budget").contains(if expected {
+            "immutable observation"
+        } else {
+            "tool_not_advertised"
+        }));
+    }
 }
 
 struct ExactGrantModel(ScriptModel);
@@ -1055,121 +1094,158 @@ async fn a_refused_direct_call_is_closed_without_the_model_repeating_it() {
 }
 
 async fn decided_direct_call(approved: bool) {
-    let (session, providers, snapshot, inventory, target, scope) = call_time_case(true);
-    let requests = Rc::new(RefCell::new(vec![]));
-    let model = ScriptModel {
-        turns: RefCell::new([load_read(), direct_read("read"), answer("done")].into()),
-        requests: requests.clone(),
-    };
-    let tools = GrantTools {
-        snapshot: RefCell::new(snapshot),
-        reads: std::cell::Cell::new(0),
-    };
-    let mut registry = vec![target];
-    registry.extend(crate::capability_disclosure::capability_discovery_tool_registry());
-    let clock = || "1970-01-01T00:00:00.500Z".to_string();
-    let mut deps = deps(&session, &model, &tools, &registry, &clock);
-    deps.provider_registry = Some(&providers);
-    deps.capability_inventory = Some(&inventory);
-    let outcome = run_agent_turn(
-        &deps,
-        ClaimTurnParams {
-            current_pdp_scope: scope,
-            ..claim()
-        },
-        ChatMessage::text("u", ChatRole::User, "inspect the session"),
-        &mut NullTurnSink,
-    )
-    .await
-    .unwrap();
-    let LoopOutcome::PermissionRequested { request_id } = outcome else {
-        panic!("{outcome:?}")
-    };
-    assert_eq!(tools.reads.get(), 0, "nothing ran before approval");
-    {
-        let mut stored = session.inner.borrow_mut();
-        let stored = stored.as_mut().unwrap();
-        let [request] = stored.permission_requests.as_slice() else {
-            panic!("one proposal")
+    for (omitted, revoked) in [(false, false), (true, false), (true, true)] {
+        let (session, providers, snapshot, inventory, mut target, scope) = call_time_case(true);
+        if omitted {
+            let mut saved = session.inner.borrow_mut();
+            let disclosure = &mut saved.as_mut().unwrap().capability_disclosure;
+            disclosure.record_use(&[target.name().into()]);
+            disclosure.record_model_use(target.name(), true);
+            target.spec.description.push_str(
+                &" ".repeat(crate::capability_disclosure::MAX_ADVERTISED_PROVIDER_TOOL_BYTES),
+            );
+        }
+        let requests = Rc::new(RefCell::new(vec![]));
+        let model = ScriptModel {
+            turns: RefCell::new(if omitted {
+                [direct_read("read"), answer("done")].into()
+            } else {
+                [load_read(), direct_read("read"), answer("done")].into()
+            }),
+            requests: requests.clone(),
         };
-        assert_eq!(request.request_id, request_id);
-        assert_eq!(request.items[0].item_id, "read");
-        assert_eq!(request.items[0].tool_name, "inspect_desktop_session");
-        // The paused call keeps no result and is not reported as running.
-        assert!(
-            !stored
+        let tools = GrantTools {
+            snapshot: RefCell::new(snapshot),
+            reads: std::cell::Cell::new(0),
+        };
+        let mut registry = vec![target];
+        registry.extend(crate::capability_disclosure::capability_discovery_tool_registry());
+        let clock = || "1970-01-01T00:00:00.500Z".to_string();
+        let mut deps = deps(&session, &model, &tools, &registry, &clock);
+        deps.provider_registry = Some(&providers);
+        deps.capability_inventory = Some(&inventory);
+        let outcome = run_agent_turn(
+            &deps,
+            ClaimTurnParams {
+                current_pdp_scope: scope.clone(),
+                ..claim()
+            },
+            ChatMessage::text("u", ChatRole::User, "inspect the session"),
+            &mut NullTurnSink,
+        )
+        .await
+        .unwrap();
+        let LoopOutcome::PermissionRequested { request_id } = outcome else {
+            panic!("{outcome:?}")
+        };
+        assert_eq!(tools.reads.get(), 0, "nothing ran before approval");
+        {
+            let mut stored = session.inner.borrow_mut();
+            let stored = stored.as_mut().unwrap();
+            let [request] = stored.permission_requests.as_slice() else {
+                panic!("one proposal")
+            };
+            assert_eq!(request.request_id, request_id);
+            assert_eq!(
+                stored
+                    .capability_disclosure
+                    .recovered_call_ids
+                    .contains("read"),
+                omitted
+            );
+            assert_eq!(
+                stored.unadvertised_call_ids.iter().any(|id| id == "read"),
+                omitted
+            );
+            assert_eq!(request.items[0].item_id, "read");
+            assert_eq!(request.items[0].tool_name, "inspect_desktop_session");
+            // The paused call keeps no result and is not reported as running.
+            assert!(
+                !stored
+                    .conversation
+                    .iter()
+                    .any(|message| message.tool_call_id.as_deref() == Some("read"))
+            );
+            assert!(stored.unclosed_tool_call_ids().is_empty());
+            assert_eq!(
+                crate::permission_tools::proposing_call(stored, &request_id).map(
+                    |(message, call)| stored.conversation[message].tool_calls[call].id.as_str()
+                ),
+                Some("read")
+            );
+            // The owner approves; the host releases the call in its resume claim.
+            stored
+                .permission_decisions
+                .push(crate::dynamic_run::PermissionDecisionProjection {
+                    request_id: request_id.clone(),
+                    input_revision: stored.input_revision,
+                    actor: crate::dynamic_run::PermissionDecisionActor::Owner,
+                    items: vec![crate::dynamic_run::PermissionItemDisposition {
+                        review_limited: false,
+                        denial: None,
+                        item_id: "read".into(),
+                        approved,
+                        actor: crate::dynamic_run::PermissionDecisionActor::Owner,
+                        reason_code: None,
+                    }],
+                });
+            assert!(stored.release_awaiting_permission(&request_id).unwrap().0);
+        }
+        tools.snapshot.borrow_mut().grants[0].remaining_uses = 1;
+        resume_agent_turn(
+            &deps,
+            ClaimTurnParams {
+                // The generic fixture scope lacks desktop access. Exercise both
+                // the original authorized scope and a revoked scope on recovery.
+                current_pdp_scope: if omitted && !revoked {
+                    scope
+                } else {
+                    claim().current_pdp_scope
+                },
+                trigger_origin: crate::session::TriggerOrigin::PermissionDecision,
+                ..claim()
+            },
+            &mut NullTurnSink,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            tools.reads.get(),
+            usize::from(approved && !revoked),
+            "runs only when approved"
+        );
+        let stored = session.inner.borrow();
+        let stored = stored.as_ref().unwrap();
+        let expected = if approved && revoked {
+            "not executed"
+        } else if approved {
+            "immutable observation"
+        } else {
+            "not executed: the owner refused this call"
+        };
+        assert!(tool_result(stored, "read").contains(expected));
+        assert_eq!(
+            stored
                 .conversation
                 .iter()
-                .any(|message| message.tool_call_id.as_deref() == Some("read"))
+                .filter(|message| message.tool_call_id.as_deref() == Some("read"))
+                .count(),
+            1
         );
-        assert!(stored.unclosed_tool_call_ids().is_empty());
-        assert_eq!(
-            crate::permission_tools::proposing_call(stored, &request_id)
-                .map(|(message, call)| stored.conversation[message].tool_calls[call].id.as_str()),
-            Some("read")
+        assert!(stored.released_permission_call.is_none());
+        // One model request after approval, already holding the call's result.
+        let requests = requests.borrow();
+        assert_eq!(requests.len(), if omitted { 2 } else { 3 });
+        assert!(
+            requests
+                .last()
+                .unwrap()
+                .messages
+                .iter()
+                .any(|message| message.tool_call_id.as_deref() == Some("read")
+                    && message.text.contains(expected))
         );
-        // The owner approves; the host releases the call in its resume claim.
-        stored
-            .permission_decisions
-            .push(crate::dynamic_run::PermissionDecisionProjection {
-                request_id: request_id.clone(),
-                input_revision: stored.input_revision,
-                actor: crate::dynamic_run::PermissionDecisionActor::Owner,
-                items: vec![crate::dynamic_run::PermissionItemDisposition {
-                    review_limited: false,
-                    denial: None,
-                    item_id: "read".into(),
-                    approved,
-                    actor: crate::dynamic_run::PermissionDecisionActor::Owner,
-                    reason_code: None,
-                }],
-            });
-        assert!(stored.release_awaiting_permission(&request_id).unwrap().0);
     }
-    tools.snapshot.borrow_mut().grants[0].remaining_uses = 1;
-    resume_agent_turn(
-        &deps,
-        ClaimTurnParams {
-            current_pdp_scope: claim().current_pdp_scope,
-            trigger_origin: crate::session::TriggerOrigin::PermissionDecision,
-            ..claim()
-        },
-        &mut NullTurnSink,
-    )
-    .await
-    .unwrap();
-    assert_eq!(
-        tools.reads.get(),
-        usize::from(approved),
-        "runs only when approved"
-    );
-    let stored = session.inner.borrow();
-    let stored = stored.as_ref().unwrap();
-    let expected = if approved {
-        "immutable observation"
-    } else {
-        "not executed: the owner refused this call"
-    };
-    assert!(tool_result(stored, "read").contains(expected));
-    assert_eq!(
-        stored
-            .conversation
-            .iter()
-            .filter(|message| message.tool_call_id.as_deref() == Some("read"))
-            .count(),
-        1
-    );
-    assert!(stored.released_permission_call.is_none());
-    // One model request after approval, already holding the call's result.
-    let requests = requests.borrow();
-    assert_eq!(requests.len(), 3);
-    assert!(
-        requests[2]
-            .messages
-            .iter()
-            .any(|message| message.tool_call_id.as_deref() == Some("read")
-                && message.text.contains(expected))
-    );
 }
 
 /// Settles a background service on `stop_task` and otherwise behaves like
@@ -1976,6 +2052,16 @@ async fn two_determinable_calls_get_one_group_and_both_run() {
     tools.snapshot.borrow_mut().grants[0].remaining_uses = 1;
     resume(&deps, &resume_scope).await;
     assert_eq!(tools.reads.get(), 2, "both approved calls ran once");
+    assert!(
+        session
+            .inner
+            .borrow()
+            .as_ref()
+            .unwrap()
+            .capability_disclosure
+            .used_tool_names
+            .contains("inspect_desktop_session")
+    );
     for id in ["a", "b"] {
         let state = session.inner.borrow();
         let mut results = state

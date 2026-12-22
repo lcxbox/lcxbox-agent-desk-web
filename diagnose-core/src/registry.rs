@@ -378,6 +378,8 @@ fn available_to_session(
     session: &crate::session::PersistedAgentSession,
 ) -> bool {
     session.agent_role.allows_effect(tool.effect)
+        && (tool.name() != crate::skills::authoring::PROPOSE_TOOL
+            || crate::skills::authoring::can_author(session))
         && (tool.effect != ToolEffect::OwnerQuestion || crate::owner_question::available(session))
         && crate::ai_agent::data_tools::session_allows(tool, session)
         && crate::subagent::tools::available_for_session(tool.name(), session)

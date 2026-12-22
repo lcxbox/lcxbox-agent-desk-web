@@ -47,6 +47,15 @@ export function SkillProposalCard({ proposal, onRefresh, onDecided }: {
         } finally { setBusy(false); }
     };
 
+    const content = <div className="min-w-0 space-y-2">
+                <Disclosure title={<span className="font-mono text-xs">SKILL.md</span>} defaultOpen={!removal}>
+                    <pre className="mt-1 max-h-72 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] rounded-md border bg-muted/30 p-2 text-xs">{view.skillMd}</pre>
+                </Disclosure>
+                {view.files.map(file => <Disclosure key={file.path} title={<span className="break-all font-mono text-xs">{file.path}</span>}>
+                    <pre className="mt-1 max-h-72 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] rounded-md border bg-muted/30 p-2 text-xs">{file.text}</pre>
+                </Disclosure>)}
+            </div>;
+
     return <article id={decisionCardId('skill', view.proposalId)} data-agent-pending={pending && view.awaitingOwner ? '' : undefined} tabIndex={-1}
         aria-label={view.name} className="min-w-0 space-y-3 rounded-md border border-amber-500/40 p-3">
         <div className="flex flex-wrap items-center gap-2">
@@ -59,16 +68,14 @@ export function SkillProposalCard({ proposal, onRefresh, onDecided }: {
         {view.decisionReasonCode && <p className="text-xs text-muted-foreground">
             {t(`pages.agentSkills.reasonCode.${view.decisionReasonCode}`, { defaultValue: view.decisionReasonCode })}</p>}
         {view.decisionReason && <p className="whitespace-pre-wrap break-words text-xs text-muted-foreground">{view.decisionReason}</p>}
-        {view.kind === 'update'
-            ? <SkillDiffList diff={view.diff} />
-            : <div className="space-y-2">
-                <Disclosure title={<span className="font-mono text-xs">SKILL.md</span>} defaultOpen={!removal}>
-                    <pre className="mt-1 max-h-72 overflow-auto whitespace-pre-wrap rounded-md border bg-muted/30 p-2 text-xs">{view.skillMd}</pre>
+        {view.kind === 'update' && view.diff.length > 0
+            ? <>
+                <SkillDiffList diff={view.diff} />
+                <Disclosure title={t(`${prefix}fullContent`)} className="min-w-0 text-sm">
+                    {content}
                 </Disclosure>
-                {view.files.map(file => <Disclosure key={file.path} title={<span className="break-all font-mono text-xs">{file.path}</span>}>
-                    <pre className="mt-1 max-h-72 overflow-auto whitespace-pre-wrap rounded-md border bg-muted/30 p-2 text-xs">{file.text}</pre>
-                </Disclosure>)}
-            </div>}
+            </>
+            : content}
         {view.kind === 'delete' && <p className="text-sm text-destructive">{t(`${prefix}deleteIrreversible`)}</p>}
         {view.status === 'conflicted' && <p className="text-sm text-muted-foreground">
             {t(`${prefix}${removal ? 'removalConflictedNote' : 'conflictedNote'}`)}</p>}

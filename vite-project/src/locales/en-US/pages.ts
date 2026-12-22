@@ -3719,6 +3719,7 @@ export default {
     'pages.agentSkills.proposal.reject': "Reject",
     'pages.agentSkills.proposal.conflictedNote': "The skill has changed. Ask the agent to propose again based on the new version.",
     'pages.agentSkills.proposal.removalConflictedNote': "The skill changed, was deleted, or is no longer agent-written; nothing was changed.",
+    'pages.agentSkills.proposal.fullContent': "Full content",
     'pages.agentSkills.proposal.deleteIrreversible': "Deleting cannot be undone",
     'pages.agentSkills.proposal.changed': "The proposal changed and has been reloaded.",
     'pages.agentSkills.proposal.pendingTitle': "Skill proposals awaiting your decision",

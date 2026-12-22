@@ -3,6 +3,29 @@
 use super::phases::{LoopState, ToolPhase};
 use super::*;
 
+pub(super) fn validate_model_call(
+    call: &crate::chat::ToolCall,
+    spec: &crate::chat::ToolSpec,
+) -> Result<(), crate::model_input::FormatError> {
+    serde_json::from_str::<serde_json::Value>(&call.arguments_json)
+        .map_err(|error| crate::model_input::FormatError {
+            message: crate::model_input::describe_error_with_schema(
+                &call.name,
+                &spec.parameters_schema,
+                &format!("invalid JSON: {error}"),
+            ),
+            issue: crate::model_observability::InputIssue::InvalidJson,
+            schema_path: None,
+        })
+        .and_then(|input| {
+            crate::model_input::validate_format_reported(
+                &call.name,
+                &spec.parameters_schema,
+                &input,
+            )
+        })
+}
+
 /// Turn-local inputs of one model step's calls.
 pub(super) struct StepCalls<'s, 'a> {
     pub history_key: Option<crate::model_context::ContextPolicyKey>,
@@ -291,6 +314,10 @@ pub(super) async fn run<M: FnMut() -> String>(
         if !exposed
             .iter()
             .any(|advertised| advertised.name() == call.name)
+            && !session
+                .capability_disclosure
+                .recovered_call_ids
+                .contains(&call.id)
         {
             tool_batch.reject(
                 call_index,
@@ -329,19 +356,26 @@ pub(super) async fn run<M: FnMut() -> String>(
                 &call_text(
                     call,
                     parent_envelope,
-                    format!(
-                        "tool_not_advertised: tool `{}` is not advertised in this request. This does not by itself mean permission was denied.{hint} Loading a definition cannot change a blocked prerequisite. Currently advertised tools: {}",
-                        call.name,
-                        exposed
-                            .iter()
-                            .map(|tool| if tool.name() == loader {
-                                entry
-                            } else {
-                                tool.name()
-                            })
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    ),
+                    if crate::skills::authoring::temporary_call(session, &call.name) {
+                        crate::skills::authoring::TEMPORARY.to_owned()
+                    } else {
+                        format!(
+                            "tool_not_advertised: tool `{}` is not advertised in this request. This does not by itself mean permission was denied.{hint} Loading a definition cannot change a blocked prerequisite. Currently advertised tools: {}",
+                            call.name,
+                            exposed
+                                .iter()
+                                .filter(|tool| !continuation
+                                    || !calls.iter().any(|call| call.name == tool.name()
+                                        && session.unadvertised_call_ids.contains(&call.id)))
+                                .map(|tool| if tool.name() == loader {
+                                    entry
+                                } else {
+                                    tool.name()
+                                })
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        )
+                    },
                 ),
                 ServerResultSource::UnloadedToolCall,
             )?;
@@ -360,7 +394,9 @@ pub(super) async fn run<M: FnMut() -> String>(
                 &call_text(
                     call,
                     parent_envelope,
-                    if crate::permission_tools::latest_tool_request_denied(
+                    if crate::skills::authoring::temporary_call(session, &call.name) {
+                        crate::skills::authoring::TEMPORARY.to_owned()
+                    } else if crate::permission_tools::latest_tool_request_denied(
                         &session.permission_requests,
                         &session.permission_decisions,
                         &call.name,
@@ -424,25 +460,9 @@ pub(super) async fn run<M: FnMut() -> String>(
         );
         let sync_preflight_started = std::time::Instant::now();
         if session.surface == AgentSessionSurface::AiAgent {
-            let validation = model_tool_definitions.get(&call.name).map(|spec| {
-                serde_json::from_str::<serde_json::Value>(&call.arguments_json)
-                    .map_err(|error| crate::model_input::FormatError {
-                        message: crate::model_input::describe_error_with_schema(
-                            &call.name,
-                            &spec.parameters_schema,
-                            &format!("invalid JSON: {error}"),
-                        ),
-                        issue: crate::model_observability::InputIssue::InvalidJson,
-                        schema_path: None,
-                    })
-                    .and_then(|input| {
-                        crate::model_input::validate_format_reported(
-                            &call.name,
-                            &spec.parameters_schema,
-                            &input,
-                        )
-                    })
-            });
+            let validation = model_tool_definitions
+                .get(&call.name)
+                .map(|spec| validate_model_call(call, spec));
             let schema_observed = validation.is_some();
             if let Some(Err(error)) = validation {
                 tool_batch.reject(
@@ -518,6 +538,13 @@ pub(super) async fn run<M: FnMut() -> String>(
             deps.session_seam.save(session).await?;
             notify_tool_completion(session, &call.id, false, sink);
             continue;
+        }
+        if disclosure_enabled && model_tool_definitions.contains_key(&call.name) {
+            session.capability_disclosure.record_model_use(
+                tool.name(),
+                deps.provider_registry
+                    .is_some_and(|registry| registry.capability_for_tool(tool.name()).is_some()),
+            );
         }
         session
             .capability_disclosure

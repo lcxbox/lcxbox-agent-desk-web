@@ -124,6 +124,10 @@ async fn plan_call(
         .exposed
         .iter()
         .any(|advertised| advertised.name() == call.name)
+        && !session
+            .capability_disclosure
+            .recovered_call_ids
+            .contains(&call.id)
     {
         return None;
     }

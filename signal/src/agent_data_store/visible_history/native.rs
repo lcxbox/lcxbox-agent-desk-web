@@ -111,26 +111,22 @@ pub(crate) fn resolve_policy_on<'a>(
                     return Ok(None);
                 };
                 policies.insert(policy);
-            } else if leaf.contract == RegisteredSourceContract::AuthoredSkill {
-                // The label shape alone is not authority; restore the stored
-                // proof of the AI-authored version it names.
-                let Some(policy) =
-                    desk_agent_data_store::skill_store::proposals::authored_policy_on(
-                        db,
-                        &root.source_set.actor_id,
-                        source,
-                    )
-                    .await?
-                else {
-                    return Ok(None);
-                };
-                policies.insert(policy);
             } else if leaf.contract == RegisteredSourceContract::PublishedTaskInput {
                 let Some(policy) = inputs::published_on(db, root, source, now).await? else {
                     return Ok(None);
                 };
                 policies.insert(policy);
             } else {
+                if leaf.contract == RegisteredSourceContract::AuthoredSkill
+                    && !desk_agent_data_store::skill_store::proposals::owns_authored_version_on(
+                        db,
+                        &root.source_set.actor_id,
+                        source,
+                    )
+                    .await?
+                {
+                    return Ok(None);
+                }
                 let policy = registration
                     .policy(leaf)
                     .ok_or(AgentStoreError::Inaccessible)?;
@@ -146,20 +142,15 @@ pub(crate) fn resolve_policy_on<'a>(
                 .get(index)
                 .and_then(Option::as_ref)
                 .is_some_and(|leaf| leaf.contract == RegisteredSourceContract::AuthoredSkill);
-            if authored {
-                // As for loaded skill text, restore the version's stored proof.
-                let Some(policy) =
-                    desk_agent_data_store::skill_store::proposals::authored_policy_on(
-                        db,
-                        &root.source_set.actor_id,
-                        &stored.label,
-                    )
-                    .await?
-                else {
-                    return Ok(None);
-                };
-                policies.insert(policy);
-                continue;
+            if authored
+                && !desk_agent_data_store::skill_store::proposals::owns_authored_version_on(
+                    db,
+                    &root.source_set.actor_id,
+                    &stored.label,
+                )
+                .await?
+            {
+                return Ok(None);
             }
             let Some(policy) = registration.stored_root_policy(
                 snapshot,

@@ -438,6 +438,42 @@ pub(super) async fn dispatch<F: FnMut() -> String>(
         )?;
         return Ok(stopped);
     }
+    let pre_requested = session
+        .released_permission_call
+        .as_ref()
+        .is_some_and(|released| released.pre_requested_for(&call.id).is_some());
+    let recovered = session
+        .capability_disclosure
+        .recovered_call_ids
+        .contains(&call.id);
+    if pre_requested || recovered {
+        let mut spec = tool.spec.clone();
+        crate::ui_model_ids::project_tool(&mut spec);
+        if lookup_for_session(std::slice::from_ref(tool), &call.name, session).is_none()
+            || step_calls::validate_model_call(call, &spec).is_err()
+        {
+            close(
+                session,
+                call,
+                context,
+                mint,
+                pending_wait_ends,
+                sink,
+                NOT_COVERED,
+            )?;
+            return Ok(stopped);
+        }
+        if pre_requested
+            && session.surface == crate::session::AgentSessionSurface::AiAgent
+            && deps.capability_inventory.is_some()
+            && let Some(registry) = deps.provider_registry
+        {
+            session.capability_disclosure.record_model_use(
+                tool.name(),
+                registry.capability_for_tool(tool.name()).is_some(),
+            );
+        }
+    }
     let resolved = if call.name == crate::provider_preflight::text_file::RESTORE_CHANGES_TOOL {
         released_restore(session, request_id, call)
     } else {

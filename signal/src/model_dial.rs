@@ -3130,6 +3130,7 @@ mod tests {
             caller_output_hard_cap: None,
             custom_redaction: desk_diagnose_core::redaction::CustomRules::none(),
             known_secrets: Default::default(),
+            recovery_tools: None,
             issued_call_ids: Default::default(),
             authorization_history: None,
         }
@@ -4228,6 +4229,7 @@ mod tests {
                 caller_output_hard_cap: Some(1024),
                 custom_redaction: desk_diagnose_core::redaction::CustomRules::none(),
                 known_secrets: Default::default(),
+                recovery_tools: None,
                 issued_call_ids: Default::default(),
                 authorization_history: None,
             };
@@ -4682,6 +4684,7 @@ mod tests {
                 caller_output_hard_cap: Some(1024),
                 custom_redaction: desk_diagnose_core::redaction::CustomRules::none(),
                 known_secrets: Default::default(),
+                recovery_tools: None,
                 issued_call_ids: Default::default(),
                 authorization_history: None,
             };

@@ -24,8 +24,6 @@ pub struct Model {
     #[sea_orm(column_type = "Text")]
     pub content_json: String,
     #[sea_orm(column_type = "Text")]
-    pub source_policy_json: String,
-    #[sea_orm(column_type = "Text")]
     pub reason: String,
     /// `pending`, `approved`, `rejected`, `withdrawn` or `conflicted`.
     #[sea_orm(indexed)]

@@ -17,9 +17,6 @@ pub struct Model {
     pub origin: String,
     /// The approved model proposal of an `ai_authored` version.
     pub proposal_id: Option<String>,
-    /// Source policy proof of an `ai_authored` version; manual saves are owner content.
-    #[sea_orm(column_type = "Text")]
-    pub source_policy_json: Option<String>,
     /// Summary of the AI security scan the uploader saw before saving.
     #[sea_orm(column_type = "Text")]
     pub scan_summary_json: Option<String>,

@@ -78,6 +78,12 @@ pub struct CapabilityDisclosureState {
     pub event_sequence: u64,
     #[serde(default)]
     pub recent_events: BTreeMap<String, u64>,
+    /// Successful model ingress in this checkpoint interval, independent of ranking.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub used_tool_names: BTreeSet<String>,
+    /// Frozen subset of the issuing batch's unadvertised calls.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub recovered_call_ids: BTreeSet<String>,
 }
 
 impl Default for CapabilityDisclosureState {
@@ -92,11 +98,25 @@ impl Default for CapabilityDisclosureState {
             definition_fingerprint: String::new(),
             event_sequence: 0,
             recent_events: BTreeMap::new(),
+            used_tool_names: BTreeSet::new(),
+            recovered_call_ids: BTreeSet::new(),
         }
     }
 }
 
+#[derive(Debug)]
+pub struct DefinitionSelection {
+    pub advertised: Vec<String>,
+    pub budget_omitted: BTreeSet<String>,
+}
+
 impl CapabilityDisclosureState {
+    pub(crate) fn record_model_use(&mut self, name: &str, provider: bool) {
+        if provider || is_deferrable_builtin_tool(name) {
+            self.used_tool_names.insert(name.to_owned());
+        }
+    }
+
     pub fn record_use(&mut self, names: &[String]) {
         self.event_sequence = self.event_sequence.saturating_add(1);
         for name in names {
@@ -122,7 +142,7 @@ impl CapabilityDisclosureState {
         extra_recent_names: &[&str],
         pin_loaded: bool,
         max_context_bytes: usize,
-    ) -> Result<Vec<String>, CapabilityDisclosureError> {
+    ) -> Result<DefinitionSelection, CapabilityDisclosureError> {
         use sha2::{Digest, Sha256};
         let mut schemas = available.iter().map(|tool| &tool.spec).collect::<Vec<_>>();
         schemas.sort_by_key(|spec| &spec.name);
@@ -184,13 +204,15 @@ impl CapabilityDisclosureState {
             .copied()
             .collect::<Vec<_>>();
         let mut budget = AdvertisedBytes::measure(selected.iter().copied(), pin_maximum)?;
-        if budget.0 <= proactive_maximum {
-            for tool in candidates {
-                if !pins.iter().any(|name| name == tool.name())
-                    && budget.add(tool, proactive_maximum).is_ok()
-                {
-                    selected.push(tool);
-                }
+        let mut budget_omitted = BTreeSet::new();
+        for tool in candidates {
+            if named(&pins, tool) {
+                continue;
+            }
+            if budget.0 <= proactive_maximum && budget.add(tool, proactive_maximum).is_ok() {
+                selected.push(tool);
+            } else {
+                budget_omitted.insert(tool.name().to_owned());
             }
         }
         let mut names = selected
@@ -211,7 +233,10 @@ impl CapabilityDisclosureState {
             available.iter().any(|tool| tool.name() == name)
                 || extra_recent_names.contains(&name.as_str())
         });
-        Ok(names)
+        Ok(DefinitionSelection {
+            advertised: names,
+            budget_omitted,
+        })
     }
 
     pub fn reset_for_input(&mut self, input_revision: u64) {
@@ -225,6 +250,8 @@ impl CapabilityDisclosureState {
     /// usage history entries while clearing stale cross-turn advertised names
     /// when a context checkpoint is committed.
     pub fn compact_working_set(&mut self, keep_recent: usize) {
+        self.used_tool_names.clear();
+        self.recovered_call_ids.clear();
         if !self.advertised_tool_names.is_empty() {
             self.advertised_tool_names.clear();
             self.definition_revision = self.definition_revision.saturating_add(1);
@@ -259,7 +286,12 @@ impl CapabilityDisclosureState {
         let mut advertised = self.advertised_tool_names.clone();
         advertised.sort();
         advertised.dedup();
-        if advertised != self.advertised_tool_names
+        if self
+            .used_tool_names
+            .iter()
+            .chain(&self.recovered_call_ids)
+            .any(|name| name.trim().is_empty())
+            || advertised != self.advertised_tool_names
             || advertised.iter().any(|name| name.is_empty())
             || self
                 .recent_events
@@ -1044,12 +1076,14 @@ mod tests {
         let mut state = CapabilityDisclosureState::default();
         let selected = state
             .select_definitions(&tools, &names, &[], &[], &[], true, 512 * 1024)
-            .unwrap();
+            .unwrap()
+            .advertised;
         state.reset_for_input(2);
         assert_eq!(
             state
                 .select_definitions(&tools, &[], &[], &[], &[], true, 512 * 1024)
-                .unwrap(),
+                .unwrap()
+                .advertised,
             selected
         );
         let restored: CapabilityDisclosureState =
@@ -1177,7 +1211,8 @@ mod tests {
                 true,
                 budget * PROACTIVE_ADVERTISED_CONTEXT_RATIO_DENOMINATOR,
             )
-            .unwrap();
+            .unwrap()
+            .advertised;
         assert_eq!(selected, authorized);
         // The same offer selects the same definitions on every node and replay.
         let mut again = CapabilityDisclosureState::default();
@@ -1192,9 +1227,31 @@ mod tests {
                     true,
                     budget * PROACTIVE_ADVERTISED_CONTEXT_RATIO_DENOMINATOR,
                 )
-                .unwrap(),
+                .unwrap()
+                .advertised,
             selected
         );
+    }
+
+    #[test]
+    fn usage_is_independent_of_loading_ranking_and_input_changes() {
+        let name = crate::skills::authoring::PROPOSE_TOOL;
+        let mut state = CapabilityDisclosureState::default();
+        state.record_use(&[name.into()]);
+        assert!(state.used_tool_names.is_empty());
+        state.record_model_use(name, false);
+        state.recovered_call_ids.insert("call".into());
+        state.reset_for_input(2);
+        state
+            .select_definitions(&[], &[], &[], &[], &[], false, 1024)
+            .unwrap();
+        assert!(state.recent_events.is_empty());
+        let mut restored: CapabilityDisclosureState =
+            serde_json::from_str(&serde_json::to_string(&state).unwrap()).unwrap();
+        assert!(restored.used_tool_names.contains(name));
+        assert!(restored.recovered_call_ids.contains("call"));
+        restored.compact_working_set(6);
+        assert!(restored.used_tool_names.is_empty() && restored.recovered_call_ids.is_empty());
     }
 
     #[test]
@@ -1206,11 +1263,13 @@ mod tests {
             loaded_tool_names: vec![tools[1].name().into(), tools[2].name().into()],
             ..Default::default()
         };
+        let selection = state
+            .select_definitions(&tools, &released, &[], &[], &[], false, budget)
+            .unwrap();
+        assert_eq!(selection.advertised, released);
         assert_eq!(
-            state
-                .select_definitions(&tools, &released, &[], &[], &[], false, budget)
-                .unwrap(),
-            released
+            selection.budget_omitted,
+            state.loaded_tool_names.iter().cloned().collect()
         );
         // Outside the released step a loaded tool is pinned and must fit.
         assert!(
@@ -1862,7 +1921,8 @@ mod tests {
                 true,
                 max_context,
             )
-            .unwrap();
+            .unwrap()
+            .advertised;
         assert_eq!(selected, vec!["cand", pin.name()]);
 
         // 32,001 B: proactive candidate is NOT appended.
@@ -1877,7 +1937,8 @@ mod tests {
                 true,
                 max_context,
             )
-            .unwrap();
+            .unwrap()
+            .advertised;
         assert_eq!(selected, vec![pin.name()]);
 
         // Pins between 32,000 B and 64,000 B succeed without proactively appending anything.
@@ -1894,7 +1955,8 @@ mod tests {
                 true,
                 max_context,
             )
-            .unwrap();
+            .unwrap()
+            .advertised;
         assert_eq!(selected, vec!["big_pin"]);
 
         // Pins exceeding 64,000 B fail loudly.
@@ -1929,7 +1991,8 @@ mod tests {
                 false,
                 max_context,
             )
-            .unwrap();
+            .unwrap()
+            .advertised;
         assert_eq!(selected_fit, vec!["cand", pin.name()]);
 
         let mut state = CapabilityDisclosureState {
@@ -1946,7 +2009,8 @@ mod tests {
                 false,
                 max_context,
             )
-            .unwrap();
+            .unwrap()
+            .advertised;
         assert_eq!(selected_over, vec![pin.name()]);
     }
 
@@ -2007,7 +2071,8 @@ mod tests {
         let mut state = CapabilityDisclosureState::default();
         let selected = state
             .select_definitions(&callable, &[], &callable_names, &[], &[], false, 256 * 1024)
-            .unwrap();
+            .unwrap()
+            .advertised;
         assert!(!selected.is_empty());
         for name in &selected {
             assert!(

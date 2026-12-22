@@ -41,12 +41,31 @@ struct ProposalStore<'a> {
 }
 #[async_trait(?Send)]
 impl SessionSeam for ProposalStore<'_> {
+    async fn agent_data_access(
+        &self,
+        session: &PersistedAgentSession,
+        _: u64,
+    ) -> Result<Option<crate::ai_agent::data_access::AgentDataToolAccess>, AgentError> {
+        let data = session.agent_data.as_ref().unwrap();
+        Ok(Some(crate::ai_agent::data_access::AgentDataToolAccess {
+            settings: Default::default(),
+            policy_revision: 1,
+            memory_state_generation: data.memory_state_generation,
+            control_generation: data.control_generation,
+        }))
+    }
     async fn claim_turn(
         &self,
         params: ClaimTurnParams,
     ) -> Result<PersistedAgentSession, ClaimError> {
         let mut session = self.mem.claim_turn(params).await?;
         session.surface = AgentSessionSurface::AiAgent;
+        session.agent_data = crate::ai_agent::test_support::personal_session(
+            &session.actor_id,
+            &session.conversation_id,
+            &session.device_id,
+        )
+        .agent_data;
         Ok(session)
     }
     async fn save(&self, session: &mut PersistedAgentSession) -> Result<(), AgentError> {
@@ -291,7 +310,11 @@ async fn continuations_of_the_owner_request_create_timers_and_ask_the_owner() {
 
 #[tokio::test]
 async fn a_schedule_proposal_ends_the_turn_and_its_decision_resumes_it() {
-    for decision in ["scheduled_task_activated", "scheduled_task_rejected"] {
+    for (decision, recover) in [
+        ("scheduled_task_activated", false),
+        ("scheduled_task_rejected", false),
+        ("scheduled_task_activated", true),
+    ] {
         let mem = MemSession::default();
         let requests = Rc::new(RefCell::new(vec![]));
         let store = ProposalStore { mem: &mem };
@@ -309,10 +332,30 @@ async fn a_schedule_proposal_ends_the_turn_and_its_decision_resumes_it() {
             calls: Rc::new(RefCell::new(vec![])),
             reply: "unused".into(),
         };
-        let registry = crate::schedule::proposal::registry();
+        let providers = crate::ai_agent::ai_agent_provider_registry();
+        let mut registry = crate::schedule::proposal::registry();
+        let name = crate::schedule::proposal::REQUEST_SCHEDULE;
+        if recover {
+            registry.extend(crate::capability_disclosure::capability_discovery_tool_registry());
+            let params = claim();
+            let mut seeded = PersistedAgentSession::new(
+                params.conversation_id,
+                params.actor_id,
+                params.device_id,
+                params.policy_revision,
+                params.current_pdp_scope,
+                params.now,
+            );
+            seeded.capability_disclosure.record_model_use(name, false);
+            *mem.inner.borrow_mut() = Some(seeded);
+        }
         let clock = || "2026-09-09T00:00:00Z".to_string();
         let mut deps = deps(&mem, &model, &tools, &registry, &clock);
         deps.session_seam = &store;
+        if recover {
+            deps.provider_registry = Some(&providers);
+            deps.capability_inventory = Some(&[]);
+        }
         let paused = run_agent_turn(
             &deps,
             claim(),
@@ -324,6 +367,33 @@ async fn a_schedule_proposal_ends_the_turn_and_its_decision_resumes_it() {
         let LoopOutcome::DecisionRequested { pause } = paused else {
             panic!("the proposal must end the turn: {paused:?}");
         };
+        if recover {
+            let first = &requests.borrow()[0];
+            assert!(!first.tools.iter().any(|t| t.name == name));
+            assert!(
+                !first
+                    .messages
+                    .iter()
+                    .any(|m| m.text.contains("SCHEDULE PROPOSAL TIME CONTEXT"))
+            );
+            assert!(
+                first
+                    .recovery_tools
+                    .as_ref()
+                    .unwrap()
+                    .iter()
+                    .any(|t| t.name() == name)
+            );
+            assert!(
+                mem.inner
+                    .borrow()
+                    .as_ref()
+                    .unwrap()
+                    .capability_disclosure
+                    .recovered_call_ids
+                    .contains("create")
+            );
+        }
         assert_eq!(pause.kind, crate::proposal_review::DecisionKind::Schedule);
         assert_eq!(
             (pause.id.as_str(), pause.call_id.as_str()),
@@ -384,6 +454,7 @@ async fn a_skill_proposal_ends_the_turn_and_later_calls_wait_for_the_decision() 
     let model = ScriptModel {
         turns: RefCell::new(
             [
+                tool_use_args("load",crate::capability_disclosure::LOAD_CAPABILITY_DETAILS_TOOL_NAME,r#"{"tool_names":["propose_skill"]}"#),
                 ModelTurn {
                     text: String::new(),
                     tool_calls: vec![
@@ -403,6 +474,8 @@ async fn a_skill_proposal_ends_the_turn_and_later_calls_wait_for_the_decision() 
                     ..Default::default()
                 },
                 answer("noted"),
+                tool_use_args("propose-again",crate::skills::authoring::PROPOSE_TOOL,r#"{"name":"disk-report-next","description":"Report disks","body":"Run df -h","reason":"Owner asked"}"#),
+                answer("not proposed"),
             ]
             .into(),
         ),
@@ -412,10 +485,14 @@ async fn a_skill_proposal_ends_the_turn_and_later_calls_wait_for_the_decision() 
         calls: Rc::new(RefCell::new(vec![])),
         reply: "unused".into(),
     };
-    let registry = crate::skills::authoring::registry();
+    let providers = crate::ai_agent::ai_agent_provider_registry();
+    let mut registry = crate::skills::authoring::registry();
+    registry.extend(crate::capability_disclosure::capability_discovery_tool_registry());
     let clock = || "2026-09-09T00:00:00Z".to_string();
     let mut deps = deps(&mem, &model, &tools, &registry, &clock);
     deps.session_seam = &store;
+    deps.provider_registry = Some(&providers);
+    deps.capability_inventory = Some(&[]);
     let paused = run_agent_turn(
         &deps,
         claim(),
@@ -449,7 +526,8 @@ async fn a_skill_proposal_ends_the_turn_and_later_calls_wait_for_the_decision() 
             .await
             .unwrap();
     assert!(matches!(resumed, LoopOutcome::Answered(_)));
-    let second = &requests.borrow()[1];
+    let second = requests.borrow()[2].clone();
+    assert!(second.recovery_tools.is_none());
     let projected = second
         .messages
         .iter()
@@ -472,6 +550,55 @@ async fn a_skill_proposal_ends_the_turn_and_later_calls_wait_for_the_decision() 
             .iter()
             .any(|tool| tool.name == crate::skills::authoring::PROPOSE_TOOL)
     );
+
+    let name = crate::skills::authoring::PROPOSE_TOOL;
+    {
+        let saved = mem.inner.borrow();
+        let state = &saved.as_ref().unwrap().capability_disclosure;
+        assert!(state.used_tool_names.contains(name));
+        assert!(!state.recent_events.contains_key(name));
+        assert!(!state.loaded_tool_names.iter().any(|item| item == name));
+    }
+    let outcome = run_agent_turn(
+        &deps,
+        ClaimTurnParams {
+            turn_id: "turn-3".into(),
+            ..claim()
+        },
+        ChatMessage::text("next", ChatRole::User, "Save another skill"),
+        &mut NullTurnSink,
+    )
+    .await
+    .unwrap();
+    assert!(
+        matches!(outcome, LoopOutcome::DecisionRequested { .. }),
+        "{outcome:?}"
+    );
+    let third = &requests.borrow()[3];
+    assert!(!third.tools.iter().any(|spec| spec.name == name));
+    assert!(
+        third
+            .recovery_tools
+            .as_ref()
+            .unwrap()
+            .iter()
+            .any(|tool| tool.name() == name)
+    );
+    let saved = mem.inner.borrow();
+    let state = saved.as_ref().unwrap();
+    assert!(
+        state
+            .unadvertised_call_ids
+            .iter()
+            .any(|id| id == "propose-again")
+    );
+    assert!(
+        state
+            .capability_disclosure
+            .recovered_call_ids
+            .contains("propose-again")
+    );
+    assert!(state.capability_disclosure.recent_events.contains_key(name));
 }
 
 #[test]

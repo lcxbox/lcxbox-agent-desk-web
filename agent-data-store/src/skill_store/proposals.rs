@@ -19,7 +19,7 @@ use desk_diagnose_core::{
     model_observability::tool::ToolObservation,
     proposal_review::{DecisionKind, ProposalKind, ProposalReviewRef, SKILL_DECIDED_EVENT},
     session::PersistedAgentSession,
-    skills::authoring::{self, AuthoredSkillSource, SkillProposal},
+    skills::authoring::{self, SkillProposal},
 };
 
 /// Line text of changed hunks shown to the reviewer and the owner.
@@ -167,18 +167,21 @@ pub async fn propose_on<C: ConnectionTrait, H: ScheduleHostStores<C>>(
     }
     let draft = authoring::parse(session, call, observation).map_err(rejected)?;
     let (row, parent_index, now) = lock_tool_call_on(host, txn, session, call).await?;
-    let parent = &session.conversation[parent_index];
-    // A temporary conversation keeps no output archive, so it has no proof.
-    let Some((policy, model_source)) = host.skill_proposal_source(txn, session, parent).await?
-    else {
+    if !host.data_eligible(session) {
         observation.reject(Stage::Preflight, InputIssue::Precondition);
-        return Err(rejected(authoring::NO_PROOF));
-    };
-    let source =
-        AuthoredSkillSource::new(&session.actor_id, policy, model_source).map_err(|_| {
-            observation.reject(Stage::Preflight, InputIssue::Precondition);
-            rejected(authoring::NOT_RETAINABLE)
-        })?;
+        return Err(rejected(authoring::UNAVAILABLE));
+    }
+    use desk_diagnose_core::redaction::{CredentialSeverity, classify_credentials};
+    for field in std::iter::once(draft.reason.as_str())
+        .chain(draft.files.iter().map(|file| file.path.as_str()))
+    {
+        if classify_credentials(field) == CredentialSeverity::Confirmed {
+            observation.reject(Stage::Preflight, InputIssue::Semantic);
+            return Err(rejected(
+                "Remove credentials from the proposal reason and file paths.",
+            ));
+        }
+    }
     validate_name(&draft.name).map_err(|error| rejected(error.message()))?;
     let scope = personal_scope(&session.actor_id);
     let existing = find_by_name_on(txn, &scope, &draft.name).await?;
@@ -244,27 +247,31 @@ pub async fn propose_on<C: ConnectionTrait, H: ScheduleHostStores<C>>(
         assets: Vec::new(),
     }
     .render_skill_md();
-    let parsed = parse_input(
-        &SkillPackageInput {
-            zip_base64: None,
-            skill_md: Some(rendered),
-            files: proposal_files,
-            archive_member: None,
-            retained_asset_paths: None,
-            fetch_id: None,
-        },
-        Some(&draft.name),
-    )
-    .map_err(|error| {
+    let input = SkillPackageInput {
+        zip_base64: None,
+        skill_md: Some(rendered),
+        files: proposal_files,
+        archive_member: None,
+        retained_asset_paths: None,
+        fetch_id: None,
+    };
+    let parsed = parse_input(&input, Some(&draft.name)).map_err(|error| {
         observation.reject(Stage::Preflight, InputIssue::Semantic);
         rejected(error.message())
     })?;
-    if let Some(skipped) = parsed.skipped.first() {
+    let resources = &parsed.package.resources;
+    if !parsed.skipped.is_empty()
+        || !parsed.package.assets.is_empty()
+        || input.files.len() != resources.len()
+        || input
+            .files
+            .iter()
+            .any(|file| !resources.iter().any(|resource| resource.path == file.path))
+    {
         observation.reject(Stage::Preflight, InputIssue::Semantic);
-        return Err(rejected(format!(
-            "file {} cannot be stored ({:?}); skill files must be UTF-8 text within the size limits",
-            skipped.path, skipped.reason
-        )));
+        return Err(rejected(
+            "Provide only unique supported UTF-8 text files. An attachment was ignored, skipped or classified as an asset.",
+        ));
     }
     let package = parsed.package;
     let content = canonical_input(&package);
@@ -291,7 +298,6 @@ pub async fn propose_on<C: ConnectionTrait, H: ScheduleHostStores<C>>(
                 .map(|(row, _)| (row.skill_id.clone(), row.current_version)),
             content,
             changes,
-            source: Some(source),
             reason: draft.reason,
         },
         observation,
@@ -308,7 +314,6 @@ struct NewProposal {
     content: SkillPackageInput,
     changes: Vec<desk_agent_protocol::ai_agent::skill::SkillFileDiff>,
     /// `None` for a removal, which stores no model text.
-    source: Option<AuthoredSkillSource>,
     reason: String,
 }
 
@@ -384,7 +389,6 @@ async fn save_on<C: ConnectionTrait, H: ScheduleHostStores<C>>(
         base_skill_id: Set(new.base.as_ref().map(|(id, _)| id.clone())),
         base_version: Set(new.base.as_ref().map(|(_, version)| *version)),
         content_json: Set(json(&new.content)),
-        source_policy_json: Set(json(&new.source)),
         reason: Set(new.reason),
         status: Set("pending".into()),
         decision_source: Set(None),
@@ -492,7 +496,6 @@ async fn propose_removal_on<C: ConnectionTrait, H: ScheduleHostStores<C>>(
             base: Some((skill.skill_id.clone(), skill.current_version)),
             content: canonical_input(&package),
             changes: Vec::new(),
-            source: None,
             // The model's reason is not kept; the owner sees the skill and action.
             reason: String::new(),
         },
@@ -784,7 +787,6 @@ async fn approve_on<C: ConnectionTrait + Sync>(
     let source = VersionSource {
         origin: SkillOrigin::AiAuthored,
         proposal_id: Some(row.proposal_id.clone()),
-        source_policy_json: Some(row.source_policy_json.clone()),
         scan_summary_json: None,
     };
     let saved = match (&row.base_skill_id, row.base_version) {
@@ -1092,14 +1094,12 @@ pub async fn view_on<C: ConnectionTrait>(
     })
 }
 
-/// The retention policy of an AI-authored skill message, restored from the
-/// stored proof of the version it names. `None` when the label does not name
-/// a current AI-authored version of this actor's personal skills.
-pub async fn authored_policy_on<C: ConnectionTrait>(
+/// Only the owner's existing AI-authored version can back this label.
+pub async fn owns_authored_version_on<C: ConnectionTrait>(
     db: &C,
     actor_id: &str,
     source: &desk_agent_protocol::data_lineage::DataEnvelope,
-) -> Result<Option<desk_agent_protocol::ai_agent::source::SourceUsePolicy>, DbErr> {
+) -> Result<bool, DbErr> {
     let Some((skill_id, number)) = source
         .provenance
         .source_object_id
@@ -1112,7 +1112,7 @@ pub async fn authored_policy_on<C: ConnectionTrait>(
             )
         })
     else {
-        return Ok(None);
+        return Ok(false);
     };
     let owned = skill::Entity::find()
         .filter(skill::Column::SkillId.eq(&skill_id))
@@ -1121,7 +1121,7 @@ pub async fn authored_policy_on<C: ConnectionTrait>(
         .await?
         .is_some();
     if !owned {
-        return Ok(None);
+        return Ok(false);
     }
     let Some(row) = version::Entity::find()
         .filter(version::Column::SkillId.eq(&skill_id))
@@ -1129,15 +1129,9 @@ pub async fn authored_policy_on<C: ConnectionTrait>(
         .one(db)
         .await?
     else {
-        return Ok(None);
+        return Ok(false);
     };
-    Ok(row
-        .source_policy_json
-        .as_deref()
-        .filter(|_| parse_origin(&row.origin) == SkillOrigin::AiAuthored)
-        .and_then(|json| serde_json::from_str::<AuthoredSkillSource>(json).ok())
-        .filter(|proof| proof.validate(actor_id).is_ok())
-        .map(|proof| proof.policy))
+    Ok(parse_origin(&row.origin) == SkillOrigin::AiAuthored)
 }
 
 #[cfg(test)]
