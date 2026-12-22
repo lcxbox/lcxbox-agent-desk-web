@@ -33,8 +33,8 @@ pub mod seam;
 pub mod settings;
 pub mod source;
 pub mod source_registry;
-#[cfg(test)]
-pub(crate) mod test_support;
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support;
 pub mod windows_text;
 pub mod xlsx;
 

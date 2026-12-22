@@ -51,6 +51,22 @@ impl SessionSeam for State {
         Ok(())
     }
 
+    async fn agent_data_access(
+        &self,
+        session: &PersistedAgentSession,
+        _: u64,
+    ) -> Result<Option<ai_agent::data_access::AgentDataToolAccess>, AgentError> {
+        Ok(session
+            .agent_data
+            .as_ref()
+            .map(|data| ai_agent::data_access::AgentDataToolAccess {
+                settings: Default::default(),
+                policy_revision: 1,
+                memory_state_generation: data.memory_state_generation,
+                control_generation: data.control_generation,
+            }))
+    }
+
     async fn manage_schedule_tool(
         &self,
         session: &mut PersistedAgentSession,
@@ -345,6 +361,18 @@ async fn loads(mode: u8, max: usize, names: &[&str]) -> Boundary {
     replies.push(answer(names.len(), "done"));
     let (url, http) = scripted_provider(replies).await;
     let task = Task::new(&url, true, max, None).await;
+    if names.contains(&SKILL) {
+        // Exercise the byte boundary with an eligible personal skill author.
+        let mut session = task.state.saved.load().await;
+        session.agent_data = ai_agent::test_support::personal_session(
+            &session.actor_id,
+            &session.conversation_id,
+            &session.device_id,
+        )
+        .agent_data;
+        assert!(ai_agent::data_access::eligible_origin(&session));
+        task.state.saved.save(&session).await;
+    }
     for i in 0..4 {
         assert_eq!(
             task.run(i + 1, &records(i as usize * 80, 80))

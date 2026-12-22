@@ -3055,6 +3055,23 @@ pub(crate) mod tests {
         };
         assert_eq!(
             tools.run_read(&forged).await.unwrap_err().kind,
+            desk_agent_protocol::AgentErrorKind::InvalidInput
+        );
+        // Even at the resolved entry point a targetless turn has no browser surface.
+        let ctx = desk_diagnose_core::seam::ExecContext {
+            agent_turn_fence: None,
+            conversation_id: session.conversation_id.clone(),
+            turn_id: session.current_turn_id.clone().unwrap(),
+            tool_call_id: forged.id.clone(),
+            actor_id: session.actor_id.clone(),
+            policy_revision: session.policy_revision,
+            scope: session.scope_snapshot.clone(),
+            connection_id: None,
+        };
+        let resolved = desk_diagnose_core::resolved_call::ResolvedCall::fixture(&forged);
+        let completion = tools.run_read_versioned(&resolved, &ctx, None).await;
+        assert_eq!(
+            completion.outcome.unwrap_err().kind,
             desk_agent_protocol::AgentErrorKind::PermissionDenied
         );
         let request = build_permission_request(&ToolCall {

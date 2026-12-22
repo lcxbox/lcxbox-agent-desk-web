@@ -7,7 +7,7 @@ use desk_agent_protocol::{
     ai_agent::user_instructions::{AgentDataSettings, UserInstructions},
 };
 
-pub(crate) fn personal_session(actor: &str, root: &str, device: &str) -> PersistedAgentSession {
+pub fn personal_session(actor: &str, root: &str, device: &str) -> PersistedAgentSession {
     let mut session = PersistedAgentSession::new(
         root,
         actor,
