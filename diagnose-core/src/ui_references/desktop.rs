@@ -110,9 +110,14 @@ impl UiReferenceState {
             &Value::Null,
             &session["active_application_name"],
         );
-        for node in nodes {
+        for node in crate::ui_model_output::observed_nodes(ui) {
             save(&node["object_ref"], node, &node["name"]);
             save(&node["location"]["window"], &Value::Null, &Value::Null);
+        }
+        // Scope references are device-issued roots only. Never associate
+        // the action state of a matched element with a scope alias.
+        for scope in ui["context_ancestors"].as_array().into_iter().flatten() {
+            save(&scope["object_ref"], &Value::Null, &Value::Null);
         }
         for window in ui["owner_selectable_windows"]
             .as_array()
@@ -177,13 +182,13 @@ impl UiReferenceState {
     }
 
     pub(crate) fn restrict_observation_values(&self, value: &mut Value) {
-        let Some(nodes) = value
-            .pointer_mut("/ReadContext/DesktopUiInspect/nodes")
-            .and_then(Value::as_array_mut)
+        let Some(ui) = value
+            .pointer_mut("/ReadContext/DesktopUiInspect")
+            .and_then(Value::as_object_mut)
         else {
             return;
         };
-        for node in nodes {
+        for node in crate::ui_model_output::observed_nodes_mut(ui) {
             if ["value", "text_selection", "editable"]
                 .iter()
                 .all(|key| node.get(key).is_none())
@@ -213,6 +218,11 @@ impl UiReferenceState {
         self.fact_by_alias(id, device)
     }
 
+    pub(crate) fn can_show_attached_focus(&self, id: &str) -> bool {
+        self.fact_by_alias(id, "")
+            .is_some_and(|fact| !fact.protected)
+    }
+
     pub(crate) fn observed_actions(&self, id: &str) -> &[UiSemanticActionKind] {
         self.fact_by_alias(id, "")
             .map_or(&[], |fact| fact.actions.as_slice())
@@ -236,6 +246,9 @@ impl UiReferenceState {
         reference: &ObjectRef,
         device: &str,
     ) -> Option<(&str, Option<&str>)> {
+        if reference.token.starts_with("scope-") {
+            return None;
+        }
         let fact = self.fact(reference, device)?;
         let ReferenceSource::Message(id) = &fact.source else {
             return None;
@@ -384,6 +397,36 @@ mod tests {
             message("z", json!("enabled"), false, json!(["invoke"])),
             message("a", json!("disabled"), false, json!(["focus"])),
         ]
+    }
+
+    #[test]
+    fn an_attached_focus_uses_the_same_protection_and_action_facts_as_a_match() {
+        let mut history = history();
+        history[2] = message("a", json!("enabled"), true, json!([]));
+        let mut raw: Value = serde_json::from_str(&history[1].text).unwrap();
+        let ui = &mut raw["ReadContext"]["DesktopUiInspect"];
+        let mut focus = ui["nodes"].as_array_mut().unwrap().pop().unwrap();
+        focus["focused"] = true.into();
+        focus["editable"] = true.into();
+        focus["text_selection"] = "range".into();
+        ui["focus_node"] = focus;
+        history[1].replace_identifiers(raw.to_string());
+        let mut refs = UiReferenceState::default();
+        for (len, allowed) in [(2, true), (3, false)] {
+            refs.observe(&history[..len]).unwrap();
+            let alias = refs.unique_alias(&["e"], "item").unwrap();
+            assert_eq!(refs.can_show_attached_focus(alias), allowed);
+            assert_eq!(
+                refs.observed_actions(alias)
+                    .contains(&UiSemanticActionKind::Invoke),
+                allowed
+            );
+            let mut projected = raw.clone();
+            refs.restrict_observation_values(&mut projected);
+            let node = &projected["ReadContext"]["DesktopUiInspect"]["focus_node"];
+            assert_eq!(node.get("text_selection").is_some(), allowed);
+            assert_eq!(node.get("editable").is_some(), allowed);
+        }
     }
 
     #[test]

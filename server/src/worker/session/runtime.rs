@@ -2011,6 +2011,7 @@ impl WorkerSession {
                                             agent_settings,
                                             computer_use_broker,
                                         )
+                                        .with_ui_ancestors(payload.ui_ancestors)
                                         .with_audit(std::sync::Arc::new(
                                             crate::worker::agent::audit_sink::LogAuditSink,
                                         ));
@@ -2049,6 +2050,7 @@ impl WorkerSession {
                                             agent_settings,
                                             computer_use_broker,
                                         )
+                                        .with_ui_ancestors(payload.ui_ancestors)
                                         .with_audit(std::sync::Arc::new(
                                             crate::worker::agent::audit_sink::LogAuditSink,
                                         ));

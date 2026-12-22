@@ -20,12 +20,18 @@ it.each(['en-US', 'zh-CN'])('groups, filters and resets UI rechecks in %s, keepi
     } });
     const chinese = lng === 'zh-CN';
     const flags = {
+        max_ancestor_depth: { default: 16, override: null, invalid: false },
+        max_ancestor_labels: { default: 4, override: null, invalid: false },
+        max_context_ancestors: { default: 2, override: null, invalid: false },
+
         ui_readback_initial_delay_ms: { default: 70, override: null, invalid: false },
         ui_readback_retries: { default: 3, override: null, invalid: false },
         ui_readback_batch_budget_ms: { default: 1000, override: null, invalid: false },
     };
     api.queryHostFlags.mockImplementation(async () => ({ data: flags }));
-    api.updateHostFlags.mockImplementation(async patch => { flags.ui_readback_retries.override = patch.ui_readback_retries; });
+    api.updateHostFlags.mockImplementation(async patch => {
+        for (const key of Object.keys(patch) as (keyof typeof flags)[]) flags[key].override = patch[key];
+    });
     const load = async (custom: boolean) => {
         const entries: Entry[] = Object.entries(flags)
             .filter(([, field]) => !custom || field.override != null)
@@ -47,6 +53,19 @@ it.each(['en-US', 'zh-CN'])('groups, filters and resets UI rechecks in %s, keepi
     expect(screen.getByText(chinese ? '请输入 10 到 200 之间的值' : 'Enter a value between 10 and 200.')).toBeVisible();
     expect(api.updateHostFlags).not.toHaveBeenCalled();
     fireEvent.keyDown(delay, { key: 'Escape' });
+    for (const [label, max] of [
+        [chinese ? '向上查找的最大层数' : 'Maximum ancestor depth', 32],
+        [chinese ? '最多显示的祖先名称数' : 'Maximum ancestor labels', 8],
+        [chinese ? '每条路径最多补充的容器数' : 'Maximum extra containers per path', 3],
+    ] as const) {
+        const field = screen.getByRole('spinbutton', { name: label });
+        expect(field.closest('section')).toHaveAttribute('data-settings-module', 'computer_use');
+        fireEvent.change(field, { target: { value: String(max + 1) } });
+        fireEvent.keyDown(field, { key: 'Enter' });
+        expect(screen.getByText(chinese ? `请输入 0 到 ${max} 之间的值` : `Enter a value between 0 and ${max}.`)).toBeVisible();
+        fireEvent.keyDown(field, { key: 'Escape' });
+    }
+    expect(api.updateHostFlags).not.toHaveBeenCalled();
     const search = screen.getByRole('searchbox');
     fireEvent.change(search, { target: { value: chinese ? '桌面与应用操作 最多追加回读次数' : 'computer use maximum rechecks' } });
     const retries = screen.getByRole('spinbutton');
@@ -61,4 +80,9 @@ it.each(['en-US', 'zh-CN'])('groups, filters and resets UI rechecks in %s, keepi
     fireEvent.click(reset);
     await waitFor(() => expect(api.updateHostFlags).toHaveBeenLastCalledWith({ ui_readback_retries: null }));
     await waitFor(() => expect(screen.queryByRole('spinbutton')).toBeNull());
+    fireEvent.click(screen.getByRole('checkbox', { name: chinese ? /仅看自定义/ : /Customized only/ }));
+    const depth = await screen.findByRole('spinbutton', { name: chinese ? '向上查找的最大层数' : 'Maximum ancestor depth' });
+    fireEvent.change(depth, { target: { value: '0' } });
+    fireEvent.keyDown(depth, { key: 'Enter' });
+    await waitFor(() => expect(api.updateHostFlags).toHaveBeenLastCalledWith({ max_ancestor_depth: 0 }));
 });

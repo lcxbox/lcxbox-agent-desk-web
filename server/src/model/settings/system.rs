@@ -1,5 +1,8 @@
 use clap::Parser;
-use desk_ipc_protocol::message::UiReadbackTuning;
+use desk_agent_protocol::computer_use::{
+    MAX_ANCESTOR_DEPTH, MAX_ANCESTOR_LABELS, MAX_CONTEXT_ANCESTORS,
+};
+use desk_ipc_protocol::message::{UiAncestorTuning, UiReadbackTuning};
 use desk_utils::error::DeskErrorCode;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -124,6 +127,11 @@ pub struct SystemSettings {
     /// trigger spurious restarts.
     pub worker_heartbeat_timeout_secs: Option<u64>,
 
+    /// Device-local limits for parent context during UI inspection.
+    pub max_ancestor_depth: Option<u32>,
+    pub max_ancestor_labels: Option<u32>,
+    pub max_context_ancestors: Option<u32>,
+
     /// Optional timing overrides for additional checks after a UI mismatch.
     pub ui_readback_initial_delay_ms: Option<u32>,
     pub ui_readback_retries: Option<u32>,
@@ -224,6 +232,9 @@ impl std::fmt::Debug for SystemSettings {
                 "worker_heartbeat_timeout_secs",
                 &self.worker_heartbeat_timeout_secs,
             )
+            .field("max_ancestor_depth", &self.max_ancestor_depth)
+            .field("max_ancestor_labels", &self.max_ancestor_labels)
+            .field("max_context_ancestors", &self.max_context_ancestors)
             .field(
                 "ui_readback_initial_delay_ms",
                 &self.ui_readback_initial_delay_ms,
@@ -247,6 +258,24 @@ impl std::fmt::Debug for SystemSettings {
 }
 
 impl SystemSettings {
+    pub(crate) fn ui_ancestors(&self) -> UiAncestorTuning {
+        let defaults = UiAncestorTuning::default();
+        UiAncestorTuning {
+            max_ancestor_depth: self
+                .max_ancestor_depth
+                .filter(|&v| v <= MAX_ANCESTOR_DEPTH)
+                .unwrap_or(defaults.max_ancestor_depth),
+            max_ancestor_labels: self
+                .max_ancestor_labels
+                .filter(|&v| v <= MAX_ANCESTOR_LABELS)
+                .unwrap_or(defaults.max_ancestor_labels),
+            max_context_ancestors: self
+                .max_context_ancestors
+                .filter(|&v| v <= MAX_CONTEXT_ANCESTORS)
+                .unwrap_or(defaults.max_context_ancestors),
+        }
+    }
+
     pub(crate) fn ui_readback(&self) -> UiReadbackTuning {
         UiReadbackTuning {
             initial_delay_ms: self
@@ -314,6 +343,9 @@ impl Default for SystemSettings {
             session_secret_key: None,
             worker_heartbeat_watchdog_enabled: None,
             worker_heartbeat_timeout_secs: None,
+            max_ancestor_depth: None,
+            max_ancestor_labels: None,
+            max_context_ancestors: None,
             ui_readback_initial_delay_ms: None,
             ui_readback_retries: None,
             ui_readback_batch_budget_ms: None,

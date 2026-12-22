@@ -6,6 +6,10 @@ mod live_gtk;
 use crate::worker::agent::{
     computer_use_broker::{CollectedUiNode, CollectedUiTree, ObservedApplication},
     native_ui_identity,
+    ui_ancestors::{
+        AncestorKind, FocusCandidate, Path as AncestorPath, PathPolicy, UiAncestorTuning,
+        estimated_node_bytes,
+    },
 };
 pub(crate) use actions::{apply_action, preflight_action};
 use desk_agent_protocol::{
@@ -364,6 +368,22 @@ fn item_selection_and_focus_require_live_native_state() {
     );
 }
 
+fn container_kind(role: &str) -> Option<AncestorKind> {
+    match role {
+        "frame" | "dialog" | "window" | "alert" => Some(AncestorKind::Boundary),
+        "list" | "list box" | "table" | "tree" | "tree table" => Some(AncestorKind::Collection),
+        "panel" | "grouping" | "section" => Some(AncestorKind::Group),
+        _ => None,
+    }
+}
+
+#[test]
+fn ui_ancestors_recognize_atspi_collections_and_exclude_controls() {
+    assert_eq!(container_kind("dialog"), Some(AncestorKind::Boundary));
+    assert_eq!(container_kind("tree table"), Some(AncestorKind::Collection));
+    assert_eq!(container_kind("push button"), None);
+}
+
 pub(in crate::worker::agent) fn collect(
     pid: u32,
     executable: String,
@@ -371,6 +391,7 @@ pub(in crate::worker::agent) fn collect(
     params: UiInspectParams,
     selection: Option<String>,
     matcher: crate::worker::agent::computer_use_broker::UiMatcher,
+    tuning: UiAncestorTuning,
 ) -> Result<CollectedUiTree> {
     native_ui_identity::run(move || {
         bounded(async move {
@@ -394,7 +415,8 @@ pub(in crate::worker::agent) fn collect(
                 None,
                 found_selection,
                 false,
-                Vec::<String>::new(),
+                false,
+                AncestorPath::<String>::default(),
             )];
             let mut seen = HashSet::new();
             let mut nodes = Vec::new();
@@ -402,11 +424,17 @@ pub(in crate::worker::agent) fn collect(
             let mut read_bytes = 0usize;
             let mut visited = 0usize;
             let mut truncated = false;
-            let include_ancestors = params.query.as_ref().is_some_and(|q| q.has_filters())
-                || params.scope == desk_agent_protocol::computer_use::UiInspectScope::Menus
-                || params.focused_only;
-            while let Some((object, depth, parent_index, in_selection, in_menu, ancestor_names)) =
-                stack.pop()
+            let path = PathPolicy::for_read(&params, tuning);
+            let mut focus = FocusCandidate::default();
+            while let Some((
+                object,
+                depth,
+                parent_index,
+                in_selection,
+                in_menu,
+                inside_window,
+                ancestors,
+            )) = stack.pop()
             {
                 if object.0 != app.object.0 || !seen.insert(object.clone()) {
                     continue;
@@ -497,14 +525,23 @@ pub(in crate::worker::agent) fn collect(
                 let (focused, item_selected) = focus_and_selection(&states, params.element_only);
                 let focus_matches = !params.focused_only || focused == Some(true);
                 let mut next_parent = parent_index;
-                if selected
-                    && matches
-                    && scope_match
-                    && focus_matches
-                    && (depth == 0 || state(&states, SHOWING))
-                {
+                let window = matches!(role.as_str(), "frame" | "dialog" | "window");
+                let ancestors = if selected_root && (!found_target || !inside_window || window) {
+                    AncestorPath::default()
+                } else {
+                    ancestors
+                };
+                let in_scope = selected && scope_match && (depth == 0 || state(&states, SHOWING));
+                let emit = in_scope && matches && focus_matches;
+                let attach =
+                    in_scope && !emit && path.attach_focus && focused == Some(true) && !protected;
+                if emit || attach {
                     let supported_actions =
-                        actions::supported(&bus, &object, &role, &states).await?;
+                        match actions::supported(&bus, &object, &role, &states).await {
+                            Ok(actions) => actions,
+                            Err(_) if attach => Vec::new(),
+                            Err(err) => return Err(err),
+                        };
                     let toggle_state = match role.as_str() {
                         "check box" | "toggle button" | "check menu item" if !protected => {
                             checked(&states)
@@ -523,7 +560,10 @@ pub(in crate::worker::agent) fn collect(
                     } else {
                         None
                     };
-                    let node = CollectedUiNode {
+                    let (ancestor_path, containers) =
+                        ancestors.project(path.tuning, |id| Some(id.clone()));
+                    let mut node = CollectedUiNode {
+                        ancestors: containers,
                         location: UiNodeLocation::default(),
                         window_fingerprint: None,
                         is_collection: false,
@@ -549,43 +589,54 @@ pub(in crate::worker::agent) fn collect(
                             None
                         },
                         supported_actions,
-                        ancestor_path: if include_ancestors {
-                            ancestor_names.clone()
-                        } else {
-                            Vec::new()
-                        },
-                        fingerprint,
+                        ancestor_path,
+                        fingerprint: fingerprint.clone(),
                     };
-                    bytes += serde_json::to_vec(&node).map_err(error)?.len();
-                    if bytes > params.max_bytes as usize {
-                        truncated = true;
-                        break;
-                    }
-                    next_parent = Some(nodes.len() as u32);
-                    nodes.push(node);
-                    if params.focused_only {
-                        break;
+                    if attach {
+                        focus.observe(node);
+                    } else {
+                        bytes += if params.wait.is_some() {
+                            serde_json::to_vec(&node).map_err(error)?.len()
+                        } else {
+                            estimated_node_bytes(&mut node, params.max_bytes as usize + 1)
+                        };
+                        if bytes > params.max_bytes as usize {
+                            truncated = true;
+                            break;
+                        }
+                        next_parent = Some(nodes.len() as u32);
+                        nodes.push(node);
+                        if params.focused_only {
+                            break;
+                        }
                     }
                 }
                 if found_target {
                     break;
                 }
-                let child_ancestors = if include_ancestors && !protected {
-                    if let Some(ref label) = name
-                        && !label.trim().is_empty()
-                    {
-                        let mut next = ancestor_names;
-                        next.push(label.clone());
-                        if next.len() > 4 {
-                            let start = next.len() - 4;
-                            next.drain(..start);
-                        }
-                        next
-                    } else {
-                        ancestor_names
-                    }
+                // A direct target may inherit ancestors only within its enclosing window.
+                let child_ancestors = if path.tuning.max_ancestor_depth == 0
+                    || protected
+                    || role == "application"
+                    || (!selected && (window || !inside_window || !params.element_only))
+                {
+                    AncestorPath::default()
                 } else {
-                    Vec::new()
+                    let kind = if selected_root {
+                        None
+                    } else {
+                        container_kind(&role)
+                    };
+                    ancestors.extend(
+                        fingerprint,
+                        &role,
+                        name.as_deref(),
+                        kind.filter(|k| {
+                            *k != AncestorKind::Group
+                                || name.as_ref().is_some_and(|s| !s.trim().is_empty())
+                        })
+                        .or_else(|| (emit || attach).then_some(AncestorKind::Matched)),
+                    )
                 };
                 if ((!selected && depth < 32) || (selected && depth < params.max_depth.min(32)))
                     && !protected
@@ -603,6 +654,7 @@ pub(in crate::worker::agent) fn collect(
                             next_parent,
                             selected,
                             in_menu,
+                            inside_window || window,
                             child_ancestors.clone(),
                         ));
                     }
@@ -625,6 +677,8 @@ pub(in crate::worker::agent) fn collect(
                 return Err(error("AT-SPI tree changed during inspection"));
             }
             Ok(CollectedUiTree {
+                application_state: None,
+                focus_node: focus.finish(),
                 nodes,
                 visited: visited as u32,
                 read_bytes: (read_bytes as u32).min(params.max_bytes),

@@ -1336,7 +1336,7 @@ export type ObjectKind = ObjectKindEnumKey;
 */
 export type ObjectRef = {
     /**
-     * @description Empty for lifecycle-bound objects; RFC3339 for other object types.\nThis field never grants authority.
+     * @description Empty for a concrete object bound to its lifetime or version. Timed selections carry RFC3339.\nThis field never grants authority.
      * @type string
     */
     expires_at: string;
@@ -10398,6 +10398,9 @@ export type HostFlags = {
     enable_d3d_debug?: (null | FlagValueBool);
     h264_encoder_bps?: (null | FlagValueU32);
     h264_encoder_gop?: (null | FlagValueU32);
+    max_ancestor_depth?: (null | FlagValueU32);
+    max_ancestor_labels?: (null | FlagValueU32);
+    max_context_ancestors?: (null | FlagValueU32);
     opus_encoder_application?: (null | FlagValueString);
     tokio_console_enabled?: (null | FlagValueBool);
     ui_readback_batch_budget_ms?: (null | FlagValueU32);
@@ -10464,6 +10467,21 @@ export type HostFlagsPatch = {
      * @type integer,null, int32
     */
     h264_encoder_gop?: number | null;
+    /**
+     * @minLength 0
+     * @type integer,null, int32
+    */
+    max_ancestor_depth?: number | null;
+    /**
+     * @minLength 0
+     * @type integer,null, int32
+    */
+    max_ancestor_labels?: number | null;
+    /**
+     * @minLength 0
+     * @type integer,null, int32
+    */
+    max_context_ancestors?: number | null;
     /**
      * @type string,null
     */
@@ -17509,6 +17527,9 @@ export type RestResponseHostFlags = {
         enable_d3d_debug?: (null | FlagValueBool);
         h264_encoder_bps?: (null | FlagValueU32);
         h264_encoder_gop?: (null | FlagValueU32);
+        max_ancestor_depth?: (null | FlagValueU32);
+        max_ancestor_labels?: (null | FlagValueU32);
+        max_context_ancestors?: (null | FlagValueU32);
         opus_encoder_application?: (null | FlagValueString);
         tokio_console_enabled?: (null | FlagValueBool);
         ui_readback_batch_budget_ms?: (null | FlagValueU32);

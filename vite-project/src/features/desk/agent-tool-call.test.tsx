@@ -251,3 +251,28 @@ describe('tool call transcript', () => {
         }
     });
 });
+
+describe('structured UI result preview', () => {
+    it('keeps the selected branch state while switching output views or replacing the preview', () => {
+        const output = JSON.stringify({ ReadContext: { DesktopUiInspect: {
+            nodes: [{ name: 'title', focused: true, is_protected: false }, { name: 'save' }],
+            context_ancestors: [{ role: 'AXPopover', name: 'editor' }],
+            context_edges: [{ child: { node: 0 }, parent: { ancestor: 0 } }, { child: { node: 1 }, parent: { ancestor: 0 } }],
+        } } });
+        const success = { ...tool, status: 'ok' as const, output, modelOutput: 'model preview' };
+        const { rerender } = render(<AgentToolCall running={false} initialOpen tool={success} />);
+        expect(screen.getByText('model preview')).toBeVisible();
+        expect(screen.getByText('title')).toBeVisible();
+        fireEvent.click(screen.getByRole('button', { name: 'pages.aiAgent.observation.collapseBranch' }));
+        fireEvent.click(screen.getByRole('button', { name: 'pages.aiAgent.toolCall.rawView' }));
+        expect(screen.getByText(/context_ancestors/)).toBeVisible();
+        rerender(<AgentToolCall running={false} initialOpen tool={{ ...success, modelOutput: 'final projection' }} />);
+        expect(screen.getByText('title')).not.toBeVisible();
+        fireEvent.click(screen.getByRole('button', { name: 'pages.aiAgent.toolCall.modelView' }));
+        expect(screen.getByText('final projection')).toBeVisible();
+        rerender(<AgentToolCall running={false} initialOpen tool={{ ...success, status: 'failed' }} />);
+        expect(screen.queryByText('title')).toBeNull();
+        rerender(<AgentToolCall running={false} initialOpen tool={{ ...success, output: 'history only' }} />);
+        expect(screen.queryByText('pages.aiAgent.observation.tree')).toBeNull();
+    });
+});

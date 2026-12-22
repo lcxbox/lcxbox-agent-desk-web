@@ -8,6 +8,24 @@ use wincode::{SchemaRead, SchemaWrite};
 use super::{ServiceToWorker, WorkerToService};
 // ================= AI agent IPC payloads =================
 
+/// Device-local limits for supplementary UI context, resolved once per read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, SchemaWrite, SchemaRead)]
+pub struct UiAncestorTuning {
+    pub max_ancestor_depth: u32,
+    pub max_ancestor_labels: u32,
+    pub max_context_ancestors: u32,
+}
+
+impl Default for UiAncestorTuning {
+    fn default() -> Self {
+        Self {
+            max_ancestor_depth: 16,
+            max_ancestor_labels: 4,
+            max_context_ancestors: 2,
+        }
+    }
+}
+
 /// Payload for [`ServiceToWorker::InvokeAgentCapability`]. Embeds the full
 /// [`desk_agent_protocol::AgentEnvelope`] (already server-stamped) so the
 /// IPC layer does not re-spell any of its fields — `desk-agent-protocol`
@@ -20,6 +38,7 @@ pub struct AgentRequestPayload {
     pub request_id: String,
     pub connection_id: Option<String>,
     pub envelope: desk_agent_protocol::ReadonlyAgentEnvelope,
+    pub ui_ancestors: UiAncestorTuning,
 }
 
 /// Payload for [`ServiceToWorker::InvokeRemoteRead`]. A central read carries no
@@ -28,6 +47,7 @@ pub struct AgentRequestPayload {
 pub struct RemoteReadRequestPayload {
     pub request_id: String,
     pub envelope: desk_agent_protocol::ReadonlyAgentEnvelope,
+    pub ui_ancestors: UiAncestorTuning,
 }
 
 /// What a session worker's remote read produced.

@@ -6,6 +6,7 @@ import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
 import { decisionCardId, type AgentDecisionReceipt } from './agent-decision-receipt';
 import type { AiAgentToolActivity } from './use-ai-agent-chat';
+import { ToolUiPreview } from './agent-ui-tree-view';
 import { toolLimitReason } from './agent-result-summary';
 // The server supplies the outcome. Read step counts only for the matching batch detail.
 function batchResult(tool: AiAgentToolActivity) {
@@ -123,6 +124,8 @@ export function AgentToolCall({ tool, running, displayName, initialOpen = false 
                 {tool.authorization.concrete_call_reviewed && <> · {t('pages.aiAgent.authority.reviewed')}</>}
             </p>}
             {tool.permissionReview?.source && <p className="text-muted-foreground">{t(`pages.aiAgent.permissionDecisionSource.${tool.permissionReview.source}`)}</p>}
+            {tool.name === 'inspect_desktop_ui' && tool.status === 'ok' && tool.output &&
+                <ToolUiPreview key={tool.callId} output={tool.output} />}
             {tool.output === null
                 ? <p className="text-muted-foreground">{statusLabel}</p>
                 : (() => {

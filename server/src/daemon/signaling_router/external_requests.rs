@@ -115,6 +115,7 @@ pub(super) async fn handle_remote_tool_request_inbound(
         RemoteReadExecutor::SessionWorker => {
             let read = ServiceToWorker::InvokeRemoteRead(
                 desk_ipc_protocol::message::RemoteReadRequestPayload {
+                    ui_ancestors: ctx.settings.read().await.system.ui_ancestors(),
                     request_id: dispatch_id.clone(),
                     envelope: request.envelope,
                 },

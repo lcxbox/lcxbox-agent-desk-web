@@ -6,6 +6,9 @@ use std::ffi::{CStr, CString, c_char, c_void};
 use std::time::{Duration, Instant};
 
 use super::native_ui_identity::{IdentityStore, NativeElement, check_mutation};
+use super::ui_ancestors::{
+    AncestorKind, Path as AncestorPath, PathPolicy, UiAncestorTuning, estimated_node_bytes,
+};
 use super::ui_readback::{AppliedUiAction, ReadbackBudget};
 use core_graphics::geometry::{CGPoint, CGRect, CGSize};
 use desk_agent_protocol::computer_use::{
@@ -42,7 +45,6 @@ const MAX_BFS_VISITED: usize = 4096;
 const MAX_BFS_QUEUE: usize = 8192;
 const MAX_GROUP_UNWRAP: usize = 16;
 const MAX_WINDOW_TITLE_BYTES: usize = 64;
-const MAX_ANCESTOR_PATH_LEN: usize = 4;
 const AX_ERROR_INVALID_UI_ELEMENT: i32 = -25202;
 const CF_NUMBER_SINT64_TYPE: i32 = 4;
 pub(super) const CF_NUMBER_DOUBLE_TYPE: i32 = 13;
@@ -152,6 +154,7 @@ impl Drop for OwnedCf {
 
 #[derive(Default)]
 struct WalkState {
+    focus_node: Option<Box<CollectedUiNode>>,
     found_menu_window: bool,
     found_target: bool,
     visited: usize,
@@ -188,6 +191,7 @@ impl WalkState {
 }
 
 struct WalkConfig {
+    path: PathPolicy,
     matcher: super::computer_use_broker::UiMatcher,
     query: Option<desk_agent_protocol::computer_use::UiInspectQuery>,
     overview: bool,
@@ -304,6 +308,7 @@ pub(super) fn collect_application_with_params(
     params: &desk_agent_protocol::computer_use::UiInspectParams,
     menu_window: Option<&str>,
     matcher: super::computer_use_broker::UiMatcher,
+    tuning: UiAncestorTuning,
 ) -> Result<CollectedUiTree, AgentError> {
     let expected_image_path = expected_image_path.to_owned();
     let params = params.clone();
@@ -316,6 +321,7 @@ pub(super) fn collect_application_with_params(
             &params,
             selection.as_deref(),
             matcher,
+            tuning,
         )
     })
 }
@@ -358,6 +364,7 @@ pub(super) fn collect_application_selection(
         &params,
         menu_window,
         super::computer_use_broker::ui_matcher(&params)?,
+        UiAncestorTuning::default(),
     )
 }
 
@@ -368,6 +375,7 @@ fn collect_application_with_params_inner(
     params: &desk_agent_protocol::computer_use::UiInspectParams,
     menu_window: Option<&str>,
     matcher: super::computer_use_broker::UiMatcher,
+    tuning: UiAncestorTuning,
 ) -> Result<CollectedUiTree, AgentError> {
     if !crate::macos_permissions::probe().accessibility {
         return Err(failure(
@@ -405,6 +413,7 @@ fn collect_application_with_params_inner(
         ));
     }
     let config = WalkConfig {
+        path: PathPolicy::for_read(params, tuning),
         matcher,
         query: params.query.clone(),
         overview: params.overview,
@@ -419,8 +428,13 @@ fn collect_application_with_params_inner(
         deadline: super::native_ui_identity::sample_deadline()
             .unwrap_or_else(|| Instant::now() + HARD_DEADLINE),
     };
+    let application_state = params
+        .wait
+        .is_none()
+        .then(|| application_state(expected_process_id))
+        .flatten();
     if params.focused_only {
-        let tree =
+        let mut tree =
             collect_focused_element_scoped(app_root.0, scoped_window_id, menu_window, &config)?;
         let after = application_by_pid_scoped(expected_process_id, scoped_window_id)?;
         if after.process_started_at != current.process_started_at
@@ -432,6 +446,7 @@ fn collect_application_with_params_inner(
                 true,
             ));
         }
+        tree.application_state = application_state;
         return Ok(tree);
     }
     let selected_root = if let Some(id) = menu_window {
@@ -493,6 +508,8 @@ fn collect_application_with_params_inner(
         ));
     }
     Ok(CollectedUiTree {
+        application_state,
+        focus_node: state.focus_node,
         nodes,
         visited: state.visited as u32,
         read_bytes: state.read_bytes as u32,
@@ -1477,7 +1494,7 @@ fn element_identity(element: AxUiElementRef, config: &WalkConfig) -> Result<Stri
 struct QueueEntry {
     element: OwnedCf,
     parent: Option<(Option<u32>, String)>,
-    ancestor_names: Vec<String>,
+    ancestors: AncestorPath<OwnedCf>,
     depth: u16,
     unwrap_used: usize,
     inside_menu: bool,
@@ -1513,42 +1530,74 @@ fn element_within_window_boundary(element: AxUiElementRef, boundary: AxUiElement
     false
 }
 
-fn ancestor_path(element: AxUiElementRef, boundary: Option<AxUiElementRef>) -> Vec<String> {
-    let mut path = Vec::new();
-    let mut current = copy_attribute(element, "AXParent");
-    for _ in 0..16 {
-        let Some(parent) = current else {
+fn container_kind(role: &str) -> Option<AncestorKind> {
+    match role.split('/').next()? {
+        "AXWindow" | "AXPopover" | "AXSheet" | "AXDialog" => Some(AncestorKind::Boundary),
+        "AXGrid" | "AXOutline" | "AXTable" | "AXList" => Some(AncestorKind::Collection),
+        "AXGroup" => Some(AncestorKind::Group),
+        _ => None,
+    }
+}
+
+fn ancestor_path(
+    element: AxUiElementRef,
+    boundary: Option<AxUiElementRef>,
+    config: &WalkConfig,
+) -> AncestorPath<OwnedCf> {
+    let mut chain = Vec::new();
+    let mut current = OwnedCf(unsafe { CFRetain(element) });
+    for _ in 0..config.path.tuning.max_ancestor_depth {
+        if Instant::now() >= config.deadline {
+            break;
+        }
+        let Some(parent) = copy_attribute(current.0, "AXParent") else {
             break;
         };
         if boundary.is_some_and(|root| unsafe { CFEqual(parent.0, root) != 0 }) {
             break;
         }
-        let Ok((role, _, is_protected)) = read_control_roles(parent.0) else {
+        let mut pid = 0;
+        if unsafe { AXUIElementGetPid(parent.0, &mut pid) } != AX_SUCCESS
+            || pid != config.process_id as libc::pid_t
+        {
+            break;
+        }
+        let Ok((role, subrole, protected)) = read_control_roles(parent.0) else {
             break;
         };
-        if role == "AXApplication" {
+        if matches!(role.as_str(), "AXApplication" | "AXWindow")
+            || semantic_protected(&role, &subrole, protected)
+        {
             break;
         }
-        if !is_protected {
-            let label = attribute_string(parent.0, "AXTitle")
-                .filter(|t| !t.trim().is_empty())
-                .or_else(|| {
-                    attribute_string(parent.0, "AXDescription").filter(|t| !t.trim().is_empty())
-                });
-            if let Some(text) = label {
-                let (bounded, _) = bounded_string(text);
-                if !bounded.is_empty() {
-                    path.push(bounded);
-                    if path.len() >= MAX_ANCESTOR_PATH_LEN {
-                        break;
-                    }
-                }
-            }
-        }
-        current = copy_attribute(parent.0, "AXParent");
+        let name = attribute_string(parent.0, "AXTitle")
+            .filter(|t| !t.trim().is_empty())
+            .or_else(|| {
+                attribute_string(parent.0, "AXDescription").filter(|t| !t.trim().is_empty())
+            });
+        current = parent.clone();
+        chain.push((parent, role, name));
     }
-    path.reverse();
+    let mut path = AncestorPath::default();
+    for (element, role, name) in chain.into_iter().rev() {
+        path = path.extend(element, &role, name.as_deref(), container_kind(&role));
+    }
     path
+}
+
+fn application_state(pid: u32) -> Option<desk_agent_protocol::computer_use::ApplicationState> {
+    autoreleasepool(|_| unsafe {
+        let app: *mut AnyObject = msg_send![class!(NSRunningApplication), runningApplicationWithProcessIdentifier: pid as i32];
+        if app.is_null() {
+            return None;
+        }
+        Some(
+            desk_agent_protocol::computer_use::ApplicationState::from_native_flags(
+                msg_send![app, isHidden],
+                msg_send![app, isActive],
+            ),
+        )
+    })
 }
 
 struct Stage1Meta {
@@ -1661,6 +1710,7 @@ fn read_node_stage2(
     let (location, window_fingerprint) = read_node_location(element, config);
     (
         CollectedUiNode {
+            ancestors: Vec::new(),
             location,
             window_fingerprint,
             is_collection: stage1.is_collection,
@@ -1744,6 +1794,8 @@ fn collect_focused_element_scoped(
     set_messaging_timeout(app_root)?;
     let Some(focused) = copy_attribute(app_root, "AXFocusedUIElement") else {
         return Ok(CollectedUiTree {
+            focus_node: None,
+            application_state: None,
             nodes: Vec::new(),
             visited: 0,
             read_bytes: 0,
@@ -1755,6 +1807,8 @@ fn collect_focused_element_scoped(
         || focused_pid != config.process_id as libc::pid_t
     {
         return Ok(CollectedUiTree {
+            focus_node: None,
+            application_state: None,
             nodes: Vec::new(),
             visited: 1,
             read_bytes: 0,
@@ -1764,6 +1818,8 @@ fn collect_focused_element_scoped(
     if let Some(target_wid) = scoped_window_id {
         let Some(enclosing) = element_enclosing_window(focused.0) else {
             return Ok(CollectedUiTree {
+                focus_node: None,
+                application_state: None,
                 nodes: Vec::new(),
                 visited: 1,
                 read_bytes: 0,
@@ -1772,6 +1828,8 @@ fn collect_focused_element_scoped(
         };
         if ax_element_window_id(enclosing.0).ok() != Some(target_wid) {
             return Ok(CollectedUiTree {
+                focus_node: None,
+                application_state: None,
                 nodes: Vec::new(),
                 visited: 1,
                 read_bytes: 0,
@@ -1783,6 +1841,8 @@ fn collect_focused_element_scoped(
         let boundary = retained_element(target_ref, config.process_id, config.process_started_at)?;
         if !element_within_window_boundary(focused.0, boundary.0) {
             return Ok(CollectedUiTree {
+                focus_node: None,
+                application_state: None,
                 nodes: Vec::new(),
                 visited: 1,
                 read_bytes: 0,
@@ -1797,6 +1857,8 @@ fn collect_focused_element_scoped(
         != AX_SUCCESS
     {
         return Ok(CollectedUiTree {
+            focus_node: None,
+            application_state: None,
             nodes: Vec::new(),
             visited: 1,
             read_bytes: 0,
@@ -1805,6 +1867,8 @@ fn collect_focused_element_scoped(
     }
     let Ok(stage1) = read_node_stage1(focused.0) else {
         return Ok(CollectedUiTree {
+            focus_node: None,
+            application_state: None,
             nodes: Vec::new(),
             visited: 1,
             read_bytes: 0,
@@ -1813,6 +1877,8 @@ fn collect_focused_element_scoped(
     };
     if config.scope == UiInspectScope::Menus && !is_menu_role(&stage1.raw_role) {
         return Ok(CollectedUiTree {
+            focus_node: None,
+            application_state: None,
             nodes: Vec::new(),
             visited: 1,
             read_bytes: 0,
@@ -1821,6 +1887,8 @@ fn collect_focused_element_scoped(
     }
     if config.scope == UiInspectScope::Content && is_menu_role(&stage1.raw_role) {
         return Ok(CollectedUiTree {
+            focus_node: None,
+            application_state: None,
             nodes: Vec::new(),
             visited: 1,
             read_bytes: 0,
@@ -1860,6 +1928,8 @@ fn collect_focused_element_scoped(
         );
     if !matches || config.max_nodes == 0 {
         return Ok(CollectedUiTree {
+            focus_node: None,
+            application_state: None,
             nodes: Vec::new(),
             visited: 1,
             read_bytes: 0,
@@ -1867,9 +1937,13 @@ fn collect_focused_element_scoped(
         });
     }
     let fingerprint = element_identity(focused.0, config)?;
-    let path = ancestor_path(focused.0, window_boundary.as_ref().map(|b| b.0));
+    let (path, ancestors) = ancestor_path(focused.0, window_boundary.as_ref().map(|b| b.0), config)
+        .project(config.path.tuning, |parent| {
+            element_identity(parent.0, config).ok()
+        });
     let (mut node, strings_truncated) =
         read_node_stage2(focused.0, stage1, fingerprint, None, 0, path, config);
+    node.ancestors = ancestors;
     observe_selection(
         &mut node,
         false,
@@ -1877,11 +1951,12 @@ fn collect_focused_element_scoped(
         || attribute_bool(focused.0, "AXSelected"),
         || copy_attribute(focused.0, "AXSelectedTextRange"),
     );
-    let read_bytes = serde_json::to_vec(&node)
-        .map_or(config.max_bytes, |data| data.len())
-        .saturating_add(OBJECT_REF_BUDGET);
+    let read_bytes =
+        estimated_node_bytes(&mut node, config.max_bytes).saturating_add(OBJECT_REF_BUDGET);
     if read_bytes > config.max_bytes {
         return Ok(CollectedUiTree {
+            focus_node: None,
+            application_state: None,
             nodes: Vec::new(),
             visited: 1,
             read_bytes: config.max_bytes.min(read_bytes) as u32,
@@ -1889,6 +1964,8 @@ fn collect_focused_element_scoped(
         });
     }
     Ok(CollectedUiTree {
+        focus_node: None,
+        application_state: None,
         nodes: vec![node],
         visited: 1,
         read_bytes: read_bytes as u32,
@@ -1924,7 +2001,7 @@ fn bfs_collect(
         });
     let has_filters = config.query.as_ref().is_some_and(|q| q.has_filters());
     let overview = config.overview && !has_filters && !config.element_only;
-    let include_ancestors = has_filters || config.scope == UiInspectScope::Menus;
+    let include_ancestors = config.path.tuning.max_ancestor_depth > 0;
     let query_target = config
         .query
         .as_ref()
@@ -1949,7 +2026,7 @@ fn bfs_collect(
                 queue.push_back(QueueEntry {
                     element: menu_bar,
                     parent: None,
-                    ancestor_names: Vec::new(),
+                    ancestors: AncestorPath::default(),
                     depth: 0,
                     unwrap_used: 0,
                     inside_menu: true,
@@ -1961,7 +2038,7 @@ fn bfs_collect(
         queue.push_back(QueueEntry {
             element: start_element,
             parent: None,
-            ancestor_names: Vec::new(),
+            ancestors: AncestorPath::default(),
             depth: 0,
             unwrap_used: 0,
             inside_menu: false,
@@ -2049,39 +2126,59 @@ fn bfs_collect(
             && id_ok
             && fields_ok;
         let raw_role_for_children = stage1.raw_role.clone();
-        let next_ancestors =
-            if include_ancestors && stage1.raw_role != "AXApplication" && !stage1.is_protected {
-                if let Some(ref label) = stage1.name {
-                    let mut next = entry.ancestor_names.clone();
-                    if let Some(bounded) = truncate_utf8_bytes(label, MAX_WINDOW_TITLE_BYTES) {
-                        next.push(bounded);
-                        if next.len() > MAX_ANCESTOR_PATH_LEN {
-                            let start = next.len() - MAX_ANCESTOR_PATH_LEN;
-                            next.drain(..start);
-                        }
-                    }
-                    next
-                } else {
-                    entry.ancestor_names.clone()
-                }
-            } else if include_ancestors {
-                entry.ancestor_names.clone()
-            } else {
-                Vec::new()
-            };
-        let next_parent = if emit {
+        let has_focus = focused
+            .as_ref()
+            .map(|f| unsafe { CFEqual(f.0, entry.element.0) != 0 });
+        let attach = !emit
+            && selected
+            && config.path.attach_focus
+            && has_focus == Some(true)
+            && !stage1.is_protected
+            && (config.scope != UiInspectScope::Menus || inside_menu);
+        let identity = if emit {
+            Some(element_identity(entry.element.0, config)?)
+        } else if attach {
+            element_identity(entry.element.0, config).ok()
+        } else {
+            None
+        };
+        let next_ancestors = if include_ancestors && stage1.raw_role != "AXApplication" {
+            let kind = (!stage1.is_protected && (entry.depth != 0 || is_app_root))
+                .then(|| container_kind(&stage1.role))
+                .flatten()
+                .filter(|k| *k != AncestorKind::Group || stage1.name.is_some())
+                .or_else(|| identity.as_ref().map(|_| AncestorKind::Matched));
+            entry.ancestors.extend(
+                entry.element.clone(),
+                &stage1.role,
+                stage1.name.as_deref(),
+                kind,
+            )
+        } else {
+            AncestorPath::default()
+        };
+        let next_parent = if let Some(identity) = identity {
             let collapsed_children = if fold_collection_in_place {
                 state.folded_count(ax_children_count(entry.element.0, "AXChildren"))
             } else {
                 0
             };
-            let identity = element_identity(entry.element.0, config)?;
             let parent_index = entry.parent.as_ref().and_then(|(index, _)| *index);
-            let ancestor_path = if include_ancestors {
-                entry.ancestor_names
+            let path = if !sampling
+                && config.element_only
+                && entry.depth == 0
+                && !stage1.is_protected
+                && stage1.raw_role != "AXWindow"
+                && config.path.tuning.max_ancestor_depth > 0
+                && let Some(window) = element_enclosing_window(entry.element.0)
+            {
+                ancestor_path(entry.element.0, Some(window.0), config)
             } else {
-                Vec::new()
+                entry.ancestors
             };
+            let (ancestor_path, ancestors) = path.project(config.path.tuning, |parent| {
+                element_identity(parent.0, config).ok()
+            });
             let (mut node, strings_truncated) = read_node_stage2(
                 entry.element.0,
                 stage1,
@@ -2091,13 +2188,12 @@ fn bfs_collect(
                 ancestor_path,
                 config,
             );
+            node.ancestors = ancestors;
             if !sampling && !node.is_protected && Instant::now() < config.deadline {
                 let has_focus = if config.element_only {
                     attribute_bool(entry.element.0, "AXFocused")
                 } else {
-                    focused
-                        .as_ref()
-                        .map(|f| unsafe { CFEqual(f.0, entry.element.0) != 0 })
+                    has_focus
                 };
                 observe_selection(
                     &mut node,
@@ -2107,27 +2203,39 @@ fn bfs_collect(
                     || copy_attribute(entry.element.0, "AXSelectedTextRange"),
                 );
             }
-            if sampling {
-                state.read_bytes = state
-                    .read_bytes
-                    .saturating_add(
-                        serde_json::to_vec(&node).map_or(config.max_bytes, |data| data.len()),
-                    )
-                    .min(config.max_bytes);
-                if strings_truncated || state.read_bytes >= config.max_bytes {
-                    state.truncated = true;
+            if attach {
+                if node.focused == Some(true) {
+                    node.parent_index = None;
+                    state.focus_node = Some(Box::new(node));
+                }
+                entry.parent
+            } else {
+                if sampling {
+                    state.read_bytes = state
+                        .read_bytes
+                        .saturating_add(
+                            serde_json::to_vec(&node).map_or(config.max_bytes, |data| data.len()),
+                        )
+                        .min(config.max_bytes);
+                    if strings_truncated || state.read_bytes >= config.max_bytes {
+                        state.truncated = true;
+                        break;
+                    }
+                }
+                let encoded_bytes = if sampling {
+                    serde_json::to_vec(&node)
+                        .map_or(config.max_bytes.saturating_add(1), |encoded| encoded.len())
+                } else {
+                    estimated_node_bytes(&mut node, config.max_bytes)
+                }
+                .saturating_add(OBJECT_REF_BUDGET);
+                if !state.charge_node(encoded_bytes, config.max_bytes, strings_truncated) {
                     break;
                 }
+                let index = output.len() as u32;
+                output.push(node);
+                Some((Some(index), identity))
             }
-            let encoded_bytes = serde_json::to_vec(&node)
-                .map_or(config.max_bytes.saturating_add(1), |encoded| encoded.len())
-                .saturating_add(OBJECT_REF_BUDGET);
-            if !state.charge_node(encoded_bytes, config.max_bytes, strings_truncated) {
-                break;
-            }
-            let index = output.len() as u32;
-            output.push(node);
-            Some((Some(index), identity))
         } else {
             entry.parent
         };
@@ -2229,7 +2337,7 @@ fn bfs_collect(
                 queue.push_back(QueueEntry {
                     element: OwnedCf(unsafe { CFRetain(child) }),
                     parent: next_parent.clone(),
-                    ancestor_names: next_ancestors.clone(),
+                    ancestors: next_ancestors.clone(),
                     depth: entry.depth + 1,
                     unwrap_used: next_unwrap,
                     inside_menu,
@@ -3552,6 +3660,17 @@ fn failure(kind: AgentErrorKind, message: &str, retryable: bool) -> AgentError {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn ui_ancestors_recognize_unnamed_popovers_and_lists_but_not_buttons() {
+        assert_eq!(container_kind("AXPopover"), Some(AncestorKind::Boundary));
+        assert_eq!(
+            container_kind("AXWindow/AXDialog"),
+            Some(AncestorKind::Boundary)
+        );
+        assert_eq!(container_kind("AXList"), Some(AncestorKind::Collection));
+        assert_eq!(container_kind("AXButton"), None);
+    }
+
+    #[test]
     fn overview_folding_does_not_hide_incomplete_traversal() {
         let mut state = WalkState::default();
         assert_eq!(state.folded_count(Some(42)), 42);
@@ -3597,6 +3716,7 @@ mod tests {
         assert_eq!(text_range_shape(&make_range(0, -1)), None);
         assert_eq!(text_range_shape(&create_string("invalid").unwrap()), None);
         let mut node = CollectedUiNode {
+            ancestors: Vec::new(),
             location: Default::default(),
             window_fingerprint: None,
             is_collection: false,

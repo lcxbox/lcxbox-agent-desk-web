@@ -46,7 +46,12 @@ fn scope(
     if content && !targets.iter().any(|t| t.window.is_some()) {
         return None;
     }
-    let desktop = &ui.nodes.first()?.object_ref.snapshot_id;
+    let desktop = &ui
+        .nodes
+        .first()
+        .or(ui.focus_node.as_deref())?
+        .object_ref
+        .snapshot_id;
     let application = ui.application_token.as_ref()?;
     let mut ids = HashSet::new();
     for (i, node) in ui.nodes.iter().enumerate() {
@@ -264,7 +269,9 @@ pub(crate) fn select(
             else {
                 continue;
             };
-            if ui.nodes.is_empty() || ui.application_token.as_deref().is_none_or(str::is_empty) {
+            if (ui.nodes.is_empty() && ui.focus_node.is_none())
+                || ui.application_token.as_deref().is_none_or(str::is_empty)
+            {
                 continue;
             }
             let selection = params(call, refs);

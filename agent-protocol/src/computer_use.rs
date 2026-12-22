@@ -473,7 +473,7 @@ pub struct UiNodeProjection {
     /// Direct or visible child items folded out of this overview collection node.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub collapsed_children: u32,
-    /// Up to 4 non-sensitive named ancestor labels from outer container to parent.
+    /// Device-bounded, non-sensitive named ancestor labels from outer container to parent.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ancestor_path: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -513,6 +513,50 @@ pub struct UiWindowProjection {
     pub title: Option<String>,
 }
 
+pub const MAX_ANCESTOR_DEPTH: u32 = 32;
+pub const MAX_ANCESTOR_LABELS: u32 = 8;
+pub const MAX_CONTEXT_ANCESTORS: u32 = 3;
+
+/// A display range whose reference is only valid as a subsequent UI query root.
+#[derive(
+    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
+)]
+pub struct UiContextAncestor {
+    pub object_ref: ObjectRef,
+    pub role: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+/// Indices are local to one observation. Focus denotes the separate focus node.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    Serialize,
+    Deserialize,
+    SchemaWrite,
+    SchemaRead,
+    ToSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum UiContextItem {
+    Node(u32),
+    Ancestor(u32),
+    Focus,
+}
+
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
+)]
+pub struct UiContextEdge {
+    pub child: UiContextItem,
+    pub parent: UiContextItem,
+}
+
 #[derive(
     Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
 )]
@@ -528,6 +572,14 @@ pub struct UiInspectOutput {
     pub snapshot_id: String,
     pub adapter: ComputerUseAdapterRef,
     pub nodes: Vec<UiNodeProjection>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub application_state: Option<ApplicationState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub focus_node: Option<Box<UiNodeProjection>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub context_ancestors: Vec<UiContextAncestor>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub context_edges: Vec<UiContextEdge>,
     /// macOS AX windows that the owner may explicitly attach to Device
     /// Agent context. Empty on adapters that do not implement a window
     /// selector.

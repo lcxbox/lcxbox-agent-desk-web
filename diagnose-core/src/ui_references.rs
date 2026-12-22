@@ -2260,6 +2260,16 @@ impl UiReferenceState {
         prefixes: &[&str],
         expected: &mut Vec<Value>,
     ) -> Result<(), AgentError> {
+        self.expand_ui_id(value, prefixes, expected, false)
+    }
+
+    fn expand_ui_id(
+        &self,
+        value: &mut Value,
+        prefixes: &[&str],
+        expected: &mut Vec<Value>,
+        allow_scope: bool,
+    ) -> Result<(), AgentError> {
         if value.is_null() {
             return Ok(());
         }
@@ -2275,6 +2285,11 @@ impl UiReferenceState {
         if !prefixes.contains(&entry.prefix.as_str()) {
             return Err(invalid(
                 "Object ID has the wrong type; read the required object again",
+            ));
+        }
+        if entry.prefix == "e" && entry.native_id.starts_with("scope-") && !allow_scope {
+            return Err(invalid(
+                "Use a scope reference only as inspect_desktop_ui root_id to query its contents.",
             ));
         }
         expected.push(entry.reference.clone());
@@ -2354,6 +2369,8 @@ impl UiReferenceState {
         );
         let browser = crate::browser_model_ids::supports(tool) && tool != "create_formula_workbook";
         if native || browser {
+            let scope_allowed = tool == crate::tool_names::INSPECT_DESKTOP_UI
+                && (value["element_only"] != true || !value["element_id"].is_null());
             for (field, prefixes) in [
                 ("application_id", &["a"][..]),
                 ("window_id", &["w"][..]),
@@ -2369,7 +2386,7 @@ impl UiReferenceState {
             ] {
                 if let Some(id) = value.get_mut(field) {
                     let previous = expected.len();
-                    self.expand_id(id, prefixes, expected)?;
+                    self.expand_ui_id(id, prefixes, expected, scope_allowed && field == "root_id")?;
                     if tool == crate::tool_names::INSPECT_DESKTOP_UI && field == "element_id" {
                         // Search uses a stable element ID, not a snapshot reference.
                         expected.truncate(previous);

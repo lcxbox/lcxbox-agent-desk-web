@@ -241,6 +241,10 @@ mod tests {
                 version: "1".into(),
             },
             nodes: vec![],
+            application_state: None,
+            focus_node: None,
+            context_ancestors: Vec::new(),
+            context_edges: Vec::new(),
             owner_selectable_windows: vec![],
             truncated: true,
         }

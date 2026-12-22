@@ -28,6 +28,7 @@ pub(crate) mod input_monitor_control;
 pub(crate) mod linux_desktop;
 #[cfg(any(target_os = "macos", all(test, unix)))]
 mod privacy_wait;
+pub(crate) mod ui_ancestors;
 pub(crate) mod ui_readback;
 #[cfg(target_os = "linux")]
 pub use linux_desktop::local_control::{
@@ -81,6 +82,7 @@ use crate::model::settings::SharedSettings;
 /// screen capture degrades to `UnsupportedCapability`; built without an audit
 /// sink (defaults to no-op) where auditing is not wired.
 pub struct LocalDeviceAgent {
+    ui_ancestors: Option<desk_ipc_protocol::message::UiAncestorTuning>,
     settings: Option<Arc<SharedSettings>>,
     computer_use_broker: Arc<computer_use_broker::ComputerUseBroker>,
     audit: Arc<dyn AuditSink>,
@@ -92,6 +94,7 @@ impl Default for LocalDeviceAgent {
             settings: None,
             computer_use_broker: Arc::new(computer_use_broker::ComputerUseBroker::new()),
             audit: Arc::new(NoopAuditSink),
+            ui_ancestors: None,
         }
     }
 }
@@ -122,7 +125,18 @@ impl LocalDeviceAgent {
             settings: Some(settings),
             computer_use_broker,
             audit: Arc::new(NoopAuditSink),
+            ui_ancestors: None,
         }
+    }
+
+    /// Worker reads use the daemon's authoritative snapshot. Long-lived agents
+    /// in the daemon read shared settings on each observation instead.
+    pub(crate) fn with_ui_ancestors(
+        mut self,
+        tuning: desk_ipc_protocol::message::UiAncestorTuning,
+    ) -> Self {
+        self.ui_ancestors = Some(tuning);
+        self
     }
 
     /// Attach the audit sink that the call lifecycle is recorded to.
@@ -170,6 +184,7 @@ impl DeviceAgent for LocalDeviceAgent {
                 }
                 dispatch_read_context(
                     rc.kind,
+                    self.ui_ancestors,
                     self.settings.as_ref(),
                     Arc::clone(&self.computer_use_broker),
                     actor_id,
@@ -274,6 +289,7 @@ fn ensure_read_unexpired(read_expiry: Option<jiff::Timestamp>) -> Result<(), Age
 /// is the expiry of the approved read, when it has one.
 async fn dispatch_read_context(
     kind: ContextKind,
+    ui_ancestors: Option<desk_ipc_protocol::message::UiAncestorTuning>,
     settings: Option<&Arc<SharedSettings>>,
     computer_use_broker: Arc<computer_use_broker::ComputerUseBroker>,
     actor_id: String,
@@ -478,11 +494,18 @@ async fn dispatch_read_context(
             }
             let output = run_blocking(move || {
                 ensure_read_unexpired(read_expiry)?;
-                let ceiling = settings.blocking_read().computer_use.clone();
+                let (ceiling, tuning) = {
+                    let current = settings.blocking_read();
+                    (
+                        current.computer_use.clone(),
+                        ui_ancestors.unwrap_or_else(|| current.system.ui_ancestors()),
+                    )
+                };
                 computer_use_broker.inspect_granted_ui(
                     &params,
                     &ceiling,
                     read_expiry.map(|expiry| (expiry, settings.as_ref())),
+                    tuning,
                 )
             })
             .await??;

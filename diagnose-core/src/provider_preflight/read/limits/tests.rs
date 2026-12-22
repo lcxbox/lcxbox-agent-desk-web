@@ -181,6 +181,10 @@ fn desktop_ui_limits_narrow_request_and_count_returned_nodes() {
             version: "1".into(),
         },
         nodes: vec![node.clone(), node],
+        application_state: None,
+        focus_node: None,
+        context_ancestors: Vec::new(),
+        context_edges: Vec::new(),
         owner_selectable_windows: vec![],
         truncated: false,
     }));
@@ -501,6 +505,10 @@ fn exact_ui_read_checks_identity_and_distinguishes_filtered_empty() {
             version: "1".into(),
         },
         nodes: vec![],
+        application_state: None,
+        focus_node: None,
+        context_ancestors: Vec::new(),
+        context_edges: Vec::new(),
         owner_selectable_windows: vec![],
         truncated: false,
     };
@@ -567,4 +575,119 @@ fn exact_ui_read_checks_identity_and_distinguishes_filtered_empty() {
         r#"{"element_id":"known","roles":["text"],"element_only":true}"#.into();
     tree.nodes.clear();
     assert!(valid(&request, tree));
+}
+
+#[test]
+fn ui_context_uses_spare_grant_items_and_never_substitutes_for_an_exact_hit() {
+    let registry = crate::ai_agent::ai_agent_provider_registry();
+    let mut request = call("inspect_desktop_ui");
+    request.arguments_json = r#"{"query":"Save","max_nodes":4}"#.to_string();
+    let focus = UiNodeProjection {
+        location: Default::default(),
+        application_state: None,
+        element_id: Some("title".into()),
+        collapsed_children: 0,
+        ancestor_path: vec![],
+        native_id: None,
+        object_ref: ObjectRef {
+            object_kind: ObjectKind::UiElement,
+            token: "title".into(),
+            ..reference()
+        },
+        parent_index: None,
+        role: "TextField".into(),
+        name: Some("Title".into()),
+        value: None,
+        is_protected: false,
+        enabled: UiEnabledState::Enabled,
+        toggle_state: None,
+        focused: Some(true),
+        selected: None,
+        text_selection: Some(UiTextSelection::Range),
+        editable: Some(true),
+        supported_actions: vec![],
+    };
+    let mut ui = UiInspectOutput {
+        retirements: vec![],
+        application_token: Some("app".into()),
+        wait: None,
+        snapshot_id: "read".into(),
+        adapter: ComputerUseAdapterRef {
+            kind: ComputerUseAdapterKind::MacosAccessibility,
+            version: "1".into(),
+        },
+        nodes: vec![],
+        application_state: Some(ApplicationState::Foreground),
+        focus_node: Some(Box::new(focus.clone())),
+        context_ancestors: vec![UiContextAncestor {
+            object_ref: ObjectRef {
+                object_kind: ObjectKind::UiElement,
+                token: "scope-popover".into(),
+                ..reference()
+            },
+            name: None,
+            role: "AXPopover".into(),
+        }],
+        context_edges: vec![UiContextEdge {
+            child: UiContextItem::Focus,
+            parent: UiContextItem::Ancestor(0),
+        }],
+        owner_selectable_windows: vec![],
+        truncated: false,
+    };
+    let valid = |c: &ToolCall, u: &UiInspectOutput, max| {
+        validate_output(
+            &registry,
+            c,
+            &output(ReadContextOutput::DesktopUiInspect(u.clone())),
+            &limit(8192, max),
+        )
+        .is_ok()
+    };
+    assert!(valid(&request, &ui, 2));
+    assert!(!valid(&request, &ui, 1));
+    let mut windows = ui.clone();
+    let mut sibling = focus.clone();
+    sibling.object_ref.token = "save".into();
+    sibling.element_id = Some("save".into());
+    sibling.focused = None;
+    sibling.text_selection = None;
+    sibling.editable = None;
+    sibling.location.window = Some(ObjectRef {
+        object_kind: ObjectKind::Window,
+        ..reference()
+    });
+    windows.focus_node.as_mut().unwrap().location.window = sibling.location.window.clone();
+    windows.nodes.push(sibling);
+    windows.context_edges.push(UiContextEdge {
+        child: UiContextItem::Node(0),
+        parent: UiContextItem::Ancestor(0),
+    });
+    assert!(valid(&request, &windows, 3));
+    windows.nodes[0].location.window.as_mut().unwrap().token = "other-window".into();
+    assert!(!valid(&request, &windows, 3));
+    for i in 0..8 {
+        let mut bad = ui.clone();
+        match i {
+            0 => bad.context_ancestors[0].object_ref.token = "action".into(),
+            1 => bad.context_edges[0].parent = UiContextItem::Ancestor(2),
+            2 => bad.context_edges.push(UiContextEdge {
+                child: UiContextItem::Ancestor(0),
+                parent: UiContextItem::Focus,
+            }),
+            3 => bad.context_ancestors[0].object_ref.snapshot_id = "other".into(),
+            4 => bad.focus_node.as_mut().unwrap().is_protected = true,
+            5 => bad.nodes.push(focus.clone()),
+            6 => bad.context_edges.clear(),
+            _ => bad.focus_node.as_mut().unwrap().focused = None,
+        }
+        assert!(!valid(&request, &bad, 4), "case {i}");
+    }
+    request.arguments_json = r#"{"element_only":true,"element_id":"title"}"#.to_string();
+    assert!(!valid(&request, &ui, 4));
+    ui.nodes.push(*ui.focus_node.take().unwrap());
+    ui.context_edges[0].child = UiContextItem::Node(0);
+    assert!(valid(&request, &ui, 2));
+    ui.nodes[0].parent_index = Some(0);
+    assert!(!valid(&request, &ui, 2));
 }

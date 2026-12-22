@@ -8,8 +8,9 @@ pub(super) fn collect(
     params: &UiInspectParams,
     selection: Option<&str>,
     matcher: super::super::UiMatcher,
+    tuning: desk_ipc_protocol::message::UiAncestorTuning,
 ) -> Result<CollectedUiTree, AgentError> {
-    native::collect_application_selection(application, params, selection, matcher)
+    native::collect_application_selection(application, params, selection, matcher, tuning)
 }
 
 pub(crate) fn is_window(node: &super::super::CollectedUiNode) -> bool {

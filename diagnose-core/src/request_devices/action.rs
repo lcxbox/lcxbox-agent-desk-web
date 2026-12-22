@@ -260,7 +260,7 @@ pub(crate) fn require_desktop_action_target(
 ) -> Result<(), AgentError> {
     let mut requested = Vec::new();
     crate::ui_model_ids::references(input, &mut requested);
-    if requested.is_empty() {
+    if requested.is_empty() || requested.iter().any(|r| r.token.starts_with("scope-")) {
         return Err(crate::application_ui::invalid());
     }
     if requested

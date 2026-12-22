@@ -977,6 +977,9 @@ fn require_observed_desktop_target(
         .transpose()
         .map_err(|_| invalid())?;
     let element = input.get("element_id").and_then(serde_json::Value::as_str);
+    if element.is_some_and(|id| id.starts_with("scope-")) {
+        return Err(invalid());
+    }
     if reference.is_none() && element.is_none() {
         return Ok(());
     }
@@ -1008,6 +1011,13 @@ fn require_observed_desktop_target(
         element.is_none_or(|element| session.ui_references.desktop_element(element, device_id));
     if observed_reference && observed_element {
         return Ok(());
+    }
+    if !observed_reference
+        && reference
+            .as_ref()
+            .is_some_and(|r| r.token.starts_with("scope-"))
+    {
+        return Err(invalid());
     }
     // Waits require a current identity. Single reads can still be bound by
     // an exact, device-labelled observation not yet in the alias index.
@@ -1044,9 +1054,11 @@ fn require_observed_desktop_target(
         }
         if !observed_element && let Some(element) = element {
             observed_element = value
-                .pointer("/ReadContext/DesktopUiInspect/nodes")
-                .and_then(serde_json::Value::as_array)
-                .is_some_and(|nodes| nodes.iter().any(|node| node["element_id"] == element));
+                .pointer("/ReadContext/DesktopUiInspect")
+                .is_some_and(|ui| {
+                    crate::ui_model_output::observed_nodes(ui)
+                        .any(|node| node["element_id"] == element)
+                });
         }
         if observed_reference && observed_element {
             return Ok(());

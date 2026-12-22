@@ -725,6 +725,10 @@ async fn run_desktop_history_case(
                     } else {
                         vec![]
                     },
+                    application_state: None,
+                    focus_node: None,
+                    context_ancestors: Vec::new(),
+                    context_edges: Vec::new(),
                     owner_selectable_windows: vec![],
                     truncated: false,
                 }),
@@ -1086,6 +1090,10 @@ async fn run_desktop_history_case(
                                         .into(),
                             },
                             nodes: vec![target],
+                            application_state: None,
+                            focus_node: None,
+                            context_ancestors: Vec::new(),
+                            context_edges: Vec::new(),
                             owner_selectable_windows: vec![],
                             truncated: false,
                         }),

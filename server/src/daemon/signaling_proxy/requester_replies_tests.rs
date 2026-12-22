@@ -985,6 +985,23 @@ fn read_responses(written: &[String]) -> Vec<RemoteToolResponse> {
 }
 
 #[tokio::test]
+async fn remote_reads_take_the_latest_ui_tuning_at_dispatch() {
+    let (mut base, mut worker_rx, _, _) = host().await;
+    base.remote_read = Some(signaling_router::RemoteReadExecutor::SessionWorker);
+    base.settings.write().await.ai_agent.enabled = true;
+    let upstreams = upstreams(&base).await;
+    for depth in [0, 24] {
+        base.settings.write().await.system.max_ancestor_depth = Some(depth);
+        let id = uuid::Uuid::new_v4().to_string();
+        handle_inbound_signaling_text(remote_read_frame(&id), &upstreams[0].ctx).await;
+        let ServiceToWorker::InvokeRemoteRead(payload) = worker_rx.try_recv().unwrap() else {
+            panic!("expected remote read")
+        };
+        assert_eq!(payload.ui_ancestors.max_ancestor_depth, depth);
+    }
+}
+
+#[tokio::test]
 async fn directory_privacy_codes_survive_worker_replies_and_other_read_codes_are_removed() {
     use desk_agent_protocol::{AgentError, AgentErrorKind};
     use desk_utils::error::DeskErrorCode;

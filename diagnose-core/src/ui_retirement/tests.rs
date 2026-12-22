@@ -139,3 +139,20 @@ fn receipt_is_bound_to_the_exact_candidate_and_removed_before_publication() {
         );
     }
 }
+
+#[test]
+fn focus_outside_an_empty_result_preserves_window_retirement() {
+    let (mut session, call) = fixture(1);
+    let msg = session.conversation.last_mut().unwrap();
+    let mut raw: serde_json::Value = serde_json::from_str(&msg.text).unwrap();
+    let ui = &mut raw["ReadContext"]["DesktopUiInspect"];
+    let mut focus = ui["nodes"][0].clone();
+    focus["focused"] = true.into();
+    focus["is_protected"] = false.into();
+    ui["focus_node"] = focus;
+    ui["nodes"] = json!([]);
+    msg.replace_identifiers(raw.to_string());
+    let checks = candidates(&session, "device", &call);
+    assert!(checks.contains(&target(Some("win1"))));
+    assert!(checks.contains(&target(None)));
+}

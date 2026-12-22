@@ -29,7 +29,7 @@ struct FocusQuery {
     request: String,
     call: String,
     result: String,
-    root: Value,
+    arguments_sha256: String,
 }
 
 impl FocusQuery {
@@ -44,10 +44,7 @@ impl FocusQuery {
             && request.tool_calls.iter().any(|call| {
                 call.id == self.call
                     && call.name == crate::tool_names::INSPECT_DESKTOP_UI
-                    && serde_json::from_str::<Value>(&call.arguments_json).is_ok_and(|args| {
-                        args["focused_only"] == true
-                            && args.get("root").or_else(|| args.get("root_id")) == Some(&self.root)
-                    })
+                    && text_digest(&call.arguments_json) == self.arguments_sha256
             })
     }
 }
@@ -144,7 +141,8 @@ impl LinkedEvidence {
             .is_some_and(|(id, alias)| refs.device_alias_for_source(id) != Some(alias))
             || self.facts.iter().any(|fact| {
                 let note = &fact.observation;
-                let dynamic = !note["observed_state"].is_null()
+                let dynamic = !note["application_state"].is_null()
+                    || !note["observed_state"].is_null()
                     || note["returned"]
                         .as_array()
                         .is_some_and(|nodes| nodes.iter().any(|n| !n["observed_state"].is_null()));
@@ -389,11 +387,16 @@ impl Selection<'_> {
             let ui = &body["ReadContext"]["DesktopUiInspect"];
             let mut observation =
                 json!({"step":i+1,"target":alias,"application":a,"kind":target["object_kind"]});
-            let node = ui["nodes"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .find(|n| n["object_ref"] == *target);
+            let node =
+                crate::ui_model_output::observed_nodes(ui).find(|n| n["object_ref"] == *target);
+            if i == 0
+                && latest_observation(self.session, id)
+                && ui["application_token"] == app["token"]
+                && let Some(state @ ("foreground" | "background" | "hidden")) =
+                    ui["application_state"].as_str()
+            {
+                observation["application_state"] = state.into();
+            }
             if let Some(n) = node {
                 if i == 0 && latest_observation(self.session, id) {
                     include_observed_state(n, &mut observation);
@@ -409,10 +412,14 @@ impl Selection<'_> {
                 (alias.into(), reference.token.clone()),
             ];
             self.add(observation, &[id], None, None, aliases);
-            if i == 0
-                && reference.object_kind == desk_agent_protocol::computer_use::ObjectKind::Window
-            {
-                self.focus_query(app, target, a, alias);
+            if i == 0 {
+                if reference.object_kind == desk_agent_protocol::computer_use::ObjectKind::Window {
+                    self.focus_query(app, target, a, alias);
+                } else if let Some(window) = node.and_then(|n| n.pointer("/location/window"))
+                    && let Some(id) = refs.projected_alias(window)
+                {
+                    self.focus_query(app, window, a, id);
+                }
             }
         }
     }
@@ -463,30 +470,59 @@ impl Selection<'_> {
             if ui["application_token"] != app["token"] {
                 break;
             }
-            if args["focused_only"] != true {
-                continue;
+            let explicit = args["focused_only"] == true;
+            let current = latest_observation(self.session, &result.message_id);
+            let mut focused =
+                crate::ui_model_output::observed_nodes(ui).filter(|n| n["focused"] == true);
+            let first = focused.next();
+            if !explicit {
+                if first.is_none() {
+                    continue;
+                }
+                if !current || focused.next().is_some() {
+                    break;
+                }
             }
-            let Some(root) = args.get("root").or_else(|| args.get("root_id")) else {
-                break;
-            };
-            let root_alias = if root == target
+            let root = args
+                .get("root")
+                .or_else(|| args.get("root_id"))
+                .unwrap_or(&Value::Null);
+            let root_alias = if root.is_null() {
+                None
+            } else if root == target
                 || root == window
                 || (*root == target["token"]
                     && root.as_str().and_then(|id| refs.unique_alias(&["w"], id)) == Some(window))
             {
-                window
+                Some(window)
             } else if root == app
                 || root == application
                 || (*root == app["token"]
                     && root.as_str().and_then(|id| refs.unique_alias(&["a"], id))
                         == Some(application))
             {
-                application
+                Some(application)
             } else {
-                break;
-            };
-            let Some(nodes) = ui["nodes"].as_array() else {
-                break;
+                let id = if let Some(id) = root.as_str() {
+                    refs.observed_reference(id)
+                        .map(|_| id)
+                        .or_else(|| refs.unique_alias(&["e"], id))
+                } else {
+                    refs.projected_alias(root)
+                };
+                let Some(id) = id else { break };
+                let Some(object) = refs
+                    .observed_reference(id)
+                    .and_then(|value| serde_json::from_value::<ObjectRef>(value.clone()).ok())
+                else {
+                    break;
+                };
+                if object.object_kind != desk_agent_protocol::computer_use::ObjectKind::UiElement
+                    || !refs.desktop_observed(&object, self.device)
+                {
+                    break;
+                }
+                Some(id)
             };
             let mut returned = vec![];
             let mut aliases = vec![
@@ -499,7 +535,19 @@ impl Selection<'_> {
                     target["token"].as_str().unwrap_or_default().into(),
                 ),
             ];
-            for node in nodes {
+            if let Some(root_alias) = root_alias
+                && root_alias != window
+                && root_alias != application
+                && let Some(token) = refs
+                    .observed_reference(root_alias)
+                    .and_then(|r| r["token"].as_str())
+            {
+                aliases.push((root_alias.into(), token.into()));
+            }
+            for node in crate::ui_model_output::observed_nodes(ui) {
+                if !explicit && (node["focused"] != true || node["is_protected"] != false) {
+                    continue;
+                }
                 let object = &node["object_ref"];
                 if object != target && node["location"]["window"] != *target {
                     continue;
@@ -510,7 +558,7 @@ impl Selection<'_> {
                 {
                     aliases.push((alias.into(), token.into()));
                     let mut item = json!({"id":alias,"role":role});
-                    if latest_observation(self.session, &result.message_id) {
+                    if current {
                         include_observed_state(node, &mut item);
                     }
                     returned.push(item);
@@ -526,10 +574,16 @@ impl Selection<'_> {
                 request: request.message_id.clone(),
                 call: call.into(),
                 result: result.message_id.clone(),
-                root: root.clone(),
+                arguments_sha256: text_digest(&invocation.arguments_json),
             };
-            let note = json!({"focused_only":true,"root":root_alias,"window":window,"returned":returned,
-                "truncated":ui["truncated"].as_bool()==Some(true)||nodes.len()>4});
+            let mut note = json!({"focused_only":explicit,"root":root_alias,"window":window,"returned":returned,
+                "truncated":ui["truncated"].as_bool()==Some(true)});
+            if current
+                && let Some(state @ ("foreground" | "background" | "hidden")) =
+                    ui["application_state"].as_str()
+            {
+                note["application_state"] = state.into();
+            }
             self.add(
                 note,
                 &[&request.message_id, &result.message_id],
@@ -960,6 +1014,53 @@ mod tests {
         other.device = "other";
         other.desktop(&input);
         assert!(other.links.is_empty());
+    }
+
+    #[test]
+    fn filtered_focus_is_linked_only_to_its_window_and_current_query() {
+        let (mut s, input) = desktop();
+        let mut raw: Value = serde_json::from_str(&s.conversation[2].text).unwrap();
+        let ui = &mut raw["ReadContext"]["DesktopUiInspect"];
+        let field = object("ui_element", "field");
+        ui["application_state"] = "background".into();
+        ui["focus_node"] = json!({"object_ref":field,"role":"AXTextField","focused":true,"text_selection":"range",
+            "is_protected":false,"value":"never-export","location":{"window":input["target"]}});
+        s.conversation[1].tool_calls[0].arguments_json =
+            json!({"root":input["application"],"query":"date"}).to_string();
+        s.conversation[2].text = raw.to_string();
+        s.conversation[2].tool_ok = Some(true);
+        s.ui_references = Default::default();
+        s.ui_references.observe(&s.conversation).unwrap();
+        let mut sel = selection(&s);
+        sel.desktop(&input);
+        let body = json!(sel.links.observations());
+        assert_eq!(body[2]["focused_only"], false, "{body}");
+        assert_eq!(body[2]["application_state"], "background");
+        assert_eq!(
+            body[2]["returned"][0]["observed_state"]["text_selection"],
+            "range"
+        );
+        assert!(!body.to_string().contains("never-export"));
+        sel.links.require_current(&s).unwrap();
+        let links = sel.links;
+        let mut target = selection(&s);
+        target.desktop(&json!({"application":input["application"],"target":field}));
+        assert_eq!(
+            target.links.observations()[1]["observed_state"]["focused"],
+            true
+        );
+        s.conversation[1].tool_calls[0].arguments_json = "{}".into();
+        assert!(links.require_current(&s).is_err());
+        raw["ReadContext"]["DesktopUiInspect"]["focus_node"]["location"]["window"] =
+            object("window", "other-window");
+        s.conversation[2].text = raw.to_string();
+        let mut other = selection(&s);
+        other.desktop(&input);
+        assert!(
+            !json!(other.links.observations())
+                .to_string()
+                .contains("text_selection")
+        );
     }
 
     #[test]

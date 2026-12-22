@@ -371,3 +371,198 @@ fn item_selection_text_range_and_toggle_are_independent() {
     }
     assert_eq!(text.matches("StaticText").count(), 4);
 }
+
+#[test]
+fn focus_and_scope_round_trip_and_project_without_promoting_an_extra_match() {
+    for count in [0, 1] {
+        let mut req = ui_latest();
+        let current = req.messages.last_mut().unwrap();
+        let mut raw: Value = serde_json::from_str(&current.text).unwrap();
+        let ui = &mut raw["ReadContext"]["DesktopUiInspect"];
+        let mut focus = ui["nodes"][0].clone();
+        focus["role"] = "AXTextField".into();
+        focus["element_id"] = "field-token".into();
+        focus["object_ref"]["token"] = "field-token".into();
+        focus["name"] = "Title".into();
+        focus["value"] = "Event".into();
+        focus["is_protected"] = false.into();
+        focus["focused"] = true.into();
+        focus["text_selection"] = "range".into();
+        focus["supported_actions"] = json!(["set_value"]);
+        let window = json!({"token":"window-token","object_kind":"window","snapshot_id":"current","expires_at":""});
+        focus["location"]["window"] = window.clone();
+        ui["application_state"] = "background".into();
+        ui["focus_node"] = focus;
+        ui["context_ancestors"] = json!([{"object_ref":{"token":"scope-test","object_kind":"ui_element","snapshot_id":"current","expires_at":""},"role":"AXPopover"}]);
+        ui["context_edges"] = json!([{"child":"focus","parent":{"ancestor":0}}]);
+        if count == 0 {
+            ui["nodes"] = json!([]);
+        } else {
+            ui["nodes"][0]["location"]["window"] = window;
+            ui["context_edges"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"child":{"node":0},"parent":{"ancestor":0}}));
+        }
+        let typed = crate::ui_model_output::deserialize(&raw.to_string()).unwrap();
+        let serialized = crate::ui_model_output::serialize(&typed).unwrap();
+        assert_eq!(
+            crate::ui_model_output::deserialize(&serialized).unwrap(),
+            typed
+        );
+        current.replace_identifiers(serialized);
+        let mut refs = UiReferenceState::default();
+        refs.observe(&req.messages).unwrap();
+        let root = refs.unique_alias(&["e"], "scope-test").unwrap().to_string();
+        let field = refs
+            .unique_alias(&["e"], "field-token")
+            .unwrap()
+            .to_string();
+        assert!(refs.observed_actions(&root).is_empty());
+        let mut args = json!({"root_id":root,"query":"done"});
+        refs.expand_arguments("inspect_desktop_ui", &mut args, &mut vec![])
+            .unwrap();
+        assert_eq!(args["root_id"], "scope-test");
+        for (tool, mut input) in [
+            ("inspect_desktop_ui", json!({"element_id":root})),
+            (
+                "inspect_desktop_ui",
+                json!({"root_id":root,"element_only":true}),
+            ),
+            ("execute_ui_actions", json!({"steps":[{"element_id":root}]})),
+            (
+                "send_background_input",
+                json!({"action":{"element_id":root}}),
+            ),
+            ("preview_computer_action", json!({"target_id":root})),
+        ] {
+            assert!(
+                refs.expand_arguments(tool, &mut input, &mut vec![])
+                    .is_err(),
+                "{tool}"
+            );
+        }
+        req.ui_references = Some(refs);
+        let projected = project_request(&req);
+        let text = &projected.messages.last().unwrap().text;
+        assert!(text.contains(&format!("n={count} cut=0")), "{text}");
+        assert!(
+            text.contains(&format!("app=background focus={field}")),
+            "{text}"
+        );
+        assert_eq!(text.matches("scope ").count(), 1, "{text}");
+        assert!(
+            text.contains(&format!(
+                "scope {root} AXPopover\n    focus: {field} TextField"
+            )),
+            "{text}"
+        );
+        assert!(
+            text.contains("focused text-range value=\"Event\""),
+            "{text}"
+        );
+        assert!(text.contains("+v"), "{text}");
+        assert_eq!(text.contains("No matching nodes"), count == 0);
+        for token in [
+            "field-token",
+            "window-token",
+            "scope-test",
+            "native-opaque",
+            "protected-field",
+        ] {
+            assert!(!text.contains(token), "{text}");
+        }
+        for usage in [ModelUseCase::Agent, ModelUseCase::ContextCompression] {
+            let mut message = req.messages.last().unwrap().clone();
+            crate::ui_model_ids::project_model_message(
+                &mut message,
+                req.ui_references.as_ref(),
+                &req.result_locators,
+                usage,
+            );
+            if usage == ModelUseCase::Agent {
+                exact_nodes(&mut message, req.ui_references.as_ref());
+            }
+            let body: Value = serde_json::from_str(&message.text).unwrap();
+            let ui = &body["ReadContext"]["DesktopUiInspect"];
+            assert_eq!(ui["nodes"].as_array().unwrap().len(), count);
+            assert_eq!(ui["focus_node"]["element_id"], field);
+            assert_eq!(ui["context_ancestors"][0]["object_ref"]["id"], root);
+            assert!(!message.text.contains("scope-test"));
+        }
+    }
+}
+
+#[test]
+fn display_edges_preserve_match_order_and_only_group_within_the_same_branch() {
+    let mut ui = json!({
+        "nodes":[
+            {"element_id":"e1","role":"AXButton","name":"Open"},
+            {"element_id":"e2","role":"AXButton","name":"Open"},
+            {"element_id":"e3","role":"AXButton","name":"Close"}],
+        "focus_node":{"element_id":"e4","role":"AXTextField","focused":true},
+        "context_ancestors":[
+            {"object_ref":{"id":"e10"},"role":"AXPopover"},
+            {"object_ref":{"id":"e11"},"role":"AXList","name":"A"},
+            {"object_ref":{"id":"e12"},"role":"AXList","name":"B"}],
+        "context_edges":[
+            {"child":{"ancestor":1},"parent":{"ancestor":0}},
+            {"child":{"ancestor":2},"parent":{"ancestor":0}},
+            {"child":{"node":0},"parent":{"ancestor":1}},
+            {"child":{"node":1},"parent":{"ancestor":2}},
+            {"child":{"node":2},"parent":{"ancestor":1}},
+            {"child":"focus","parent":{"ancestor":1}}],
+        "truncated":false
+    });
+    let output = render(&json!({"ReadContext":{"DesktopUiInspect":ui}}), None).unwrap();
+    assert!(
+        output.contains("scope e10 AXPopover\n    scope e11 AXList \"A\"\n      focus: e4"),
+        "{output}"
+    );
+    assert!(output.contains("parent e11\n    e3"), "{output}");
+    assert_eq!(output.matches("scope e11").count(), 1);
+    assert!(output.find("e1 Button").unwrap() < output.find("e2 Button").unwrap());
+    ui["context_edges"] = json!([{"child":"focus","parent":{"node":1}}]);
+    ui["context_ancestors"] = json!([]);
+    let output = render(&json!({"ReadContext":{"DesktopUiInspect":ui}}), None).unwrap();
+    assert!(
+        output.contains("e2 Button \"Open\" loc=unavailable\n    focus: e4"),
+        "{output}"
+    );
+}
+
+#[test]
+fn separate_windows_do_not_share_a_window_default_or_a_focus_parent() {
+    let mut observation = json!({"ReadContext":{"DesktopUiInspect":{
+        "truncated":false,"application_state":"foreground","nodes":[
+        {"element_id":"e1","role":"AXButton","location":{"window":{"id":"w1"}}},
+        {"element_id":"e2","role":"AXButton","location":{"window":{"id":"w1"}}}],
+        "focus_node":{"element_id":"e3","role":"AXTextField","focused":true,"location":{"window":{"id":"w2"}}},
+        "context_ancestors":[{"object_ref":{"id":"e4"},"role":"AXPopover"}],
+        "context_edges":[{"child":"focus","parent":{"ancestor":0}}]}}});
+    crate::ui_model_output::compact_model_windows(&mut observation);
+    let text = render(&observation, None).unwrap();
+    assert_eq!(
+        text.lines().next(),
+        Some("UI n=2 cut=0 app=foreground focus=e3")
+    );
+    assert!(text.contains("scope e4 AXPopover\n    focus: e3 TextField focused win=w2 loc=unavailable\n  e1 Button win=w1"),"{text}");
+}
+
+#[test]
+fn an_exact_read_reports_its_scope_without_inventing_a_second_target() {
+    let mut ui = json!({"truncated":false,"nodes":[{"element_id":"e1","role":"AXTextField","focused":false}],
+        "context_ancestors":[{"object_ref":{"id":"e2"},"role":"AXPopover"}],
+        "context_edges":[{"child":{"node":0},"parent":{"ancestor":0}}]});
+    for focused in [false, true] {
+        ui["nodes"][0]["focused"] = focused.into();
+        let text = render(&json!({"ReadContext":{"DesktopUiInspect":ui}}), None).unwrap();
+        assert_eq!(text.contains("focus=e1"), focused);
+        assert!(text.starts_with("UI n=1 cut=0"));
+        assert!(
+            text.contains("scope e2 AXPopover\n    e1 TextField focused"),
+            "{text}"
+        );
+        assert!(!text.contains("focus: "));
+    }
+}

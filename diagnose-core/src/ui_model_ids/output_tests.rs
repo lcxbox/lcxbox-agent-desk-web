@@ -738,6 +738,10 @@ fn desktop_ui_inspect_final_result_view_keeps_hints_negative_facts_and_short_ids
                 version: "1".into(),
             },
             nodes: vec![],
+            application_state: None,
+            focus_node: None,
+            context_ancestors: Vec::new(),
+            context_edges: Vec::new(),
             owner_selectable_windows: vec![],
             truncated: true,
         }));
@@ -800,6 +804,10 @@ fn desktop_ui_inspect_final_result_view_keeps_hints_negative_facts_and_short_ids
                 enabled: desk_agent_protocol::computer_use::UiEnabledState::Enabled,
                 supported_actions: vec![],
             }],
+            application_state: None,
+            focus_node: None,
+            context_ancestors: Vec::new(),
+            context_edges: Vec::new(),
             owner_selectable_windows: vec![],
             truncated: false,
         }));

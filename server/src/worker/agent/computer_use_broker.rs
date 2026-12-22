@@ -12,7 +12,9 @@ mod linux_input_control;
 mod linux_output;
 #[cfg(target_os = "linux")]
 pub use linux_input_control::LinuxInputControlReceipt;
+mod ui_context;
 mod ui_platform;
+use desk_ipc_protocol::message::UiAncestorTuning;
 mod ui_retirement;
 mod ui_wait;
 use crate::model::settings::SharedSettings;
@@ -3036,7 +3038,7 @@ impl ComputerUseBroker {
         params: &UiInspectParams,
         ceiling: &ComputerUseSettings,
     ) -> Result<UiInspectOutput, AgentError> {
-        self.inspect_granted_ui(params, ceiling, None)
+        self.inspect_granted_ui(params, ceiling, None, UiAncestorTuning::default())
     }
 
     pub(super) fn inspect_granted_ui(
@@ -3044,8 +3046,9 @@ impl ComputerUseBroker {
         params: &UiInspectParams,
         ceiling: &ComputerUseSettings,
         grant: Option<(jiff::Timestamp, &SharedSettings)>,
+        tuning: UiAncestorTuning,
     ) -> Result<UiInspectOutput, AgentError> {
-        match self.inspect_ui_sample(params, ceiling, None, ui_matcher(params)?, grant)? {
+        match self.inspect_ui_sample(params, ceiling, None, ui_matcher(params)?, grant, tuning)? {
             desk_agent_protocol::ReadContextOutput::DesktopUiInspect(output) => Ok(output),
             _ => unreachable!("single UI sample"),
         }
@@ -3058,6 +3061,7 @@ impl ComputerUseBroker {
         mut report: Option<desk_agent_protocol::computer_use::UiWaitReport>,
         matcher: UiMatcher,
         grant: Option<(jiff::Timestamp, &SharedSettings)>,
+        tuning: UiAncestorTuning,
     ) -> Result<desk_agent_protocol::ReadContextOutput, AgentError> {
         use desk_agent_protocol::{ReadContextOutput, computer_use::UiWaitStatus};
         params
@@ -3097,7 +3101,14 @@ impl ComputerUseBroker {
                     ));
                 }
             }
-            Some(self.resolve_ref(root)?)
+            if root.token.starts_with("scope-") && params.element_only && stable_target.is_none() {
+                return Err(error(
+                    AgentErrorKind::InvalidInput,
+                    "Search within the container to identify a control before reading it directly",
+                    false,
+                ));
+            }
+            Some(self.resolve_inspection_root(root)?)
         } else {
             stable_target.clone()
         };
@@ -3120,6 +3131,11 @@ impl ComputerUseBroker {
             return Ok(ReadContextOutput::DesktopUiInspect(output));
         }
         let selected_application = ui_platform::selected_application(resolved_root.as_ref())?;
+        #[cfg(windows)]
+        let foreground_identity = observed
+            .foreground_application
+            .as_ref()
+            .and_then(|app| app.process_started_at.map(|start| (app.process_id, start)));
         let application = selected_application
             .or(observed.foreground_application)
             .ok_or_else(|| {
@@ -3199,7 +3215,19 @@ impl ComputerUseBroker {
             &native_params,
             selected_window.as_deref(),
             matcher,
+            tuning,
         )?;
+        #[cfg(windows)]
+        if let (Some(foreground), Some(start)) =
+            (foreground_identity, application.process_started_at)
+        {
+            collected.application_state = Some(
+                desk_agent_protocol::computer_use::ApplicationState::from_native_flags(
+                    false,
+                    foreground == (application.process_id, start),
+                ),
+            );
+        }
 
         if let Some(usage) = report.as_mut() {
             ui_wait::record_sample(params, usage, &collected);
@@ -3232,6 +3260,7 @@ impl ComputerUseBroker {
         // the exact compact serialized length is enforced before returning.
         let mut budget = CompactUiBudgetEstimator::new(effective_max_bytes);
         let mut truncated = collected.truncated;
+        let mut paths = Vec::with_capacity(collected.nodes.len());
         for mut node in collected.nodes {
             let window_projection = if ui_platform::is_window(&node) {
                 let object_ref = self.issue_ref(
@@ -3252,60 +3281,12 @@ impl ComputerUseBroker {
             } else {
                 None
             };
-            if let Some(fingerprint) = node.window_fingerprint.take() {
-                node.location.window = Some(self.issue_ref(
-                    &snapshot_id,
-                    &incarnation,
-                    ObjectKind::Window,
-                    ResolvedObject::Window {
-                        process_id: application.process_id,
-                        scoped_window_id: application.scoped_window_id,
-                        image_path: application.image_path.clone(),
-                        fingerprint,
-                    },
-                )?);
-            }
-            let collapsed_children = node
+            node.collapsed_children = node
                 .collapsed_children
                 .saturating_add(collapsed.get(&node.fingerprint).copied().unwrap_or(0));
-            let element_id = self.register_ui_identity(ResolvedObject::UiElement {
-                process_id: application.process_id,
-                scoped_window_id: application.scoped_window_id,
-                image_path: application.image_path.clone(),
-                fingerprint: node.fingerprint.clone(),
-            })?;
-            let object_ref = self.issue_ref(
-                &snapshot_id,
-                &incarnation,
-                ObjectKind::UiElement,
-                ResolvedObject::UiElement {
-                    process_id: application.process_id,
-                    scoped_window_id: application.scoped_window_id,
-                    image_path: application.image_path.clone(),
-                    fingerprint: node.fingerprint,
-                },
-            )?;
-            let projection = UiNodeProjection {
-                location: node.location,
-                application_state: None,
-                element_id: Some(element_id),
-                collapsed_children,
-                ancestor_path: node.ancestor_path,
-                native_id: node.native_id,
-                object_ref,
-                parent_index: node.parent_index,
-                role: node.role,
-                name: node.name,
-                value: node.value,
-                is_protected: node.is_protected,
-                enabled: node.enabled,
-                toggle_state: node.toggle_state,
-                focused: node.focused,
-                selected: node.selected,
-                text_selection: node.text_selection,
-                editable: node.editable,
-                supported_actions: node.supported_actions,
-            };
+            paths.push(ui_context::NodePath::take(&mut node, params.wait.is_none()));
+            let projection =
+                self.project_control(node, &application, &snapshot_id, &incarnation)?;
             if !budget.try_push(
                 &projection,
                 window_projection.as_ref(),
@@ -3329,7 +3310,7 @@ impl ComputerUseBroker {
                 window_handle: application.window_handle,
                 scoped_window_id: application.scoped_window_id,
                 process_id: application.process_id,
-                image_path: application.image_path,
+                image_path: application.image_path.clone(),
                 process_started_at: application.process_started_at,
             },
         )?;
@@ -3343,6 +3324,10 @@ impl ComputerUseBroker {
                 version: adapter_version.into(),
             },
             nodes,
+            application_state: None,
+            focus_node: None,
+            context_ancestors: Vec::new(),
+            context_edges: Vec::new(),
             owner_selectable_windows,
             truncated,
         };
@@ -3358,6 +3343,24 @@ impl ComputerUseBroker {
             }
             if encoded_len <= effective_max_bytes {
                 finish(&mut output);
+                if params.wait.is_none() {
+                    let context = ui_context::ObservationContext {
+                        params: &native_params,
+                        application: &application,
+                        incarnation: &incarnation,
+                        byte_limit: effective_max_bytes,
+                        tuning,
+                        root: selected_window.as_deref(),
+                    };
+                    paths.truncate(output.nodes.len());
+                    self.attach_ui_context(
+                        &mut output,
+                        paths,
+                        collected.focus_node,
+                        collected.application_state,
+                        context,
+                    );
+                }
                 return Ok(ReadContextOutput::DesktopUiInspect(output));
             }
             if output.nodes.pop().is_none() && output.owner_selectable_windows.pop().is_none() {
@@ -4104,6 +4107,13 @@ impl ComputerUseBroker {
     }
 
     pub(crate) fn resolve_ref(&self, object_ref: &ObjectRef) -> Result<ResolvedObject, AgentError> {
+        if object_ref.token.starts_with("scope-") {
+            return Err(error(
+                AgentErrorKind::InvalidInput,
+                "Container references can only be used as UI inspection roots",
+                false,
+            ));
+        }
         match self.resolve_stored(object_ref)? {
             ResolvedObject::FrontDocument { .. } => Err(error(
                 AgentErrorKind::InvalidInput,
@@ -4782,6 +4792,8 @@ pub(super) struct ObservedApplication {
 
 #[derive(Clone, Debug, serde::Serialize)]
 pub(super) struct CollectedUiNode {
+    #[serde(skip)]
+    pub(super) ancestors: Vec<super::ui_ancestors::Ancestor>,
     pub location: desk_agent_protocol::computer_use::UiNodeLocation,
     #[serde(skip)]
     pub window_fingerprint: Option<String>,
@@ -4812,6 +4824,8 @@ pub(super) struct CollectedUiNode {
 }
 
 pub(super) struct CollectedUiTree {
+    pub(super) focus_node: Option<Box<CollectedUiNode>>,
+    pub(super) application_state: Option<desk_agent_protocol::computer_use::ApplicationState>,
     pub(super) visited: u32,
     pub(super) read_bytes: u32,
     pub(super) nodes: Vec<CollectedUiNode>,
@@ -5156,6 +5170,7 @@ mod tests {
     #[test]
     fn overview_folds_grid_and_remaps_following_controls() {
         let node = |role: &str, parent, id: &str| CollectedUiNode {
+            ancestors: Vec::new(),
             location: Default::default(),
             window_fingerprint: None,
             is_collection: role == "AXGrid",
@@ -5177,6 +5192,8 @@ mod tests {
             fingerprint: id.into(),
         };
         let mut tree = CollectedUiTree {
+            application_state: None,
+            focus_node: None,
             visited: 0,
             read_bytes: 0,
             nodes: vec![
@@ -5278,6 +5295,7 @@ mod tests {
         assert!(!matched("日期", "AXTextField"));
         assert!(!matched("text input", "AXTextField"));
         let node = CollectedUiNode {
+            ancestors: Vec::new(),
             location: Default::default(),
             window_fingerprint: None,
             is_collection: false,
@@ -5333,6 +5351,7 @@ mod tests {
     fn fuzzy_ui_queries_match_any_name_role_or_native_id_case_insensitively() {
         use desk_agent_protocol::computer_use::UiInspectQuery;
         let node = CollectedUiNode {
+            ancestors: Vec::new(),
             location: Default::default(),
             window_fingerprint: None,
             is_collection: false,
@@ -5397,6 +5416,7 @@ mod tests {
             &node
         ));
         let missing = CollectedUiNode {
+            ancestors: Vec::new(),
             location: Default::default(),
             window_fingerprint: None,
             native_id: None,
@@ -5665,6 +5685,7 @@ mod tests {
             },
             None,
             None,
+            Default::default(),
         )
         .err()
         .expect("missing desktop authority must not expose UI contents");
@@ -7583,6 +7604,7 @@ mod tests {
         );
 
         let node = CollectedUiNode {
+            ancestors: Vec::new(),
             location: Default::default(),
             window_fingerprint: None,
             is_collection: false,
@@ -7705,10 +7727,13 @@ mod tests {
     #[test]
     fn fold_ui_collections_preserves_nested_and_observer_collapsed_counts() {
         let mut tree = CollectedUiTree {
+            application_state: None,
+            focus_node: None,
             visited: 0,
             read_bytes: 0,
             nodes: vec![
                 CollectedUiNode {
+                    ancestors: Vec::new(),
                     location: Default::default(),
                     window_fingerprint: None,
                     is_collection: false,
@@ -7730,6 +7755,7 @@ mod tests {
                     fingerprint: "win".into(),
                 },
                 CollectedUiNode {
+                    ancestors: Vec::new(),
                     location: Default::default(),
                     window_fingerprint: None,
                     is_collection: true,
@@ -7751,6 +7777,7 @@ mod tests {
                     fingerprint: "table".into(),
                 },
                 CollectedUiNode {
+                    ancestors: Vec::new(),
                     location: Default::default(),
                     window_fingerprint: None,
                     is_collection: true,
@@ -7866,6 +7893,10 @@ mod tests {
                 version: "1".into(),
             },
             nodes,
+            application_state: None,
+            focus_node: None,
+            context_ancestors: Vec::new(),
+            context_edges: Vec::new(),
             owner_selectable_windows: Vec::new(),
             truncated,
         };

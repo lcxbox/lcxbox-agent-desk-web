@@ -69,6 +69,7 @@ async fn live_gtk_tree_redacts_password_and_rejects_exited_application() {
                 params(),
                 None,
                 None,
+                Default::default(),
             )?;
             Ok::<_, AgentError>((app, tree))
         })
@@ -146,6 +147,7 @@ async fn live_gtk_tree_redacts_password_and_rejects_exited_application() {
             params(),
             None,
             None,
+            Default::default(),
         )
     })
     .await

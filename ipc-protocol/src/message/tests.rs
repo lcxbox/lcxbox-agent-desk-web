@@ -1688,6 +1688,7 @@ fn service_to_worker_all_variants_round_trip() {
         ServiceToWorker::DetachVirtualDisplay,
         ServiceToWorker::RefreshCapabilities,
         ServiceToWorker::InvokeAgentCapability(AgentRequestPayload {
+            ui_ancestors: Default::default(),
             request_id: "r-ai".to_string(),
             connection_id: Some("c".to_string()),
             envelope: sample_readonly_agent_envelope(),
@@ -3029,11 +3030,18 @@ fn exec_pty_start_carries_the_authoritative_capability_snapshot() {
     }
 }
 
+const SAMPLE_UI_ANCESTORS: UiAncestorTuning = UiAncestorTuning {
+    max_ancestor_depth: 23,
+    max_ancestor_labels: 0,
+    max_context_ancestors: 3,
+};
+
 /// `ServiceToWorker::InvokeAgentCapability` carries the full embedded
 /// `AgentEnvelope` across the daemon → worker wire byte-for-byte.
 #[test]
 fn invoke_agent_capability_round_trips_wincode() {
     let msg = ServiceToWorker::InvokeAgentCapability(AgentRequestPayload {
+        ui_ancestors: SAMPLE_UI_ANCESTORS,
         request_id: "req-ai-1".to_string(),
         connection_id: Some("conn-1".to_string()),
         envelope: sample_readonly_agent_envelope(),
@@ -3041,6 +3049,7 @@ fn invoke_agent_capability_round_trips_wincode() {
     match wincode_round_trip(&msg) {
         ServiceToWorker::InvokeAgentCapability(p) => {
             assert_eq!(p.request_id, "req-ai-1");
+            assert_eq!(p.ui_ancestors, SAMPLE_UI_ANCESTORS);
             assert_eq!(p.connection_id.as_deref(), Some("conn-1"));
             assert_eq!(p.envelope, sample_readonly_agent_envelope());
         }
@@ -3053,12 +3062,14 @@ fn invoke_agent_capability_round_trips_wincode() {
 #[test]
 fn remote_read_round_trips_wincode_and_stays_off_restricted_workers() {
     let request = ServiceToWorker::InvokeRemoteRead(RemoteReadRequestPayload {
+        ui_ancestors: SAMPLE_UI_ANCESTORS,
         request_id: "read-1".to_string(),
         envelope: sample_readonly_agent_envelope(),
     });
     match wincode_round_trip(&request) {
         ServiceToWorker::InvokeRemoteRead(p) => {
             assert_eq!(p.request_id, "read-1");
+            assert_eq!(p.ui_ancestors, SAMPLE_UI_ANCESTORS);
             assert_eq!(p.envelope, sample_readonly_agent_envelope());
         }
         other => panic!("unexpected: {other:?}"),
@@ -3346,6 +3357,7 @@ fn restricted_desktop_profile_has_no_session_user_protocol_surface() {
     assert!(!ServiceToWorker::DetachVirtualDisplay.allowed_for_profile(restricted));
     assert!(
         !ServiceToWorker::InvokeAgentCapability(AgentRequestPayload {
+            ui_ancestors: Default::default(),
             request_id: "restricted-negative".to_string(),
             connection_id: Some("conn-1".to_string()),
             envelope: sample_readonly_agent_envelope(),
@@ -3657,6 +3669,7 @@ async fn both_transports_require_the_current_layout_before_decoding_agent_data()
     envelope.scope.granted = vec![Capability::ContainerList];
     envelope.operation.input.kind = ContextKind::ContainerList(Default::default());
     let request = ServiceToWorker::InvokeAgentCapability(AgentRequestPayload {
+        ui_ancestors: Default::default(),
         request_id: "read".into(),
         connection_id: None,
         envelope: envelope.clone(),

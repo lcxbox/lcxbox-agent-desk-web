@@ -22,6 +22,10 @@ use std::time::{Duration, Instant};
 use windows::Win32::System::Variant::{VARIANT, VT_BOOL};
 
 use super::native_ui_identity::{IdentityStore, NativeElement, check_mutation};
+use super::ui_ancestors::{
+    AncestorKind, FocusCandidate, Path as AncestorPath, PathPolicy, UiAncestorTuning,
+    estimated_node_bytes,
+};
 use super::ui_readback::{AppliedUiAction, ReadbackBudget};
 use desk_agent_protocol::computer_use::{UiSemanticAction, UiSemanticActionKind, UiTextSelection};
 use desk_agent_protocol::{AgentError, AgentErrorKind};
@@ -89,6 +93,8 @@ impl Drop for ComGuard {
 }
 
 struct WalkConfig<'a> {
+    path: PathPolicy,
+    focus_id: Option<&'a str>,
     window_root: Option<&'a str>,
     automation: &'a IUIAutomation,
     window_handle: isize,
@@ -108,6 +114,7 @@ struct WalkConfig<'a> {
 
 #[derive(Default)]
 struct WalkState {
+    focus: FocusCandidate,
     found_selection: bool,
     found_target: bool,
     visited: usize,
@@ -236,6 +243,10 @@ pub(super) fn collect_foreground_selection(
             element_only,
             &matcher,
             false,
+            PathPolicy {
+                tuning: UiAncestorTuning::default(),
+                attach_focus: false,
+            },
         )
     })
 }
@@ -257,6 +268,7 @@ fn collect_foreground_selection_inner(
     element_only: bool,
     matcher: &super::computer_use_broker::UiMatcher,
     focused_only: bool,
+    path: PathPolicy,
 ) -> Result<CollectedUiTree, AgentError> {
     let _com = ComGuard::initialize()?;
     let foreground = match selected_application {
@@ -309,7 +321,23 @@ fn collect_foreground_selection_inner(
     } else {
         (vec![foreground.clone()], false)
     };
+    let deadline = super::native_ui_identity::sample_deadline()
+        .unwrap_or_else(|| Instant::now() + HARD_DEADLINE);
+    let focus_id = (path.attach_focus
+        && query.is_some_and(|q| q.has_filters())
+        && scope != UiInspectScope::Menus)
+        .then(|| {
+            let focus = unsafe { automation.GetFocusedElement() }.ok()?;
+            let pid = unsafe { focus.CurrentProcessId() }.ok()?;
+            if pid.max(0) as u32 != expected_process_id {
+                return None;
+            }
+            element_identity(&focus).ok()
+        })
+        .flatten();
     let config = WalkConfig {
+        path,
+        focus_id: focus_id.as_deref(),
         window_root: None,
         automation: &automation,
         window_handle: foreground.window_handle,
@@ -324,8 +352,7 @@ fn collect_foreground_selection_inner(
         max_depth,
         max_nodes: max_nodes as usize,
         max_bytes: max_bytes as usize,
-        deadline: super::native_ui_identity::sample_deadline()
-            .unwrap_or_else(|| Instant::now() + HARD_DEADLINE),
+        deadline,
     };
     if focused_only {
         let mut state = WalkState::default();
@@ -334,6 +361,7 @@ fn collect_foreground_selection_inner(
             let pid_ok = unsafe { focused.CurrentProcessId() }
                 .ok()
                 .is_some_and(|p| p.max(0) as u32 == expected_process_id);
+            let mut checked_parents = Vec::new();
             let boundary_ok = match selection {
                 None => true,
                 Some(sel) => {
@@ -343,13 +371,16 @@ fn collect_foreground_selection_inner(
                         .is_some_and(|boundary_key| {
                             let mut cur = Some(focused.clone());
                             let mut matched = false;
-                            for _ in 0..32 {
+                            for distance in 0..32 {
                                 let Some(el) = cur else { break };
                                 if runtime_key(&el).ok().as_ref() == Some(&boundary_key) {
                                     matched = true;
                                     break;
                                 }
                                 cur = unsafe { walker.GetParentElement(&el) }.ok();
+                                if distance > 0 && distance <= path.tuning.max_ancestor_depth {
+                                    checked_parents.push(el);
+                                }
                             }
                             matched
                         })
@@ -364,36 +395,13 @@ fn collect_foreground_selection_inner(
                     UiInspectScope::Menus => inside_menu,
                 };
                 if scope_ok {
-                    let mut ancestors = Vec::new();
-                    let mut cur = unsafe { walker.GetParentElement(&focused) }.ok();
-                    for _ in 0..16 {
-                        let Some(parent) = cur else { break };
-                        let parent_pid = unsafe { parent.CurrentProcessId() }
-                            .ok()
-                            .is_some_and(|p| p.max(0) as u32 == expected_process_id);
-                        if !parent_pid {
-                            break;
-                        }
-                        let parent_protected = unsafe { parent.CurrentIsPassword() }
-                            .map(|v| v.as_bool())
-                            .unwrap_or(true);
-                        if !parent_protected {
-                            if let Ok(name) = unsafe { parent.CurrentName() } {
-                                let label = name.to_string();
-                                if !label.trim().is_empty() {
-                                    ancestors.push(bounded_string(label).0);
-                                    if ancestors.len() >= 4 {
-                                        break;
-                                    }
-                                }
-                            }
-                        }
-                        cur = unsafe { walker.GetParentElement(&parent) }.ok();
-                    }
-                    ancestors.reverse();
+                    let (ancestors, containers) =
+                        parent_path(&focused, &config, selection.map(|_| checked_parents))
+                            .project(path.tuning, |id| Some(id.clone()));
                     let identity = element_identity(&focused)?;
                     let (mut node, strings_truncated, patterns) =
                         read_node(&focused, identity, None, ancestors, &config);
+                    node.ancestors = containers;
                     if super::computer_use_broker::ui_query_matches(
                         config.matcher,
                         config.query,
@@ -401,8 +409,7 @@ fn collect_foreground_selection_inner(
                     ) {
                         patterns.observe(&focused, &mut node, &config);
                         state.truncated |= strings_truncated;
-                        let encoded_bytes = serde_json::to_vec(&node)
-                            .map_or(config.max_bytes.saturating_add(1), |d| d.len())
+                        let encoded_bytes = estimated_node_bytes(&mut node, config.max_bytes)
                             .saturating_add(OBJECT_REF_BUDGET);
                         if encoded_bytes <= config.max_bytes {
                             state.encoded_bytes = encoded_bytes;
@@ -416,6 +423,8 @@ fn collect_foreground_selection_inner(
             state.visited = 1;
         }
         return Ok(CollectedUiTree {
+            application_state: None,
+            focus_node: state.focus.finish(),
             nodes,
             visited: state.visited as u32,
             read_bytes: state.read_bytes as u32,
@@ -516,7 +525,7 @@ fn collect_foreground_selection_inner(
         walk(
             root,
             None,
-            &[],
+            &AncestorPath::default(),
             0,
             0,
             false,
@@ -536,6 +545,8 @@ fn collect_foreground_selection_inner(
         ));
     }
     Ok(CollectedUiTree {
+        application_state: None,
+        focus_node: state.focus.finish(),
         nodes,
         visited: state.visited as u32,
         read_bytes: state.read_bytes as u32,
@@ -548,6 +559,7 @@ pub(super) fn collect_application_selection(
     params: &desk_agent_protocol::computer_use::UiInspectParams,
     selection: Option<&str>,
     matcher: super::computer_use_broker::UiMatcher,
+    tuning: UiAncestorTuning,
 ) -> Result<CollectedUiTree, AgentError> {
     let application = WindowsForegroundApplication {
         window_handle: application.window_handle,
@@ -573,6 +585,7 @@ pub(super) fn collect_application_selection(
             params.element_only,
             &matcher,
             params.focused_only,
+            PathPolicy::for_read(&params, tuning),
         )?;
         if process_start(application.process_id) != Some(application.process_started_at) {
             return Err(failure(
@@ -1046,6 +1059,100 @@ fn element_identity(element: &IUIAutomationElement) -> Result<String, AgentError
     })
 }
 
+fn container_kind(control_type: i32) -> Option<AncestorKind> {
+    use windows::Win32::UI::Accessibility::{UIA_GroupControlTypeId, UIA_PaneControlTypeId};
+    if control_type == UIA_WindowControlTypeId.0 {
+        Some(AncestorKind::Boundary)
+    } else if [
+        UIA_DataGridControlTypeId.0,
+        UIA_ListControlTypeId.0,
+        UIA_TableControlTypeId.0,
+        UIA_TreeControlTypeId.0,
+    ]
+    .contains(&control_type)
+    {
+        Some(AncestorKind::Collection)
+    } else if [UIA_GroupControlTypeId.0, UIA_PaneControlTypeId.0].contains(&control_type) {
+        Some(AncestorKind::Group)
+    } else {
+        None
+    }
+}
+
+fn extend_path(
+    path: &AncestorPath<String>,
+    element: &IUIAutomationElement,
+    identity: String,
+) -> AncestorPath<String> {
+    unsafe {
+        if !element
+            .CurrentIsPassword()
+            .is_ok_and(|flag| !flag.as_bool())
+        {
+            return path.extend(identity, "", None, None);
+        }
+        let control_type = element
+            .CurrentControlType()
+            .map(|t| t.0)
+            .unwrap_or_default();
+        let role = element
+            .CurrentLocalizedControlType()
+            .map(|s| s.to_string())
+            .unwrap_or_else(|_| format!("control_type:{control_type}"));
+        let name = element.CurrentName().ok().map(|s| s.to_string());
+        path.extend(
+            identity,
+            &role,
+            name.as_deref(),
+            container_kind(control_type),
+        )
+    }
+}
+
+fn parent_path(
+    target: &IUIAutomationElement,
+    config: &WalkConfig<'_>,
+    checked: Option<Vec<IUIAutomationElement>>,
+) -> AncestorPath<String> {
+    let mut chain = Vec::new();
+    let mut element = target.clone();
+    let mut checked = checked.map(Vec::into_iter);
+    for _ in 0..config.path.tuning.max_ancestor_depth {
+        if Instant::now() >= config.deadline {
+            break;
+        }
+        let next = match &mut checked {
+            Some(verified) => verified.next(),
+            None => unsafe { config.walker.GetParentElement(&element) }.ok(),
+        };
+        let Some(parent) = next else {
+            break;
+        };
+        if !unsafe { parent.CurrentProcessId() }
+            .is_ok_and(|pid| pid.max(0) as u32 == config.process_id)
+            || unsafe { parent.CurrentControlType() }.is_ok_and(|t| t == UIA_WindowControlTypeId)
+        {
+            break;
+        }
+        let Ok(id) = element_identity(&parent) else {
+            break;
+        };
+        if config.selection == Some(id.as_str()) {
+            break;
+        }
+        element = parent.clone();
+        chain.push((parent, id));
+    }
+    let mut path = AncestorPath::default();
+    for (element, identity) in chain.into_iter().rev() {
+        if Instant::now() >= config.deadline {
+            return AncestorPath::default();
+        }
+        path = extend_path(&path, &element, identity);
+    }
+    path
+}
+
 #[allow(
     clippy::too_many_arguments,
     reason = "explicit per-call inputs for bounded UIA walk"
@@ -1053,7 +1160,7 @@ fn element_identity(element: &IUIAutomationElement) -> Result<String, AgentError
 fn walk(
     element: IUIAutomationElement,
     parent: Option<(Option<u32>, String)>,
-    ancestor_names: &[String],
+    ancestors: &AncestorPath<String>,
     depth: u16,
     _sibling_ordinal: usize,
     inside_menu: bool,
@@ -1105,41 +1212,51 @@ fn walk(
         state.truncated = true;
         return Ok(());
     }
-    let include_ancestors =
-        config.query.is_some_and(|q| q.has_filters()) || config.scope == UiInspectScope::Menus;
+    let include_ancestors = config.path.tuning.max_ancestor_depth > 0;
     let (child_ancestors, (index, fingerprint)) = if emit {
-        let ancestor_path = if include_ancestors {
-            ancestor_names.to_vec()
-        } else {
-            Vec::new()
-        };
         let (mut node, strings_truncated, patterns) = read_node(
             &element,
             identity.clone(),
             parent.as_ref().and_then(|(index, _)| *index),
-            ancestor_path,
+            Vec::new(),
             config,
         );
-        let next_ancestors = if include_ancestors && !node.is_protected {
-            if let Some(ref label) = node.name {
-                let mut next = ancestor_names.to_vec();
-                next.push(label.clone());
-                if next.len() > 4 {
-                    let start = next.len() - 4;
-                    next.drain(..start);
-                }
-                next
-            } else {
-                ancestor_names.to_vec()
-            }
-        } else if include_ancestors {
-            ancestor_names.to_vec()
-        } else {
-            Vec::new()
-        };
         if !node.is_protected && config.window_root == Some(identity.as_str()) {
             node.window_fingerprint = Some(identity.clone());
             node.role = format!("window/{}", node.role);
+        }
+        let matches =
+            super::computer_use_broker::ui_query_matches(config.matcher, config.query, &node);
+        let attach = !matches && config.focus_id == Some(identity.as_str()) && !node.is_protected;
+        let next_ancestors = if include_ancestors {
+            let kind = if node.is_protected || (depth == 0 && config.selection.is_some()) {
+                None
+            } else {
+                container_kind(patterns.control_type)
+            };
+            ancestors.extend(
+                identity.clone(),
+                &node.role,
+                node.name.as_deref(),
+                kind.filter(|k| *k != AncestorKind::Group || node.name.is_some())
+                    .or_else(|| (matches || attach).then_some(AncestorKind::Matched)),
+            )
+        } else {
+            AncestorPath::default()
+        };
+        if matches || attach || sampling {
+            let direct = !sampling
+                && config.element_only
+                && depth == 0
+                && !node.is_protected
+                && config.window_root.is_none();
+            let path = if direct {
+                parent_path(&element, config, None)
+            } else {
+                ancestors.clone()
+            };
+            (node.ancestor_path, node.ancestors) =
+                path.project(config.path.tuning, |id| Some(id.clone()));
         }
         if sampling {
             state.read_bytes = state
@@ -1153,15 +1270,25 @@ fn walk(
                 return Ok(());
             }
         }
-        if !super::computer_use_broker::ui_query_matches(config.matcher, config.query, &node) {
-            (next_ancestors, (None, node.fingerprint))
+        if !matches {
+            if attach {
+                patterns.observe(&element, &mut node, config);
+                if node.focused == Some(true) {
+                    state.focus.observe(node);
+                }
+            }
+            (next_ancestors, (None, identity))
         } else {
             if !sampling {
                 patterns.observe(&element, &mut node, config);
             }
-            let encoded_bytes = serde_json::to_vec(&node)
-                .map_or(config.max_bytes.saturating_add(1), |encoded| encoded.len())
-                .saturating_add(OBJECT_REF_BUDGET);
+            let encoded_bytes = if sampling {
+                serde_json::to_vec(&node)
+                    .map_or(config.max_bytes.saturating_add(1), |encoded| encoded.len())
+            } else {
+                estimated_node_bytes(&mut node, config.max_bytes)
+            }
+            .saturating_add(OBJECT_REF_BUDGET);
             if state.encoded_bytes.saturating_add(encoded_bytes) > config.max_bytes {
                 state.truncated = true;
                 return Ok(());
@@ -1174,10 +1301,14 @@ fn walk(
             (next_ancestors, (Some(index), fingerprint))
         }
     } else {
-        let next_ancestors = if include_ancestors {
-            ancestor_names.to_vec()
+        let next_ancestors = if include_ancestors && selected && !sampling {
+            if depth == 0 && config.selection.is_some() {
+                AncestorPath::default()
+            } else {
+                extend_path(ancestors, &element, identity.clone())
+            }
         } else {
-            Vec::new()
+            ancestors.clone()
         };
         (next_ancestors, (None, identity))
     };
@@ -1450,6 +1581,7 @@ fn read_node(
         );
         (
             CollectedUiNode {
+                ancestors: Vec::new(),
                 location: Default::default(),
                 window_fingerprint: (control_type == UIA_WindowControlTypeId.0 && !is_protected)
                     .then(|| fingerprint.clone()),
@@ -1648,6 +1780,19 @@ fn failure_with_kind(kind: AgentErrorKind, message: &str, retryable: bool) -> Ag
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn ui_ancestors_use_control_types_independently_of_localized_names() {
+        assert_eq!(
+            container_kind(UIA_WindowControlTypeId.0),
+            Some(AncestorKind::Boundary)
+        );
+        assert_eq!(
+            container_kind(UIA_ListControlTypeId.0),
+            Some(AncestorKind::Collection)
+        );
+        assert_eq!(container_kind(0), None);
+    }
+
     #[test]
     fn explicit_enabled_values_and_bounded_control_ancestors() {
         use UiEnabledState::*;

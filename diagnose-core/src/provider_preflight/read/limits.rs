@@ -9,6 +9,7 @@ use serde::Deserialize;
 
 #[cfg(test)]
 mod tests;
+mod ui_context;
 
 pub fn descriptor_limits(capability: &CapabilityDescriptor) -> CapabilityGrantLimits {
     CapabilityGrantLimits {
@@ -247,7 +248,13 @@ pub fn validate_output(
     let items = match (expected.kind, read) {
         (ContextKind::ApplicationList(_), ReadContextOutput::ApplicationList(p)) => p.entries.len(),
         (ContextKind::DesktopUiInspect(params), ReadContextOutput::DesktopUiInspect(p)) => {
-            if (params.element_only && params.wait.is_none() && !valid_exact_read(&params, p))
+            let count = p.nodes.len()
+                + p.retirements.len()
+                + usize::from(p.focus_node.is_some())
+                + p.context_ancestors.len();
+            if count > params.max_nodes as usize
+                || !ui_context::valid(&params, p)
+                || (params.element_only && params.wait.is_none() && !valid_exact_read(&params, p))
                 || p.nodes.iter().any(|node| {
                     (node.text_selection.is_some() || node.editable.is_some())
                         && (node.is_protected || node.focused != Some(true))
@@ -267,17 +274,20 @@ pub fn validate_output(
                 return Err(unavailable());
             }
             if p.retirements.len() > desk_agent_protocol::computer_use::MAX_UI_RETIREMENT_CANDIDATES
-                || (!p.retirements.is_empty()
-                    && (params.wait.is_some()
-                        || p.nodes.len() + p.retirements.len() > params.max_nodes as usize
-                        || crate::ui_model_output::serialize(&typed)
-                            .map_err(|_| unavailable())?
-                            .len()
-                            > params.max_bytes as usize))
+                || (!p.retirements.is_empty() && params.wait.is_some())
+                || ((!p.retirements.is_empty()
+                    || p.focus_node.is_some()
+                    || p.application_state.is_some()
+                    || !p.context_ancestors.is_empty()
+                    || !p.context_edges.is_empty())
+                    && crate::ui_model_output::serialize(&typed)
+                        .map_err(|_| unavailable())?
+                        .len()
+                        > params.max_bytes as usize)
             {
                 return Err(unavailable());
             }
-            p.nodes.len() + p.retirements.len()
+            count
         }
         (
             ContextKind::DesktopUiInspect(params),

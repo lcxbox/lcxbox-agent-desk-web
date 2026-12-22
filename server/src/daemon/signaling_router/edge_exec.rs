@@ -1162,6 +1162,7 @@ pub(super) async fn handle_invoke_agent_capability_inbound(
         }
     };
     let payload = AgentRequestPayload {
+        ui_ancestors: ctx.settings.read().await.system.ui_ancestors(),
         request_id: model.request_id.clone(),
         connection_id: model.from_connection_id.clone(),
         envelope,

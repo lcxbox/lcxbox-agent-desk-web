@@ -98,7 +98,8 @@ pub(crate) fn observed_targets(
     let Some(application) = ui.application_token.as_ref().filter(|t| !t.is_empty()) else {
         return vec![];
     };
-    let Some(first) = ui.nodes.first() else {
+    let mut nodes = ui.nodes.iter().chain(ui.focus_node.as_deref());
+    let Some(first) = nodes.clone().next() else {
         return vec![];
     };
     let mut result = vec![UiRetirementTarget {
@@ -114,9 +115,8 @@ pub(crate) fn observed_targets(
             let Some(window) = &first.location.window else {
                 return result;
             };
-            if !ui
-                .nodes
-                .iter()
+            if !nodes
+                .clone()
                 .all(|n| n.location.window.as_ref() == Some(window))
             {
                 return result;
@@ -129,7 +129,7 @@ pub(crate) fn observed_targets(
     if window.object_kind == ObjectKind::Window
         && !window.token.is_empty()
         && root.snapshot_id == window.snapshot_id
-        && ui.nodes.iter().all(|n| {
+        && nodes.all(|n| {
             n.object_ref.snapshot_id == window.snapshot_id
                 && n.location.window.as_ref().is_none_or(|w| w == window)
         })

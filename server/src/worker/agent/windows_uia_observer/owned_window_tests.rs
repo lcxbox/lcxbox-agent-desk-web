@@ -176,7 +176,8 @@ fn owned_window_semantic_scroll_moves_only_the_selected_control() {
         max_nodes: 300,
         max_bytes: 262144,
     };
-    let tree = collect_application_selection(&selected, &params, None, None).unwrap();
+    let tree =
+        collect_application_selection(&selected, &params, None, None, Default::default()).unwrap();
     let field = tree
         .nodes
         .iter()
@@ -403,7 +404,8 @@ fn exercise_owned_windows(capture: bool) {
         max_nodes: 128,
         max_bytes: 128 * 1024,
     };
-    let tree = collect_application_selection(&application, &params, None, None).unwrap();
+    let tree = collect_application_selection(&application, &params, None, None, Default::default())
+        .unwrap();
     let alpha = tree
         .nodes
         .iter()
@@ -433,7 +435,9 @@ fn exercise_owned_windows(capture: bool) {
         image_path: target.image_path,
         process_started_at: Some(target.process_started_at),
     };
-    let tree = collect_application_selection(&selected, &params, Some(&beta_id), None).unwrap();
+    let tree =
+        collect_application_selection(&selected, &params, Some(&beta_id), None, Default::default())
+            .unwrap();
     assert!(
         tree.nodes
             .iter()

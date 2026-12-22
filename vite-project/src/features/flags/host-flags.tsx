@@ -11,6 +11,9 @@ import { policySource, policyLabel } from './flat-policy';
 import { modelSource, modelLabel } from './flat-model';
 
 const controls = {
+    max_ancestor_depth: { min: 0, max: 32 },
+    max_ancestor_labels: { min: 0, max: 8 },
+    max_context_ancestors: { min: 0, max: 3 },
     ui_readback_initial_delay_ms: { min: 10, max: 200 },
     ui_readback_retries: { min: 0, max: 4 },
     ui_readback_batch_budget_ms: { min: 0, max: 3000 },
@@ -56,7 +59,7 @@ export const resolveHost: Resolver = (entry, ctx) => {
                 value: view.override ?? null,
                 defaultLabel: t('flags.choiceDefault', { value: d == null ? t('flags.auto') : typeof d === 'boolean' ? t(d ? 'settings.choice.on' : 'settings.choice.off') : String(d) }),
                 invalid: view.invalid, min: min ?? 0, max, disabled,
-                hint: key.startsWith('ui_readback_') ? t('flags.hint.' + key)
+                hint: key.startsWith('ui_readback_') || key.startsWith('max_ancestor_') || key === 'max_context_ancestors' ? t('flags.hint.' + key)
                     : disabled ? t('flags.av1RequiresRtc')
                     : key.includes('_encoder_') || key === 'enable_d3d_debug' || key === 'tokio_console_enabled' ? t('flags.restart') : undefined,
                 choices: choices?.map(value => ({ value, label: value })),

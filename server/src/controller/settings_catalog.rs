@@ -265,7 +265,11 @@ fn build_catalog(s: &Settings) -> SettingsCatalog {
         );
     }
     for (key, origin) in flag_origins(s) {
-        let (roles, group) = if key.starts_with("ui_readback_") {
+        let (roles, group) = if key.starts_with("ui_readback_")
+            || matches!(
+                key,
+                "max_ancestor_depth" | "max_ancestor_labels" | "max_context_ancestors"
+            ) {
             (HOST, "computer_use")
         } else if key.starts_with("worker_") {
             (DAEMON, "watchdog")
@@ -309,6 +313,34 @@ pub async fn get_settings_catalog(
 mod tests {
     use super::*;
     use desk_utils::settings_catalog::CatalogView;
+    #[test]
+    fn ui_ancestor_settings_share_the_computer_use_section() {
+        let mut s = Settings::default();
+        s.system.max_ancestor_depth = Some(0);
+        let catalog = build_catalog(&s);
+        for key in [
+            "max_ancestor_depth",
+            "max_ancestor_labels",
+            "max_context_ancestors",
+        ] {
+            let row = catalog
+                .entries
+                .iter()
+                .find(|entry| entry.key == key)
+                .unwrap();
+            assert_eq!(row.group, "computer_use");
+            assert_eq!(row.access, SettingAccess::Editable);
+            assert_eq!(
+                row.origin,
+                Some(if key == "max_ancestor_depth" {
+                    SettingOrigin::Overridden
+                } else {
+                    SettingOrigin::Default
+                })
+            );
+        }
+    }
+
     #[test]
     fn ui_readback_settings_share_the_computer_use_section_and_track_explicit_zero() {
         let mut s = Settings::default();

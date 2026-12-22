@@ -261,7 +261,7 @@ function ObservationCard({
                     </div>
                 )}
                 {entry.outcome?.status === 'ok' && (
-                    <AgentObservationResult data={entry.outcome.data} />
+                    <AgentObservationResult key={entry.requestId} data={entry.outcome.data} />
                 )}
             </CardContent>
         </Card>

@@ -129,8 +129,14 @@ impl ComputerUseBroker {
                             false,
                         ));
                     }
-                    let output =
-                        broker.inspect_ui_sample(&request, &ceiling, Some(usage), matcher, None)?;
+                    let output = broker.inspect_ui_sample(
+                        &request,
+                        &ceiling,
+                        Some(usage),
+                        matcher,
+                        None,
+                        Default::default(),
+                    )?;
                     if settings_for_sample.blocking_read().computer_use != ceiling {
                         return Err(error(
                             AgentErrorKind::PermissionDenied,
@@ -181,6 +187,7 @@ mod tests {
 
     fn control() -> CollectedUiNode {
         CollectedUiNode {
+            ancestors: Vec::new(),
             location: Default::default(),
             window_fingerprint: None,
             is_collection: false,
@@ -206,6 +213,8 @@ mod tests {
     #[test]
     fn wait_relies_on_complete_typed_native_state_only() {
         let mut tree = CollectedUiTree {
+            application_state: None,
+            focus_node: None,
             nodes: vec![control()],
             truncated: false,
             visited: 1,
@@ -283,6 +292,8 @@ mod tests {
                 status: UiWaitStatus::TimedOut,
             };
             let sample = CollectedUiTree {
+                application_state: None,
+                focus_node: None,
                 nodes: Vec::new(),
                 visited,
                 read_bytes,

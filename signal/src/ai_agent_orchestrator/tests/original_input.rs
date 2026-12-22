@@ -3964,6 +3964,10 @@ async fn respond_to_selected_desktop(
                     version: "1".into(),
                 },
                 nodes: vec![],
+                application_state: None,
+                focus_node: None,
+                context_ancestors: Vec::new(),
+                context_edges: Vec::new(),
                 owner_selectable_windows: vec![UiWindowProjection {
                     object_ref: window_ref(),
                     title: Some("Fixture Calendar window".into()),

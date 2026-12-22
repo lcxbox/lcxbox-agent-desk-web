@@ -8,6 +8,7 @@ pub(super) fn collect(
     params: &UiInspectParams,
     selection: Option<&str>,
     matcher: super::super::UiMatcher,
+    tuning: desk_ipc_protocol::message::UiAncestorTuning,
 ) -> Result<CollectedUiTree, AgentError> {
     native::collect_application_with_params(
         application.process_id,
@@ -16,6 +17,7 @@ pub(super) fn collect(
         params,
         selection,
         matcher,
+        tuning,
     )
 }
 

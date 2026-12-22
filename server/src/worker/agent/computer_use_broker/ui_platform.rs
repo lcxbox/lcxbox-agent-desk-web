@@ -25,6 +25,7 @@ pub(super) fn collect(
     params: &UiInspectParams,
     selection: Option<&str>,
     matcher: super::UiMatcher,
+    tuning: desk_ipc_protocol::message::UiAncestorTuning,
 ) -> Result<
     (
         CollectedUiTree,
@@ -35,10 +36,28 @@ pub(super) fn collect(
     AgentError,
 > {
     let (kind, version) = adapter();
-    Ok((
-        implementation::collect(application, params, selection, matcher)?,
-        kind,
-        version,
-        version,
-    ))
+    let mut tree = implementation::collect(application, params, selection, matcher, tuning)?;
+    // The broker may fold a collection whose focused child was visited here.
+    if params.overview
+        && params.wait.is_none()
+        && !params.element_only
+        && !params.focused_only
+        && params
+            .query
+            .as_ref()
+            .is_none_or(|query| !query.has_filters())
+        && tree.focus_node.is_none()
+    {
+        let mut focused = tree
+            .nodes
+            .iter()
+            .filter(|n| n.focused == Some(true) && !n.is_protected);
+        if let Some(node) = focused.next()
+            && focused.next().is_none()
+            && node.parent_index.is_some()
+        {
+            tree.focus_node = Some(Box::new(node.clone()));
+        }
+    }
+    Ok((tree, kind, version, version))
 }

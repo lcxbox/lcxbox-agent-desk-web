@@ -39,6 +39,10 @@ fn ui_retirement_wire_preserves_distinct_process_and_window_instances() {
             version: "1".into(),
         },
         nodes: vec![],
+        application_state: None,
+        focus_node: None,
+        context_ancestors: Vec::new(),
+        context_edges: Vec::new(),
         owner_selectable_windows: vec![],
         truncated: false,
     };
@@ -55,4 +59,28 @@ fn ui_retirement_wire_preserves_distinct_process_and_window_instances() {
     params.retirement_candidates.truncate(1);
     params.retirement_candidates[0].application.clear();
     assert!(params.validate_selection().is_err());
+}
+
+#[test]
+fn ui_context_indices_remain_local_and_unambiguous_on_both_transports() {
+    let relation = vec![
+        UiContextEdge {
+            child: UiContextItem::Focus,
+            parent: UiContextItem::Ancestor(0),
+        },
+        UiContextEdge {
+            child: UiContextItem::Node(0),
+            parent: UiContextItem::Ancestor(0),
+        },
+    ];
+    let value = serde_json::to_value(&relation).unwrap();
+    assert_eq!(
+        value,
+        json!([{"child":"focus","parent":{"ancestor":0}},{"child":{"node":0},"parent":{"ancestor":0}}])
+    );
+    assert_eq!(
+        wincode::deserialize::<Vec<UiContextEdge>>(&wincode::serialize(&relation).unwrap())
+            .unwrap(),
+        relation
+    );
 }

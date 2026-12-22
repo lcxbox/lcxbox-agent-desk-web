@@ -968,6 +968,7 @@ fn a_locked_worker_refuses_central_recovery_and_reads_with_their_typed_answers()
 
     let read =
         ServiceToWorker::InvokeRemoteRead(desk_ipc_protocol::message::RemoteReadRequestPayload {
+            ui_ancestors: Default::default(),
             request_id: "dispatch-2".into(),
             envelope: remote_read_envelope(),
         });

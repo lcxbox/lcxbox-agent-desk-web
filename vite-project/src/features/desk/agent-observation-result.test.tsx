@@ -80,3 +80,67 @@ describe('observation summaries', () => {
         expect(container.querySelector('pre')!.textContent).toBe(JSON.stringify(data, null, 2));
     });
 });
+
+describe('UI observation branches', () => {
+    it('keeps the focused path open on first display and respects collapses until the next snapshot', () => {
+        const view = (snapshot_id: string) => <AgentObservationResult data={{ ReadContext: { DesktopUiInspect: {
+            snapshot_id, application_state: 'foreground', node_defaults: { is_protected: false, enabled: 'enabled' },
+            nodes: [{ name: '弹层', role: 'AXPopover' }, { name: '表单', parent_index: 0 },
+                { name: '日期', parent_index: 1, focused: true, value: '10:00' },
+                { name: '未加载', collapsed_children: 25, parent_index: 0 }],
+        } } }} />;
+        const { rerender } = render(view('one'));
+        expect(screen.getByText('前台')).toBeVisible();
+        expect(screen.getByText('内容：10:00')).toBeVisible();
+        expect(screen.queryByRole('button', { name: /未加载/ })).toBeNull();
+        expect(screen.getByText('另有 25 个子项已折叠')).toBeVisible();
+        fireEvent.click(screen.getByRole('button', { name: '收起 表单' }));
+        expect(screen.getByText('包含焦点控件')).toBeVisible();
+        rerender(view('one'));
+        expect(screen.getByText('内容：10:00')).not.toBeVisible();
+        rerender(view('two'));
+        expect(screen.getByText('内容：10:00')).toBeVisible();
+    });
+
+    it('keeps the exact target as a single non-focused match under its scope', () => {
+        const { container } = render(<AgentObservationResult data={{ ReadContext: { DesktopUiInspect: {
+            nodes: [{ name: '地点', focused: false, is_protected: false, value: '会议室 A' }],
+            context_ancestors: [{ role: 'AXPopover', name: '编辑' }],
+            context_edges: [{ child: { node: 0 }, parent: { ancestor: 0 } }],
+        } } }} />);
+        expect(screen.getByText('已读取 1 个应用或控件')).toBeVisible();
+        expect(screen.getByText('无焦点')).toBeVisible();
+        expect(screen.getByText('内容：会议室 A')).toBeVisible();
+        expect(screen.queryByText('额外附带')).toBeNull();
+        expect(container.querySelectorAll('li')).toHaveLength(2);
+        expect(screen.getByText('地点').closest('li')?.parentElement?.closest('li')?.textContent).toContain('编辑');
+    });
+
+    it('opens every confirmed focused path without linking unrelated matching names', () => {
+        render(<AgentObservationResult data={{ ReadContext: { DesktopUiInspect: {
+            nodes: [{ name: '甲' }, { name: '乙' }, { name: '编辑', parent_index: 0 },
+                { name: '编辑', parent_index: 1 }, { name: '输入一', parent_index: 2, focused: true },
+                { name: '输入二', parent_index: 3, focused: true }],
+        } } }} />);
+        expect(screen.getAllByText('有焦点')).toHaveLength(2);
+        expect(screen.getByText('输入一')).toBeVisible();
+        expect(screen.getByText('输入二')).toBeVisible();
+        fireEvent.click(screen.getByRole('button', { name: '收起 甲' }));
+        expect(screen.getByText('输入一')).not.toBeVisible();
+        expect(screen.getByText('输入二')).toBeVisible();
+    });
+
+    it('separates a supplementary focus from the count even without matches', () => {
+        render(<AgentObservationResult data={{ ReadContext: { DesktopUiInspect: {
+            nodes: [], focus_node: { name: '标题', focused: true, is_protected: false },
+            context_ancestors: [{ role: 'AXPopover' }],
+            context_edges: [{ child: 'focus', parent: { ancestor: 0 } }],
+        } } }} />);
+        expect(screen.getByText('已读取 0 个应用或控件')).toBeVisible();
+        expect(screen.getByText('未找到匹配项，以下显示当前焦点。')).toBeVisible();
+        expect(screen.getByText('额外附带')).toBeVisible();
+        expect(screen.getByText('标题').closest('li')?.parentElement?.closest('li')?.textContent).toContain('弹层');
+        expect(screen.getByText('查询范围')).toBeVisible();
+        expect(screen.queryByText('敏感内容已隐藏')).toBeNull();
+    });
+});

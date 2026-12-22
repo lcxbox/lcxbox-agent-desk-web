@@ -13,6 +13,7 @@ pub(super) fn collect(
     _: &UiInspectParams,
     _: Option<&str>,
     _: super::super::UiMatcher,
+    _: desk_ipc_protocol::message::UiAncestorTuning,
 ) -> Result<CollectedUiTree, AgentError> {
     Err(super::super::error(
         desk_agent_protocol::AgentErrorKind::UnsupportedPlatform,

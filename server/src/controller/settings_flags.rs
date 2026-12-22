@@ -18,6 +18,10 @@ use crate::{
     },
 };
 use actix_web::{HttpResponse, get, patch, web};
+use desk_agent_protocol::computer_use::{
+    MAX_ANCESTOR_DEPTH, MAX_ANCESTOR_LABELS, MAX_CONTEXT_ANCESTORS,
+};
+use desk_ipc_protocol::message::UiAncestorTuning;
 use desk_signal_facade::model::virtual_display::{
     DEFAULT_ADAPTIVE_DEBOUNCE_MS, DEFAULT_ADAPTIVE_MIN_DELTA_PX,
 };
@@ -137,6 +141,9 @@ macro_rules! flags {
     }
 }
 flags! {
+    max_ancestor_depth: u32, has_host, SEMANTIC_UI, Some(UiAncestorTuning::default().max_ancestor_depth), 0..=MAX_ANCESTOR_DEPTH, system.max_ancestor_depth;
+    max_ancestor_labels: u32, has_host, SEMANTIC_UI, Some(UiAncestorTuning::default().max_ancestor_labels), 0..=MAX_ANCESTOR_LABELS, system.max_ancestor_labels;
+    max_context_ancestors: u32, has_host, SEMANTIC_UI, Some(UiAncestorTuning::default().max_context_ancestors), 0..=MAX_CONTEXT_ANCESTORS, system.max_context_ancestors;
     ui_readback_initial_delay_ms: u32, has_host, SEMANTIC_UI, Some(DEFAULT_UI_READBACK.initial_delay_ms), MIN_UI_READBACK_DELAY_MS..=MAX_UI_READBACK_DELAY_MS, system.ui_readback_initial_delay_ms;
     ui_readback_retries: u32, has_host, SEMANTIC_UI, Some(DEFAULT_UI_READBACK.retries), 0..=MAX_UI_READBACK_RETRIES, system.ui_readback_retries;
     ui_readback_batch_budget_ms: u32, has_host, SEMANTIC_UI, Some(DEFAULT_UI_READBACK.batch_budget_ms), 0..=MAX_UI_READBACK_BUDGET_MS, system.ui_readback_batch_budget_ms;
@@ -253,6 +260,9 @@ mod tests {
         )
         .await;
         let defaults = &response["data"];
+        assert_eq!(defaults["max_ancestor_depth"]["default"], 16);
+        assert_eq!(defaults["max_ancestor_labels"]["default"], 4);
+        assert_eq!(defaults["max_context_ancestors"]["default"], 2);
         assert_eq!(defaults["ui_readback_initial_delay_ms"]["default"], 50);
         assert_eq!(defaults["ui_readback_retries"]["default"], 3);
         assert_eq!(defaults["ui_readback_batch_budget_ms"]["default"], 1000);
@@ -270,12 +280,19 @@ mod tests {
                 json!({"ui_readback_initial_delay_ms": 10, "ui_readback_batch_budget_ms": 0}),
             ),
             (path, json!({"ui_readback_retries": 0})),
+            (
+                path,
+                json!({"max_ancestor_depth":32,"max_ancestor_labels":0,"max_context_ancestors":3}),
+            ),
             ("/api/desk/settings", json!({"port": 8889})),
         ] {
             let response: Value = test::call_and_read_body_json(&app, patch(uri, body)).await;
             assert_eq!(response["success"], true);
         }
         for invalid in [
+            json!({"max_ancestor_depth":33}),
+            json!({"max_ancestor_depth":1,"max_ancestor_labels":9}),
+            json!({"max_ancestor_labels":8,"max_context_ancestors":4}),
             json!({"ui_readback_initial_delay_ms": 9}),
             json!({"ui_readback_initial_delay_ms": 201}),
             json!({"ui_readback_initial_delay_ms": 200, "ui_readback_retries": 5}),
@@ -290,13 +307,26 @@ mod tests {
         let saved = Settings::load_readonly_from_store(&live.args, live.store().clone()).unwrap();
         for s in [&live, &saved] {
             assert_eq!(s.system.port, 8889);
+            assert_eq!(
+                s.system.ui_ancestors(),
+                UiAncestorTuning {
+                    max_ancestor_depth: 32,
+                    max_ancestor_labels: 0,
+                    max_context_ancestors: 3
+                }
+            );
             assert_eq!(s.system.ui_readback_initial_delay_ms, Some(10));
             assert_eq!(s.system.ui_readback_retries, Some(0));
             assert_eq!(s.system.ui_readback_batch_budget_ms, Some(0));
         }
-        let response: Value =
-            test::call_and_read_body_json(&app, patch(path, json!({"ui_readback_retries":null})))
-                .await;
+        let response: Value = test::call_and_read_body_json(
+            &app,
+            patch(
+                path,
+                json!({"ui_readback_retries":null,"max_ancestor_depth":null}),
+            ),
+        )
+        .await;
         assert_eq!(
             response["data"]["ui_readback_retries"]["override"],
             Value::Null
@@ -307,6 +337,9 @@ mod tests {
         );
         let reloaded =
             Settings::load_readonly_from_store(&live.args, live.store().clone()).unwrap();
+        assert_eq!(reloaded.system.max_ancestor_depth, None);
+        assert_eq!(reloaded.system.ui_ancestors().max_ancestor_depth, 16);
+        assert_eq!(reloaded.system.ui_ancestors().max_ancestor_labels, 0);
         assert_eq!(reloaded.system.ui_readback_retries, None);
         assert_eq!(reloaded.system.ui_readback().retries, 3);
     }
@@ -314,7 +347,8 @@ mod tests {
     #[test]
     fn ui_readback_disk_values_and_startup_modes() {
         let mut s = Settings::default();
-        s.system = toml::from_str("ui_readback_initial_delay_ms = 201\nui_readback_retries = 5\nui_readback_batch_budget_ms = 3001").unwrap();
+        s.system = toml::from_str("ui_readback_initial_delay_ms = 201\nui_readback_retries = 5\nui_readback_batch_budget_ms = 3001\nmax_ancestor_depth = 33\nmax_ancestor_labels = 9\nmax_context_ancestors = 4").unwrap();
+        assert_eq!(s.system.ui_ancestors(), UiAncestorTuning::default());
         assert_eq!(s.system.ui_readback(), DEFAULT_UI_READBACK);
         for mode in [
             StartupMode::Default,
@@ -323,6 +357,9 @@ mod tests {
         ] {
             s.args.startup_mode = mode;
             let flags = HostFlags::read(&s);
+            assert!(flags.max_ancestor_depth.unwrap().invalid);
+            assert!(flags.max_ancestor_labels.unwrap().invalid);
+            assert!(flags.max_context_ancestors.unwrap().invalid);
             assert!(flags.ui_readback_initial_delay_ms.unwrap().invalid);
             assert!(flags.ui_readback_retries.unwrap().invalid);
             assert!(flags.ui_readback_batch_budget_ms.unwrap().invalid);

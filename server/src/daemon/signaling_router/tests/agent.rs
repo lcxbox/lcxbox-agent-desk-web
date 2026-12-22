@@ -213,6 +213,7 @@ async fn invoke_agent_capability_valid_forwards_with_server_injected_fields() {
     let ctx = make_ctx().await;
     let (ipc_tx, mut ipc_rx) = tokio::sync::mpsc::unbounded_channel::<ServiceToWorker>();
     ctx.worker_mgr.install_active_for_test(ipc_tx).await;
+    ctx.settings.write().await.system.max_ancestor_depth = Some(7);
 
     let req = AgentRequestData {
         operation: AgentOperation {
@@ -228,12 +229,14 @@ async fn invoke_agent_capability_valid_forwards_with_server_injected_fields() {
         .await
         .unwrap();
 
+    ctx.settings.write().await.system.max_ancestor_depth = Some(8);
     match ipc_rx
         .try_recv()
         .expect("worker should receive InvokeAgentCapability")
     {
         ServiceToWorker::InvokeAgentCapability(p) => {
             assert_eq!(p.request_id, "req-ai-1");
+            assert_eq!(p.ui_ancestors.max_ancestor_depth, 7);
             assert_eq!(p.connection_id.as_deref(), Some("conn-1"));
             // request_id is re-stamped from the signaling model, not
             // trusted from the (absent) control-end value.

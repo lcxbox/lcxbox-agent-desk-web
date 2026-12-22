@@ -728,8 +728,10 @@ pub fn summarize_output(output: &OperationOutput) -> String {
                 o.samples, o.visited_nodes, o.read_bytes
             ),
             R::DesktopUiInspect(o) => format!(
-                "desktop.ui.inspect: {} nodes{}",
+                "desktop.ui.inspect: {} nodes, {} extra focus, {} scopes{}",
                 o.nodes.len(),
+                usize::from(o.focus_node.is_some()),
+                o.context_ancestors.len(),
                 if o.truncated { " (truncated)" } else { "" }
             ),
             R::SpreadsheetLiveInspect(o) => {

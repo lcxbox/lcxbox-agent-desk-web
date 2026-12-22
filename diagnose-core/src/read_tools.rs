@@ -228,7 +228,7 @@ pub fn ai_agent_read_tool_registry() -> Vec<RegisteredTool> {
                     "allow_unfiltered": {"type":"boolean", "default":false, "description":"Explicitly allow bounded enumeration without search conditions; use only when targeted lookup is insufficient. Does not bypass authorization or limits."},
                     "overview": {"type":"boolean", "default":true},
                     "element_only": {"type":"boolean", "default":false},
-                    "focused_only": {"type":"boolean", "default":false, "x-canonical-omit-default":true, "description":"Read only the currently keyboard-focused control within the bounded scope and up to 4 non-sensitive ancestor labels."},
+                    "focused_only": {"type":"boolean", "default":false, "x-canonical-omit-default":true, "description":"Return only the keyboard-focused control with optional safe ancestor labels and query roots within device limits. Reuse focus and scope from a normal search when available."},
                     "wait":{"type":"object","description":"One exact grant permits up to 9 samples within the same cumulative node and byte limits, content only. appeared: application/window root_id and one query. enabled or toggle_is: element_id and element_only=true, no root or query. Only toggle_is requires desired. A match describes sampled state only. Timeout and indeterminate return no controls.","properties":{
                         "condition":{"type":"string","enum":["appeared","enabled","toggle_is"]},
                         "desired":{"type":"boolean"},

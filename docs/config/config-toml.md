@@ -34,6 +34,18 @@ Selecting an option submits it immediately. For numbers and single-line text, pr
 
 - `local_signaling_token` — auto-generated, persisted token used by the local desk server (and other hosts) to authenticate with the co-located signaling server. Do not set by hand; it is a credential and is masked in logs.
 
+### Control ancestry {#ui-ancestors}
+
+On the host, open **System settings → Advanced settings → Computer Use**. Changes apply to the next inspection. Counting starts at the immediate parent and includes unnamed layers. The query's `max_depth` independently limits the search down the tree.
+
+| `[system]` key | Default | Integer range | Purpose |
+|---|---:|---:|---|
+| `max_ancestor_depth` | 16 | 0–32 | Maximum levels to look up. Set to 0 to omit extra paths and containers |
+| `max_ancestor_labels` | 4 | 0–8 | Maximum number of nearby non-sensitive names. Set to 0 to hide name paths |
+| `max_context_ancestors` | 2 | 0–3 | Maximum extra containers per path for follow-up queries. Set to 0 to omit them |
+
+For example, with labels set to 0 and containers set to 2, a text field can still show its enclosing dialog. Matching controls take priority when space is limited. Parent and child controls returned by the query keep their relationships even when all extra context is off.
+
 ### Control state checks {#ui-readback}
 
 On a Windows, macOS or Linux host, open **System settings → Advanced settings → Computer Use**. Saved changes apply to newly dispatched batches. Queued and running batches keep their original settings. These options are unavailable in signaling-only mode.

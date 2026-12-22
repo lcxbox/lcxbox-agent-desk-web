@@ -19,6 +19,26 @@ pub(crate) fn compact_node(fields: &mut serde_json::Map<String, Value>) {
     });
 }
 
+pub(crate) fn observed_nodes(ui: &Value) -> impl Iterator<Item = &Value> {
+    ui["nodes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .chain(ui.get("focus_node").filter(|n| n.is_object()))
+}
+
+pub(crate) fn observed_nodes_mut(
+    ui: &mut serde_json::Map<String, Value>,
+) -> impl Iterator<Item = &mut Value> {
+    ui.iter_mut().flat_map(|(key, value)| match key.as_str() {
+        "nodes" => value
+            .as_array_mut()
+            .map_or_else(Default::default, Vec::as_mut_slice),
+        "focus_node" if value.is_object() => std::slice::from_mut(value),
+        _ => &mut [][..],
+    })
+}
+
 pub fn serialize(output: &OperationOutput) -> Result<String, serde_json::Error> {
     let OperationOutput::ReadContext(ReadContextOutput::DesktopUiInspect(ui)) = output else {
         return serde_json::to_string(output);
@@ -36,7 +56,7 @@ pub fn serialize(output: &OperationOutput) -> Result<String, serde_json::Error> 
             "Bounded UI tree is incomplete; do not infer absence or unsupported capability. Narrow root_id to the relevant dialog/container or target window, query specific labels/native_id, then raise max_depth/max_nodes/max_bytes or inspect an authorized window screenshot."
         );
     }
-    if let Some(first) = ui.nodes.first() {
+    if let Some(first) = ui.nodes.first().or(ui.focus_node.as_deref()) {
         let defaults = json!({
             "snapshot_id": first.object_ref.snapshot_id,
             "object_kind": first.object_ref.object_kind,
@@ -45,7 +65,7 @@ pub fn serialize(output: &OperationOutput) -> Result<String, serde_json::Error> 
         body["reference_defaults"] = defaults.clone();
         body["element_id_is_reference_token"] = json!(true);
         body["node_defaults"] = crate::ui_model_output::node_defaults();
-        for node in body["nodes"].as_array_mut().expect("serialized UI nodes") {
+        for node in observed_nodes_mut(body.as_object_mut().expect("serialized UI result")) {
             let element_id = node.get("element_id").cloned();
             let reference = node["object_ref"]
                 .as_object_mut()
@@ -84,7 +104,7 @@ pub(crate) fn compact_model_windows(value: &mut Value) {
     let Some(nodes) = body.get("nodes").and_then(Value::as_array) else {
         return;
     };
-    if nodes.len() < 2 {
+    if nodes.is_empty() || (nodes.len() == 1 && !body.contains_key("focus_node")) {
         return;
     }
     let Some(shared_window) = nodes[0]
@@ -95,18 +115,16 @@ pub(crate) fn compact_model_windows(value: &mut Value) {
     else {
         return;
     };
-    if !nodes.iter().all(|node| {
+    if !nodes.iter().chain(body.get("focus_node")).all(|node| {
         node.get("location")
             .and_then(|loc| loc.get("window"))
             .is_some_and(|window| window == &shared_window)
     }) {
         return;
     }
-    if let Some(nodes) = body.get_mut("nodes").and_then(Value::as_array_mut) {
-        for node in nodes {
-            if let Some(loc) = node.get_mut("location").and_then(Value::as_object_mut) {
-                loc.remove("window");
-            }
+    for node in observed_nodes_mut(body) {
+        if let Some(loc) = node.get_mut("location").and_then(Value::as_object_mut) {
+            loc.remove("window");
         }
     }
     body.insert("window_defaults".into(), shared_window);
@@ -160,10 +178,8 @@ pub(crate) fn expand_reference_ids(value: &mut Value) {
         .and_then(Value::as_object_mut)
     {
         let stable_token = body.remove("element_id_is_reference_token") == Some(json!(true));
-        if let Some(window_default) = body.remove("window_defaults")
-            && let Some(nodes) = body.get_mut("nodes").and_then(Value::as_array_mut)
-        {
-            for node in nodes {
+        if let Some(window_default) = body.remove("window_defaults") {
+            for node in observed_nodes_mut(body) {
                 if let Some(location) = node.get_mut("location").and_then(Value::as_object_mut) {
                     location
                         .entry("window")
@@ -173,9 +189,8 @@ pub(crate) fn expand_reference_ids(value: &mut Value) {
         }
         if let Some(defaults) = body.remove("reference_defaults")
             && let Some(base) = defaults.as_object()
-            && let Some(nodes) = body.get_mut("nodes").and_then(Value::as_array_mut)
         {
-            for node in nodes {
+            for node in observed_nodes_mut(body) {
                 let element_id = node.get("element_id").cloned();
                 if let Some(reference) = node.get_mut("object_ref").and_then(Value::as_object_mut) {
                     if stable_token && let Some(id) = element_id {
@@ -197,9 +212,8 @@ pub(crate) fn expand_references(value: &mut Value) {
         .pointer_mut("/ReadContext/DesktopUiInspect")
         .and_then(Value::as_object_mut)
         && let Some(header) = body.remove("node_defaults")
-        && let Some(nodes) = body.get_mut("nodes").and_then(Value::as_array_mut)
     {
-        for fields in nodes.iter_mut().filter_map(Value::as_object_mut) {
+        for fields in observed_nodes_mut(body).filter_map(Value::as_object_mut) {
             if header["enabled"] == "enabled" {
                 fields.entry("enabled").or_insert(json!("enabled"));
             }
@@ -285,6 +299,10 @@ mod tests {
                         enabled: desk_agent_protocol::computer_use::UiEnabledState::Enabled,
                         supported_actions: vec![],
                     }],
+                    application_state: None,
+                    focus_node: None,
+                    context_ancestors: Vec::new(),
+                    context_edges: Vec::new(),
                     owner_selectable_windows: vec![],
                     truncated: false,
                 },
@@ -326,6 +344,10 @@ mod tests {
                         version: "test".into(),
                     },
                     nodes: vec![],
+                    application_state: None,
+                    focus_node: None,
+                    context_ancestors: Vec::new(),
+                    context_edges: Vec::new(),
                     owner_selectable_windows: vec![],
                     truncated,
                 },
@@ -407,6 +429,10 @@ mod tests {
                     version: "test".into(),
                 },
                 nodes,
+                application_state: None,
+                focus_node: None,
+                context_ancestors: Vec::new(),
+                context_edges: Vec::new(),
                 owner_selectable_windows: vec![],
                 truncated: false,
             }));
@@ -448,6 +474,10 @@ mod tests {
                     version: "test".into(),
                 },
                 nodes: vec![],
+                application_state: None,
+                focus_node: None,
+                context_ancestors: Vec::new(),
+                context_edges: Vec::new(),
                 owner_selectable_windows: vec![],
                 truncated: true,
             }));
@@ -505,6 +535,10 @@ mod tests {
                     enabled: desk_agent_protocol::computer_use::UiEnabledState::Enabled,
                     supported_actions: vec![],
                 }],
+                application_state: None,
+                focus_node: None,
+                context_ancestors: Vec::new(),
+                context_edges: Vec::new(),
                 owner_selectable_windows: vec![],
                 truncated: false,
             }));
@@ -592,6 +626,10 @@ mod tests {
                     version: "test".into(),
                 },
                 nodes,
+                application_state: None,
+                focus_node: None,
+                context_ancestors: Vec::new(),
+                context_edges: Vec::new(),
                 owner_selectable_windows: vec![],
                 truncated: false,
             }))

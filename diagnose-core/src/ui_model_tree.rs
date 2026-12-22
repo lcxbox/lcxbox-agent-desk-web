@@ -10,6 +10,7 @@ use desk_agent_protocol::computer_use::{
     ComputerUseAdapterKind, UiEnabledState, UiSemanticActionKind,
 };
 use serde_json::Value;
+mod layout;
 use std::{collections::HashMap, fmt::Write};
 
 fn quoted(text: &str) -> String {
@@ -273,6 +274,7 @@ fn render(value: &Value, refs: Option<&UiReferenceState>) -> Option<String> {
     let ui = value.pointer("/ReadContext/DesktopUiInspect")?;
     let adapter = serde_json::from_value(ui["adapter"]["kind"].clone()).ok();
     let nodes = ui["nodes"].as_array()?;
+    let matches = nodes.len();
     let mut text = String::from("UI");
     if let Some(msg) = ui["observation_message_id"].as_str() {
         write!(text, " {msg}").ok()?;
@@ -281,6 +283,18 @@ fn render(value: &Value, refs: Option<&UiReferenceState>) -> Option<String> {
     write!(text, " n={} cut={}", nodes.len(), u8::from(cut)).ok()?;
     if let Some(id) = ui["window_defaults"]["id"].as_str() {
         write!(text, " win={id}").ok()?;
+    }
+    if let Some(state @ ("foreground" | "background" | "hidden")) = ui["application_state"].as_str()
+    {
+        write!(text, " app={state}").ok()?;
+    }
+    let mut focused = crate::ui_model_output::observed_nodes(ui).filter(|n| n["focused"] == true);
+    if let Some(node) = focused.next()
+        && focused.next().is_none()
+        && node["is_protected"] != true
+        && let Some(id) = node_id(node)
+    {
+        write!(text, " focus={id}").ok()?;
     }
     if let Some(wait) = ui.get("wait").filter(|v| !v.is_null()) {
         write!(text, " wait={wait}").ok()?;
@@ -307,6 +321,9 @@ fn render(value: &Value, refs: Option<&UiReferenceState>) -> Option<String> {
         text.push_str("\nNo matching nodes in this scope.");
     }
 
+    use desk_agent_protocol::computer_use::UiContextItem;
+    let (rows, order) = layout::rows(ui, nodes)?;
+    let nodes = rows.as_ref();
     let mut parents = vec![false; nodes.len()];
     let mut occurrences = HashMap::new();
     let identity = |n: &Value| ["role", "name", "ancestor_path"].map(|k| n[k].to_string());
@@ -368,16 +385,23 @@ fn render(value: &Value, refs: Option<&UiReferenceState>) -> Option<String> {
                 "-".into()
             }
         });
+        match order.get(i) {
+            Some(UiContextItem::Ancestor(_)) => {
+                write!(text, "scope {id} {}", role(node["role"].as_str()?)).ok()?;
+                if let Some(name) = node["name"].as_str() {
+                    write!(text, " {}", quoted(name)).ok()?;
+                }
+                stack.push((i, indent));
+                i += 1;
+                continue;
+            }
+            Some(UiContextItem::Focus) => text.push_str("focus: "),
+            _ => {}
+        }
         write!(text, "{id} {}", role(node["role"].as_str()?)).ok()?;
         let ambiguous =
             node["location"]["status"] == "available" && occurrences[&identity(node)] > 1;
-        details(
-            node,
-            adapter,
-            refs,
-            nodes.len() == 1 || ambiguous,
-            &mut text,
-        )?;
+        details(node, adapter, refs, matches == 1 || ambiguous, &mut text)?;
         if parents[i] {
             stack.push((i, indent));
         }
@@ -457,7 +481,8 @@ fn sanitize(
             check_window(w, "object_ref");
         }
     }
-    for node in ui.get_mut("nodes")?.as_array_mut()? {
+    ui.get("nodes")?.as_array()?;
+    for node in crate::ui_model_output::observed_nodes_mut(ui) {
         let fields = node.as_object_mut()?;
         if !enabled_default && !fields.contains_key("enabled")
             || fields.get("enabled").is_some_and(|v| {
@@ -509,6 +534,27 @@ fn sanitize(
                 node["supported_actions"] = serde_json::to_value(actions).ok()?;
             }
         }
+    }
+    // Do not retain orphaned context after aliases or permissions change.
+    let lost_focus = ui.get("focus_node").is_some_and(|n| {
+        !node_id(n).is_some_and(|id| refs.is_some_and(|r| r.can_show_attached_focus(id)))
+            || n["is_protected"] == true
+            || n["focused"] != true
+    });
+    if lost_focus {
+        ui.remove("focus_node");
+    }
+    let lost_scope = ui
+        .get("context_ancestors")
+        .and_then(Value::as_array)
+        .is_some_and(|ancestors| {
+            ancestors
+                .iter()
+                .any(|scope| !registered(&scope["object_ref"]["id"], "e"))
+        });
+    if lost_focus || lost_scope {
+        ui.remove("context_ancestors");
+        ui.remove("context_edges");
     }
     Some(())
 }
