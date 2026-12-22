@@ -1027,6 +1027,263 @@ async fn a_direct_call_reuses_a_settled_equivalent_request_without_a_new_card() 
 }
 
 #[tokio::test]
+async fn a_new_owner_reply_allows_review_of_missing_facts_but_never_grants_access() {
+    use crate::approval_review::ApprovalReasonCode;
+    use crate::dynamic_run::{
+        PermissionDecisionActor as Actor, PermissionDecisionProjection, PermissionItemDisposition,
+        PermissionRequestState as State,
+    };
+    for (case, expected) in [
+        ("answered", true),
+        ("partial", true),
+        ("partial_earlier", false),
+        ("earlier", false),
+        ("skipped", false),
+        ("untrusted", false),
+        ("owner", false),
+        ("other_reason", false),
+        ("limited", false),
+        ("already_reviewed", false),
+    ] {
+        let (mut session, providers, snapshot, mut inventory, target, _) = call_time_case(true);
+        // Even a host willing to renew a spent grant must not override refusal.
+        session.allow_permission_renewal = true;
+        let mut registry = vec![target];
+        let mut call = direct_read("prior").tool_calls.remove(0);
+        let bundled = case.starts_with("partial");
+        if bundled {
+            call.name = "send_raw_input".into();
+            call.arguments_json = serde_json::json!({
+                "target":{"token":"app","snapshot_id":"snapshot-1","object_kind":"application","expires_at":"2026-08-28T00:01:00Z"},
+                "action":{"screen":{"display":"primary","width":1920,"height":1080,"dpi_x":96,"dpi_y":96},
+                          "step":{"kind":"click","params":{"x":100,"y":200,"button":"primary"}}}
+            }).to_string();
+            for name in ["inspect_desktop_ui", "send_raw_input"] {
+                let cap = providers.capability_for_tool(name).unwrap();
+                registry.push(cap.registered_tool());
+                inventory.push(crate::capability_availability::CapabilityAvailability {
+                    provider_id: providers
+                        .provider_for_capability(&cap.wire.capability_id)
+                        .unwrap()
+                        .wire
+                        .provider_id
+                        .clone(),
+                    capability_id: cap.wire.capability_id.clone(),
+                    tool_name: name.into(),
+                    ..inventory[0].clone()
+                });
+            }
+        }
+        seed_prior_read(&session, &providers, State::Denied);
+        {
+            let mut inner = session.inner.borrow_mut();
+            let stored = inner.as_mut().unwrap();
+            if bundled {
+                let group = crate::dynamic_run::PermissionRequestGroup {
+                    group_id: "settled".into(),
+                    order: 0,
+                    size: 2,
+                };
+                let sibling = stored.permission_requests.last_mut().unwrap();
+                sibling.state = State::Approved;
+                sibling.request_id = "permission-sibling".into();
+                sibling.items[0].item_id = "sibling".into();
+                sibling.group = Some(group.clone());
+                let proposal = crate::permission_tools::synthesize_request_call(
+                    &call,
+                    &providers,
+                    &[],
+                    crate::permission_tools::DEFAULT_APPLICATION_SCOPE_USES,
+                )
+                .unwrap();
+                let mut prior = crate::permission_tools::build_permission_request(
+                    &proposal,
+                    &providers,
+                    "permission-prior".into(),
+                    stored.input_revision,
+                    "1970-01-01T00:00:00Z".into(),
+                )
+                .unwrap();
+                crate::permission_tools::include_desktop_action_reads(&mut prior, &providers)
+                    .unwrap();
+                assert_eq!(prior.items.len(), 3);
+                prior.items.reverse();
+                prior.state = State::PartiallyApproved;
+                prior.group =
+                    Some(crate::dynamic_run::PermissionRequestGroup { order: 1, ..group });
+                stored.add_permission_request(prior).unwrap();
+            }
+            let mut question = crate::owner_question::tests::answered().conversation;
+            let reply = question
+                .iter_mut()
+                .find(|msg| crate::owner_question::is_owner_answer_message(msg))
+                .unwrap();
+            if case == "skipped" {
+                reply.text = r#"{"status":"answered","answers":[{"kind":"skipped"}]}"#.into();
+            }
+            if case == "untrusted" {
+                reply.stored_roots.clear();
+            }
+            let actor = match case {
+                "owner" => Actor::Owner,
+                "limited" => Actor::System,
+                _ => Actor::AiApproval,
+            };
+            let item = PermissionItemDisposition {
+                actor,
+                item_id: "prior".into(),
+                approved: false,
+                denial: None,
+                review_limited: case == "limited",
+                reason_code: Some(if case == "other_reason" {
+                    ApprovalReasonCode::NarrowerAlternative
+                } else {
+                    ApprovalReasonCode::MissingFact
+                }),
+            };
+            let mut decision = PermissionDecisionProjection {
+                request_id: "permission-prior".into(),
+                input_revision: stored.input_revision,
+                actor,
+                items: vec![item],
+            };
+            if bundled {
+                for read in &stored.permission_requests.last().unwrap().items[..2] {
+                    decision.items.push(PermissionItemDisposition {
+                        actor,
+                        item_id: read.item_id.clone(),
+                        approved: true,
+                        denial: None,
+                        review_limited: false,
+                        reason_code: None,
+                    });
+                }
+            }
+            let mut refused = ChatMessage::tool_result("prior-result", "prior", "not executed");
+            refused.tool_status = Some(ToolStatus::Denied);
+            refused.tool_ok = Some(false);
+            let proposal = ChatMessage::agent_tool_calls("proposal", "", vec![call.to_ref()]);
+            if case.ends_with("earlier") {
+                stored.conversation.extend(question);
+                stored.conversation.extend([proposal, refused]);
+            } else {
+                stored.conversation.extend([proposal, refused]);
+                stored.conversation.extend(question);
+            }
+            stored.permission_decisions.push(decision.clone());
+            if case == "already_reviewed" {
+                let mut next = stored.permission_requests.last().unwrap().clone();
+                next.request_id = "permission-second".into();
+                next.items[0].item_id = "second".into();
+                let mut decision = decision;
+                decision.request_id = next.request_id.clone();
+                decision.items[0].item_id = "second".into();
+                stored.add_permission_request(next).unwrap();
+                stored.permission_decisions.push(decision);
+                stored.conversation.push(ChatMessage::agent_tool_calls(
+                    "second-proposal",
+                    "",
+                    vec![direct_read("second").tool_calls[0].to_ref()],
+                ));
+                let mut refused =
+                    ChatMessage::tool_result("second-result", "second", "not executed");
+                refused.tool_status = Some(ToolStatus::Denied);
+                refused.tool_ok = Some(false);
+                stored.conversation.push(refused);
+            }
+        }
+        // Enter at the proposal boundary with an already resolved call.
+        // Deliberately malformed answers must not enter model replay.
+        let mut stored = session.inner.borrow().as_ref().unwrap().clone();
+        let count = stored.permission_requests.len();
+        let original = stored.permission_requests.clone();
+        stored.turn_state = crate::session::TurnState::Running;
+        call.id = "read".into();
+        stored.conversation.push(ChatMessage::agent_tool_calls(
+            "current",
+            "",
+            vec![call.to_ref()],
+        ));
+        let model = ScriptModel {
+            turns: RefCell::new(Default::default()),
+            requests: Rc::new(RefCell::new(vec![])),
+        };
+        let tools = GrantTools {
+            snapshot: RefCell::new(snapshot.clone()),
+            reads: std::cell::Cell::new(0),
+        };
+        let clock = || "1970-01-01T00:00:00.500Z".to_string();
+        let mut deps = deps(&session, &model, &tools, &registry, &clock);
+        deps.provider_registry = Some(&providers);
+        deps.capability_inventory = Some(&inventory);
+        let outcome = permission_proposal::propose_call(
+            &deps,
+            &mut stored,
+            &call,
+            permission_proposal::ProposalContext {
+                authority: Some(&snapshot),
+                request_devices: &[],
+                selected_reads: &[],
+                step_inventory: Some(&inventory),
+                permission_candidates: &[],
+                remaining: &[],
+                parent_envelope: None,
+                issuing_message_id: "current",
+                planning: None,
+                command_policy: None,
+                prior_ui_writes: &[],
+            },
+            &mut || "current-result".into(),
+            &crate::model_observability::tool::ToolObservation::default(),
+            &mut NullTurnSink,
+        )
+        .await
+        .unwrap();
+        assert_eq!(tools.reads.get(), 0, "{case}");
+        assert_eq!(
+            matches!(outcome, Some(LoopOutcome::PermissionRequested { .. })),
+            expected,
+            "{case}"
+        );
+        assert_eq!(&stored.permission_requests[..count], original.as_slice());
+        assert_eq!(
+            stored.permission_requests.len(),
+            count + usize::from(expected),
+            "{case}"
+        );
+        if expected {
+            assert_eq!(
+                stored.permission_requests.last().unwrap().state,
+                State::Pending
+            );
+            assert_ne!(
+                stored.permission_requests[count].request_id,
+                original[count - 1].request_id
+            );
+        } else {
+            let msg = stored
+                .conversation
+                .iter()
+                .find(|m| m.tool_call_id.as_deref() == Some("read"))
+                .unwrap();
+            assert_eq!(msg.tool_ok, Some(false), "{case}");
+            assert_eq!(
+                msg.tool_status,
+                Some(if case == "limited" {
+                    ToolStatus::NotExecuted
+                } else {
+                    ToolStatus::Denied
+                }),
+                "{case}"
+            );
+            if case == "already_reviewed" {
+                assert!(msg.text.contains("missing_fact"));
+            }
+        }
+    }
+}
+
+#[tokio::test]
 async fn an_exhausted_approval_is_renewed_as_a_new_owner_decision_without_dispatch() {
     let (mut session, providers, snapshot, inventory, target, scope) = call_time_case(true);
     session.allow_permission_renewal = true;

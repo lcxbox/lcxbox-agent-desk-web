@@ -1418,7 +1418,7 @@ pub(crate) fn existing_request_result(
         decision_state,
         request_id: crate::model_content::ServerId::new(request_id),
         authority: "unchanged",
-        message: "An authority-equivalent permission batch already exists for this input revision. Do not request it again; adapt to the recorded decision.",
+        message: "No action was executed. An equivalent permission request already exists for this input revision. Follow the recorded decision.",
     })
 }
 

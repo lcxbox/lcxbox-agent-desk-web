@@ -60,6 +60,39 @@ pub(super) fn step_marker(
     }
 }
 
+/// A reply is evidence for another review, never authority to execute.
+/// Use the last refused call as the boundary so a reply cannot be spent twice.
+fn answered_after_refusal(
+    session: &crate::session::PersistedAgentSession,
+    item: &crate::dynamic_run::PermissionItemDisposition,
+    issuing_message_id: &str,
+) -> bool {
+    if item.approved
+        || item.review_limited
+        || item.actor != crate::dynamic_run::PermissionDecisionActor::AiApproval
+        || item.reason_code != Some(crate::approval_review::ApprovalReasonCode::MissingFact)
+    {
+        return false;
+    }
+    let Some(end) = session
+        .conversation
+        .iter()
+        .rposition(|m| m.message_id == issuing_message_id)
+    else {
+        return false;
+    };
+    let history = &session.conversation[..end];
+    let Some(start) = history.iter().rposition(|m| {
+        m.tool_call_id.as_deref() == Some(&item.item_id)
+            && m.tool_status == Some(ToolStatus::Denied)
+    }) else {
+        return false;
+    };
+    history[start + 1..]
+        .iter()
+        .any(crate::owner_question::has_owner_reply)
+}
+
 /// Validate `call` as a permission proposal, record it and pause the turn.
 /// A rejected proposal is returned to the model as this call's result.
 /// `direct` is the model's tool call from which `call` was synthesized with
@@ -118,35 +151,29 @@ async fn propose<F: FnMut() -> String>(
             // nothing so far; the call waits for that group like a pending
             // request. A settled grouped request whose approval minted no
             // grant is renewed like an expired one.
-            let waits_on_group = existing.as_ref().and_then(|existing| {
-                existing.group.as_ref().filter(|group| {
-                    matches!(
-                        existing.state,
-                        crate::dynamic_run::PermissionRequestState::Approved
-                            | crate::dynamic_run::PermissionRequestState::PartiallyApproved
-                    ) && !session.permission_group_settled(&group.group_id)
-                })
+            use crate::dynamic_run::PermissionRequestState as State;
+            let matched = existing.as_ref().and_then(|prior| {
+                crate::permission_tools::equivalent_item_id(prior, &request, &direct.id)
             });
-            let waits_on_group = waits_on_group.map(|group| group.group_id.clone());
-            let existing = match existing {
-                Some(existing)
-                    if waits_on_group.is_none()
-                        && (existing.state == crate::dynamic_run::PermissionRequestState::Approved
-                            || (existing.group.is_some()
-                                && existing.state
-                                    == crate::dynamic_run::PermissionRequestState::PartiallyApproved))
-                        && deps
-                            .session_seam
-                            .permission_request_can_renew(session, &existing)
-                            .await? =>
-                {
-                    None
-                }
-                other => other,
-            };
-            if let (Some(existing), Some(group_id)) = (&existing, &waits_on_group)
-                && let Some(item_id) =
-                    crate::permission_tools::equivalent_item_id(existing, &request, &direct.id)
+            let disposition = existing.as_ref().and_then(|prior| {
+                let id = matched?;
+                session
+                    .permission_decisions
+                    .iter()
+                    .find(|d| {
+                        d.request_id == prior.request_id && d.input_revision == prior.input_revision
+                    })?
+                    .items
+                    .iter()
+                    .find(|item| item.item_id == id)
+            });
+            let pending_group = existing
+                .as_ref()
+                .and_then(|r| r.group.as_ref())
+                .filter(|g| !session.permission_group_settled(&g.group_id));
+            if let (Some(existing), Some(group), Some(item_id)) =
+                (&existing, pending_group, matched)
+                && matches!(existing.state, State::Approved | State::PartiallyApproved)
             {
                 // The held call runs once the group settles: the last
                 // member's resume releases it.
@@ -159,7 +186,7 @@ async fn propose<F: FnMut() -> String>(
                     remaining,
                     prior_ui_writes,
                 );
-                marker.group_id = Some(group_id.clone());
+                marker.group_id = Some(group.group_id.clone());
                 marker.equivalent_item_id = (item_id != direct.id).then(|| item_id.to_owned());
                 marker.bind_action(session, existing, direct)?;
                 session.pause_for_permission(marker);
@@ -169,20 +196,37 @@ async fn propose<F: FnMut() -> String>(
                     request_id: existing.request_id.clone(),
                 }));
             }
-            if let Some(existing) = existing {
-                let actor = session
-                    .permission_decisions
-                    .iter()
-                    .find(|decision| {
-                        decision.request_id == existing.request_id
-                            && decision.input_revision == existing.input_revision
-                    })
-                    .map(|decision| decision.actor);
+            // Only the direct item can trigger reconsideration or renewal.
+            // An included observation with no grant cannot override its refusal.
+            let renew = if let Some(prior) = &existing
+                && pending_group.is_none()
+                && matched.is_some()
+            {
+                match (prior.state, disposition) {
+                    (State::Denied | State::PartiallyApproved, Some(item)) if !item.approved => {
+                        answered_after_refusal(session, item, issuing_message_id)
+                    }
+                    (State::Approved, _) | (State::PartiallyApproved, Some(_)) => {
+                        deps.session_seam
+                            .permission_request_can_renew(session, prior)
+                            .await?
+                    }
+                    _ => false,
+                }
+            } else {
+                false
+            };
+            if let Some(existing) = existing.filter(|_| !renew) {
+                let effective = match (existing.state, disposition) {
+                    (State::PartiallyApproved, Some(item)) if item.approved => State::Approved,
+                    (State::PartiallyApproved, Some(_)) => State::Denied,
+                    (state, _) => state,
+                };
                 tool_observation.permission(crate::model_observability::permission::state_outcome(
-                    existing.state,
-                    actor,
+                    effective,
+                    disposition.map(|item| item.actor),
                 ));
-                let decision_state = match existing.state {
+                let decision_state = match effective {
                     crate::dynamic_run::PermissionRequestState::Pending => "pending",
                     crate::dynamic_run::PermissionRequestState::NeedsRevalidation => {
                         "needs_revalidation"
@@ -195,18 +239,41 @@ async fn propose<F: FnMut() -> String>(
                     crate::dynamic_run::PermissionRequestState::Replaced => "replaced",
                     crate::dynamic_run::PermissionRequestState::Withdrawn => "withdrawn",
                 };
-                let content = crate::permission_tools::existing_request_result(
-                    &existing.request_id,
-                    decision_state,
-                )?;
+                let refusal = disposition
+                    .filter(|item| !item.approved && effective == State::Denied)
+                    .and_then(|item| {
+                        released_dispatch::refusal_for_item(
+                            session,
+                            &existing.request_id,
+                            &direct.id,
+                            Some(item),
+                            Some(effective),
+                        )
+                    });
+                let (content, status, source) = if let Some((content, status)) = refusal {
+                    (content, status, ServerResultSource::PermissionDenied)
+                } else {
+                    (
+                        crate::permission_tools::existing_request_result(
+                            &existing.request_id,
+                            decision_state,
+                        )?,
+                        if effective == State::Replaced {
+                            ToolStatus::Superseded
+                        } else {
+                            ToolStatus::NotExecuted
+                        },
+                        ServerResultSource::PermissionRequestStatus,
+                    )
+                };
                 session.conversation.push(ChatMessage::tool_result_from(
                     mint(),
                     &call.id,
                     &content,
                     parent_envelope,
-                    ServerResultSource::PermissionRequestStatus,
+                    source,
                 )?);
-                finish_tool(session, &call.id, true, sink);
+                finish_tool_as(session, &call.id, false, sink, status);
                 if existing.state.can_user_decide() {
                     append_unstarted_tool_results(
                         session,
@@ -882,7 +949,7 @@ pub(super) async fn propose_call<F: FnMut() -> String>(
             ),
             ServerResultSource::PermissionDenied,
         )?;
-        finish_tool(session, &call.id, false, sink);
+        finish_tool_as(session, &call.id, false, sink, ToolStatus::Denied);
         return Ok(None);
     }
     let application_scope_uses = deps.session_seam.application_scope_default_uses().await;

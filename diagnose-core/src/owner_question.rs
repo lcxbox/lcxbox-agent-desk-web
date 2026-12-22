@@ -542,7 +542,23 @@ pub fn finished_goal_clarification(session: &PersistedAgentSession, id: &str) ->
 /// declined, timed-out, and withdrawn cards are system outcomes, not owner
 /// instructions.
 pub fn is_owner_answer_message(message: &ChatMessage) -> bool {
-    message.role == ChatRole::Tool
+    owner_answers(message).is_some()
+}
+
+pub(crate) fn has_owner_reply(message: &ChatMessage) -> bool {
+    use desk_agent_protocol::ai_agent::owner_question::OwnerAnswer;
+    owner_answers(message).is_some_and(|answers| {
+        answers.iter().any(|answer| match answer {
+            OwnerAnswer::Text { value } | OwnerAnswer::Choice { value } => !value.trim().is_empty(),
+            OwnerAnswer::Skipped => false,
+        })
+    })
+}
+
+fn owner_answers(
+    message: &ChatMessage,
+) -> Option<Vec<desk_agent_protocol::ai_agent::owner_question::OwnerAnswer>> {
+    (message.role == ChatRole::Tool
         && message.message_id.starts_with("question-result-")
         && message.data_envelope.as_ref().is_some_and(|env| {
             env.provenance.source_provider_id == crate::dynamic_run::RUN_CONTROL_PROVIDER_ID
@@ -552,15 +568,16 @@ pub fn is_owner_answer_message(message: &ChatMessage) -> bool {
             root.label.provenance.source_provider_id
                 == crate::model_content::stored::STORED_TEXT_PROVIDER
                 && root.label.provenance.source_tool_name == "owner_question"
-        })
-        && matches!(
-            serde_json::from_str::<OwnerQuestionResult>(&message.text),
-            Ok(OwnerQuestionResult::Answered { .. })
-        )
+        }))
+    .then_some(())?;
+    match serde_json::from_str::<OwnerQuestionResult>(&message.text).ok()? {
+        OwnerQuestionResult::Answered { answers } => Some(answers),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::{
         schedule::{management_tools, proposal},
@@ -632,7 +649,7 @@ mod tests {
 
     /// A main conversation whose owner answered the card its own turn asked,
     /// claimed by the resumed turn the way both hosts claim it.
-    fn answered() -> PersistedAgentSession {
+    pub(crate) fn answered() -> PersistedAgentSession {
         let mut session = owner_turn();
         let call = ToolCall {
             id: "ask".into(),

@@ -717,13 +717,23 @@ fn refusal(
         .iter()
         .find(|decision| decision.request_id == request_id)
         .and_then(|decision| decision.items.iter().find(|item| item.item_id == item_id));
-    use crate::dynamic_run::{PermissionDecisionActor as Actor, PermissionRequestState as State};
-    use crate::model_content::ModelContent;
     let state = session
         .permission_requests
         .iter()
         .find(|r| r.request_id == request_id)
         .map(|r| r.state);
+    refusal_for_item(session, request_id, call_id, item, state)
+}
+
+pub(super) fn refusal_for_item(
+    session: &crate::session::PersistedAgentSession,
+    request_id: &str,
+    call_id: &str,
+    item: Option<&crate::dynamic_run::PermissionItemDisposition>,
+    state: Option<crate::dynamic_run::PermissionRequestState>,
+) -> Option<(crate::model_content::ModelContent, ToolStatus)> {
+    use crate::dynamic_run::{PermissionDecisionActor as Actor, PermissionRequestState as State};
+    use crate::model_content::ModelContent;
     Some(match item {
         Some(item) if item.approved => return None,
         Some(item) if item.actor == Actor::System && item.review_limited => (
