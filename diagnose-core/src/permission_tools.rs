@@ -1072,6 +1072,45 @@ pub fn include_desktop_action_reads(
     Ok(())
 }
 
+fn equivalent_item(
+    left_item: &crate::dynamic_run::GrantRequestItem,
+    right_item: &crate::dynamic_run::GrantRequestItem,
+) -> bool {
+    left_item.provider_id == right_item.provider_id
+                && left_item.tool_name == right_item.tool_name
+                // The host binds each terminal read to one owner message. Its
+                // server-resolved scope is identical on the wire until approval.
+                && (left_item.tool_name != "read_terminal_output"
+                    || left_item.item_id == right_item.item_id)
+                && left_item.expected_effect == right_item.expected_effect
+                && left_item.resource_scope == right_item.resource_scope
+                && left_item.operation_scope == right_item.operation_scope
+                && left_item.export_destinations == right_item.export_destinations
+                && left_item.canonical_input_digest_sha256
+                    == right_item.canonical_input_digest_sha256
+                && left_item.suggested_max_uses == right_item.suggested_max_uses
+        && left_item.selected_device_target == right_item.selected_device_target
+}
+
+/// The request has already matched as a multiset. A decision may be reused
+/// only if the principal item has exactly one counterpart.
+pub(crate) fn equivalent_item_id<'a>(
+    existing: &'a PermissionRequest,
+    request: &PermissionRequest,
+    id: &str,
+) -> Option<&'a str> {
+    let issued = request.items.iter().find(|item| item.item_id == id)?;
+    let mut candidates = existing
+        .items
+        .iter()
+        .filter(|item| equivalent_item(issued, item));
+    let first = candidates.next()?;
+    candidates
+        .next()
+        .is_none()
+        .then_some(first.item_id.as_str())
+}
+
 /// Compare only the server-normalized authority and limits of two requests.
 /// Model-chosen item ids and explanatory prose are deliberately excluded so a
 /// denied/approved batch cannot be recreated by merely rewording its reason.
@@ -1085,22 +1124,11 @@ pub(crate) fn equivalent_permission_request(
     }
     let mut matched = vec![false; right.items.len()];
     left.items.iter().all(|left_item| {
-        let Some((index, _)) = right.items.iter().enumerate().find(|(index, right_item)| {
-            !matched[*index]
-                && left_item.provider_id == right_item.provider_id
-                && left_item.tool_name == right_item.tool_name
-                // The host binds each terminal read to one owner message. Its
-                // server-resolved scope is identical on the wire until approval.
-                && (left_item.tool_name != "read_terminal_output"
-                    || left_item.item_id == right_item.item_id)
-                && left_item.expected_effect == right_item.expected_effect
-                && left_item.resource_scope == right_item.resource_scope
-                && left_item.operation_scope == right_item.operation_scope
-                && left_item.export_destinations == right_item.export_destinations
-                && left_item.canonical_input_digest_sha256
-                    == right_item.canonical_input_digest_sha256
-                && left_item.suggested_max_uses == right_item.suggested_max_uses
-        }) else {
+        let Some((index, _)) =
+            right.items.iter().enumerate().find(|(index, right_item)| {
+                !matched[*index] && equivalent_item(left_item, right_item)
+            })
+        else {
             return false;
         };
         matched[index] = true;
@@ -1992,6 +2020,20 @@ mod tests {
         different_limit.items[0].suggested_max_uses = 2;
 
         assert!(equivalent_permission_request(&first, &same));
+        let mut earlier = first.clone();
+        let mut reordered = same.clone();
+        let mut extra = earlier.items[0].clone();
+        extra.item_id = "extra".into();
+        extra.suggested_max_uses = 2;
+        earlier.items.insert(0, extra.clone());
+        reordered.items.push(extra);
+        assert!(equivalent_permission_request(&earlier, &reordered));
+        assert_eq!(
+            equivalent_item_id(&earlier, &reordered, "open-b"),
+            Some("open-a")
+        );
+        earlier.items[0].suggested_max_uses = 1;
+        assert_eq!(equivalent_item_id(&earlier, &reordered, "open-b"), None);
         assert!(!equivalent_permission_request(&first, &different_limit));
     }
 

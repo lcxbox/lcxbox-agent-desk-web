@@ -93,6 +93,7 @@ fn pause_crash_fixture_before_commit(phase: &str) {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PreparedCapabilityPayload {
+    pub proposal: Option<desk_diagnose_core::resolved_call::ActionProposal>,
     pub observed_authority: desk_diagnose_core::provider_preflight::ObservedCapabilityAuthority,
     pub source: CallAuthority,
     pub window_digest: Option<String>,
@@ -202,6 +203,7 @@ pub struct DispatchUnknownResult {
 
 #[derive(Debug, Clone)]
 pub struct PrepareCapabilityCall<'a> {
+    pub proposal: Option<desk_diagnose_core::resolved_call::ActionProposal>,
     pub source: CallAuthority,
     pub call_id: &'a str,
     pub turn_id: &'a str,
@@ -877,6 +879,7 @@ impl SignalCapabilityGrantStore {
             None
         };
         let payload = PreparedCapabilityPayload {
+            proposal: request.proposal.clone(),
             observed_authority:
                 desk_diagnose_core::provider_preflight::ObservedCapabilityAuthority::from_call(
                     &request.call,
@@ -915,7 +918,7 @@ impl SignalCapabilityGrantStore {
                 policy_revision: Set(request.call.policy_revision),
                 is_side_effecting: Set(request.call.effect.is_side_effecting()),
                 payload_json: Set(serde_json::to_string(&payload).map_err(json_error)?),
-                payload_schema_version: Set(2),
+                payload_schema_version: Set(3),
                 completion_event_id: Set(desk_diagnose_core::native_ids::capability_completion(
                     request.call_id,
                 )),
@@ -2410,7 +2413,25 @@ async fn live_reservations_for_refund_on<
 pub(crate) fn decode_prepared_payload(
     work: &agent_action_item::Model,
 ) -> Result<PreparedCapabilityPayload, DbErr> {
-    serde_json::from_str(&work.payload_json).map_err(json_error)
+    if work.payload_schema_version != 3 {
+        return Err(DbErr::Custom("Unsupported prepared capability work".into()));
+    }
+    let payload: PreparedCapabilityPayload =
+        serde_json::from_str(&work.payload_json).map_err(json_error)?;
+    validate_proposal(&payload.tool_name, payload.proposal.as_ref())?;
+    Ok(payload)
+}
+
+fn validate_proposal(
+    name: &str,
+    proposal: Option<&desk_diagnose_core::resolved_call::ActionProposal>,
+) -> Result<(), DbErr> {
+    if desk_diagnose_core::resolved_call::requires_proposal(name) != proposal.is_some() {
+        return Err(DbErr::Custom(
+            "Missing or unexpected action proposal".into(),
+        ));
+    }
+    Ok(())
 }
 
 fn validate_outbox_replay(
@@ -2467,12 +2488,12 @@ fn validate_replay(
     request: &PrepareCapabilityCall<'_>,
 ) -> Result<PreparedCapabilityCall, DbErr> {
     let (reservation, work) = existing;
-    let payload: PreparedCapabilityPayload =
-        serde_json::from_str(&work.payload_json).map_err(json_error)?;
-    if payload.observed_authority
-        != desk_diagnose_core::provider_preflight::ObservedCapabilityAuthority::from_call(
-            &request.call,
-        )
+    let payload = decode_prepared_payload(work)?;
+    if payload.proposal != request.proposal
+        || payload.observed_authority
+            != desk_diagnose_core::provider_preflight::ObservedCapabilityAuthority::from_call(
+                &request.call,
+            )
         || reservation.grant_id.as_deref() != request.source.grant_id()
         || payload.source != request.source
         || reservation.run_id != request.call.run_id
@@ -2502,6 +2523,7 @@ fn validate_replay(
 }
 
 fn validate_prepare(request: &PrepareCapabilityCall<'_>) -> Result<(), DbErr> {
+    validate_proposal(request.call.tool_name, request.proposal.as_ref())?;
     for (field, value) in [("call_id", request.call_id), ("turn_id", request.turn_id)]
         .into_iter()
         .chain(request.source.grant_id().map(|id| ("grant_id", id)))
@@ -2822,6 +2844,7 @@ mod tests {
         generation: u64,
     ) -> PrepareCapabilityCall<'a> {
         PrepareCapabilityCall {
+            proposal: None,
             source: CallAuthority::Grant("grant-1".into()),
             call_id,
             turn_id: "turn-1",

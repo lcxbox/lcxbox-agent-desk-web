@@ -243,6 +243,14 @@ pub(crate) fn resolve_for_step<'a>(
     session: &'a crate::session::PersistedAgentSession,
     now_ms: u64,
 ) -> Result<ToolCall, ResolutionFailure<'a>> {
+    resolve_routed(call, session, now_ms).map(|(call, _)| call)
+}
+
+pub(crate) fn resolve_routed<'a>(
+    call: &ToolCall,
+    session: &'a crate::session::PersistedAgentSession,
+    now_ms: u64,
+) -> Result<(ToolCall, Option<String>), ResolutionFailure<'a>> {
     // Data and schedule tools have no desktop/file IDs to expand. Their admission
     // binds the exact model argument bytes, including JSON formatting.
     if crate::ai_agent::data_tools::is_data_tool(&call.name)
@@ -255,7 +263,7 @@ pub(crate) fn resolve_for_step<'a>(
                 | crate::skills::authoring::REMOVE_TOOL
         )
     {
-        return Ok(call.clone());
+        return Ok((call.clone(), None));
     }
     let inferred = crate::request_devices::infer_single_target(call, session)?;
     let call = inferred.as_ref().unwrap_or(call);
@@ -263,7 +271,7 @@ pub(crate) fn resolve_for_step<'a>(
         && crate::request_devices::selected_command_turn(session)
     {
         crate::request_devices::command_input(call, true)?;
-        return Ok(call.clone());
+        return Ok((call.clone(), None));
     }
     let mut prepared = call.clone();
     let route = if session.uses_request_device_tools()
@@ -340,8 +348,8 @@ pub(crate) fn resolve_for_step<'a>(
         arguments_json: value.to_string(),
         ..prepared
     };
-    crate::request_devices::selected_action_device(session, &resolved)?;
-    Ok(resolved)
+    let selected = crate::request_devices::selected_action_device(session, &resolved)?;
+    Ok((resolved, selected))
 }
 
 /// Resolve both a direct model call and the corresponding exact permission input
@@ -382,6 +390,19 @@ fn resolve_device_input<'a>(
         &call.name, &mut value, session, device, now,
     )?;
     crate::file_model_input::complete_device_input(&call.name, &mut value, session, device, now)?;
+    if matches!(
+        call.name.as_str(),
+        crate::provider_preflight::text_file::UPDATE_TEXT_TOOL
+            | crate::provider_preflight::text_file::DELETE_TEXT_TOOL
+            | crate::provider_preflight::text_file::RESTORE_CHANGES_TOOL
+            | "create_word_report"
+    ) && !crate::result_model_ids::preserves_explicit_evidence(
+        &call.name,
+        &serde_json::from_str(&call.arguments_json).map_err(|_| invalid("Invalid evidence"))?,
+        &value,
+    ) {
+        return Err(invalid("Explicit evidence changed during resolution").into());
+    }
     Ok(value)
 }
 
@@ -674,11 +695,12 @@ fn project_scope(value: &mut Value) {
 #[cfg(test)]
 /// Compare a server-resolved call with the original ID-only model proposal.
 /// All non-reference inputs, including the action, must still match exactly.
-pub fn same_call_input(tool: &str, original: &str, resolved: &str) -> bool {
-    same_call_input_with_references(tool, original, resolved, None, &[])
+pub fn matches_display(tool: &str, original: &str, resolved: &str) -> bool {
+    matches_display_with_references(tool, original, resolved, None, &[])
 }
 
-pub fn same_call_input_with_references(
+#[cfg(test)]
+pub fn matches_display_with_references(
     tool: &str,
     original: &str,
     resolved: &str,
@@ -1747,21 +1769,21 @@ mod tests {
         policy
             .revalidate(&confirmation, &resolved.arguments_json, 1)
             .unwrap();
-        assert!(same_call_input(
+        assert!(matches_display(
             "exec_command",
             &approved.to_string(),
             &resolved.arguments_json
         ));
         let mut changed = canonical.clone();
         changed["command"] = json!("date");
-        assert!(!same_call_input(
+        assert!(!matches_display(
             "exec_command",
             &canonical.to_string(),
             &changed.to_string()
         ));
         changed = canonical.clone();
         changed["schema_version"] = json!(99);
-        assert!(!same_call_input(
+        assert!(!matches_display(
             "exec_command",
             &changed.to_string(),
             &canonical.to_string()
@@ -2129,14 +2151,14 @@ mod tests {
         let input: Value = serde_json::from_str(&resolved.arguments_json).unwrap();
         assert_eq!(input["target"]["snapshot_id"], "four");
         assert_eq!(input["application"]["snapshot_id"], "desktop");
-        assert!(same_call_input(
+        assert!(matches_display(
             &original.name,
             &original.arguments_json,
             &resolved.arguments_json
         ));
         let mut wrong = input.clone();
         wrong["action"] = json!({"kind":"focus"});
-        assert!(!same_call_input(
+        assert!(!matches_display(
             &original.name,
             &original.arguments_json,
             &wrong.to_string()
@@ -2238,7 +2260,7 @@ mod tests {
         );
         let unscoped = call("inspect_desktop_ui", json!({"query":"Calendar"}));
         let resolved = resolve_call(&unscoped, &[], 1).unwrap();
-        assert!(same_call_input(
+        assert!(matches_display(
             &unscoped.name,
             &unscoped.arguments_json,
             &resolved.arguments_json
@@ -2343,17 +2365,17 @@ mod tests {
         );
         let input = call("read_current_screen", json!({"display":"screen-b"}));
         let resolved = resolve_call(&input, &request.messages, 1).unwrap();
-        assert!(same_call_input(
+        assert!(matches_display(
             &input.name,
             &input.arguments_json,
             &resolved.arguments_json
         ));
-        assert!(!same_call_input(
+        assert!(!matches_display(
             &input.name,
             &input.arguments_json,
             r#"{"display":"screen-a"}"#
         ));
-        assert!(!same_call_input(&input.name, &input.arguments_json, "{}"));
+        assert!(!matches_display(&input.name, &input.arguments_json, "{}"));
     }
 
     #[test]
@@ -2500,12 +2522,150 @@ mod tests {
             .as_deref(),
             Some("Calendar")
         );
-        assert!(same_call_input(
+        assert!(matches_display(
             &original.name,
             &original.arguments_json,
             &resolved.arguments_json
         ));
     }
+    #[test]
+    fn bound_calendar_return_keeps_original_input_and_checks_the_authoritative_snapshot() {
+        use crate::{action_result::ActionResultOrigin, resolved_call::ResolvedCall};
+        let (mut session, _) = crate::action_result::tests::prepared();
+        let mut proposal = session.conversation.pop().unwrap();
+        let mut messages = history();
+        let window = reference(
+            "window",
+            "window-snapshot",
+            "window",
+            "2030-01-01T00:00:00Z",
+        );
+        let mut value: Value = serde_json::from_str(&messages[2].text).unwrap();
+        value["ReadContext"]["DesktopUiInspect"]["owner_selectable_windows"] =
+            json!([{"object_ref":window}]);
+        messages[2].text = value.to_string();
+        session.conversation.extend(messages);
+        session
+            .ui_references
+            .observe(&session.conversation)
+            .unwrap();
+        let application = session
+            .ui_references
+            .unique_alias(&["a"], "calendar")
+            .unwrap();
+        let window = session
+            .ui_references
+            .unique_alias(&["w"], "window")
+            .unwrap();
+        let original = call(
+            "send_background_input",
+            json!({"application_id":application,"window_id":window,
+            "steps":[{"kind":"key_press","key":"Return"},{"kind":"key_press","key":"Tab"}]}),
+        );
+        proposal.tool_calls = vec![original.to_ref()];
+        session.conversation.push(proposal);
+        let bound = ResolvedCall::resolve(&original, &session, "proposal", 1, None).unwrap();
+        let actions = crate::application_batch::actions(&bound).unwrap();
+        assert_eq!(actions.len(), 2);
+        assert!(
+            serde_json::to_string(&actions[0])
+                .unwrap()
+                .contains("Enter")
+        );
+        assert!(serde_json::to_string(&actions[1]).unwrap().contains("Tab"));
+        let registry = crate::ai_agent::ai_agent_provider_registry_ref();
+        let origin =
+            ActionResultOrigin::capture_bound(registry, &session, "device", &bound).unwrap();
+        let synthesized = crate::permission_tools::synthesize_request_call(
+            &bound,
+            registry,
+            &session.conversation,
+            4,
+        )
+        .unwrap();
+        let mut request = crate::permission_tools::build_permission_request(
+            &synthesized,
+            registry,
+            "request".into(),
+            1,
+            "2026-09-11T00:00:00Z".into(),
+        )
+        .unwrap();
+        crate::application_ui::bind_request(&mut request, &session.conversation).unwrap();
+        let mut marker = crate::session::AwaitingPermission {
+            tool_call_id: original.id.clone(),
+            request_id: "request".into(),
+            issuing_message_id: "proposal".into(),
+            ..Default::default()
+        };
+        marker.bind_action(&session, &request, &bound).unwrap();
+        assert!(marker.actions[0].input_digest.is_some());
+        // A scheduled approval stores the exact operation, so recovery can
+        // recognize the pause before the scheduler has committed its wait.
+        {
+            use sha2::{Digest, Sha256};
+            let mut scheduled = session.clone_boxed();
+            scheduled.trigger_origin = crate::session::TriggerOrigin::ScheduledTask;
+            scheduled.turn_state = crate::session::TurnState::AwaitingApproval;
+            let mut exact = request.clone();
+            exact.items.retain(|item| item.item_id == original.id);
+            let canonical =
+                crate::request_devices::native_canonical_input(&bound.name, &bound.arguments_json)
+                    .unwrap();
+            exact.items[0].suggested_max_uses = 1;
+            exact.items[0].canonical_input_digest_sha256 =
+                Some(format!("{:x}", Sha256::digest(canonical.as_bytes())));
+            exact.items[0].canonical_input_json = Some(canonical);
+            exact.validate().unwrap();
+            let mut held = marker.clone();
+            held.actions.clear();
+            held.bind_action(&scheduled, &exact, &bound).unwrap();
+            assert!(held.actions[0].input_digest.is_none());
+            scheduled.permission_requests.push(exact);
+            scheduled.pause_for_permission(held);
+            assert_eq!(
+                crate::schedule::permission_wait::unfinished_pause(&scheduled).as_deref(),
+                Some("request")
+            );
+            scheduled.awaiting_permission.as_mut().unwrap().actions[0].device_id = "wrong".into();
+            assert!(crate::schedule::permission_wait::unfinished_pause(&scheduled).is_none());
+        }
+        session.permission_requests.push(request);
+        let marker: crate::session::AwaitingPermission =
+            serde_json::from_str(&serde_json::to_string(&marker).unwrap()).unwrap();
+        assert!(marker.covers(&session, "request", &bound));
+        assert_eq!(origin.tool_call_id, original.id);
+        origin
+            .verify_stored(registry, &session, "device", &bound, bound.proposal())
+            .unwrap();
+        assert!(ActionResultOrigin::capture_bound(registry, &session, "other", &bound).is_err());
+        assert!(ResolvedCall::resolve(&original, &session, "other", 1, None).is_err());
+        for changed in ["Enter", "Tab"] {
+            let mut other = session.clone_boxed();
+            other.conversation.last_mut().unwrap().tool_calls[0].arguments_json =
+                original.arguments_json.replace("Return", changed);
+            assert!(ActionResultOrigin::capture_bound(registry, &other, "device", &bound).is_err());
+            assert!(ResolvedCall::resolve(&original, &other, "proposal", 1, None).is_err());
+            let changed_call = ToolCall {
+                arguments_json: original.arguments_json.replace("Return", changed),
+                ..original.clone()
+            };
+            let changed_bound =
+                ResolvedCall::resolve(&changed_call, &other, "proposal", 1, None).unwrap();
+            assert_eq!(
+                marker.covers(&other, "request", &changed_bound),
+                changed == "Enter"
+            );
+        }
+        let mut duplicate = session.clone_boxed();
+        duplicate
+            .conversation
+            .push(session.conversation.last().unwrap().clone());
+        assert!(ActionResultOrigin::capture_bound(registry, &duplicate, "device", &bound).is_err());
+        session.conversation.last_mut().unwrap().data_envelope = None;
+        assert!(ActionResultOrigin::capture_bound(registry, &session, "device", &bound).is_err());
+    }
+
     #[test]
     fn background_ids_resolve_and_geometry_is_server_owned() {
         let mut messages = history();
@@ -2556,7 +2716,7 @@ mod tests {
         assert_eq!(value["target"], window);
         assert_eq!(value["geometry"], geometry);
         assert_eq!(value["action"]["element"]["token"], "date");
-        assert!(same_call_input(
+        assert!(matches_display(
             &original.name,
             &original.arguments_json,
             &resolved.arguments_json
@@ -2584,7 +2744,7 @@ mod tests {
             json!({"application_id":"calendar","steps":[{"element_id":"date","action":{"kind":"invoke"}},{"element_id":"title","action":{"kind":"set_value","params":{"value":"meeting"}}}]}),
         );
         let resolved = resolve_call(&original, &history(), 1).unwrap();
-        assert!(same_call_input(
+        assert!(matches_display(
             &original.name,
             &original.arguments_json,
             &resolved.arguments_json

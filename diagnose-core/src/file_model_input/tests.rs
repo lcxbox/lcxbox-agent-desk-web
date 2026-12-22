@@ -181,7 +181,7 @@ fn source_types_are_restored_from_verified_results_and_hidden_in_all_views() {
         assert_eq!(selector["entry_name"], "notes.txt");
         assert_eq!(selector["file_result_call_id"], "metadata-call");
         assert!(
-            crate::ui_model_ids::same_call_input_with_references(
+            crate::ui_model_ids::matches_display_with_references(
                 tool,
                 &original.arguments_json,
                 &frozen.arguments_json,
@@ -277,7 +277,7 @@ fn directory_and_created_content_freeze_before_human_or_ai_review() {
     }
     let mut changed = value;
     changed["content_utf8"] = json!("different");
-    assert!(!crate::ui_model_ids::same_call_input(
+    assert!(!crate::ui_model_ids::matches_display(
         "create_text_file",
         &original.arguments_json,
         &changed.to_string()

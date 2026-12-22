@@ -257,7 +257,7 @@ impl ToolSeam for DisclosurePreviewTools {
     }
     async fn run_read_versioned(
         &self,
-        call: &ToolCall,
+        call: &crate::resolved_call::ResolvedCall,
         _: &crate::seam::ExecContext,
         _: Option<&crate::action_version::ActionVersion>,
     ) -> crate::seam::ReadCompletion {

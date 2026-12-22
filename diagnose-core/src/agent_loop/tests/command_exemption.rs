@@ -240,7 +240,7 @@ async fn run(
         &deps,
         session,
         "turn",
-        call,
+        &crate::resolved_call::ResolvedCall::fixture(call),
         &[],
         &mut || {
             minted += 1;

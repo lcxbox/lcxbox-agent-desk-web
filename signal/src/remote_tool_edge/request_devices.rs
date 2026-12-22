@@ -304,10 +304,10 @@ impl SignalAiAgentTools {
 
     pub(super) async fn execute_selected_action(
         &self,
-        call: &ToolCall,
+        call: &desk_diagnose_core::resolved_call::ResolvedCall,
         ctx: &ExecContext,
     ) -> Result<ExecOutcome, AgentError> {
-        let (reference, native) = desk_diagnose_core::request_devices::split_device_call(call)?;
+        let (reference, native) = call.split_device()?;
         let session = self.authoritative_session().await?;
         let (held, connection) = self.selected_connection(&session, &reference).await?;
         if ctx.agent_turn_fence.as_ref() != Some(&held) {
@@ -323,7 +323,7 @@ impl SignalAiAgentTools {
         let state = Arc::get_mut(&mut scoped.0).expect("configure selected browser before sharing");
         state.selected_browser_surface = browser;
         scoped.observe_tool_input(&native, self.observed(call));
-        scoped.confirm_and_exec(&native, ctx).await
+        scoped.execute_action(&native, ctx).await
     }
 
     fn scoped_request_device(

@@ -5,7 +5,7 @@ impl SignalAiAgentTools {
     #[inline(never)]
     pub(super) fn authorize_and_execute_semantic_action<'a>(
         &'a self,
-        call: &'a ToolCall,
+        call: &'a desk_diagnose_core::resolved_call::ResolvedCall,
         ctx: &'a ExecContext,
     ) -> std::pin::Pin<Box<impl std::future::Future<Output = Result<ExecOutcome, AgentError>> + 'a>>
     {
@@ -160,7 +160,7 @@ impl SignalAiAgentTools {
 
     pub(super) async fn authorize_and_execute_semantic_action_inner(
         &self,
-        call: &ToolCall,
+        call: &desk_diagnose_core::resolved_call::ResolvedCall,
         ctx: &ExecContext,
     ) -> Result<ExecOutcome, AgentError> {
         #[cfg(test)]
@@ -500,7 +500,7 @@ impl SignalAiAgentTools {
 
     pub(super) async fn prepare_semantic_action<'a>(
         &'a self,
-        call: &'a ToolCall,
+        call: &'a desk_diagnose_core::resolved_call::ResolvedCall,
         ctx: &'a ExecContext,
     ) -> Result<PreparedAction<'a>, AgentError> {
         #[derive(serde::Deserialize)]
@@ -1009,6 +1009,13 @@ impl SignalAiAgentTools {
                 desk_diagnose_core::future::boxed(|| async { self.authoritative_session().await })
                     .await?,
             );
+
+            let frozen = crate::capability_grant_store::computer_binding::FrozenAction::capture(
+                &self.provider_registry,
+                &session,
+                &self.target_device_id,
+                call,
+            )?;
             let turn_scope = desk_diagnose_core::action_turn_fence::AgentTurnFence::computer_action_scope_for_session(
             ctx.agent_turn_fence.as_ref(), &session,
         )?;
@@ -1140,6 +1147,7 @@ impl SignalAiAgentTools {
                 }
             };
             let prepare = || PrepareCapabilityCall {
+                proposal: Some(frozen.proposal().clone()),
                 source: desk_diagnose_core::file_model_input::CallAuthority::Grant(
                     grant_id.clone(),
                 ),
@@ -1318,6 +1326,7 @@ impl SignalAiAgentTools {
             let mut dispatch_call_authority = call_authority.clone();
             dispatch_call_authority.now_unix_ms = dispatch_now_unix_ms;
             let prepare_dispatch = || PrepareCapabilityCall {
+                proposal: Some(frozen.proposal().clone()),
                 source: desk_diagnose_core::file_model_input::CallAuthority::Grant(
                     grant_id.clone(),
                 ),
@@ -1669,7 +1678,7 @@ impl SignalAiAgentTools {
                 false,
             )
         })?;
-        desk_diagnose_core::future::boxed(|| async { store.bind_computer_transport(&self.target_connection_id, &plan, &session, call, self.model_egress_policy.as_ref())
+        desk_diagnose_core::future::boxed(|| async { store.bind_computer_transport(&self.target_connection_id, &plan, &session, &frozen, self.model_egress_policy.as_ref())
             .await }).await.map_err(|_| error(AgentErrorKind::Internal,
                 "failed to freeze original Computer Action transport", false, false))?;
         if self.selected_device_fence.is_some() {
@@ -1740,7 +1749,7 @@ impl SignalAiAgentTools {
                 .await
                 .is_ok();
             desk_diagnose_core::future::boxed(|| async {
-                self.finish_computer_action(&store, call, &plan, completion_rx, sent, true)
+                self.finish_computer_action(&store, &frozen, &plan, completion_rx, sent, true)
                     .await
             })
             .await

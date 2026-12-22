@@ -69,6 +69,7 @@ fn command_request<'a>(
     operations: &'a [String],
 ) -> PrepareCapabilityCall<'a> {
     PrepareCapabilityCall {
+        proposal: None,
         source: desk_diagnose_core::file_model_input::CallAuthority::Grant(grant_id.into()),
         call_id,
         turn_id: "turn-1",

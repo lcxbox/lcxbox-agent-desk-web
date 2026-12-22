@@ -4193,7 +4193,7 @@ async fn run_mutating<F: FnMut() -> String>(
     deps: &LoopDeps<'_>,
     session: &mut crate::session::PersistedAgentSession,
     turn_id: &str,
-    call: &crate::chat::ToolCall,
+    call: &crate::resolved_call::ResolvedCall,
     remaining_calls: &[crate::chat::ToolCall],
     mint: &mut F,
     halted: &mut Option<crate::model_content::ModelContent>,
@@ -4298,8 +4298,7 @@ async fn run_mutating<F: FnMut() -> String>(
     };
     let device = match selected.as_ref() {
         Some((policy, _)) => policy.target_device_id.clone(),
-        None => crate::request_devices::selected_action_device(session, call)?
-            .unwrap_or_else(|| session.device_id.clone()),
+        None => call.device_id().unwrap_or(&session.device_id).to_owned(),
     };
     let mut scope = session.scope_snapshot.clone();
     if selected.is_some() {
@@ -4360,7 +4359,7 @@ async fn run_mutating<F: FnMut() -> String>(
             let execution_call = if call.name == crate::command_confirmation::COMMAND_TOOL
                 && crate::request_devices::has_device_selector(call)
             {
-                (_, native) = crate::request_devices::split_device_call(call)?;
+                (_, native) = call.split_device()?;
                 &native
             } else {
                 call
@@ -5145,7 +5144,7 @@ mod tests;
 mod permission_group;
 mod permission_proposal;
 mod read_call;
-mod released_dispatch;
+pub(crate) mod released_dispatch;
 mod step_calls;
 mod task_control;
 mod task_permission;

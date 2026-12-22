@@ -65,14 +65,16 @@ pub(super) async fn pause<F: FnMut() -> String>(
     }
     // The step's later calls stay pending: an approval continues the step.
     let _ = mint;
-    session.pause_for_permission(permission_proposal::step_marker(
+    let mut marker = permission_proposal::step_marker(
         session,
         &call.id,
         &request.request_id,
         &issuing_message_id,
         remaining,
         prior_ui_writes,
-    ));
+    );
+    marker.bind_action(session, &request, call)?;
+    session.pause_for_permission(marker);
     let event_seq = session.last_event_seq.checked_add(1).ok_or_else(invalid)?;
     let event = crate::dynamic_run::PermissionRequestedEvent {
         approval_mode_revision: None,

@@ -559,14 +559,16 @@ pub(super) async fn run<M: FnMut() -> String>(
                 false,
             );
         }
-        let resolved_call = match crate::ui_model_ids::resolve_for_step(
+        let resolved_call = match crate::resolved_call::ResolvedCall::resolve(
             call,
             session,
+            response_message_id,
             if crate::ui_model_ids::needs_resolution(&call.name) {
                 current_unix_ms(deps.clock)?
             } else {
                 0
             },
+            None,
         ) {
             Ok(call) => call,
             Err(failure) => {

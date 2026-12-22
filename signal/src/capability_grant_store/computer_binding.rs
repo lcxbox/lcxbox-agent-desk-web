@@ -6,6 +6,48 @@ use desk_agent_protocol::capability_provider::{CapabilityEffect, ExecutionPolicy
 use desk_agent_protocol::computer_use::{ComputerActionStarted, SealedComputerActionPlan};
 use desk_diagnose_core::{action_result::ActionResultOrigin, chat::ToolCall};
 
+pub(crate) struct FrozenAction<'a> {
+    call: &'a ToolCall,
+    origin: ActionResultOrigin,
+    proposal: desk_diagnose_core::resolved_call::ActionProposal,
+}
+
+impl<'a> FrozenAction<'a> {
+    pub(crate) fn capture(
+        registry: &desk_diagnose_core::provider_registry::ProviderRegistry,
+        session: &PersistedAgentSession,
+        device: &str,
+        call: &'a desk_diagnose_core::resolved_call::ResolvedCall,
+    ) -> Result<Self, desk_agent_protocol::AgentError> {
+        let origin = ActionResultOrigin::capture_bound(registry, session, device, call)?;
+        let proposal = match call.proposal() {
+            Some(p) => p.clone(),
+            #[cfg(test)]
+            None => call.verified_proposal(session, device)?,
+            #[cfg(not(test))]
+            None => {
+                return Err(desk_diagnose_core::subagent::invalid(
+                    "Missing action proposal",
+                ));
+            }
+        };
+        Ok(Self {
+            call,
+            origin,
+            proposal,
+        })
+    }
+    pub(crate) fn call(&self) -> &ToolCall {
+        self.call
+    }
+    pub(crate) fn proposal(&self) -> &desk_diagnose_core::resolved_call::ActionProposal {
+        &self.proposal
+    }
+    pub(crate) fn origin(&self) -> &ActionResultOrigin {
+        &self.origin
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ComputerExecutionContract {
@@ -51,6 +93,19 @@ fn invalid() -> DbErr {
     DbErr::Custom("invalid original Computer Action binding".into())
 }
 
+/// A personal session can have no fixed device. Never reselect a target on delivery.
+pub(super) fn admits_work(
+    session: &PersistedAgentSession,
+    work: &agent_action_item::Model,
+) -> Result<bool, DbErr> {
+    if !session.device_id.is_empty() {
+        return Ok(session.device_id == work.target_device_id);
+    }
+    Ok(decode_prepared_payload(work)?
+        .proposal
+        .is_some_and(|p| p.admits_target(session, &work.target_device_id)))
+}
+
 pub(crate) async fn original_on<C: sea_orm::ConnectionTrait + crate::config::ConfigConnection>(
     txn: &C,
     generation: &str,
@@ -73,10 +128,8 @@ pub(crate) async fn original_on<C: sea_orm::ConnectionTrait + crate::config::Con
         .one(txn)
         .await?
         .ok_or_else(invalid)?;
-    let prepared: PreparedCapabilityPayload =
-        serde_json::from_str(&work.payload_json).map_err(|_| invalid())?;
+    let prepared = decode_prepared_payload(&work)?;
     if outbox.payload_schema_version != 2
-        || work.payload_schema_version != 2
         || work.kind != CAPABILITY_WORK_KIND
         || outbox.dispatch_id != payload.dispatch_id
         || payload.dispatch_id != generation
@@ -93,6 +146,13 @@ pub(crate) async fn original_on<C: sea_orm::ConnectionTrait + crate::config::Con
         || work.dispatch_intent_at.is_none()
         || work.execution_id.as_deref()
             != Some(format!("capability:{}:{}", payload.call_id, payload.generation).as_str())
+        || prepared.proposal.as_ref().is_some_and(|p| {
+            desk_diagnose_core::native_ids::background_action(
+                &work.conversation_id,
+                &work.turn_id,
+                p.call_id(),
+            ) != payload.call_id
+        })
         || prepared.source != payload.source
         || prepared.window_digest != payload.window_digest
         || prepared.reservation_id != payload.reservation_id
@@ -253,6 +313,27 @@ pub(super) fn validate_binding(
 }
 
 impl SignalCapabilityGrantStore {
+    #[cfg(test)]
+    pub(crate) async fn bind_fixture_transport(
+        &self,
+        connection_id: &str,
+        plan: &SealedComputerActionPlan,
+        session: &PersistedAgentSession,
+        call: &ToolCall,
+        policy: Option<&desk_diagnose_core::model_egress::ModelEgressPolicy>,
+    ) -> Result<(), DbErr> {
+        let resolved = desk_diagnose_core::resolved_call::ResolvedCall::fixture(call);
+        let frozen = FrozenAction::capture(
+            desk_diagnose_core::ai_agent::ai_agent_provider_registry_ref(),
+            session,
+            &plan.device_id,
+            &resolved,
+        )
+        .map_err(|_| invalid())?;
+        self.bind_computer_transport(connection_id, plan, session, &frozen, policy)
+            .await
+    }
+
     /// Called before the first socket write, using the actual original tool
     /// call. The server-minted capability call ID is not the model's call ID.
     pub(crate) async fn bind_computer_transport(
@@ -260,9 +341,10 @@ impl SignalCapabilityGrantStore {
         connection_id: &str,
         plan: &SealedComputerActionPlan,
         session: &PersistedAgentSession,
-        call: &ToolCall,
+        frozen: &FrozenAction<'_>,
         model_policy: Option<&desk_diagnose_core::model_egress::ModelEgressPolicy>,
     ) -> Result<(), DbErr> {
+        let call = frozen.call();
         let txn = crate::db::begin_write(&self.db, crate::entity::agent_session::Entity).await?;
         let result = async {
             let computer_original = original_on(&txn, &plan.execution_generation).await?;
@@ -303,9 +385,10 @@ impl SignalCapabilityGrantStore {
             {
                 return Err(invalid());
             }
-            let origin =
-                ActionResultOrigin::capture_for_device(&registry, session, &plan.device_id, call)
-                    .map_err(|_| invalid())?;
+            if decode_prepared_payload(work)?.proposal.as_ref() != Some(frozen.proposal()) {
+                return Err(invalid());
+            }
+            let origin = frozen.origin().clone();
             let dispatched_at_ms = match outbox.computer_binding_json.as_deref() {
                 Some(existing) => {
                     serde_json::from_str::<ComputerBinding>(existing)

@@ -89,13 +89,22 @@ pub(super) async fn reconcile_on(
         return Err(invalid());
     }
     let (parent, call) = proposals[0];
-    let canonical = desk_diagnose_core::request_devices::native_canonical_input(
-        &call.name,
-        &call.arguments_json,
-    )
-    .ok_or_else(invalid)?;
-    if canonical != payload.canonical_input_json {
-        return Err(invalid());
+    if let Some(proposal) = decode_prepared_payload(work)?.proposal {
+        if proposal.call_id() != call.id {
+            return Err(invalid());
+        }
+        proposal
+            .parent(session, &call.name)
+            .map_err(|_| invalid())?;
+    } else {
+        let canonical = desk_diagnose_core::request_devices::native_canonical_input(
+            &call.name,
+            &call.arguments_json,
+        )
+        .ok_or_else(invalid)?;
+        if canonical != payload.canonical_input_json {
+            return Err(invalid());
+        }
     }
     let call_id = call.id.clone();
     let action = ActionIdentity::new(

@@ -336,7 +336,20 @@ pub fn unfinished_pause(session: &PersistedAgentSession) -> Option<String> {
                 || request.validate().is_err()
                 || request.items.len() != 1
                 || request.items[0].suggested_max_uses != 1
-                || !crate::permission_tools::synthesized_request_matches(request, &original)
+                || if crate::resolved_call::requires_proposal(&original.name) {
+                    let item = &request.items[0];
+                    waiting.issuing_message_id != proposal.message_id
+                        || item.item_id != original.id
+                        || item.tool_name != original.name
+                        || item.canonical_input_json.is_none()
+                        || !waiting.actions.iter().any(|a| {
+                            a.call_id == original.id
+                                && a.device_id == session.device_id
+                                && a.input_digest.is_none()
+                        })
+                } else {
+                    !crate::permission_tools::synthesized_request_matches(request, &original)
+                }
                 || !super::run_approval::unique_original_call(&session.conversation, &original)
             {
                 continue;

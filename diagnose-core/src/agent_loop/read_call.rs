@@ -17,7 +17,7 @@ pub(super) struct ReadCall<'a> {
 pub(super) async fn run<F: FnMut() -> String>(
     deps: &LoopDeps<'_>,
     session: &mut crate::session::PersistedAgentSession,
-    call: &crate::chat::ToolCall,
+    call: &crate::resolved_call::ResolvedCall,
     read: ReadCall<'_>,
     context: permission_proposal::ProposalContext<'_>,
     mint: &mut F,
@@ -38,7 +38,7 @@ pub(super) async fn run<F: FnMut() -> String>(
     sink.on_tool_started(&call.name, &call.id, &call.arguments_json);
     let external_read = tool.effect == ToolEffect::ExternalRead;
     let browser_device = if selected_browser {
-        crate::request_devices::selected_action_device(session, call)?
+        call.device_id().map(str::to_owned)
     } else {
         None
     };

@@ -254,6 +254,7 @@ impl SignalAiAgentTools {
             }
         };
         let prepare = || PrepareCapabilityCall {
+            proposal: None,
             source: desk_diagnose_core::file_model_input::CallAuthority::Grant(grant_id.clone()),
             call_id: &server_call_id,
             turn_id: &self.turn_id,

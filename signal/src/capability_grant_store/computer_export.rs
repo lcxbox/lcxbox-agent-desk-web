@@ -285,7 +285,7 @@ impl SignalCapabilityGrantStore {
             if work.id != pending.work_id
                 || work.conversation_id != session.conversation_id
                 || work.actor_id != session.actor_id
-                || work.target_device_id != session.device_id
+                || !super::computer_binding::admits_work(session, work)?
                 || work.completion_event_id != pending.event_id
                 || binding.origin.tool_call_id != pending.tool_call_id
                 || binding.origin.turn_fence.input_revision != session.input_revision

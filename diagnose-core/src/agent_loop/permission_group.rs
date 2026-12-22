@@ -74,7 +74,7 @@ pub(super) async fn plan(
             .last_event_seq
             .saturating_add(2)
             .saturating_add(members.len() as u64);
-        let Some(request) = plan_call(
+        let Some((resolved, request)) = plan_call(
             deps, session, call, context, planning, created_at, event_seq,
         )
         .await
@@ -94,7 +94,7 @@ pub(super) async fn plan(
             continue;
         }
         members.push(Member {
-            call: call.clone(),
+            call: resolved,
             request,
         });
     }
@@ -111,7 +111,7 @@ async fn plan_call(
     planning: &Planning<'_>,
     created_at: &str,
     event_seq: u64,
-) -> Option<crate::dynamic_run::PermissionRequest> {
+) -> Option<(crate::chat::ToolCall, crate::dynamic_run::PermissionRequest)> {
     // A call already requested by an unresolved group keeps that request.
     if session
         .released_permission_call
@@ -167,6 +167,18 @@ async fn plan_call(
     ) {
         return None;
     }
+    let resolved = if crate::resolved_call::requires_proposal(&call.name) {
+        crate::ui_model_ids::resolve_session_call_with_context(
+            call,
+            session,
+            current_unix_ms(deps.clock).ok()?,
+            deps.tools.original_read_context(),
+        )
+        .ok()?
+    } else {
+        call.clone()
+    };
+    let call = &resolved;
     let application_scope_uses = deps.session_seam.application_scope_default_uses().await;
     let synthesized = crate::permission_tools::synthesize_request_call(
         call,
@@ -224,7 +236,7 @@ async fn plan_call(
     {
         return None;
     }
-    Some(request)
+    Some((resolved, request))
 }
 
 /// Whether the call would ask for approval when it runs, judged the same way

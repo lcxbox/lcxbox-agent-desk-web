@@ -390,9 +390,16 @@ async fn validate_command_origin_on(
         .map_err(|_| invalid())?
         .get("target_ref")
         .is_some();
-    let (_, canonical) = desk_diagnose_core::request_devices::command_input(&call, selected)
-        .map_err(|_| invalid())?;
-    if call.name != payload.tool_name || canonical != payload.canonical_input_json {
+    let (reference, canonical) =
+        desk_diagnose_core::request_devices::command_input(&call, selected)
+            .map_err(|_| invalid())?;
+    if reference.as_deref().is_some_and(|id| {
+        session
+            .agent_request_device(id)
+            .is_none_or(|target| target.device_id != work.target_device_id)
+    }) || call.name != payload.tool_name
+        || canonical != payload.canonical_input_json
+    {
         return Err(invalid());
     }
     if history.is_some()
@@ -416,22 +423,18 @@ async fn validate_command_origin_on(
         desk_diagnose_core::action_facts::validate_origin(session, origin)
             .map_err(|_| invalid())?;
     } else if history.is_none() {
-        let mut expected = ActionResultOrigin::capture_for_device(
-            &desk_diagnose_core::ai_agent::ai_agent_provider_registry(),
-            session,
-            &work.target_device_id,
-            &call,
-        )
-        .map_err(|_| invalid())?;
-        let context = origin.command_completion.as_ref().ok_or_else(invalid)?;
-        if context.context != desk_diagnose_core::command_completion::session_context(session) {
+        if origin.command_completion.is_none() {
             return Err(invalid());
         }
-        expected.retention.expires_at_unix_ms = context.expires_at_unix_ms;
-        expected.command_completion = Some(context.clone());
-        if &expected != origin {
-            return Err(invalid());
-        }
+        origin
+            .verify_stored(
+                desk_diagnose_core::ai_agent::ai_agent_provider_registry_ref(),
+                session,
+                &work.target_device_id,
+                &call,
+                None,
+            )
+            .map_err(|_| invalid())?;
     }
     Ok(call)
 }

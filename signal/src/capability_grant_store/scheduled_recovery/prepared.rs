@@ -45,7 +45,6 @@ pub(in crate::capability_grant_store) async fn close_on(
         || reservation.generation != i64::try_from(payload.generation).map_err(|_| invalid())?
         || reservation.canonical_input_digest_sha256 != payload.canonical_input_digest_sha256
         || work.draft_hash != payload.canonical_input_digest_sha256
-        || work.payload_schema_version != 2
         || work.execution_id.as_deref()
             != Some(format!("capability:{}:{}", payload.call_id, payload.generation).as_str())
         || work.attempt != 0
@@ -105,6 +104,12 @@ pub(in crate::capability_grant_store) async fn close_on(
         return Err(invalid());
     }
     let (proposal, call) = proposals[0];
+    if let Some(key) = &payload.proposal {
+        if key.call_id() != call.id || !key.admits_target(session, &work.target_device_id) {
+            return Err(invalid());
+        }
+        key.parent(session, &call.name).map_err(|_| invalid())?;
+    }
     let call_id = call.id.clone();
     let text: &'static str = "The original prepared action was not dispatched. Its unused reservation was released; do not automatically retry this interrupted turn.";
     let mut message =

@@ -9,7 +9,7 @@ use desk_agent_protocol::{
 pub(crate) use super::test_fixtures::evidence;
 
 fn same_input(tool: &str, original: &str, resolved: &str, history: &[ChatMessage]) -> bool {
-    crate::ui_model_ids::same_call_input_with_references(
+    crate::ui_model_ids::matches_display_with_references(
         tool,
         original,
         resolved,
@@ -90,7 +90,7 @@ fn file_version_recovers_exact_hash_and_approval_input() {
     assert_eq!(canonical["file_result_call_id"], "provider-call-long");
     assert_eq!(canonical["version_message_id"], "read-receipt");
     let same = |value: &Value| {
-        crate::ui_model_ids::same_call_input_with_references(
+        crate::ui_model_ids::matches_display_with_references(
             &change.name,
             &change.arguments_json,
             &value.to_string(),
@@ -782,7 +782,7 @@ fn a_recorded_file_handle_matches_only_its_resolved_input() {
         crate::ui_model_ids::resolve_session_call_with_context(&read, &session, 1, None).unwrap();
     for (alias, matches) in [("f1", true), ("f2", false), ("res1", false)] {
         assert_eq!(
-            crate::ui_model_ids::same_call_input_with_references(
+            crate::ui_model_ids::matches_display_with_references(
                 "read_text_file",
                 &json!({"file":alias}).to_string(),
                 &canonical.arguments_json,

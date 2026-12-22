@@ -216,7 +216,7 @@ impl SignalCapabilityGrantStore {
             let mut session =
                 PersistedAgentSession::decode_json(&row.state_json).map_err(|_| invalid())?;
             if row.actor_id != original.work.actor_id
-                || row.device_id != original.work.target_device_id
+                || !super::computer_binding::admits_work(&session, &original.work)?
                 || session.actor_id != row.actor_id
                 || session.device_id != row.device_id
                 || session.conversation_id != row.conversation_id
@@ -414,7 +414,7 @@ impl SignalCapabilityGrantStore {
             {
                 return Ok((false, Default::default()));
             }
-            if row.target_device_id != session.device_id {
+            if !super::computer_binding::admits_work(session, &row)? {
                 return Err(invalid());
             }
             let Some(outbox) = outbox else {
@@ -708,8 +708,8 @@ impl SignalCapabilityGrantStore {
                 .one(&txn).await? else { return Ok(()); };
             let mut session = PersistedAgentSession::decode_json(&row.state_json)
                 .map_err(|_| invalid())?;
-            if row.actor_id != work.actor_id || row.device_id != work.target_device_id
-                || session.actor_id != work.actor_id || session.device_id != work.target_device_id
+            if row.actor_id != work.actor_id || row.device_id != session.device_id
+                || session.actor_id != work.actor_id || !super::computer_binding::admits_work(&session, work)?
                 || session.conversation_id != work.conversation_id
             {
                 return Err(invalid());

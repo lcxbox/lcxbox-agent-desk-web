@@ -1334,6 +1334,8 @@ mod tests {
             },
         ];
         session.released_permission_call = Some(Box::new(AwaitingPermission {
+            actions: vec![],
+            equivalent_item_id: None,
             tool_call_id: "answered-call".into(),
             request_id: "req-released".into(),
             issuing_message_id: "msg-assistant".into(),
@@ -1344,6 +1346,8 @@ mod tests {
             prior_ui_writes: prior.clone(),
         }));
         session.awaiting_permission = Some(Box::new(AwaitingPermission {
+            actions: vec![],
+            equivalent_item_id: None,
             tool_call_id: "awaiting-read".into(),
             request_id: "pending".into(),
             issuing_message_id: "msg-assistant".into(),

@@ -201,10 +201,10 @@ pub async fn record_committed_continuation_on<C: ConnectionTrait, H: ScheduleHos
             Err(ScheduleStoreError::Conflict)
         };
     }
-    // Owner scope -> task -> session -> occurrence -> work matches action
-    // admission. Reread the occurrence after locks; a pre-lock peek is not
-    // authority.
+    // Serialize settlement with a main stop before either can wait on the
+    // task with a stale parent. Re-read the occurrence under the row locks.
     let history = open_settlement_scope(host, txn, lease.run_id).await?;
+    host.lock_conversation(txn, &work.conversation_id).await?;
     let locked = entity::Entity::update_many()
         .col_expr(
             entity::Column::Revision,

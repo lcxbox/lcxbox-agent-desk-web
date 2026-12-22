@@ -400,6 +400,7 @@ impl SignalAiAgentTools {
             let mut current = call_authority.clone();
             current.now_unix_ms = now_unix_ms;
             PrepareCapabilityCall {
+            proposal:None,
                 source:source.clone(),
                 call_id: &server_call_id,
                 turn_id: &self.turn_id,

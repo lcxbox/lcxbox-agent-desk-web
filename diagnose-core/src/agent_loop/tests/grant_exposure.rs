@@ -830,7 +830,7 @@ impl ToolSeam for MismatchTools {
     }
     async fn run_read_versioned(
         &self,
-        _: &ToolCall,
+        _: &crate::resolved_call::ResolvedCall,
         _: &crate::seam::ExecContext,
         _: Option<&crate::action_version::ActionVersion>,
     ) -> crate::seam::ReadCompletion {
@@ -1708,7 +1708,7 @@ impl ToolSeam for ReviewDeniedReads {
     }
     async fn run_read_versioned(
         &self,
-        _: &ToolCall,
+        _: &crate::resolved_call::ResolvedCall,
         _: &crate::seam::ExecContext,
         _: Option<&crate::action_version::ActionVersion>,
     ) -> crate::seam::ReadCompletion {

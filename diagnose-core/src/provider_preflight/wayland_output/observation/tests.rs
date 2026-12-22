@@ -107,7 +107,7 @@ fn output_id_call_preserves_model_input_and_exact_frame() {
         .to_string(),
     };
     let resolved = crate::ui_model_ids::resolve_call(&original, &history, 2).unwrap();
-    assert!(crate::ui_model_ids::same_call_input(
+    assert!(crate::ui_model_ids::matches_display(
         &original.name,
         &original.arguments_json,
         &resolved.arguments_json
@@ -129,7 +129,7 @@ fn output_id_call_preserves_model_input_and_exact_frame() {
     let durable = serde_json::to_string(&request.messages).unwrap();
     let projected = crate::ui_model_ids::project_request(&request);
     for (call, expected) in projected.messages[0].tool_calls.iter().zip([&original]) {
-        assert!(crate::ui_model_ids::same_call_input(
+        assert!(crate::ui_model_ids::matches_display(
             &expected.name,
             &expected.arguments_json,
             &call.arguments_json
@@ -179,7 +179,7 @@ fn output_id_call_preserves_model_input_and_exact_frame() {
     ] {
         let mut altered = resolved_value.clone();
         *altered.pointer_mut(pointer).unwrap() = changed;
-        assert!(!crate::ui_model_ids::same_call_input(
+        assert!(!crate::ui_model_ids::matches_display(
             &original.name,
             &original.arguments_json,
             &altered.to_string()

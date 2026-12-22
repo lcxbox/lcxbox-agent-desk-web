@@ -474,23 +474,28 @@ pub(super) async fn dispatch<F: FnMut() -> String>(
             );
         }
     }
-    let resolved = if call.name == crate::provider_preflight::text_file::RESTORE_CHANGES_TOOL {
-        released_restore(session, request_id, call)
-    } else {
-        crate::ui_model_ids::resolve_session_call_with_context(
-            call,
-            session,
-            if crate::ui_model_ids::needs_resolution(&call.name) {
-                current_unix_ms(deps.clock)?
-            } else {
-                0
-            },
-            deps.tools.original_read_context(),
-        )
-    };
+    let resolved = crate::resolved_call::ResolvedCall::resolve(
+        call,
+        session,
+        context.issuing_message_id,
+        if crate::ui_model_ids::needs_resolution(&call.name) {
+            current_unix_ms(deps.clock)?
+        } else {
+            0
+        },
+        (call.name == crate::provider_preflight::text_file::RESTORE_CHANGES_TOOL)
+            .then_some(request_id),
+    );
     let resolved = match resolved {
-        Ok(resolved) => resolved,
-        Err(_) => {
+        Ok(resolved)
+            if session
+                .released_permission_call
+                .as_ref()
+                .is_some_and(|marker| marker.covers(session, request_id, &resolved)) =>
+        {
+            resolved
+        }
+        _ => {
             close(
                 session,
                 call,
@@ -637,7 +642,7 @@ pub(super) async fn dispatch<F: FnMut() -> String>(
 }
 
 /// Only the exact approved versions and roots may cross a restore's pause.
-fn released_restore(
+pub(crate) fn released_restore(
     session: &crate::session::PersistedAgentSession,
     request_id: &str,
     call: &crate::chat::ToolCall,
@@ -651,8 +656,7 @@ fn released_restore(
     let item = request
         .items
         .iter()
-        .find(|item| item.item_id == call.id)
-        .or_else(|| request.items.first())
+        .find(|item| item.item_id == released_item_id(session, request_id, &call.id))
         .filter(|item| item.tool_name == call.name)
         .ok_or_else(invalid)?;
     let mut approved: serde_json::Value =
@@ -689,6 +693,17 @@ fn released_restore(
     })
 }
 
+fn released_item_id<'a>(
+    session: &'a crate::session::PersistedAgentSession,
+    request: &str,
+    call: &'a str,
+) -> &'a str {
+    session
+        .released_permission_call
+        .as_ref()
+        .map_or(call, |marker| marker.item_id(request, call))
+}
+
 /// The recorded refusal of call `call_id`'s item in request `request_id`, if
 /// any. A refusal skips only this call; the step's other calls still run.
 fn refusal(
@@ -696,15 +711,7 @@ fn refusal(
     request_id: &str,
     call_id: &str,
 ) -> Option<(crate::model_content::ModelContent, ToolStatus)> {
-    // A call waiting on an equivalent request of an earlier call reads that
-    // request's own item: a direct call's request lists it first.
-    let item_id = session
-        .permission_requests
-        .iter()
-        .find(|request| request.request_id == request_id)
-        .filter(|request| !request.items.iter().any(|item| item.item_id == call_id))
-        .and_then(|request| request.items.first())
-        .map_or(call_id, |item| item.item_id.as_str());
+    let item_id = released_item_id(session, request_id, call_id);
     let item = session
         .permission_decisions
         .iter()
@@ -1152,6 +1159,13 @@ mod tests {
             content.review_feedback.as_deref(),
             Some("Verify which window is active")
         );
+        let mut reloaded = reloaded;
+        reloaded.released_permission_call = Some(Box::new(crate::session::AwaitingPermission {
+            request_id: "req-1".into(),
+            tool_call_id: "equivalent".into(),
+            equivalent_item_id: Some("call".into()),
+            ..Default::default()
+        }));
         let (equivalent, status) = refusal(&reloaded, "req-1", "equivalent").unwrap();
         assert_eq!(status, ToolStatus::Denied);
         assert!(equivalent.review_feedback.is_none());

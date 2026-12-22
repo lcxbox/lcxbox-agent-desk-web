@@ -1506,12 +1506,12 @@ mod tests {
         let policy = crate::command_confirmation::test_policy();
         let confirmation = policy.prepare(&canonical, 1).unwrap();
         policy.revalidate(&confirmation, &canonical, 1).unwrap();
-        assert!(crate::ui_model_ids::same_call_input(
+        assert!(crate::ui_model_ids::matches_display(
             "exec_command",
             &original,
             &canonical
         ));
-        assert!(!crate::ui_model_ids::same_call_input(
+        assert!(!crate::ui_model_ids::matches_display(
             "exec_command",
             &original,
             &canonical.replace("pwd", "date")
@@ -1753,7 +1753,7 @@ mod tests {
         .unwrap();
         assert_eq!(canon_omitted, canon_false);
         assert_ne!(canon_omitted, canon_true);
-        assert!(crate::ui_model_ids::same_call_input(
+        assert!(crate::ui_model_ids::matches_display(
             "browser_fill_form",
             &omitted.to_string(),
             &canon_false

@@ -1274,10 +1274,19 @@ pub trait ToolSeam {
     /// existing immediate-read contract.
     async fn run_read_versioned(
         &self,
-        call: &ToolCall,
+        call: &crate::resolved_call::ResolvedCall,
         ctx: &ExecContext,
         version: Option<&crate::action_version::ActionVersion>,
     ) -> ReadCompletion {
+        #[cfg(not(any(test, feature = "test-support")))]
+        if call.proposal().is_some() {
+            return ReadCompletion {
+                outcome: Err(crate::subagent::invalid(
+                    "This runtime cannot dispatch a bound action",
+                )),
+                version_advance: None,
+            };
+        }
         let _ = (ctx, version);
         ReadCompletion {
             outcome: self
@@ -1333,10 +1342,19 @@ pub trait ToolSeam {
     /// nontransactional runtimes on their existing execution path.
     async fn confirm_and_exec_versioned(
         &self,
-        call: &ToolCall,
+        call: &crate::resolved_call::ResolvedCall,
         ctx: &ExecContext,
         version: Option<&crate::action_version::ActionVersion>,
     ) -> ExecCompletion {
+        #[cfg(not(any(test, feature = "test-support")))]
+        if call.proposal().is_some() {
+            return ExecCompletion {
+                outcome: Err(crate::subagent::invalid(
+                    "This runtime cannot dispatch a bound action",
+                )),
+                version_advance: None,
+            };
+        }
         let _ = version;
         ExecCompletion {
             outcome: self.confirm_and_exec(call, ctx).await,
@@ -1356,7 +1374,12 @@ pub trait ToolSeam {
         _policy: &crate::command_confirmation::CommandPolicyContext,
         _authority: &crate::command_confirmation::CommandAuthority,
     ) -> ExecCompletion {
-        self.confirm_and_exec_versioned(call, ctx, version).await
+        self.confirm_and_exec_versioned(
+            &crate::resolved_call::ResolvedCall::plain(call.clone()),
+            ctx,
+            version,
+        )
+        .await
     }
 
     /// Label a successful mutating result before it is persisted or projected

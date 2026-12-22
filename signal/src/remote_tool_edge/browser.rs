@@ -13,7 +13,7 @@ impl SignalAiAgentTools {
     #[inline(never)]
     pub(super) fn authorize_and_execute_browser<'a>(
         &'a self,
-        call: &'a ToolCall,
+        call: &'a desk_diagnose_core::resolved_call::ResolvedCall,
     ) -> std::pin::Pin<Box<impl std::future::Future<Output = Result<ExecOutcome, AgentError>> + 'a>>
     {
         Box::pin(self.authorize_and_execute_browser_inner(call))
@@ -21,7 +21,7 @@ impl SignalAiAgentTools {
 
     pub(super) async fn authorize_and_execute_browser_inner(
         &self,
-        call: &ToolCall,
+        call: &desk_diagnose_core::resolved_call::ResolvedCall,
     ) -> Result<ExecOutcome, AgentError> {
         let surface = self.selected_browser_surface.clone().ok_or_else(|| {
             error(
@@ -61,6 +61,13 @@ impl SignalAiAgentTools {
         let session =
             desk_diagnose_core::future::boxed(|| async { self.authoritative_session().await })
                 .await?;
+        let frozen = crate::capability_grant_store::computer_binding::FrozenAction::capture(
+            &self.provider_registry,
+            &session,
+            &self.target_device_id,
+            call,
+        )?;
+
         let now_unix_ms = u64::try_from(jiff::Timestamp::now().as_millisecond()).map_err(|_| {
             error(
                 AgentErrorKind::Internal,
@@ -224,7 +231,7 @@ impl SignalAiAgentTools {
                 }
             };
             desk_diagnose_core::future::phase(|| async {
-                let prepare = || PrepareCapabilityCall {
+                let prepare = || PrepareCapabilityCall { proposal: Some(frozen.proposal().clone()),
                     source:desk_diagnose_core::file_model_input::CallAuthority::Grant(grant_id.clone()),
                     call_id: &server_call_id,
                     turn_id: &self.turn_id,
@@ -542,7 +549,7 @@ impl SignalAiAgentTools {
                                     &self.target_connection_id,
                                     &plan,
                                     &session,
-                                    call,
+                                    &frozen,
                                     self.model_egress_policy.as_ref()
                                 ))
                                 .await
@@ -608,7 +615,7 @@ impl SignalAiAgentTools {
                     desk_diagnose_core::future::boxed(|| async {
                         self.finish_computer_action(
                             &store,
-                            call,
+                            &frozen,
                             &plan,
                             completion_rx,
                             sent,

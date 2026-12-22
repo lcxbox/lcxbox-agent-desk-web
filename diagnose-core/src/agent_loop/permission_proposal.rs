@@ -144,7 +144,10 @@ async fn propose<F: FnMut() -> String>(
                 }
                 other => other,
             };
-            if let (Some(existing), Some(group_id)) = (&existing, &waits_on_group) {
+            if let (Some(existing), Some(group_id)) = (&existing, &waits_on_group)
+                && let Some(item_id) =
+                    crate::permission_tools::equivalent_item_id(existing, &request, &direct.id)
+            {
                 // The held call runs once the group settles: the last
                 // member's resume releases it.
                 tool_observation.permission(crate::model_observability::PermissionOutcome::Waiting);
@@ -157,6 +160,8 @@ async fn propose<F: FnMut() -> String>(
                     prior_ui_writes,
                 );
                 marker.group_id = Some(group_id.clone());
+                marker.equivalent_item_id = (item_id != direct.id).then(|| item_id.to_owned());
+                marker.bind_action(session, existing, direct)?;
                 session.pause_for_permission(marker);
                 deps.session_seam.save(session).await?;
                 finish_tool(session, &call.id, true, sink);
@@ -242,7 +247,7 @@ async fn propose<F: FnMut() -> String>(
                 match publish_group(
                     deps,
                     session,
-                    call,
+                    direct,
                     &request,
                     members,
                     context,
@@ -315,14 +320,16 @@ async fn propose<F: FnMut() -> String>(
             }
             // The step's later calls keep no result: they continue after the
             // decision.
-            session.pause_for_permission(step_marker(
+            let mut marker = step_marker(
                 session,
                 &call.id,
                 &request.request_id,
                 issuing_message_id,
                 remaining,
                 prior_ui_writes,
-            ));
+            );
+            marker.bind_action(session, &request, direct)?;
+            session.pause_for_permission(marker);
             if terminal_input::owns(deps, &call.id) {
                 session.advance_steering_phase();
             }
@@ -537,6 +544,10 @@ async fn publish_group(
         context.prior_ui_writes,
     );
     marker.group_id = Some(group_id);
+    marker.bind_action(session, &requests[0], call)?;
+    for member in &members {
+        marker.bind_action(session, &member.request, &member.call)?;
+    }
     marker.pre_requested = members
         .iter()
         .zip(&requests[1..])

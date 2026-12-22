@@ -163,11 +163,12 @@ pub(super) async fn prepare<M: FnMut() -> String>(
         };
         let observation = crate::model_observability::tool::ToolObservation::default();
         let outcome = if callable {
+            let resolved = crate::resolved_call::ResolvedCall::plain(call.clone());
             crate::future::boxed(|| {
                 read_call::run(
                     deps,
                     session,
-                    &call,
+                    &resolved,
                     read_call::ReadCall {
                         turn_id,
                         tool,

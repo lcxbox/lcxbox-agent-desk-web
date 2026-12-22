@@ -1068,6 +1068,7 @@ pub(crate) fn complete_device_input(
 }
 
 /// Filled fields are compared after model projection; explicit choices stay exact.
+#[cfg(test)]
 pub(crate) fn complete_comparison(tool: &str, original: &mut Value, resolved: &Value) {
     if (crate::provider_preflight::ArtifactCallPreflight::needs_directory(tool)
         || tool == crate::tool_names::MATERIALIZE_SKILL_BUNDLE)

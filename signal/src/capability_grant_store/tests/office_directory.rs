@@ -124,15 +124,13 @@ async fn office_directory_revocation_blocks_both_dispatch_boundaries_and_restart
             permission.operation_scope = operations.clone();
             let store = SignalCapabilityGrantStore::new(db.clone());
             store.issue(&permission).await.unwrap();
+            let call_id =
+                desk_diagnose_core::native_ids::background_action("run-1", "turn-1", "office-call");
             let make_request = || {
-                let mut value = request(
-                    "office-call",
-                    &canonical,
-                    &digest,
-                    &resources,
-                    &operations,
-                    1,
-                );
+                let mut value = request(&call_id, &canonical, &digest, &resources, &operations, 1);
+                value.proposal=Some(serde_json::from_value(serde_json::json!({
+                    "message_id":"office-proposal","call_id":"office-call","envelope_id":"office-label"
+                })).unwrap());
                 value.call.provider_id = provider;
                 value.call.capability_id = capability;
                 value.call.tool_name = tool;
@@ -227,7 +225,7 @@ async fn office_directory_revocation_blocks_both_dispatch_boundaries_and_restart
             if tool == "convert_document" {
                 let completion = CapabilityDispatchCompletion {
                     dispatch_id: dispatch_id.clone(),
-                    call_id: "office-call".into(),
+                    call_id: call_id.clone(),
                     generation: 1,
                     outcome: CapabilityDispatchOutcome::Succeeded,
                     result_digest_sha256: format!(

@@ -1037,7 +1037,7 @@ impl ToolSeam for BackgroundReadTools {
 
     async fn run_read_versioned(
         &self,
-        call: &ToolCall,
+        call: &crate::resolved_call::ResolvedCall,
         ctx: &ExecContext,
         version: Option<&crate::action_version::ActionVersion>,
     ) -> crate::seam::ReadCompletion {
@@ -9190,7 +9190,7 @@ fn permission_resume_projection_restores_only_bounded_reusable_references() {
         resolved_value["element"]["accessible_name"],
         "To recipients"
     );
-    assert!(crate::ui_model_ids::same_call_input(
+    assert!(crate::ui_model_ids::matches_display(
         &wait_input.name,
         &wait_input.arguments_json,
         &resolved.arguments_json

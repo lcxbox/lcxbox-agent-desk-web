@@ -45,7 +45,7 @@ impl ToolSeam for TransactionalTools<'_> {
 
     async fn confirm_and_exec_versioned(
         &self,
-        call: &ToolCall,
+        call: &crate::resolved_call::ResolvedCall,
         ctx: &ExecContext,
         version: Option<&ActionVersion>,
     ) -> ExecCompletion {
@@ -163,11 +163,11 @@ async fn execute(
         &deps,
         &mut held,
         "turn",
-        &ToolCall {
+        &crate::resolved_call::ResolvedCall::plain(ToolCall {
             id: "c1".into(),
             name: "exec_command".into(),
             arguments_json: r#"{"shell":"bash","command":"pwd","timeout_ms":10000}"#.into(),
-        },
+        }),
         &[],
         &mut || "minted".into(),
         &mut None,

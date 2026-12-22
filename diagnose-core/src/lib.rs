@@ -126,6 +126,7 @@ pub mod registry;
 pub mod replay;
 pub mod request_devices;
 pub mod request_timing;
+pub mod resolved_call;
 pub(crate) mod result_candidates;
 pub mod result_model_ids;
 pub mod retry_backoff;

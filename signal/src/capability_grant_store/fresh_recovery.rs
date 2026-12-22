@@ -76,7 +76,7 @@ pub(crate) async fn restore_completed_calls(
         .ok()
         .and_then(|time| u64::try_from(time).ok())
         .ok_or_else(invalid)?;
-    let mut command_work = std::collections::BTreeSet::new();
+    let mut handled_work = std::collections::BTreeSet::new();
     for row in &rows {
         if row.dispatch_intent_at.is_none() {
             continue;
@@ -98,12 +98,26 @@ pub(crate) async fn restore_completed_calls(
                 )
             })
             .await?;
-            command_work.insert(row.id);
+            handled_work.insert(row.id);
+        } else if work.result_schema_version == Some(1)
+            && decode_prepared_payload(work)?.proposal.is_some()
+        {
+            SignalCapabilityGrantStore::validate_task_dispatch_history_on(
+                txn,
+                &outbox.dispatch_id,
+                context.provenance(),
+            )
+            .await?;
+            if super::scheduled_recovery::terminal::close(&mut next, outbox, work, payload)?
+                .is_some()
+            {
+                handled_work.insert(row.id);
+            }
         }
     }
     if rows
         .iter()
-        .any(|row| row.status == CAPABILITY_WORK_DISPATCHING && !command_work.contains(&row.id))
+        .any(|row| row.status == CAPABILITY_WORK_DISPATCHING && !handled_work.contains(&row.id))
     {
         return Ok(false);
     }
@@ -118,7 +132,7 @@ pub(crate) async fn restore_completed_calls(
             continue;
         }
         if row.actor_id != session.actor_id
-            || row.target_device_id != session.device_id
+            || !crate::capability_grant_store::computer_binding::admits_work(session, row)?
             || session.current_turn_id.as_deref() != Some(row.turn_id.as_str())
         {
             return Err(invalid());
@@ -142,7 +156,7 @@ pub(crate) async fn restore_completed_calls(
         .await?;
     }
     for row in &rows {
-        if row.status == CAPABILITY_WORK_OUTCOME_UNKNOWN && !command_work.contains(&row.id) {
+        if row.status == CAPABILITY_WORK_OUTCOME_UNKNOWN && !handled_work.contains(&row.id) {
             desk_diagnose_core::future::send_phase(|| {
                 unknown::restore(txn, &mut next, row, context)
             })
@@ -150,7 +164,7 @@ pub(crate) async fn restore_completed_calls(
         }
     }
     if !desk_diagnose_core::future::send_phase(|| {
-        restore_computer_results_on(txn, session, &mut next, &rows, &command_work, context, now)
+        restore_computer_results_on(txn, session, &mut next, &rows, &handled_work, context, now)
     })
     .await?
     {
@@ -165,7 +179,7 @@ async fn restore_computer_results_on(
     session: &PersistedAgentSession,
     next: &mut PersistedAgentSession,
     rows: &[agent_action_item::Model],
-    command_work: &std::collections::BTreeSet<i64>,
+    handled_work: &std::collections::BTreeSet<i64>,
     context: &crate::schedule_store::TaskReceiptContext,
     now: &str,
 ) -> Result<bool, DbErr> {
@@ -215,7 +229,7 @@ async fn restore_computer_results_on(
     for call_id in calls {
         let mut found = None;
         for row in rows {
-            if command_work.contains(&row.id) {
+            if handled_work.contains(&row.id) {
                 continue;
             }
             if matches!(
@@ -230,7 +244,7 @@ async fn restore_computer_results_on(
             }
             if row.kind != CAPABILITY_WORK_KIND
                 || row.actor_id != session.actor_id
-                || row.target_device_id != session.device_id
+                || !crate::capability_grant_store::computer_binding::admits_work(session, row)?
                 || session.current_turn_id.as_deref() != Some(row.turn_id.as_str())
             {
                 return Err(invalid());

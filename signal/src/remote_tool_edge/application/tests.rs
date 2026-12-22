@@ -256,7 +256,10 @@ async fn an_unapproved_launch_asks_for_approval_instead_of_failing() {
         connection_id: None,
     };
     let outcome = tools
-        .authorize_and_execute_semantic_action_inner(&call, &ctx)
+        .authorize_and_execute_semantic_action_inner(
+            &desk_diagnose_core::resolved_call::ResolvedCall::fixture(&call),
+            &ctx,
+        )
         .await;
     assert!(
         matches!(

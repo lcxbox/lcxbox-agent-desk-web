@@ -14,7 +14,7 @@ pub(super) async fn restore(
     if row.status != CAPABILITY_WORK_OUTCOME_UNKNOWN
         || row.kind != CAPABILITY_WORK_KIND
         || row.actor_id != session.actor_id
-        || row.target_device_id != session.device_id
+        || !crate::capability_grant_store::computer_binding::admits_work(session, row)?
         || session.current_turn_id.as_deref() != Some(row.turn_id.as_str())
         || row.result_json.is_some()
         || row.manual_resolved_at.is_some()
@@ -57,7 +57,8 @@ pub(super) async fn restore(
         .iter()
         .filter(|message| {
             message.role == ChatRole::Assistant
-                && message.turn_id.as_deref() == Some(work.turn_id.as_str())
+                && (message.turn_id.as_deref() == Some(work.turn_id.as_str())
+                    || session.released_step_source(message, &binding.origin.tool_call_id))
         })
         .flat_map(|message| message.tool_calls.iter().map(move |call| (message, call)))
         .filter(|(_, call)| call.id == binding.origin.tool_call_id)
@@ -68,17 +69,19 @@ pub(super) async fn restore(
     let original = desk_diagnose_core::chat::ToolCall {
         id: call.id.clone(),
         name: call.name.clone(),
-        arguments_json: call.arguments_json.clone(),
+        arguments_json: payload.canonical_input_json.clone(),
     };
-    let captured = desk_diagnose_core::action_result::ActionResultOrigin::capture(
-        &desk_diagnose_core::ai_agent::ai_agent_provider_registry(),
-        session,
-        &original,
-    )
-    .map_err(|_| invalid())?;
-    if captured != binding.origin {
-        return Err(invalid());
-    }
+    let prepared = decode_prepared_payload(work)?;
+    binding
+        .origin
+        .verify_stored(
+            desk_diagnose_core::ai_agent::ai_agent_provider_registry_ref(),
+            session,
+            &work.target_device_id,
+            &original,
+            prepared.proposal.as_ref(),
+        )
+        .map_err(|_| invalid())?;
     let text: &'static str = "The original action outcome is unknown. Do not retry automatically.";
     let mut message = ChatMessage::tool_result(
         format!("task-action-unknown:{}", payload.dispatch_id),

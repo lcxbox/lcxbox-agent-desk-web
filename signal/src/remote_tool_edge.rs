@@ -537,6 +537,68 @@ type PreparedAction<'a> =
     std::pin::Pin<Box<dyn std::future::Future<Output = Result<ExecOutcome, AgentError>> + 'a>>;
 
 impl SignalAiAgentTools {
+    async fn execute_action(
+        &self,
+        call: &desk_diagnose_core::resolved_call::ResolvedCall,
+        ctx: &ExecContext,
+    ) -> Result<ExecOutcome, AgentError> {
+        if call.name == desk_diagnose_core::exec_tools::EXEC_TOOL_NAME {
+            return self.authorize_and_execute_command(call, ctx, None).await;
+        }
+        if matches!(
+            call.name.as_str(),
+            EXECUTE_CONFIRMED_UI_ACTION_TOOL
+                | EXECUTE_BACKGROUND_INPUT_TOOL
+                | EXECUTE_CONFIRMED_RAW_INPUT_TOOL
+                | desk_diagnose_core::ai_agent::linux::OUTPUT_TOOL
+                | "patch_live_spreadsheet_cell"
+                | "replace_live_document_body"
+                | "patch_live_presentation_slide"
+                | "patch_presentation_copy"
+                | "replace_document_copy_body"
+                | "patch_spreadsheet_copy"
+                | desk_diagnose_core::provider_preflight::text_file::UPDATE_TEXT_TOOL
+                | desk_diagnose_core::provider_preflight::text_file::DELETE_TEXT_TOOL
+                | RESTORE_CHANGES_TOOL
+                | desk_diagnose_core::tool_names::MATERIALIZE_SKILL_BUNDLE
+                | "launch_application"
+        ) {
+            return self.authorize_and_execute_semantic_action(call, ctx).await;
+        }
+        if matches!(
+            call.name.as_str(),
+            "browser_open_page"
+                | "browser_navigate_page"
+                | "browser_take_snapshot"
+                | "browser_wait_for"
+                | "browser_fill_form"
+                | "browser_upload_file"
+                | "browser_activate_element"
+        ) {
+            return self.authorize_and_execute_browser(call).await;
+        }
+        if call.name == "prepare_outlook_draft" {
+            return self.authorize_and_execute_outlook_handoff(call).await;
+        }
+        if !matches!(
+            call.name.as_str(),
+            desk_diagnose_core::work_directory::TOOL
+                | desk_diagnose_core::tool_names::CREATE_TEXT_FILE
+                | "create_workbook"
+                | "create_formula_workbook"
+                | "create_word_report"
+                | "create_local_message_draft"
+                | desk_diagnose_core::tool_names::CONVERT_DOCUMENT
+        ) {
+            return Ok(ExecOutcome::Rejected {
+                reason: Some(desk_diagnose_core::seam::ExecReason::Server(
+                    "this AI Agent mutation is not enabled",
+                )),
+            });
+        }
+        self.authorize_and_execute_artifact(call).await
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         db: DatabaseConnection,
@@ -977,12 +1039,19 @@ impl SignalAiAgentTools {
         Ok(())
     }
 
+    pub(crate) async fn read_outcome(&self, call: &ToolCall) -> Result<ReadOutcome, AgentError> {
+        self.resolved_read_outcome(
+            &desk_diagnose_core::resolved_call::ResolvedCall::non_action(call)?,
+        )
+        .await
+    }
+
     // Keep read polling outside the composition stack while sharing exact turn state.
     // The owned task is aborted if its caller is cancelled.
     #[inline(never)]
-    pub(crate) fn read_outcome(
+    fn resolved_read_outcome(
         &self,
-        call: &ToolCall,
+        call: &desk_diagnose_core::resolved_call::ResolvedCall,
     ) -> std::pin::Pin<Box<impl std::future::Future<Output = Result<ReadOutcome, AgentError>>>>
     {
         let tools = self.clone();
@@ -1001,7 +1070,10 @@ impl SignalAiAgentTools {
         })
     }
 
-    async fn read_outcome_inner(&self, call: &ToolCall) -> Result<ReadOutcome, AgentError> {
+    async fn read_outcome_inner(
+        &self,
+        call: &desk_diagnose_core::resolved_call::ResolvedCall,
+    ) -> Result<ReadOutcome, AgentError> {
         if self.target_device_id.is_empty()
             && !desk_diagnose_core::web_research::is_web_tool(&call.name)
         {
@@ -1387,7 +1459,7 @@ impl ToolSeam for SignalAiAgentTools {
 
     async fn run_read_versioned(
         &self,
-        call: &ToolCall,
+        call: &desk_diagnose_core::resolved_call::ResolvedCall,
         ctx: &ExecContext,
         version: Option<&desk_diagnose_core::action_version::ActionVersion>,
     ) -> ReadCompletion {
@@ -1408,7 +1480,7 @@ impl ToolSeam for SignalAiAgentTools {
         }
         if call.name != "browser_wait_for" {
             return ReadCompletion {
-                outcome: self.read_outcome(call).await,
+                outcome: self.resolved_read_outcome(call).await,
                 version_advance: None,
             };
         }
@@ -1441,70 +1513,30 @@ impl ToolSeam for SignalAiAgentTools {
         call: &ToolCall,
         ctx: &ExecContext,
     ) -> Result<ExecOutcome, AgentError> {
-        if self.selected_device_fence.is_none()
-            && desk_diagnose_core::request_devices::has_device_selector(call)
-            && self
-                .provider_registry
-                .capability_for_tool(&call.name)
-                .is_some_and(desk_diagnose_core::request_devices::selected_action_descriptor)
-        {
-            return self.execute_selected_action(call, ctx).await;
-        }
         if call.name == desk_diagnose_core::exec_tools::EXEC_TOOL_NAME {
             return self.authorize_and_execute_command(call, ctx, None).await;
         }
-        if matches!(
-            call.name.as_str(),
-            EXECUTE_CONFIRMED_UI_ACTION_TOOL
-                | EXECUTE_BACKGROUND_INPUT_TOOL
-                | EXECUTE_CONFIRMED_RAW_INPUT_TOOL
-                | desk_diagnose_core::ai_agent::linux::OUTPUT_TOOL
-                | "patch_live_spreadsheet_cell"
-                | "replace_live_document_body"
-                | "patch_live_presentation_slide"
-                | "patch_presentation_copy"
-                | "replace_document_copy_body"
-                | "patch_spreadsheet_copy"
-                | desk_diagnose_core::provider_preflight::text_file::UPDATE_TEXT_TOOL
-                | desk_diagnose_core::provider_preflight::text_file::DELETE_TEXT_TOOL
-                | RESTORE_CHANGES_TOOL
-                | desk_diagnose_core::tool_names::MATERIALIZE_SKILL_BUNDLE
-                | "launch_application"
-        ) {
-            return self.authorize_and_execute_semantic_action(call, ctx).await;
+        Err(completion::invalid())
+    }
+
+    async fn confirm_and_exec_versioned(
+        &self,
+        call: &desk_diagnose_core::resolved_call::ResolvedCall,
+        ctx: &ExecContext,
+        _version: Option<&desk_diagnose_core::action_version::ActionVersion>,
+    ) -> desk_diagnose_core::seam::ExecCompletion {
+        let outcome = if self.selected_device_fence.is_none()
+            && desk_diagnose_core::request_devices::has_device_selector(call)
+            && desk_diagnose_core::resolved_call::requires_proposal(&call.name)
+        {
+            self.execute_selected_action(call, ctx).await
+        } else {
+            self.execute_action(call, ctx).await
+        };
+        desk_diagnose_core::seam::ExecCompletion {
+            outcome,
+            version_advance: None,
         }
-        if matches!(
-            call.name.as_str(),
-            "browser_open_page"
-                | "browser_navigate_page"
-                | "browser_take_snapshot"
-                | "browser_wait_for"
-                | "browser_fill_form"
-                | "browser_upload_file"
-                | "browser_activate_element"
-        ) {
-            return self.authorize_and_execute_browser(call).await;
-        }
-        if call.name == "prepare_outlook_draft" {
-            return self.authorize_and_execute_outlook_handoff(call).await;
-        }
-        if !matches!(
-            call.name.as_str(),
-            desk_diagnose_core::work_directory::TOOL
-                | desk_diagnose_core::tool_names::CREATE_TEXT_FILE
-                | "create_workbook"
-                | "create_formula_workbook"
-                | "create_word_report"
-                | "create_local_message_draft"
-                | desk_diagnose_core::tool_names::CONVERT_DOCUMENT
-        ) {
-            return Ok(ExecOutcome::Rejected {
-                reason: Some(desk_diagnose_core::seam::ExecReason::Server(
-                    "this AI Agent mutation is not enabled",
-                )),
-            });
-        }
-        self.authorize_and_execute_artifact(call).await
     }
 
     async fn ack_delivery(&self, event_id: &str) -> Result<(), AgentError> {

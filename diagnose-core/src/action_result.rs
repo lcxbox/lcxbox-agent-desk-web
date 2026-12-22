@@ -149,8 +149,71 @@ impl ActionResultOrigin {
         self.validate()
     }
 
-    /// Freeze the registry and server-resolved input lineage before approval or
-    /// dispatch. A later completion never consults the current registry.
+    pub fn capture_bound(
+        registry: &ProviderRegistry,
+        session: &PersistedAgentSession,
+        device: &str,
+        call: &crate::resolved_call::ResolvedCall,
+    ) -> Result<Self, AgentError> {
+        let parent = call.verify(session, device)?;
+        Self::capture_with_parent(registry, session, device, call, parent)
+    }
+
+    /// Check a committed work item, never mint authority for a new dispatch.
+    pub fn verify_stored(
+        &self,
+        registry: &ProviderRegistry,
+        session: &PersistedAgentSession,
+        device: &str,
+        native: &ToolCall,
+        proposal: Option<&crate::resolved_call::ActionProposal>,
+    ) -> Result<(), AgentError> {
+        let parent = if let Some(proposal) = proposal {
+            if native.id != proposal.call_id() || !proposal.admits_target(session, device) {
+                return Err(invalid());
+            }
+            proposal.parent(session, &native.name)?
+        } else {
+            Self::recorded_parent(session, native)?
+        };
+        let mut expected = Self::capture_with_parent(registry, session, device, native, parent)?;
+        if let Some(context) = &self.command_completion {
+            if native.name != crate::command_confirmation::COMMAND_TOOL
+                || context.context != crate::command_completion::session_context(session)
+            {
+                return Err(invalid());
+            }
+            expected.retention.expires_at_unix_ms = context.expires_at_unix_ms;
+            expected.command_completion = Some(context.clone());
+        }
+        if expected != *self {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+
+    fn recorded_parent<'a>(
+        session: &'a PersistedAgentSession,
+        call: &ToolCall,
+    ) -> Result<&'a DataEnvelope, AgentError> {
+        let mut matches = session
+            .conversation
+            .iter()
+            .filter(|m| m.role == ChatRole::Assistant)
+            .flat_map(|m| {
+                m.tool_calls
+                    .iter()
+                    .filter(|c| c.id == call.id)
+                    .map(move |c| (m, c))
+            });
+        let (m, c) = matches.next().ok_or_else(invalid)?;
+        if matches.next().is_some() || c.name != call.name {
+            return Err(invalid());
+        }
+        m.data_envelope.as_ref().ok_or_else(invalid)
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
     pub fn capture(
         registry: &ProviderRegistry,
         session: &PersistedAgentSession,
@@ -159,71 +222,19 @@ impl ActionResultOrigin {
         Self::capture_for_device(registry, session, &session.device_id, call)
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub fn capture_for_device(
         registry: &ProviderRegistry,
         session: &PersistedAgentSession,
-        target_device_id: &str,
+        device: &str,
         call: &ToolCall,
     ) -> Result<Self, AgentError> {
-        let capability = registry
-            .capability_for_tool(&call.name)
-            .ok_or_else(invalid)?;
-        let selected = session.has_admitted_agent_input()
-            && crate::request_devices::selected_action_descriptor(capability);
-        let recorded_native = |candidate: &crate::chat::ToolCallRef| {
-            let original = ToolCall {
-                id: candidate.id.clone(),
-                name: candidate.name.clone(),
-                arguments_json: candidate.arguments_json.clone(),
-            };
-            let inferred = crate::request_devices::infer_single_target(&original, session).ok()?;
-            let recorded = inferred.as_ref().unwrap_or(&original);
-            let mut arguments: serde_json::Value =
-                serde_json::from_str(&recorded.arguments_json).ok()?;
-            let explicit = match arguments.as_object_mut()?.remove("target_ref") {
-                Some(value) => Some(
-                    session
-                        .agent_request_device(value.as_str()?)?
-                        .device_id
-                        .as_str(),
-                ),
-                None => None,
-            };
-            let actual = session.resolve_agent_action_device(explicit, None).ok()?;
-            (actual == target_device_id).then(|| arguments.to_string())
-        };
-        let parent = session
-            .conversation
-            .iter()
-            .rev()
-            .find(|message| {
-                message.role == ChatRole::Assistant
-                    && message.tool_calls.iter().any(|candidate| {
-                        if candidate.id != call.id || candidate.name != call.name {
-                            return false;
-                        }
-                        let projected;
-                        let arguments = if selected {
-                            projected = recorded_native(candidate);
-                            let Some(arguments) = projected.as_deref() else {
-                                return false;
-                            };
-                            arguments
-                        } else {
-                            &candidate.arguments_json
-                        };
-                        crate::ui_model_ids::same_call_input_with_references(
-                            &call.name,
-                            arguments,
-                            &call.arguments_json,
-                            Some(&session.ui_references),
-                            &crate::result_model_ids::locators(&session.conversation),
-                        )
-                    })
-            })
-            .and_then(|message| message.data_envelope.as_ref())
-            .ok_or_else(invalid)?;
-        Self::capture_with_parent(registry, session, target_device_id, call, parent)
+        Self::capture_bound(
+            registry,
+            session,
+            device,
+            &crate::resolved_call::ResolvedCall::fixture(call),
+        )
     }
 
     /// Freeze the origin of `call` issued under the `parent` envelope.
@@ -509,12 +520,12 @@ fn invalid() -> AgentError {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::chat::{ChatMessage, ToolCallRef};
     use desk_agent_protocol::{AgentScope, data_lineage::DestinationIdentity};
 
-    fn prepared() -> (PersistedAgentSession, ToolCall) {
+    pub(crate) fn prepared() -> (PersistedAgentSession, ToolCall) {
         let mut session = PersistedAgentSession::new(
             "run",
             "owner",
@@ -579,6 +590,34 @@ mod tests {
         proposal.turn_id = Some("turn".into());
         session.conversation.extend([user, proposal]);
         (session, call)
+    }
+
+    #[test]
+    fn selected_device_routing_preserves_the_issued_input() {
+        let (mut session, mut call) = prepared();
+        session.device_id.clear();
+        session
+            .bind_agent_input_targets(&[crate::dynamic_run::AgentInputTarget {
+                reference: "target".into(),
+                device_id: "42".into(),
+                member_generation: Some(1),
+            }])
+            .unwrap();
+        call.arguments_json =
+            serde_json::json!({"target":{"url":"https://example.com/"}}).to_string();
+        session.conversation.last_mut().unwrap().tool_calls[0] = call.to_ref();
+        let bound =
+            crate::resolved_call::ResolvedCall::resolve(&call, &session, "proposal", 1, None)
+                .unwrap();
+        let (reference, native) = bound.split_device().unwrap();
+        assert_eq!(reference, "target");
+        let registry = crate::ai_agent::ai_agent_provider_registry_ref();
+        assert!(ActionResultOrigin::capture_bound(registry, &session, "42", &bound).is_err());
+        let origin = ActionResultOrigin::capture_bound(registry, &session, "42", &native).unwrap();
+        assert_eq!(origin.turn_fence.device_id, "42");
+        assert!(ActionResultOrigin::capture_bound(registry, &session, "43", &native).is_err());
+        session.conversation_id.push_str("-other");
+        assert!(ActionResultOrigin::capture_bound(registry, &session, "42", &native).is_err());
     }
 
     #[test]

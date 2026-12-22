@@ -269,7 +269,7 @@ async fn browser_wire_case_inner() {
             permission.remaining_uses = 1;
             fixture.store.issue(&permission).await.unwrap();
         }
-        if durable {
+        let issuing_session = {
             let row = agent_session::Entity::find()
                 .one(&fixture.store.db)
                 .await
@@ -277,10 +277,12 @@ async fn browser_wire_case_inner() {
                 .unwrap();
             let mut session = PersistedAgentSession::decode_json(&row.state_json).unwrap();
             session.conversation.last_mut().unwrap().tool_calls = vec![call.to_ref()];
+            session.turn_state = desk_diagnose_core::session::TurnState::AwaitingApproval;
             let mut active: agent_session::ActiveModel = row.into();
             active.state_json = Set(session.encode_json_for_storage().unwrap());
             active.update(&fixture.store.db).await.unwrap();
-        }
+            session
+        };
         let edge = Box::pin(async {
             let frame = socket.next().await.unwrap().unwrap();
             let awc::ws::Frame::Text(text) = frame else {
@@ -415,11 +417,37 @@ async fn browser_wire_case_inner() {
             output
         });
         let invoke = Box::pin(async {
+            let context = ExecContext {
+                agent_turn_fence:
+                    desk_diagnose_core::action_turn_fence::AgentTurnFence::from_session(
+                        &fixture.session,
+                    )
+                    .unwrap(),
+                conversation_id: "run-1".into(),
+                turn_id: "turn-1".into(),
+                tool_call_id: call.id.clone(),
+                actor_id: "1".into(),
+                policy_revision: fixture.session.policy_revision,
+                scope: fixture.session.scope_snapshot.clone(),
+                connection_id: None,
+            };
+            let resolved = desk_diagnose_core::resolved_call::ResolvedCall::fixture(&call);
+            let held = desk_diagnose_core::action_version::ActionVersion::capture(
+                &issuing_session,
+                &call.id,
+            )
+            .unwrap();
             if !mutating {
+                let read = tools
+                    .run_read_versioned(&resolved, &context, held.as_ref())
+                    .await
+                    .outcome?;
+                let desk_diagnose_core::seam::ReadOutcome::Completed { output, .. } = read else {
+                    panic!("expected a completed observation")
+                };
                 if !background {
-                    return tools.run_read(&call).await;
+                    return Ok(output);
                 }
-                let output = tools.run_read(&call).await.unwrap();
                 let receipt: serde_json::Value = serde_json::from_str(&output.content).unwrap();
                 assert_eq!(receipt["status"], "background_running");
                 assert_eq!(receipt["completion_delivery"], "automatic");
@@ -480,21 +508,10 @@ async fn browser_wire_case_inner() {
                     document_preview: None,
                 });
             }
-            let context = ExecContext {
-                agent_turn_fence:
-                    desk_diagnose_core::action_turn_fence::AgentTurnFence::from_session(
-                        &fixture.session,
-                    )
-                    .unwrap(),
-                conversation_id: "run-1".into(),
-                turn_id: "turn-1".into(),
-                tool_call_id: call.id.clone(),
-                actor_id: "1".into(),
-                policy_revision: fixture.session.policy_revision,
-                scope: fixture.session.scope_snapshot.clone(),
-                connection_id: None,
-            };
-            let outcome = tools.confirm_and_exec(&call, &context).await?;
+            let outcome = tools
+                .confirm_and_exec_versioned(&resolved, &context, held.as_ref())
+                .await
+                .outcome?;
             match outcome {
                 ExecOutcome::Executed {
                     output,
@@ -625,7 +642,8 @@ async fn browser_wire_case_inner() {
                     .unwrap()
                     .unwrap();
                 let mut session = PersistedAgentSession::decode_json(&row.state_json).unwrap();
-                let proposal = session.conversation.pop().unwrap();
+                let mut proposal = session.conversation.pop().unwrap();
+                proposal.tool_calls = vec![fixture.call.to_ref()];
                 session.conversation.extend([
                     ChatMessage::agent_tool_calls("snapshot-call", "", vec![call.to_ref()]),
                     observed,
@@ -705,6 +723,32 @@ async fn browser_wire_case_inner() {
             .unwrap();
         assert_eq!(outbox.computer_binding_json.is_some(), durable);
         assert_eq!(outbox.computer_acceptance_json.is_some(), durable);
+        if !durable {
+            let mut interrupted = fixture.session.clone_boxed();
+            interrupted.conversation.last_mut().unwrap().tool_calls = vec![call.to_ref()];
+            let payload: CapabilityDispatchPayload =
+                serde_json::from_str(&outbox.payload_json).unwrap();
+            let restore = crate::capability_grant_store::scheduled_recovery::terminal::close;
+            let mut stale = payload.clone();
+            stale.generation += 1;
+            assert!(restore(&mut interrupted, &outbox, &work, &stale).is_err());
+            for _ in 0..2 {
+                assert_eq!(
+                    restore(&mut interrupted, &outbox, &work, &payload)
+                        .unwrap()
+                        .as_deref(),
+                    Some(call.id.as_str())
+                );
+            }
+            let outputs: Vec<_> = interrupted
+                .conversation
+                .iter()
+                .filter(|m| m.tool_call_id.as_ref() == Some(&call.id))
+                .collect();
+            assert_eq!(outputs.len(), 1);
+            assert!(outputs[0].text.contains("contents are unavailable"));
+            assert!(interrupted.execution_state.tasks().is_empty());
+        }
         if let Some(json) = &outbox.computer_binding_json {
             let binding: ComputerBinding = serde_json::from_str(json).unwrap();
             assert_eq!(binding.origin.tool_call_id, call.id);

@@ -69,7 +69,10 @@ impl Fixture {
         prepared_only: bool,
         intent_only: bool,
         custom_call: Option<ToolCall>,
-        original_input: Option<ChatMessage>,
+        original_input: Option<(
+            ChatMessage,
+            desk_diagnose_core::model_egress::ModelEgressPolicy,
+        )>,
     ) -> Self {
         Self::new_for_input_target(
             db,
@@ -92,7 +95,10 @@ impl Fixture {
         prepared_only: bool,
         intent_only: bool,
         custom_call: Option<ToolCall>,
-        original_input: Option<ChatMessage>,
+        original_input: Option<(
+            ChatMessage,
+            desk_diagnose_core::model_egress::ModelEgressPolicy,
+        )>,
         selectable: bool,
     ) -> Self {
         let call = custom_call.unwrap_or_else(|| ToolCall {
@@ -100,7 +106,8 @@ impl Fixture {
             name: "browser_open_page".into(),
             arguments_json: r#"{ "target": { "url": "https://example.test/approved", "origin": { "kind": "https", "host_ascii": "example.test", "port": 443 } } }"#.into(),
         });
-        let user = original_input.unwrap_or_else(|| {
+        let (user, policy) = original_input.unzip();
+        let user = user.unwrap_or_else(|| {
             let mut user = desk_diagnose_core::model_message_labels::model_bound_user_message(
                 "input-1".into(),
                 "private test input".into(),
@@ -190,6 +197,19 @@ impl Fixture {
             false,
         )
         .unwrap();
+        if let Some(policy) = policy {
+            let turn = desk_diagnose_core::chat::ModelTurn {
+                text: proposal.text.clone(),
+                tool_calls: vec![call.clone()],
+                ..Default::default()
+            };
+            let source = user.data_envelope.as_ref().unwrap();
+            let mut label = policy
+                .derive_model_output_envelope(&turn, std::slice::from_ref(source))
+                .unwrap();
+            label.sensitivity = label.sensitivity.max(source.sensitivity);
+            proposal.data_envelope = Some(label);
+        }
         proposal.turn_id = Some("turn-1".into());
         if personal {
             session.conversation.push(proposal);
@@ -256,7 +276,11 @@ impl Fixture {
         permission.issued_at_unix_ms = now - 1;
         let store = SignalCapabilityGrantStore::new(db);
         store.issue(&permission).await.unwrap();
+        let proposal = desk_diagnose_core::resolved_call::ResolvedCall::fixture(&call)
+            .verified_proposal(&session, "device-1")
+            .unwrap();
         let request = || PrepareCapabilityCall {
+            proposal: Some(proposal.clone()),
             source: desk_diagnose_core::file_model_input::CallAuthority::Grant("grant-1".into()),
             call_id: &call_id,
             turn_id: &turn_id,
@@ -343,7 +367,7 @@ impl Fixture {
 
     async fn bind(&self) {
         self.store
-            .bind_computer_transport("host-original", &self.plan, &self.session, &self.call, None)
+            .bind_fixture_transport("host-original", &self.plan, &self.session, &self.call, None)
             .await
             .unwrap();
     }
@@ -434,7 +458,7 @@ async fn original_transport_freezes_model_call_and_lineage_without_another_work_
     assert!(
         fixture
             .store
-            .bind_computer_transport(
+            .bind_fixture_transport(
                 "host-reconnected",
                 &fixture.plan,
                 &fixture.session,
@@ -456,7 +480,7 @@ async fn missing_or_changed_original_identity_never_saves_acceptance() {
     assert!(
         fixture
             .store
-            .bind_computer_transport(
+            .bind_fixture_transport(
                 "host-original",
                 &fixture.plan,
                 &fixture.session,
@@ -471,7 +495,7 @@ async fn missing_or_changed_original_identity_never_saves_acceptance() {
     assert!(
         fixture
             .store
-            .bind_computer_transport(
+            .bind_fixture_transport(
                 "host-original",
                 &fixture.plan,
                 &changed,
@@ -486,7 +510,7 @@ async fn missing_or_changed_original_identity_never_saves_acceptance() {
     assert!(
         fixture
             .store
-            .bind_computer_transport(
+            .bind_fixture_transport(
                 "host-original",
                 &fixture.plan,
                 &changed,

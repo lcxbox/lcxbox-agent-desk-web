@@ -718,7 +718,7 @@ mod tests {
         original: &str,
         resolved: &str,
     ) -> bool {
-        crate::ui_model_ids::same_call_input_with_references(
+        crate::ui_model_ids::matches_display_with_references(
             tool,
             original,
             resolved,

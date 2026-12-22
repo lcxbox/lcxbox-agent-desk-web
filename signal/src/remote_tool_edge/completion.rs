@@ -19,12 +19,13 @@ impl SignalAiAgentTools {
     pub(super) async fn finish_computer_action(
         &self,
         store: &SignalCapabilityGrantStore,
-        call: &ToolCall,
+        frozen: &crate::capability_grant_store::computer_binding::FrozenAction<'_>,
         plan: &SealedComputerActionPlan,
         receiver: oneshot::Receiver<Result<ComputerActionCompleted, AgentError>>,
         sent: bool,
         durable: bool,
     ) -> Result<ExecOutcome, AgentError> {
+        let call = frozen.call();
         let _pending_guard = PendingWaitGuard(plan.execution_generation.clone());
         let foreground_timeout = if durable {
             desk_diagnose_core::future::boxed(|| async {
@@ -119,14 +120,7 @@ impl SignalAiAgentTools {
                     document_preview: None,
                 };
                 let data_envelope = if self.selected_device_fence.is_some() {
-                    let session = self.authoritative_session().await?;
-                    let origin =
-                        desk_diagnose_core::action_result::ActionResultOrigin::capture_for_device(
-                            &self.provider_registry,
-                            &session,
-                            &self.target_device_id,
-                            call,
-                        )?;
+                    let origin = frozen.origin();
                     let action = desk_diagnose_core::session::ActionIdentity::new(
                         plan.work_id.parse().map_err(|_| invalid())?,
                         &plan.action_request_id,

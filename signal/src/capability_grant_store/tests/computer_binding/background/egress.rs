@@ -1,7 +1,7 @@
 use super::*;
 use desk_diagnose_core::test_timing::{MODEL_IO_TIMEOUT, SCENARIO_TIMEOUT};
 use desk_diagnose_core::{
-    chat::{ChatRole, ModelTurn},
+    chat::ChatRole,
     model_egress::ModelEgressPolicy,
     session::{ActionIdentity, ExecutionState, TurnState, WorkKind},
 };
@@ -156,17 +156,25 @@ async fn fixture(
     if secret {
         user.data_envelope.as_mut().unwrap().sensitivity = Sensitivity::Secret;
     }
-    let mut f =
-        Fixture::new_with_source(db, "1", false, false, false, None, Some(user.clone())).await;
     let policy = ModelEgressPolicy {
         destination: config.destination_identity().unwrap(),
-        selected_source_tools: [f.call.name.clone()].into_iter().collect(),
+        selected_source_tools: ["browser_open_page".to_string()].into_iter().collect(),
         export_authorization_id: "original-owner-selected-context".into(),
         now_unix_ms: jiff::Timestamp::now().as_millisecond() as u64,
         byte_cap: desk_diagnose_core::sink_authorizer::MAX_SINK_BYTES,
         permission_resume: false,
     };
 
+    let mut f = Fixture::new_with_source(
+        db,
+        "1",
+        false,
+        false,
+        false,
+        None,
+        Some((user.clone(), policy.clone())),
+    )
+    .await;
     let mut proposal = f.session.conversation[1].clone();
     use desk_diagnose_core::seam::ModelSeam;
     let context = crate::model_dial::SignalModelSeam::from_config(&config)
@@ -179,20 +187,6 @@ async fn fixture(
         Some(desk_diagnose_core::replay::ReplayDisposition::NotRequired {
             source_context_key: context.source_context_key,
         });
-    let turn = ModelTurn {
-        text: proposal.text.clone(),
-        tool_calls: vec![f.call.clone()],
-        ..Default::default()
-    };
-    proposal.data_envelope = Some(
-        policy
-            .derive_model_output_envelope(&turn, &[user.data_envelope.clone().unwrap()])
-            .unwrap(),
-    );
-    if secret {
-        user.data_envelope.as_mut().unwrap().sensitivity = Sensitivity::Secret;
-        proposal.data_envelope.as_mut().unwrap().sensitivity = Sensitivity::Secret;
-    }
     f.session.conversation = vec![user, proposal];
     use desk_diagnose_core::context_attachment::*;
     let now = jiff::Timestamp::now().as_millisecond() as u64;
@@ -355,12 +349,12 @@ async fn exercise(stack_bytes: Option<usize>) {
         }
         let selection = (case != "missing-export").then_some(&policy);
         f.store
-            .bind_computer_transport("host-original", &f.plan, &f.session, &f.call, selection)
+            .bind_fixture_transport("host-original", &f.plan, &f.session, &f.call, selection)
             .await
             .unwrap();
         let first_binding = f.outbox().await;
         f.store
-            .bind_computer_transport("host-original", &f.plan, &f.session, &f.call, selection)
+            .bind_fixture_transport("host-original", &f.plan, &f.session, &f.call, selection)
             .await
             .unwrap();
         assert_eq!(

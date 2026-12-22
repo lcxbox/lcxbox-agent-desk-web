@@ -641,7 +641,7 @@ mod tests {
         assert!(replayed_result.get("input_notice").is_none());
 
         // Exact approval comparison treats devN and native public reference as equal.
-        assert!(crate::ui_model_ids::same_call_input_with_references(
+        assert!(crate::ui_model_ids::matches_display_with_references(
             "read_system_info",
             r#"{"target_ref":"dev1"}"#,
             r#"{"target_ref":"pub-mac"}"#,

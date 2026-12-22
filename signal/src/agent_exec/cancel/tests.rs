@@ -59,6 +59,7 @@ async fn fixture() -> (DatabaseConnection, i64) {
         export_destinations: vec![],
     };
     let prepared = PreparedCapabilityPayload {
+        proposal: None,
         observed_authority: authority.clone(),
         source: desk_diagnose_core::file_model_input::CallAuthority::Grant("grant".into()),
         window_digest: None,
@@ -91,7 +92,7 @@ async fn fixture() -> (DatabaseConnection, i64) {
         policy_revision: Set(1),
         is_side_effecting: Set(true),
         payload_json: Set(serde_json::to_string(&prepared).unwrap()),
-        payload_schema_version: Set(2),
+        payload_schema_version: Set(3),
         completion_event_id: Set("completion".into()),
         completion_delivery_state: Set("pending".into()),
         created_at: Set(now),

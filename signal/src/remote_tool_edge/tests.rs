@@ -905,11 +905,11 @@ async fn target_version_gates_block_all_edge_entries_and_allow_central_and_targe
     // 3. semantic_action rejects api_version=0.
     let sem_err = tools
         .authorize_and_execute_semantic_action_inner(
-            &ToolCall {
+            &desk_diagnose_core::resolved_call::ResolvedCall::fixture(&ToolCall {
                 id: "c-sem".into(),
                 name: desk_diagnose_core::application_launch::TOOL_NAME.into(),
                 arguments_json: r#"{"target":{"kind":"macos_bundle","value":"/System/Applications/Calculator.app"}}"#.into(),
-            },
+            }),
             &ctx,
         )
         .await
@@ -918,33 +918,39 @@ async fn target_version_gates_block_all_edge_entries_and_allow_central_and_targe
 
     // 4. browser rejects api_version=0.
     let br_err = tools
-        .authorize_and_execute_browser_inner(&ToolCall {
-            id: "c-br".into(),
-            name: "browser_open_page".into(),
-            arguments_json: r#"{"url":"https://example.com"}"#.into(),
-        })
+        .authorize_and_execute_browser_inner(
+            &desk_diagnose_core::resolved_call::ResolvedCall::fixture(&ToolCall {
+                id: "c-br".into(),
+                name: "browser_open_page".into(),
+                arguments_json: r#"{"url":"https://example.com"}"#.into(),
+            }),
+        )
         .await
         .unwrap_err();
     assert_eq!(br_err.kind, AgentErrorKind::UnsupportedCapability);
 
     // 5. artifact rejects api_version=0.
     let art_err = tools
-        .authorize_and_execute_artifact_inner(&ToolCall {
-            id: "c-art".into(),
-            name: "create_word_report".into(),
-            arguments_json: r#"{"title":"Report","filename":"report.docx"}"#.into(),
-        })
+        .authorize_and_execute_artifact_inner(
+            &desk_diagnose_core::resolved_call::ResolvedCall::fixture(&ToolCall {
+                id: "c-art".into(),
+                name: "create_word_report".into(),
+                arguments_json: r#"{"title":"Report","filename":"report.docx"}"#.into(),
+            }),
+        )
         .await
         .unwrap_err();
     assert_eq!(art_err.kind, AgentErrorKind::UnsupportedCapability);
 
     // 6. outlook rejects api_version=0.
     let out_err = tools
-        .authorize_and_execute_outlook_handoff_inner(&ToolCall {
-            id: "c-out".into(),
-            name: "prepare_outlook_draft".into(),
-            arguments_json: "{}".into(),
-        })
+        .authorize_and_execute_outlook_handoff_inner(
+            &desk_diagnose_core::resolved_call::ResolvedCall::fixture(&ToolCall {
+                id: "c-out".into(),
+                name: "prepare_outlook_draft".into(),
+                arguments_json: "{}".into(),
+            }),
+        )
         .await
         .unwrap_err();
     assert_eq!(out_err.kind, AgentErrorKind::UnsupportedCapability);

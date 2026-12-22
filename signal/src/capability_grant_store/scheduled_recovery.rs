@@ -2,7 +2,6 @@
 use super::*;
 use crate::config::connection::DatabaseTransaction;
 use desk_diagnose_core::{
-    action_result::ActionResultOrigin,
     action_turn_fence::AgentTurnFence,
     chat::{ChatMessage, ChatRole, ToolCall},
     dynamic_run::BackgroundTaskState,
@@ -14,6 +13,7 @@ use std::collections::BTreeSet;
 pub(super) mod command;
 pub(crate) mod prepared;
 mod reads;
+pub(super) mod terminal;
 mod unbound;
 
 fn invalid() -> DbErr {
@@ -107,6 +107,12 @@ async fn reconcile_inner_on(
             matched_actions.push(action);
             continue;
         }
+        if let Some(call) = terminal::close(session, outbox, work, payload)? {
+            if !matched.insert(call) {
+                return Err(invalid());
+            }
+            continue;
+        }
         if outbox.computer_binding_json.is_none() {
             let (call, action) =
                 unbound::reconcile_on(txn, session, outbox, work, payload, now_ms).await?;
@@ -124,32 +130,22 @@ async fn reconcile_inner_on(
         {
             return Err(invalid());
         }
-        let proposals: Vec<_> = session
-            .conversation
-            .iter()
-            .filter(|message| message.role == ChatRole::Assistant)
-            .flat_map(|message| message.tool_calls.iter())
-            .filter(|call| call.id == binding.origin.tool_call_id)
-            .collect();
-        if proposals.len() != 1 {
-            return Err(invalid());
-        }
-        let proposal = proposals[0];
+        let prepared = decode_prepared_payload(work)?;
         let call = ToolCall {
-            id: proposal.id.clone(),
-            name: proposal.name.clone(),
-            arguments_json: proposal.arguments_json.clone(),
+            id: binding.origin.tool_call_id.clone(),
+            name: payload.tool_name.clone(),
+            arguments_json: payload.canonical_input_json.clone(),
         };
-        let origin = ActionResultOrigin::capture_for_device(
-            &desk_diagnose_core::ai_agent::ai_agent_provider_registry(),
-            session,
-            &row.target_device_id,
-            &call,
-        )
-        .map_err(|_| invalid())?;
-        if origin != binding.origin {
-            return Err(invalid());
-        }
+        binding
+            .origin
+            .verify_stored(
+                desk_diagnose_core::ai_agent::ai_agent_provider_registry_ref(),
+                session,
+                &work.target_device_id,
+                &call,
+                prepared.proposal.as_ref(),
+            )
+            .map_err(|_| invalid())?;
         if !matched.insert(call.id.clone()) {
             return Err(invalid());
         }

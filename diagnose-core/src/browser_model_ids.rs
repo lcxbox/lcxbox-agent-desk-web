@@ -740,7 +740,7 @@ pub(crate) mod tests {
             value["target"]["origin"],
             json!({"kind":"https","host_ascii":"mail.google.com","port":443})
         );
-        assert!(crate::ui_model_ids::same_call_input(
+        assert!(crate::ui_model_ids::matches_display(
             &open.name,
             &open.arguments_json,
             &resolved.arguments_json
@@ -759,7 +759,7 @@ pub(crate) mod tests {
         let resolved = crate::ui_model_ids::resolve_call(&formula, &[], 1).unwrap();
         let value: Value = serde_json::from_str(&resolved.arguments_json).unwrap();
         assert_eq!(value["locale"], "en-US-a1");
-        assert!(crate::ui_model_ids::same_call_input(
+        assert!(crate::ui_model_ids::matches_display(
             &formula.name,
             &formula.arguments_json,
             &resolved.arguments_json

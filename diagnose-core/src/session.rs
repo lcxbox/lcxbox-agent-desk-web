@@ -41,7 +41,7 @@ use crate::context_attachment::{
 use crate::model_context::{ContextNotice, MAX_CONTEXT_NOTICES, ModelContextState};
 use crate::replay::{ReplayDisposition, ReplayUnavailableReason};
 
-pub const CONVERSATION_SCHEMA_VERSION: u16 = 68;
+pub const CONVERSATION_SCHEMA_VERSION: u16 = 69;
 /// Opaque replay is bounded independently from visible transcript text.
 pub const MAX_REPLAY_ENVELOPE_BYTES: usize = 256 * 1024;
 pub const MAX_SESSION_REPLAY_BYTES: usize = 2 * 1024 * 1024;
@@ -954,11 +954,26 @@ pub struct PersistedAgentSession {
     pub version: i64,
 }
 
+/// A request with a broader scope cannot identify the exact operation to resume.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PausedAction {
+    pub call_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub member_generation: Option<u64>,
+    pub device_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input_digest: Option<String>,
+}
+
 /// One direct call and the approval request it is waiting for, together with
 /// the rest of its model step. The same marker records the release that
 /// continues that step.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AwaitingPermission {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub actions: Vec<PausedAction>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub equivalent_item_id: Option<String>,
     pub tool_call_id: String,
     pub request_id: String,
     /// The agent message that issued the step.
@@ -3929,6 +3944,13 @@ impl PersistedAgentSession {
             .is_some_and(|released| released.issuing_message_id == waiting.issuing_message_id)
             && let Some(released) = self.released_permission_call.take()
         {
+            for action in released.actions {
+                if waiting.pending_call_ids.contains(&action.call_id)
+                    && !waiting.actions.iter().any(|a| a.call_id == action.call_id)
+                {
+                    waiting.actions.push(action);
+                }
+            }
             for entry in released.pre_requested {
                 if waiting.pending_call_ids.contains(&entry.call_id)
                     && waiting.pre_requested_for(&entry.call_id).is_none()
