@@ -4401,6 +4401,7 @@ async fn terminal_material_precedes_the_first_model_call_and_failure_stops_it() 
                         expires_at: "2030-01-01T00:00:00Z".into(),
                     },
                     message,
+                    "conv",
                     "actor",
                     "device",
                     &destination,

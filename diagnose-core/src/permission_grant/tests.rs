@@ -2087,6 +2087,7 @@ fn tool_authorization_is_bound_to_the_consumed_item_in_a_mixed_batch() {
     let mut second = request.clone();
     second.request_id = "newer".into();
     let item = |id: &str, actor| PermissionItemDisposition {
+        review_limited: false,
         denial: None,
         item_id: id.into(),
         approved: true,

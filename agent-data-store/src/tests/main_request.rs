@@ -50,17 +50,34 @@ async fn terminal_adjustments_recover_each_snapshot_without_changing_the_receipt
             };
             member
                 .reads
-                .select_terminal(&reference, id, "owner", "device", &member.destination, 1000)
+                .select_terminal(
+                    &reference,
+                    id,
+                    "root",
+                    "owner",
+                    "device",
+                    &member.destination,
+                    1000,
+                )
                 .unwrap();
             member.ask.terminal_output_ref = Some(reference);
             assert!(!member.authorization_expired(1001));
-            assert!(member.authorization_expired(1_893_456_000_000));
+            assert!(!member.authorization_expired(1_893_456_000_000));
+            assert!(member.authorization_expired(1_893_456_000_000 + 55 * 60 * 1000));
             expected.include_terminal_outputs(member.reads.terminal_outputs.clone());
         }
         let txn = db.begin().await.unwrap();
         let row = queue::enqueue(&txn, "owner", "root", &member, None, 32, 1001)
             .await
             .unwrap();
+        let holder = queue::queued_terminal_selection(&txn, "owner", "root", &row.request_id).await;
+        if let Some(selected) = member.reads.terminal_outputs.first() {
+            let (device, release) = holder.unwrap();
+            assert_eq!(device, "device");
+            assert_eq!(release.selection_id(), selected.attachment_id);
+        } else {
+            assert!(holder.is_none());
+        }
         session
             .accept_adjustment(&target, &row.request_id, id)
             .unwrap();

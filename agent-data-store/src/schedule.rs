@@ -34,7 +34,7 @@ mod proposal;
 mod proposal_review;
 mod queue;
 mod receipt_context;
-mod resume_activation;
+pub(crate) mod resume_activation;
 mod resume_admission;
 mod resume_claim;
 mod resume_lease;

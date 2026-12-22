@@ -1197,6 +1197,9 @@ pub enum PermissionDecisionActor {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PermissionItemDisposition {
+    /// Local policy denial, independent of AI provenance and feedback.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub review_limited: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub denial: Option<Box<crate::proposal_review::provenance::ReviewProvenance>>,
     pub item_id: String,
@@ -1236,6 +1239,18 @@ impl PermissionDecisionProjection {
                         _ => None,
                     };
                     PermissionItemDisposition {
+                        review_limited: match &event.decision_source {
+                            PermissionDecisionSource::AutomaticReview { failures, .. } => {
+                                failures.iter().any(|failure| {
+                                    failure.item_id == item.item_id
+                                        && failure.reason_code == "approval_repeat_limit"
+                                })
+                            }
+                            PermissionDecisionSource::SystemDecision { reason_code, .. } => {
+                                reason_code == "approval_repeat_limit"
+                            }
+                            _ => false,
+                        },
                         denial: match &event.decision_source {
                             PermissionDecisionSource::AutomaticReview { reviews, .. }
                                 if matches!(item.decision, PermissionItemDecision::Deny) =>
@@ -1955,6 +1970,7 @@ mod tests {
             actor: PermissionDecisionActor::AiApproval,
             items: vec![
                 PermissionItemDisposition {
+                    review_limited: false,
                     denial: None,
                     item_id: "write-report".into(),
                     approved: true,
@@ -1962,6 +1978,7 @@ mod tests {
                     reason_code: None,
                 },
                 PermissionItemDisposition {
+                    review_limited: false,
                     denial: None,
                     item_id: "other-item".into(),
                     approved: false,

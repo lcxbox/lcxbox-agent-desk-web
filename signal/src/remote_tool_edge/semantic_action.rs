@@ -1235,6 +1235,9 @@ impl SignalAiAgentTools {
                 let closure = match &review {
                     crate::agent_approval_concrete::ConcreteReviewResult::NotRequired
                     | crate::agent_approval_concrete::ConcreteReviewResult::Approved => None,
+                    crate::agent_approval_concrete::ConcreteReviewResult::Limited => {
+                        Some("ai_review_limited")
+                    }
                     crate::agent_approval_concrete::ConcreteReviewResult::Denied(_) => {
                         Some("ai_review_denied")
                     }
@@ -1272,6 +1275,13 @@ impl SignalAiAgentTools {
                         )
                     })?;
                     return Ok(match review {
+                        crate::agent_approval_concrete::ConcreteReviewResult::Limited => {
+                            ExecOutcome::Rejected {
+                                reason: Some(desk_diagnose_core::seam::ExecReason::Server(
+                                    desk_diagnose_core::approval_review::denial::LIMIT_REASON,
+                                )),
+                            }
+                        }
                         crate::agent_approval_concrete::ConcreteReviewResult::Denied(reason) => {
                             ExecOutcome::ReviewDenied { reason }
                         }

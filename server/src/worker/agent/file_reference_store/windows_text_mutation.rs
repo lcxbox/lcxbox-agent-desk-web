@@ -271,8 +271,7 @@ fn replace(
             {
                 return Ok((false, None));
             }
-            let file =
-                issue_opened_with_lifetime(&path, opened, DURABLE_ARTIFACT_REF_TTL_SECS, true)?;
+            let file = issue_opened(&path, opened, Retention::Durable)?;
             Some(CreatedTextArtifact {
                 file,
                 file_name: name.clone(),
@@ -417,7 +416,7 @@ fn recreate(
             return Err(conflict());
         }
         staged_file = None;
-        let file = issue_opened_with_lifetime(&path, opened, DURABLE_ARTIFACT_REF_TTL_SECS, true)?;
+        let file = issue_opened(&path, opened, Retention::Durable)?;
         Ok(CreatedTextArtifact {
             file,
             file_name: name.into(),

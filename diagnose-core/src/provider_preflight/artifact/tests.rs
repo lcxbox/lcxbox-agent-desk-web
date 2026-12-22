@@ -326,5 +326,29 @@ fn document_conversion_binds_both_resources_and_the_earliest_expiry_on_both_host
             )
             .is_err()
         );
+
+        let mut concrete = source.clone();
+        concrete.expires_at.clear();
+        let mut parent = directory();
+        parent.expires_at.clear();
+        let after_wait = |source: &ObjectRef, parent: &ObjectRef| {
+            ArtifactCallPreflight::build_document(
+                &registry,
+                surface,
+                &action,
+                source,
+                None,
+                parent,
+                NOW + 86_400_001,
+            )
+        };
+        let plan = after_wait(&concrete, &parent).unwrap();
+        assert_eq!(plan.resource_scope().len(), 2);
+        assert_eq!(plan.valid_until_unix_ms(), u64::MAX);
+        parent.expires_at = "bad".into();
+        assert!(after_wait(&concrete, &parent).is_err());
+        parent.expires_at.clear();
+        concrete.expires_at = "bad".into();
+        assert!(after_wait(&concrete, &parent).is_err());
     }
 }

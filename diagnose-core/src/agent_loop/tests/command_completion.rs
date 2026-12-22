@@ -439,7 +439,7 @@ impl ToolSeam for DenyingTools {
 /// After two refusals one tool stops reaching the reviewer, a different tool still
 /// does, and a new owner input starts over.
 #[tokio::test]
-async fn repeated_review_denials_stop_that_tool_until_the_owner_replies() {
+async fn review_denials_use_the_authoritative_claim_and_preserve_demand_on_resume() {
     let sess = MemSession::default();
     let owner_scope = scope();
     let session = PersistedAgentSession::new("conv", "actor", "device", 1, owner_scope, "now");
@@ -479,14 +479,14 @@ async fn repeated_review_denials_stop_that_tool_until_the_owner_replies() {
         outcome,
         LoopOutcome::Answered("Please decide how to proceed.".into())
     );
-    assert_eq!(*calls.borrow(), vec!["ui", "ui", "other"]);
+    assert_eq!(*calls.borrow(), vec!["ui", "ui", "ui", "other"]);
     let mut stored = sess.inner.borrow().clone().unwrap();
-    let blocked = stored
+    let third = stored
         .conversation
         .iter()
         .find(|message| message.tool_call_id.as_deref() == Some("c3"))
         .unwrap();
-    assert!(blocked.text.contains("ask how to proceed"));
+    assert!(third.text.contains("reason_code=exceeds_task"));
     // An unlabelled proposing output cannot vouch for the reviewer's text: the
     // refusal shows the closed code and its guidance, as server text.
     let refused = stored
@@ -507,10 +507,9 @@ async fn repeated_review_denials_stop_that_tool_until_the_owner_replies() {
             .as_ref()
             .is_none_or(|label| !label.envelope_id.starts_with("unverified-result-"))
     );
-    assert_eq!(stored.review_denials["ui"], 2);
-    assert_eq!(stored.review_denials["other"], 1);
+    let original = stored.review_request_turn_id.clone();
     stored.adopt_trigger(crate::session::TriggerOrigin::PermissionDecision, "t2");
-    assert_eq!(stored.review_denials["ui"], 2);
+    assert_eq!(stored.review_request_turn_id, original);
     stored.adopt_trigger(crate::session::TriggerOrigin::User, "t3");
-    assert!(stored.review_denials.is_empty());
+    assert_eq!(stored.review_request_turn_id, "t3");
 }

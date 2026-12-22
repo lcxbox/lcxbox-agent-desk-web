@@ -218,6 +218,7 @@ pub async fn steer_ai_agent_main_request(
 )]
 #[post("/my/ai-agent-session/requests/cancel")]
 pub async fn cancel_ai_agent_main_request(
+    connection_map: web::Data<SharedConnectionMap>,
     body: web::Json<AiAgentMainRequestCancelBody>,
 ) -> Result<HttpResponse, DeskSignalError> {
     if !valid_id(&body.session) || !valid_id(&body.request_id) {
@@ -229,6 +230,9 @@ pub async fn cancel_ai_agent_main_request(
         crate::entity::agent_main_request::Entity,
     )
     .await?;
+    let release =
+        main_request::queued_terminal_selection(&txn, &actor, &body.session, &body.request_id)
+            .await;
     let result = main_request::cancel_owner_request(
         &txn,
         &actor,
@@ -241,6 +245,25 @@ pub async fn cancel_ai_agent_main_request(
         txn.commit().await?;
     } else {
         txn.rollback().await?;
+    }
+    if result.is_ok()
+        && let Some((device, selection)) = release
+    {
+        let connection = connection_map
+            .read()
+            .await
+            .current_oss_server(&device)
+            .map(|state| state.model.connection_id.clone());
+        if let Some(connection) = connection {
+            let _ = crate::remote_tool_edge::directory::terminal_selection(
+                &connection_map,
+                &connection,
+                &actor,
+                &device,
+                selection,
+            )
+            .await;
+        }
     }
     response(result)
 }

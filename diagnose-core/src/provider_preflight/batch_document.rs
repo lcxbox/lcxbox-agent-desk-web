@@ -122,11 +122,7 @@ fn expiry(reference: &ObjectRef, now: u64) -> Result<u64, AgentError> {
     {
         return Err(denied());
     }
-    desk_utils::datetime::parse_rfc3339(&reference.expires_at)
-        .ok()
-        .and_then(|date| u64::try_from(desk_utils::datetime::unix_millis(date)).ok())
-        .filter(|expiry| *expiry > now)
-        .ok_or_else(denied)
+    crate::object_lifetime::current_until(reference, now).ok_or_else(denied)
 }
 fn denied() -> AgentError {
     AgentError {

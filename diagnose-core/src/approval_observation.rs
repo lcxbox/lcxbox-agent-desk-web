@@ -29,6 +29,7 @@ pub enum ReviewOutcome {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ReviewReason {
+    RepeatedAction,
     Configuration,
     Provider,
     Transport,
@@ -300,7 +301,9 @@ impl ReviewTracking {
             _ => match self.snapshot.reason {
                 Some(ReviewReason::Revoked) => ReviewOutcome::Cancelled,
                 Some(ReviewReason::SourceChanged) => ReviewOutcome::Superseded,
-                Some(ReviewReason::Budget | ReviewReason::Policy) => ReviewOutcome::PolicyBlocked,
+                Some(
+                    ReviewReason::Budget | ReviewReason::Policy | ReviewReason::RepeatedAction,
+                ) => ReviewOutcome::PolicyBlocked,
                 Some(
                     ReviewReason::CandidateExpired
                     | ReviewReason::SourceExpired

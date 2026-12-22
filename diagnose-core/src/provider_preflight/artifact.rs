@@ -66,8 +66,10 @@ pub fn validate_text_create_completion(
         && file.media_type == TEXT_ARTIFACT_MEDIA_TYPE
         && file.size_bytes == content_utf8.len() as u64
         && file.digest_sha256 == format!("{:x}", Sha256::digest(content_utf8.as_bytes()))
-        && desk_utils::datetime::parse_rfc3339(&file.file.expires_at)
-            .is_ok_and(|expiry| desk_utils::datetime::unix_millis(expiry) > now_unix_ms)
+        && u64::try_from(now_unix_ms)
+            .ok()
+            .and_then(|now| crate::object_lifetime::current_until(&file.file, now))
+            .is_some()
     {
         return Ok(());
     }
@@ -568,13 +570,12 @@ impl ArtifactCallPreflight {
         )
         .ok_or_else(unavailable)?
         .operations;
-        let valid_until_unix_ms = [source, destination]
-            .iter()
-            .filter_map(|reference| desk_utils::datetime::parse_rfc3339(&reference.expires_at).ok())
-            .filter_map(|value| u64::try_from(desk_utils::datetime::unix_millis(value)).ok())
-            .min()
-            .filter(|expiry| *expiry > now_unix_ms)
-            .ok_or_else(unavailable)?;
+        let valid_until_unix_ms = crate::object_lifetime::current_until(source, now_unix_ms)
+            .ok_or_else(unavailable)?
+            .min(
+                crate::object_lifetime::current_until(destination, now_unix_ms)
+                    .ok_or_else(unavailable)?,
+            );
         Ok(Self {
             target: destination.clone(),
             action,

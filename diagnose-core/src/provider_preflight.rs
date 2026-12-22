@@ -111,10 +111,8 @@ impl BrowserCallPreflight {
         {
             return Err(unavailable());
         }
-        let expiry = desk_utils::datetime::parse_rfc3339(&browser_surface.expires_at)
-            .ok()
-            .and_then(|time| u64::try_from(desk_utils::datetime::unix_millis(time)).ok())
-            .filter(|expiry| now_unix_ms > 0 && *expiry > now_unix_ms)
+        let expiry = crate::object_lifetime::current_until(browser_surface, now_unix_ms)
+            .filter(|_| now_unix_ms > 0)
             .ok_or_else(unavailable)?;
         let request = browser_action_from_call(call, server_call_id)?;
         if ComputerActionKind::Browser(request.clone()).required_capability()

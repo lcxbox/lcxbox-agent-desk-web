@@ -731,13 +731,9 @@ pub(super) fn build(
     let resource_scope = restore_resources(&record.entries);
     let mut valid_until_unix_ms = u64::MAX;
     for read in active.iter().filter_map(|e| e.overwrite.as_ref()) {
-        let expiry = desk_utils::datetime::parse_rfc3339(&read.file.expires_at)
-            .ok()
-            .and_then(|dt| u64::try_from(desk_utils::datetime::unix_millis(dt)).ok())
-            .filter(|expiry| *expiry > now)
-            .ok_or_else(|| {
-                invalid("The approved overwrite read has expired. Read the file again.")
-            })?;
+        let expiry = crate::object_lifetime::current_until(&read.file, now).ok_or_else(|| {
+            invalid("The approved overwrite read has expired. Read the file again.")
+        })?;
         valid_until_unix_ms = valid_until_unix_ms.min(expiry);
     }
     let action = FilePatchAction::RestoreChanges {

@@ -1253,6 +1253,35 @@ pub(crate) fn decode_receipt(
     })
 }
 
+/// Capture only terminal selection metadata before cancellation clears the
+/// frozen payload. Callers release it after the cancellation commits.
+pub async fn queued_terminal_selection(
+    db: &impl ConnectionTrait,
+    actor: &str,
+    conversation: &str,
+    request_id: &str,
+) -> Option<(
+    String,
+    desk_agent_protocol::computer_use::TerminalOutputSelection,
+)> {
+    let row = load(db, actor, conversation, request_id).await.ok()??;
+    if row.state != QUEUED {
+        return None;
+    }
+    let input = FrozenRequestInput::decode(&row).ok()?;
+    let selected = input
+        .reads
+        .terminal_outputs
+        .iter()
+        .find(|item| item.client_request_id == row.client_message_id)?;
+    Some((
+        input.device_id,
+        desk_agent_protocol::computer_use::TerminalOutputSelection::Release {
+            selection_id: selected.attachment_id.clone(),
+        },
+    ))
+}
+
 /// Compare against the live queued state. A retry of a successful cancellation
 /// returns the same receipt; activation and cancellation cannot both commit.
 pub async fn cancel_owner_request(

@@ -1,4 +1,4 @@
-//! Owner bootstrap resolution, without a file-content read or a tool grant.
+//! Owner metadata selection without a content read or a tool grant.
 
 use super::*;
 use desk_agent_protocol::computer_use::FileDirectoryResolveOutput;
@@ -24,6 +24,84 @@ pub(crate) async fn resolve_candidate(
     {
         return Err(fail());
     }
+    match request_selection(
+        connections,
+        target_connection_id,
+        actor_id,
+        device_id,
+        ContextKind::FileDirectoryResolve(candidate.clone()),
+    )
+    .await?
+    {
+        ReadContextOutput::FileDirectoryResolve(value) => Ok(value),
+        _ => Err(fail()),
+    }
+}
+
+pub(crate) async fn terminal_selection(
+    connections: &SharedConnectionMap,
+    target_connection_id: &str,
+    actor_id: &str,
+    device_id: &str,
+    selection: desk_agent_protocol::computer_use::TerminalOutputSelection,
+) -> Result<(), AgentError> {
+    let expected = selection.selection_id().to_owned();
+    match request_selection(
+        connections,
+        target_connection_id,
+        actor_id,
+        device_id,
+        ContextKind::TerminalOutputSelection(selection),
+    )
+    .await?
+    {
+        ReadContextOutput::TerminalOutputSelected(id) if id == expected => Ok(()),
+        _ => Err(error(
+            AgentErrorKind::InvalidInput,
+            "Invalid terminal selection receipt",
+            false,
+            false,
+        )),
+    }
+}
+
+async fn request_selection(
+    connections: &SharedConnectionMap,
+    target_connection_id: &str,
+    actor_id: &str,
+    device_id: &str,
+    kind: ContextKind,
+) -> Result<ReadContextOutput, AgentError> {
+    let release = matches!(
+        &kind,
+        ContextKind::TerminalOutputSelection(
+            desk_agent_protocol::computer_use::TerminalOutputSelection::Release { .. }
+        )
+    );
+    let (adapter, capability, reason, operation) =
+        if matches!(kind, ContextKind::TerminalOutputSelection(_)) {
+            (
+                "agent-terminal-selection",
+                Capability::TerminalOutputRead,
+                "Update owner terminal selection without reading output",
+                "terminal output selection",
+            )
+        } else {
+            (
+                "agent-directory-selection",
+                Capability::FileMetadataRead,
+                "Resolve owner directory candidate without listing contents",
+                "directory resolution",
+            )
+        };
+    let fail = || {
+        error(
+            AgentErrorKind::InvalidInput,
+            format!("Invalid {operation} receipt"),
+            false,
+            true,
+        )
+    };
     let request_id = uuid::Uuid::new_v4().to_string();
     let expiry = desk_agent_data_store::datetime::utc_now()
         + desk_agent_data_store::datetime::database_interval(jiff::SignedDuration::from_secs(30));
@@ -44,22 +122,20 @@ pub(crate) async fn resolve_candidate(
             caller_type: CallerType::Human,
             model_provider: None,
             model_name: None,
-            adapter: Some("agent-directory-selection".into()),
+            adapter: Some(adapter.into()),
         },
         scope: AgentScope {
-            granted: vec![Capability::FileMetadataRead],
+            granted: vec![capability],
             expires_at: Some(expiry.to_rfc3339()),
-            policy_name: Some("agent-directory-selection".into()),
+            policy_name: Some(adapter.into()),
         },
         operation: AgentOperation {
             risk_hint: None,
-            input: OperationInput::ReadContext(ReadContextInput {
-                kind: ContextKind::FileDirectoryResolve(candidate.clone()),
-            }),
+            input: OperationInput::ReadContext(ReadContextInput { kind }),
         },
         audit: AuditMeta {
             approval_id: None,
-            reason: Some("Resolve owner directory candidate without listing contents".into()),
+            reason: Some(reason.into()),
         },
     }
     .try_into()
@@ -88,12 +164,12 @@ pub(crate) async fn resolve_candidate(
         target.session.write().await.text(text).await.map_err(|_| {
             error(
                 AgentErrorKind::TransportError,
-                "Directory resolution could not be sent",
+                format!("The {operation} could not be sent"),
                 true,
                 true,
             )
         })?;
-        let wait = Duration::from_secs(30);
+        let wait = Duration::from_secs(if release { 2 } else { 30 });
         let output = tokio::time::timeout(wait, rx)
             .await
             .map_err(|_| {
@@ -101,7 +177,7 @@ pub(crate) async fn resolve_candidate(
                     AgentErrorKind::Timeout,
                     desk_diagnose_core::device_privacy_prompt::remote_wait_timeout(
                         desk_diagnose_core::device_privacy_prompt::Waiter::Device,
-                        "directory resolution",
+                        operation,
                         wait,
                     ),
                     true,
@@ -111,15 +187,13 @@ pub(crate) async fn resolve_candidate(
             .map_err(|_| {
                 error(
                     AgentErrorKind::TransportError,
-                    "Directory resolution disconnected",
+                    format!("The {operation} disconnected"),
                     true,
                     true,
                 )
             })??;
         match output.outcome {
-            AgentOutcome::Ok(OperationOutput::ReadContext(
-                ReadContextOutput::FileDirectoryResolve(output),
-            )) => Ok(output),
+            AgentOutcome::Ok(OperationOutput::ReadContext(output)) => Ok(output),
             AgentOutcome::Err(error) => Err(error),
             _ => Err(fail()),
         }

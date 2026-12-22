@@ -378,6 +378,9 @@ pub(super) async fn run<F: FnMut() -> String>(
     // durable mutating task instead of treating the whole
     // agent batch as an unknown execution.
     deps.session_seam.save(session).await?;
+    if ok && call.name == terminal_input::TOOL && terminal_input::owns(deps, &call.id) {
+        deps.tools.release_terminal_output(&call.id).await;
+    }
     flush_pending_wait_ends(deps, session, pending_wait_ends);
     let completion_ms = u64::try_from(completion_started.elapsed().as_millis()).unwrap_or(u64::MAX);
     if tool_observation.is_active() {

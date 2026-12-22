@@ -771,6 +771,7 @@ pub fn summarize_output(output: &OperationOutput) -> String {
                 o.statistics.len(),
                 if o.truncated { " (truncated)" } else { "" }
             ),
+            R::TerminalOutputSelected(_) => "terminal snapshot selection updated".to_owned(),
             R::TerminalOutputInspect(o) => format!(
                 "terminal.output.read: {} entries{}",
                 o.entries.len(),

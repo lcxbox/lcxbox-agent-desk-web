@@ -182,11 +182,8 @@ pub(crate) fn created_source<'a>(
         .ok()
         .and_then(|completion| created_artifact(&call.name, completion))
         .ok_or_else(|| invalid("creation receipt has no verified artifact"))?;
-    let expiry = desk_utils::datetime::parse_rfc3339(&artifact.file.expires_at)
-        .map_err(|_| invalid("artifact expiry is invalid"))?;
-    if desk_utils::datetime::unix_millis(expiry) <= now as i64 {
-        return Err(invalid("artifact expired"));
-    }
+    crate::object_lifetime::current_until(&artifact.file, now)
+        .ok_or_else(|| invalid("artifact expired or invalid"))?;
     Ok((message, artifact))
 }
 

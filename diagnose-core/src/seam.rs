@@ -1181,6 +1181,10 @@ pub trait ToolSeam {
         ))
     }
 
+    /// Best-effort disposal after a durable read receipt or rejection. Lost
+    /// acknowledgements are bounded by the device's selection deadline.
+    async fn release_terminal_output(&self, _selection_id: &str) {}
+
     /// Immutable selection loaded from the accepted input, not available attachments.
     /// Durable runtimes independently recheck this evidence before dispatch.
     fn original_read_context(&self) -> Option<&crate::input_read_context::ReadContextSelection> {

@@ -517,6 +517,13 @@ fn validate_output(
             Ok(())
         };
     };
+    let current = |reference| {
+        desk_diagnose_core::object_lifetime::current_until(
+            reference,
+            jiff::Timestamp::now().as_millisecond() as u64,
+        )
+        .is_some()
+    };
     match (action, output) {
         (ComputerActionKind::Browser(request), ComputerActionOutput::Browser(result)) => {
             result.validate().map_err(|_| invalid())?;
@@ -547,7 +554,10 @@ fn validate_output(
                 }
                 _ => return Err(invalid()),
             };
-            if &artifact.file_name != expected || (verified && !completed.facts[0].changed) {
+            if !current(&artifact.file)
+                || &artifact.file_name != expected
+                || (verified && !completed.facts[0].changed)
+            {
                 return Err(invalid());
             }
         }
@@ -577,8 +587,7 @@ fn validate_output(
                 || out.total_bytes != *total_bytes
                 || out.directory.object_kind
                     != desk_agent_protocol::computer_use::ObjectKind::Directory
-                || !desk_utils::datetime::parse_rfc3339(&out.directory.expires_at)
-                    .is_ok_and(|ts| ts > jiff::Timestamp::now())
+                || !current(&out.directory)
             {
                 return Err(invalid());
             }
@@ -588,7 +597,8 @@ fn validate_output(
             ComputerActionOutput::DocumentArtifact(document),
         ) => {
             document.artifact.validate().map_err(|_| invalid())?;
-            if document.conversion != action.conversion.kind
+            if !current(&document.artifact.file)
+                || document.conversion != action.conversion.kind
                 || document.artifact.file_name != action.output_name
                 || action
                     .expected_source_sha256

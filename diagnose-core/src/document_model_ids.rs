@@ -205,13 +205,8 @@ fn resolve_id(
 }
 
 fn validate_lifetime(reference: &ObjectRef, now: u64) -> Result<(), AgentError> {
-    if !reference.object_kind.is_lifecycle_bound() {
-        let expiry = desk_utils::datetime::parse_rfc3339(&reference.expires_at)
-            .map_err(|_| invalid("object expiry is invalid"))?;
-        if desk_utils::datetime::unix_millis(expiry) <= now as i64 {
-            return Err(invalid("object observation expired"));
-        }
-    }
+    crate::object_lifetime::current_until(reference, now)
+        .ok_or_else(|| invalid("object observation expired"))?;
     Ok(())
 }
 

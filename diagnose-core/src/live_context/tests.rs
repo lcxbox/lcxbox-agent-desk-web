@@ -209,7 +209,7 @@ fn live_metadata_keeps_original_destination_expiry_and_does_not_grant_tools() {
 }
 
 #[test]
-fn live_metadata_uses_matching_edge_reference_expiry_beyond_readiness_heartbeat() {
+fn live_metadata_preserves_the_selection_beyond_the_front_document_deadline() {
     let mut readiness = readiness();
     let reference_expiry = "2026-08-31T00:05:00Z";
     readiness.context_references = vec![ComputerUseContextReference {
@@ -228,11 +228,13 @@ fn live_metadata_uses_matching_edge_reference_expiry_beyond_readiness_heartbeat(
     )
     .unwrap();
 
+    let expiry = desk_utils::datetime::parse_rfc3339(reference_expiry)
+        .map(desk_utils::datetime::unix_millis)
+        .unwrap() as u64;
+    assert!(selection.candidates[0].is_active_at(expiry + 1));
     assert_eq!(
-        selection.candidates[0].expires_at_unix_ms,
-        desk_utils::datetime::parse_rfc3339(reference_expiry)
-            .map(desk_utils::datetime::unix_millis)
-            .unwrap() as u64
+        readiness.context_references[0].object_ref.expires_at,
+        reference_expiry
     );
     assert!(
         selection.candidates[0].expires_at_unix_ms

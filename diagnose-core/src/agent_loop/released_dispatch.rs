@@ -683,6 +683,10 @@ fn refusal(
         .map(|r| r.state);
     Some(match item {
         Some(item) if item.approved => return None,
+        Some(item) if item.actor == Actor::System && item.review_limited => (
+            ModelContent::constant(crate::approval_review::denial::LIMIT_REASON),
+            ToolStatus::NotExecuted,
+        ),
         Some(item) if item.actor == Actor::Owner => (
             ModelContent::constant("not executed: the owner refused this call"),
             ToolStatus::Denied,
@@ -1124,6 +1128,24 @@ mod tests {
             !text.contains(raw_secret_reviewer_text),
             "raw reviewer text must never be written into persisted tool result"
         );
+        let mut local = decided_event.clone();
+        local.decision_source = PermissionDecisionSource::AutomaticReview {
+            delegation_id: "del-1".into(),
+            delegation_revision: 1,
+            reviews: vec![],
+            failures: vec![crate::dynamic_run::SystemPermissionDecisionEvidence {
+                item_id: "call".into(),
+                candidate_id: Some("local".into()),
+                reason_code: "approval_repeat_limit".into(),
+                reason: crate::approval_review::denial::LIMIT_REASON.into(),
+            }],
+            goal_binding: None,
+        };
+        session.permission_decisions[0] = PermissionDecisionProjection::from_event(&local).unwrap();
+        let (content, status) = refusal(&session, "req-1", "call").unwrap();
+        assert_eq!(status, ToolStatus::NotExecuted);
+        assert_eq!(content.text(), crate::approval_review::denial::LIMIT_REASON);
+        assert!(content.review_feedback.is_none());
     }
 
     #[test]

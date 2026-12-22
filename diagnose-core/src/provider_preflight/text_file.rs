@@ -1288,14 +1288,10 @@ impl ResultFileRead {
         {
             return Err(unavailable());
         }
-        let expiry = desk_utils::datetime::parse_rfc3339(&evidence.reference.expires_at)
-            .ok()
-            .and_then(|t| u64::try_from(desk_utils::datetime::unix_millis(t)).ok())
+        // The new read has its own dispatch deadline. The original receipt must
+        // still be usable, but cannot extend the lifetime of the new observation.
+        let expiry = crate::object_lifetime::current_until(&evidence.reference, now)
             .ok_or_else(unavailable)?;
-        // This operation obtains new bytes under a new read grant. The old
-        // receipt must be valid when resolving its reference (above), but its
-        // remaining model-retention window is not the new observation's TTL.
-        // Hosts additionally cap this by the current read grant's expiry.
         let valid_until_unix_ms = expiry.min(now.saturating_add(120_000));
         if now == 0 || now >= valid_until_unix_ms {
             return Err(unavailable());
@@ -1942,14 +1938,7 @@ impl TextMutationPreflight {
         }
         action.validate_text_mutation().map_err(|_| unavailable())?;
         let expiry = |reference: &ObjectRef| {
-            if reference.object_kind == ObjectKind::Directory {
-                return Ok(u64::MAX);
-            }
-            desk_utils::datetime::parse_rfc3339(&reference.expires_at)
-                .ok()
-                .and_then(|time| u64::try_from(desk_utils::datetime::unix_millis(time)).ok())
-                .filter(|time| *time > now_unix_ms)
-                .ok_or_else(unavailable)
+            crate::object_lifetime::current_until(reference, now_unix_ms).ok_or_else(unavailable)
         };
         let valid_until_unix_ms = expiry(&directory)?.min(expiry(&evidence.reference)?);
         Ok(Self {

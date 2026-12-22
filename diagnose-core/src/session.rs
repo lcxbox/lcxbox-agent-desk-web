@@ -41,7 +41,7 @@ use crate::context_attachment::{
 use crate::model_context::{ContextNotice, MAX_CONTEXT_NOTICES, ModelContextState};
 use crate::replay::{ReplayDisposition, ReplayUnavailableReason};
 
-pub const CONVERSATION_SCHEMA_VERSION: u16 = 67;
+pub const CONVERSATION_SCHEMA_VERSION: u16 = 68;
 /// Opaque replay is bounded independently from visible transcript text.
 pub const MAX_REPLAY_ENVELOPE_BYTES: usize = 256 * 1024;
 pub const MAX_SESSION_REPLAY_BYTES: usize = 2 * 1024 * 1024;
@@ -844,9 +844,8 @@ pub struct PersistedAgentSession {
     /// per-chain cap.
     #[serde(default)]
     pub automation_turns_used: u32,
-    /// Concrete AI review refusals per tool on the current chain, reset with it.
-    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
-    pub review_denials: std::collections::BTreeMap<String, u32>,
+    /// The demand that owns repeated-review accounting, stable over automatic resumes.
+    pub review_request_turn_id: String,
     /// A direct call paused for its own approval. It has no result yet and is
     /// not reported as unclosed: nothing is running for it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1980,7 +1979,7 @@ impl PersistedAgentSession {
             no_review_eligible: true,
             chain_id: String::new(),
             automation_turns_used: 0,
-            review_denials: Default::default(),
+            review_request_turn_id: String::new(),
             awaiting_permission: None,
             released_permission_call: None,
             released_in_claim: false,
@@ -3193,7 +3192,7 @@ impl PersistedAgentSession {
                     return;
                 }
                 self.automation_turns_used = 0;
-                self.review_denials.clear();
+                self.review_request_turn_id = turn_id.to_owned();
             }
             TriggerOrigin::PermissionDecision
             | TriggerOrigin::ProposalDecision
@@ -5661,9 +5660,12 @@ mod tests {
         assert_eq!(s.input_revision, input_revision);
         assert!(s.trigger_origin.allows_new_mutation());
 
+        assert_eq!(s.review_request_turn_id, "u1");
+
         // A new user turn supersedes the chain and resets the budget.
         s.adopt_trigger(TriggerOrigin::User, "u2");
         assert_eq!(s.chain_id, "u2");
+        assert_eq!(s.review_request_turn_id, "u2");
         assert_eq!(s.automation_turns_used, 0);
     }
 

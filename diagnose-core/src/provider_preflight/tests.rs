@@ -367,3 +367,34 @@ fn outlook_handoff_pins_application_destination_and_manual_compose_request() {
         );
     }
 }
+
+#[test]
+fn browser_connection_identity_survives_old_lease_duration() {
+    let mut selected = surface();
+    selected.expires_at.clear();
+    let registry = crate::ai_agent::ai_agent_provider_registry();
+    for product in [
+        ProductSurface::OssPersonalOwner,
+        ProductSurface::ManagerPersonalOwner,
+    ] {
+        let build = |surface: &ObjectRef| {
+            BrowserCallPreflight::build(
+                &registry,
+                product,
+                &open(),
+                "browser-call",
+                surface,
+                now() + 3_600_000,
+            )
+        };
+        let original = build(&selected).unwrap();
+        let mut replacement = selected.clone();
+        replacement.snapshot_id.push_str("-reconnected");
+        assert_ne!(
+            original.resource_scope,
+            build(&replacement).unwrap().resource_scope
+        );
+        replacement.expires_at = "broken".into();
+        assert!(build(&replacement).is_err());
+    }
+}

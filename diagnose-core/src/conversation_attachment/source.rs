@@ -59,6 +59,7 @@ pub fn source_format(output: &OperationOutput) -> SourceFormat {
             | ReadContextOutput::DocumentLiveInspect(_)
             | ReadContextOutput::PresentationLiveInspect(_)
             | ReadContextOutput::FileMetadataInspect(_)
+            | ReadContextOutput::TerminalOutputSelected(_)
             | ReadContextOutput::FileDirectoryResolve(_)
             | ReadContextOutput::FileContentSearch(_)
             | ReadContextOutput::SpreadsheetFileInspect(_)

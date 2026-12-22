@@ -213,15 +213,10 @@ async fn plan_call(
     }) {
         return None;
     }
-    if crate::permission_tools::unchanged_ai_denied_item(
-        &session.permission_requests,
-        &session.permission_decisions,
-        &request,
-    )
-    .is_some()
-        || session.permission_requests.iter().any(|existing| {
-            crate::permission_tools::equivalent_permission_request(existing, &request)
-        })
+    if session
+        .permission_requests
+        .iter()
+        .any(|existing| crate::permission_tools::equivalent_permission_request(existing, &request))
     {
         return None;
     }

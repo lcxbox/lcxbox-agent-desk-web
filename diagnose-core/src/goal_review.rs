@@ -30,6 +30,7 @@ pub struct GoalReviewDecision {
 pub fn failure_reason(reason: crate::approval_observation::ReviewReason) -> String {
     use crate::approval_observation::ReviewReason;
     match reason {
+        ReviewReason::RepeatedAction => crate::approval_review::denial::LIMIT_REASON.into(),
         ReviewReason::SourceExpired => "AI goal approval could not start because the originating task reached its deadline. No goal or device operation was authorized.".into(),
         ReviewReason::TaskExpired => "AI goal approval could not start because the subagent reached its fixed deadline. No goal or device operation was authorized.".into(),
         ReviewReason::Budget => "AI goal approval could not start because the originating task's budget was exhausted. Send a new message to propose the goal again. No goal or device operation was authorized.".into(),
@@ -41,6 +42,7 @@ pub fn failure_reason(reason: crate::approval_observation::ReviewReason) -> Stri
 pub fn failure_code(reason: crate::approval_observation::ReviewReason) -> &'static str {
     use crate::approval_observation::ReviewReason;
     match reason {
+        ReviewReason::RepeatedAction => "approval_repeat_limit",
         ReviewReason::Budget => "goal_budget_exhausted",
         ReviewReason::SourceExpired | ReviewReason::TaskExpired => "goal_task_expired",
         ReviewReason::SourceChanged => "goal_task_changed",
@@ -65,6 +67,7 @@ pub fn append_receipt(
     if let crate::dynamic_run::PermissionDecisionSource::SystemDecision { reason_code, .. } = source
     {
         let guidance = match reason_code.as_str() {
+            "approval_repeat_limit" => crate::approval_review::denial::LIMIT_REASON,
             "goal_budget_exhausted" => {
                 "The goal was not opened because the originating task's budget was exhausted. Send a new message to propose the goal again."
             }

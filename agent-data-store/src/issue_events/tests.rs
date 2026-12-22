@@ -692,7 +692,7 @@ async fn routed_work_uses_the_first_comment_and_header_without_expanding_origina
     );
     work.adopt_trigger(TriggerOrigin::IssueSubscription, "first-turn");
     work.automation_turns_used = 3;
-    work.review_denials.insert("execute".into(), 2);
+    work.review_request_turn_id = "execute".into();
     let native_before = work.clone();
     let mut followup = first.clone();
     followup.comment_id += 1;

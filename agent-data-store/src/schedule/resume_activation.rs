@@ -51,6 +51,7 @@ pub async fn resume_task_on<
 /// Who decided a pending AI proposal. Both decisions use the same path.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProposalDecider {
+    ReviewLimit,
     Owner,
     /// The delegated approval reviewer; its reason reaches the model only
     /// when its provenance can be verified.
@@ -372,10 +373,15 @@ pub async fn record_decision_on<C: ConnectionTrait, H: ScheduleHostStores<C>>(
         "authority": "calendar_only_no_tool_permissions",
         "decided_by": match decider {
             Some(ProposalDecider::Ai(_)) => "approval_ai",
+            Some(ProposalDecider::ReviewLimit) => "system",
             Some(ProposalDecider::Owner) | None => "owner",
         },
-        "reason": ai.map(|ai| &ai.reason),
-        "reason_code": ai.map(|ai| &ai.reason_code),
+        "reason": if matches!(decider, Some(ProposalDecider::ReviewLimit)) {
+            Some(desk_diagnose_core::approval_review::denial::LIMIT_REASON)
+        } else { ai.map(|ai| ai.reason.as_str()) },
+        "reason_code": if matches!(decider, Some(ProposalDecider::ReviewLimit)) {
+            Some("approval_repeat_limit")
+        } else { ai.map(|ai| ai.reason_code.as_str()) },
         "instruction": "This server receipt is the final decision. Do not request another chat confirmation. Ordinary chat does not cancel an enabled task. Every run approves its device actions separately."})
     .to_string();
     let last_labelled = session

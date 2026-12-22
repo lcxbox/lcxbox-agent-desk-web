@@ -61,10 +61,7 @@ pub fn validate(
         || &artifact.file_name != name
         || artifact.media_type != mime
         || artifact.size_bytes > 16 * 1024 * 1024
-        || desk_utils::datetime::parse_rfc3339(&artifact.file.expires_at)
-            .ok()
-            .and_then(|value| u64::try_from(desk_utils::datetime::unix_millis(value)).ok())
-            .is_none_or(|expiry| expiry <= now)
+        || crate::object_lifetime::current_until(&artifact.file, now).is_none()
     {
         return Err(invalid());
     }

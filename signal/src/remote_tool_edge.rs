@@ -1150,6 +1150,19 @@ impl ToolSeam for SignalAiAgentTools {
         desk_diagnose_core::future::boxed(|| self.read_request_device(session, call)).await
     }
 
+    async fn release_terminal_output(&self, selection_id: &str) {
+        let _ = directory::terminal_selection(
+            &self.connections,
+            &self.target_connection_id,
+            &self.actor_id,
+            &self.target_device_id,
+            desk_agent_protocol::computer_use::TerminalOutputSelection::Release {
+                selection_id: selection_id.into(),
+            },
+        )
+        .await;
+    }
+
     fn original_read_context(
         &self,
     ) -> Option<&desk_diagnose_core::input_read_context::ReadContextSelection> {

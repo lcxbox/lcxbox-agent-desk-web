@@ -356,6 +356,7 @@ async fn resuming_a_read_after_an_unconfirmed_write_never_runs_a_preapproved_sav
                 input_revision: session.input_revision,
                 actor: PermissionDecisionActor::Owner,
                 items: vec![PermissionItemDisposition {
+                    review_limited: false,
                     denial: None,
                     item_id: call.into(),
                     approved: true,

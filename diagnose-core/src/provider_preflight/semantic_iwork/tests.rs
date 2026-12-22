@@ -745,3 +745,33 @@ fn file_copy_calls_require_the_exact_selected_file_and_directory() {
         );
     }
 }
+
+#[test]
+fn observed_slide_survives_a_long_wait_but_never_extends_input_scope() {
+    let mut selection = original("inspect_live_presentation", reference(ObjectKind::Slide));
+    let mut target = derived_reference(ObjectKind::Slide);
+    target.expires_at.clear();
+    let call = ToolCall {
+        id: "observed-slide".into(),
+        name: "patch_live_presentation_slide".into(),
+        arguments_json: serde_json::json!({
+            "target": target,
+            "action": {"kind":"replace_slide_title","params":{"text":"New title"}}
+        })
+        .to_string(),
+    };
+    let build = |input: &ReadContextSelection| {
+        IworkCallPreflight::build_for_device(
+            &ai_agent_provider_registry(),
+            ProductSurface::ManagerPersonalOwner,
+            &call,
+            input,
+            &[],
+            "device",
+            NOW + 3_600_000,
+        )
+    };
+    assert_eq!(build(&selection).unwrap().target(), &target);
+    selection.expires_at = Some("2026-08-31T00:30:00Z".into());
+    assert!(build(&selection).is_err());
+}

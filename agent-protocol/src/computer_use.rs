@@ -89,6 +89,14 @@ impl ObjectKind {
     }
 }
 
+impl ObjectKind {
+    /// Concrete observations may bind a version without a wall-clock deadline.
+    /// This does not relax the same-snapshot requirement on document actions.
+    pub fn permits_untimed_reference(self) -> bool {
+        self != Self::TerminalOutput
+    }
+}
+
 /// Device-issued reference to an observed object. Desktop references follow native lifetimes.
 ///
 /// `token` is opaque to the model and must bind the native locator,
@@ -100,7 +108,7 @@ pub struct ObjectRef {
     pub token: String,
     pub snapshot_id: String,
     pub object_kind: ObjectKind,
-    /// Empty for lifecycle-bound objects; RFC3339 for other object types.
+    /// Empty for a concrete object bound to its lifetime or version. Timed selections carry RFC3339.
     /// This field never grants authority.
     pub expires_at: String,
 }
@@ -855,7 +863,30 @@ pub struct FileMetadataInspectOutput {
 #[derive(
     Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
 )]
+pub enum TerminalOutputSelection {
+    Pin {
+        reference: ObjectRef,
+        selection_id: String,
+    },
+    Release {
+        selection_id: String,
+    },
+}
+
+impl TerminalOutputSelection {
+    pub fn selection_id(&self) -> &str {
+        match self {
+            Self::Pin { selection_id, .. } | Self::Release { selection_id } => selection_id,
+        }
+    }
+}
+
+#[derive(
+    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
+)]
 pub struct TerminalOutputInspectParams {
+    /// One host-owned attachment ID per selected immutable output.
+    pub selection_ids: Vec<String>,
     pub roots: Vec<ObjectRef>,
     pub max_bytes: u32,
 }
@@ -2505,7 +2536,9 @@ fn validate_actions(
             ("after_intent", step.after_intent.as_str()),
             ("verification", step.verification.as_str()),
         ] {
-            if field != "object_ref.expires_at" || !step.target.object_kind.is_lifecycle_bound() {
+            if field != "object_ref.expires_at"
+                || !step.target.object_kind.permits_untimed_reference()
+            {
                 require_non_empty(field, value)?;
             }
         }
@@ -3077,7 +3110,6 @@ impl CreatedFileArtifactOutput {
         if self.file.object_kind != ObjectKind::File
             || self.file.token.is_empty()
             || self.file.snapshot_id.is_empty()
-            || self.file.expires_at.is_empty()
             || self.file_name.is_empty()
             || if self.media_type == office_batch::PPTX_MEDIA_TYPE {
                 !office_batch::valid_pptx_leaf(&self.file_name)
@@ -3312,7 +3344,8 @@ impl ComputerUseReadiness {
                 ),
             ] {
                 if field != "context_ref.expires_at"
-                    || !reference.object_ref.object_kind.is_lifecycle_bound()
+                    || !(reference.object_ref.object_kind.is_lifecycle_bound()
+                        || reference.object_ref.object_kind == ObjectKind::BrowserSurface)
                 {
                     require_non_empty(field, value)?;
                 }

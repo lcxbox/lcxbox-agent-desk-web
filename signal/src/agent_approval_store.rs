@@ -483,6 +483,32 @@ async fn permission_request_authority_on(
     .map_err(|_| invalid())
 }
 
+/// Check each key independently. Ordered batch decisions are never attributed to their steps.
+pub(crate) async fn review_limit_reached(
+    txn: &DatabaseTransaction,
+    keys: &desk_diagnose_core::approval_review::denial::DenialKeys,
+) -> Result<bool, DbErr> {
+    use desk_diagnose_core::approval_review::{
+        APPROVAL_REVIEW_STATUS_DENIED, denial::MAX_REVIEW_DENIALS_PER_ACTION,
+    };
+    use review_row::Column;
+    let counts: Vec<i64> = review_row::Entity::find()
+        .select_only()
+        .column_as(Column::Id.count(), "denials")
+        .filter(Column::Status.eq(APPROVAL_REVIEW_STATUS_DENIED))
+        .filter(
+            Column::DenialKey
+                .is_in(std::iter::once(keys.reviewed.clone()).chain(keys.steps.iter().cloned())),
+        )
+        .group_by(Column::DenialKey)
+        .into_tuple()
+        .all(txn)
+        .await?;
+    Ok(counts
+        .into_iter()
+        .any(|count| count >= MAX_REVIEW_DENIALS_PER_ACTION))
+}
+
 /// Claim and reserve one exact item in a single local write transaction. A
 /// duplicate candidate is never redialed: if an earlier dial outcome is unknown,
 /// recovery charges the reservation and hands the item to the owner.
@@ -514,7 +540,7 @@ pub async fn claim_permission_review(
     }
     let candidate_digest = candidate_sha256(candidate).map_err(|_| invalid())?;
     let txn = crate::db::begin_write(db, delegation_row::Entity).await?;
-    let (_, session) = session_on(
+    let (session_row, session) = session_on(
         &txn,
         &candidate.conversation_id,
         &candidate.owner_id,
@@ -585,8 +611,57 @@ pub async fn claim_permission_review(
         )
     })
     .await?;
-    // The first attempt carries no format feedback; its text matches the
-    // attempt state reserved below.
+    let denial_keys =
+        desk_diagnose_core::approval_review::denial::DenialKeys::for_candidate(&session, candidate);
+    if desk_diagnose_core::future::send_phase(|| review_limit_reached(&txn, &denial_keys)).await? {
+        use desk_diagnose_core::approval_observation::ReviewReason;
+        use desk_diagnose_core::approval_review::ApprovalSource;
+        if let ApprovalSource::DirectoryProposal { request_id } = &candidate.source {
+            let (code, reason) = desk_diagnose_core::approval_review::system_review_reason(
+                ReviewReason::RepeatedAction,
+            );
+            let decision = desk_diagnose_core::directory_review::DirectoryDecision {
+                source: PermissionDecisionSource::SystemDecision {
+                    reason_code: code.into(),
+                    reason: reason.into(),
+                },
+                reason: reason.into(),
+                candidate_id: None,
+            };
+            desk_diagnose_core::future::send_phase(|| {
+                save_directory_decision_on(
+                    &txn,
+                    &session_row,
+                    &session,
+                    request_id,
+                    false,
+                    decision,
+                    None,
+                    now_unix_ms,
+                )
+            })
+            .await?;
+            txn.commit().await?;
+            return Ok(None);
+        }
+        if let Some(reference) = candidate.source.proposal_ref() {
+            let assets = crate::agent_skills::assets::SignalSkillAssetPort::default();
+            desk_diagnose_core::future::send_phase(|| {
+                desk_agent_data_store::proposal_review::reject_repeated_on(
+                    &crate::schedule_store::SignalScheduleHost,
+                    &txn,
+                    &session,
+                    &reference,
+                    &assets,
+                )
+            })
+            .await
+            .map_err(schedule_error)?;
+            txn.commit().await?;
+            return Ok(None);
+        }
+        return Err(ReviewStartError::Unavailable(ReviewReason::RepeatedAction));
+    }
     let reserved_tokens = desk_diagnose_core::approval_usage::reviewer_token_reservation(
         &authorized
             .model_request_for_attempt(candidate, &Default::default())
@@ -665,6 +740,7 @@ pub async fn claim_permission_review(
         )?),
         source_kind: Set(source_kind.into()),
         source_id: Set(source_id),
+        denial_key: Set(Some(denial_keys.reviewed)),
         action_sha256: Set(candidate.action_sha256.clone()),
         candidate_sha256: Set(candidate_digest),
         decision_json: Set(None),
@@ -3317,4 +3393,67 @@ pub(crate) async fn permission_batch_hands_off_to_owner(
         }
     }
     Ok(false)
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn denial_keys_never_combine_independent_items_or_count_unavailable_reviewers() {
+    use desk_agent_data_store::entity_table::EntityTableExt;
+    use desk_diagnose_core::approval_review::denial::DenialKeys;
+    let db = crate::config::test_support::Database::connect("sqlite::memory:")
+        .await
+        .unwrap();
+    let schema = sea_orm::Schema::new(db.get_database_backend());
+    db.execute(&schema.entity_table(review_row::Entity))
+        .await
+        .unwrap();
+    let txn = db.begin().await.unwrap();
+    let keys = DenialKeys {
+        reviewed: "ab".into(),
+        steps: vec!["a".into(), "b".into()],
+    };
+    for (index, (key, status)) in [
+        ("a", "denied"),
+        ("b", "denied"),
+        ("a", "denied"),
+        ("a", "unavailable"),
+        ("a", "approved"),
+        ("ab", "denied"),
+        ("a", "denied"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        review_row::ActiveModel {
+            candidate_id: Set(format!("prior-{index}")),
+            conversation_id: Set("conversation".into()),
+            actor_id: Set("owner".into()),
+            device_id: Set("11".into()),
+            delegation_id: Set("delegation".into()),
+            model_config_revision: Set(1),
+            source_kind: Set("permission_item".into()),
+            source_id: Set(format!("item-{index}")),
+            denial_key: Set(Some(key.to_owned())),
+            action_sha256: Set("action".into()),
+            candidate_sha256: Set("candidate".into()),
+            status: Set(status.to_string()),
+            lease_epoch: Set(1),
+            reserved_tokens: Set(1),
+
+            expires_at: Set(100),
+            created_at: Set(1),
+            updated_at: Set(1),
+            ..Default::default()
+        }
+        .insert(&txn)
+        .await
+        .unwrap();
+
+        assert_eq!(review_limit_reached(&txn, &keys).await.unwrap(), index == 6);
+    }
+    let other = DenialKeys {
+        reviewed: "b".into(),
+        steps: vec![],
+    };
+    assert!(!review_limit_reached(&txn, &other).await.unwrap());
 }

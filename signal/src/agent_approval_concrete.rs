@@ -35,6 +35,7 @@ use crate::agent_approval_store::ClaimedPermissionReview;
 
 #[derive(Debug, Clone)]
 pub enum ConcreteReviewResult {
+    Limited,
     NotRequired,
     Approved,
     /// The reviewer's reason with what it saw, for provenance checks.
@@ -43,6 +44,7 @@ pub enum ConcreteReviewResult {
 }
 
 struct PreparedReview {
+    denial_keys: desk_diagnose_core::approval_review::denial::DenialKeys,
     existing: Option<Box<review_row::Model>>,
     candidate: ApprovalReviewCandidate,
     authorized: Option<AuthorizedApprovalReview>,
@@ -433,6 +435,9 @@ async fn prepare_on_inner(
         )
     };
     Ok(Some(PreparedReview {
+        denial_keys: desk_diagnose_core::approval_review::denial::DenialKeys::for_candidate(
+            &session, &candidate,
+        ),
         existing,
         candidate,
         authorized,
@@ -533,6 +538,13 @@ async fn claim_inner(
         crate::approval_metrics::committed(db, &prepared.candidate.candidate_id);
         return Ok(ClaimState::Existing(result));
     }
+    if desk_diagnose_core::future::send_phase(|| {
+        super::agent_approval_store::review_limit_reached(&txn, &prepared.denial_keys)
+    })
+    .await?
+    {
+        return Ok(ClaimState::Existing(ConcreteReviewResult::Limited));
+    }
     let stored = desk_diagnose_core::future::boxed(|| async {
         delegation_row::Entity::find()
             .filter(delegation_row::Column::DelegationId.eq(&candidate.delegation_id))
@@ -589,6 +601,7 @@ async fn claim_inner(
         model_config_revision: Set(as_i64(prepared.model_config_revision)?),
         source_kind: Set(APPROVAL_REVIEW_SOURCE_CONCRETE_CALL.into()),
         source_id: Set(subject.server_call_id.to_owned()),
+        denial_key: Set(Some(prepared.denial_keys.reviewed.clone())),
         action_sha256: Set(candidate.action_sha256.clone()),
         candidate_sha256: Set(candidate_digest),
         decision_json: Set(None),

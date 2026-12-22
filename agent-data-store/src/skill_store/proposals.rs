@@ -66,6 +66,7 @@ fn rejected(message: impl Into<String>) -> SkillProposalError {
 /// Who decided a proposal.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SkillDecider {
+    ReviewLimit,
     Owner,
     /// The delegated approval reviewer; its reason reaches the model only
     /// when its provenance can be verified.
@@ -701,6 +702,7 @@ pub async fn decide_on<C: ConnectionTrait + Sync, H: ScheduleHostStores<C>>(
     // Only fixed server text is kept as a reason; an AI reviewer's free text
     // may come from material that cannot be kept, so only its closed code is.
     let reason = match (status, decider) {
+        (_, SkillDecider::ReviewLimit) => Some(desk_diagnose_core::approval_review::denial::LIMIT_REASON.to_owned()),
         (SkillProposalStatus::Conflicted, _) if is_removal(parse_kind(&row.kind)) => Some(
             "The skill changed, was deleted, or is no longer agent-written; nothing was changed."
                 .to_owned(),
@@ -713,10 +715,12 @@ pub async fn decide_on<C: ConnectionTrait + Sync, H: ScheduleHostStores<C>>(
     };
     let reason_code = match (status, decider) {
         (SkillProposalStatus::Conflicted, _) | (_, SkillDecider::Owner) => None,
+        (_, SkillDecider::ReviewLimit) => Some("approval_repeat_limit".into()),
         (_, SkillDecider::Ai(ai)) => Some(ai.reason_code.clone()),
     };
     let decision_source = Some(match decider {
         SkillDecider::Ai(_) => "ai_review",
+        SkillDecider::ReviewLimit => "system",
         SkillDecider::Owner => "owner",
     });
     let changed = proposal::Entity::update_many()
@@ -956,7 +960,8 @@ async fn write_receipt_on<C: ConnectionTrait, H: ScheduleHostStores<C>>(
     };
     // A conflict's reason is fixed server text, not the reviewer's.
     let ai = match (status, decider) {
-        (SkillProposalStatus::Conflicted, _) | (_, SkillDecider::Owner) => None,
+        (SkillProposalStatus::Conflicted, _)
+        | (_, SkillDecider::Owner | SkillDecider::ReviewLimit) => None,
         (_, SkillDecider::Ai(ai)) => Some(ai),
     };
     let id = format!("skill-decision:{}:{}", row.proposal_id, row.revision);
@@ -969,11 +974,12 @@ async fn write_receipt_on<C: ConnectionTrait, H: ScheduleHostStores<C>>(
         "version": version.as_ref().map(|(_, version)| version),
         "decided_by": match decider {
             SkillDecider::Ai(_) => "approval_ai",
+            SkillDecider::ReviewLimit => "system",
             SkillDecider::Owner => "owner",
         },
         // The receipt carries the reviewer's full reason for this request.
         "reason": ai.map(|ai| ai.reason.as_str()).or(row.decision_reason.as_deref()),
-        "reason_code": ai.map(|ai| &ai.reason_code),
+        "reason_code": if matches!(decider, SkillDecider::ReviewLimit) { Some("approval_repeat_limit") } else { ai.map(|ai| ai.reason_code.as_str()) },
         "note": note,
         "authority": "guidance_only_no_tool_permissions",
         "instruction": if is_removal(parse_kind(&row.kind)) {

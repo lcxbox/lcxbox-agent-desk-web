@@ -284,12 +284,16 @@ pub fn reviewed_decision_result(
     else {
         return decision_result(request_id, approved);
     };
-    let reason_code = match &decision.source {
-        crate::dynamic_run::PermissionDecisionSource::AutomaticReview { reviews, .. } => {
-            reviews.first().map(|review| review.reason_code.as_str())
-        }
-        _ => None,
-    };
+    let reason_code =
+        match &decision.source {
+            crate::dynamic_run::PermissionDecisionSource::AutomaticReview { reviews, .. } => {
+                reviews.first().map(|review| review.reason_code.as_str())
+            }
+            crate::dynamic_run::PermissionDecisionSource::SystemDecision {
+                reason_code, ..
+            } if reason_code == "approval_repeat_limit" => Some(reason_code.as_str()),
+            _ => None,
+        };
     let authority = match decision.source {
         crate::dynamic_run::PermissionDecisionSource::UserDecision => "owner",
         crate::dynamic_run::PermissionDecisionSource::AutomaticReview { .. } => "ai_approval",

@@ -1116,6 +1116,7 @@ async fn decided_direct_call(approved: bool) {
                 input_revision: stored.input_revision,
                 actor: crate::dynamic_run::PermissionDecisionActor::Owner,
                 items: vec![crate::dynamic_run::PermissionItemDisposition {
+                    review_limited: false,
                     denial: None,
                     item_id: "read".into(),
                     approved,
@@ -1309,6 +1310,7 @@ async fn stop_beside_a_decided_call(approved: bool) {
                 input_revision: stored.input_revision,
                 actor: crate::dynamic_run::PermissionDecisionActor::Owner,
                 items: vec![crate::dynamic_run::PermissionItemDisposition {
+                    review_limited: false,
                     denial: None,
                     item_id: "read".into(),
                     approved,
@@ -1427,6 +1429,7 @@ async fn a_released_read_that_fails_after_running_answers_its_call_and_frees_the
                 input_revision: stored.input_revision,
                 actor: crate::dynamic_run::PermissionDecisionActor::Owner,
                 items: vec![crate::dynamic_run::PermissionItemDisposition {
+                    review_limited: false,
                     denial: None,
                     item_id: "read".into(),
                     approved: true,
@@ -1835,6 +1838,7 @@ fn decide(stored: &mut PersistedAgentSession, request_id: &str, item_id: &str, a
             input_revision: stored.input_revision,
             actor: crate::dynamic_run::PermissionDecisionActor::Owner,
             items: vec![crate::dynamic_run::PermissionItemDisposition {
+                review_limited: false,
                 denial: None,
                 item_id: item_id.into(),
                 approved,

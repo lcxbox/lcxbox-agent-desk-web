@@ -190,9 +190,9 @@ pub fn build_live_context(
         let provider = registry
             .provider_for_capability(capability_id)
             .ok_or_else(|| invalid("selected context Provider is missing"))?;
-        // Desktop selections have no object deadline. Other adapters retain their
-        // reference deadline. Current readiness and authorization are independently
-        // validated before every read; this metadata never grants permission.
+        // A capability selection contains session metadata only. The initial
+        // front-document read still requires a current placeholder. Its content
+        // and the observed document are each checked against their own bounds.
         let expires_at_unix_ms = if matches!(
             capability.required_capability,
             desk_agent_protocol::Capability::DesktopSessionInspect
@@ -206,6 +206,13 @@ pub fn build_live_context(
                     .iter()
                     .find(|reference| reference.capability == capability.required_capability)
             }) {
+                Some(reference)
+                    if reference.object_ref.object_kind
+                        == desk_agent_protocol::computer_use::ObjectKind::BrowserSurface
+                        && reference.object_ref.expires_at.is_empty() =>
+                {
+                    readiness_expires_at_unix_ms
+                }
                 Some(reference) if reference.object_ref.object_kind.is_lifecycle_bound() => {
                     u64::MAX
                 }
@@ -220,7 +227,13 @@ pub fn build_live_context(
                     if expiry <= now_unix_ms {
                         return Err(invalid("selected context reference expired"));
                     }
-                    expiry
+                    if crate::input_read_context::live_read::target_kind(&capability.wire.tool_name)
+                        .is_some()
+                    {
+                        u64::MAX
+                    } else {
+                        expiry
+                    }
                 }
                 None => readiness_expires_at_unix_ms,
             }

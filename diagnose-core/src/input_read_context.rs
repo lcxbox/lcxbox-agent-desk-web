@@ -37,22 +37,29 @@ pub struct ReadContextSelection {
     pub external_issue_sources: Vec<crate::issue_authority::IssueSourceRef>,
 }
 
+/// The candidate is advertised for five minutes. A bounded holding period
+/// covers queued input and permission waits without extending on replay.
+pub const TERMINAL_HOLD_EXTENSION_MS: u64 = 55 * 60 * 1000;
+
 impl ReadContextSelection {
+    #[allow(clippy::too_many_arguments)]
     pub fn select_terminal(
         &mut self,
         reference: &ObjectRef,
         message: &str,
+        conversation: &str,
         actor: &str,
         device: &str,
         destination: &DestinationIdentity,
         now_unix_ms: u64,
-    ) -> Result<(), AgentError> {
+    ) -> Result<desk_agent_protocol::computer_use::TerminalOutputSelection, AgentError> {
         use crate::{
             native_ids::{Kind, stable},
             object_context::{ObjectContextBuild, build_read_attachment},
         };
-        let id = stable(Kind::Attachment, &("terminal", message));
-        let observation = stable(Kind::Lineage, &("terminal", message));
+        let identity = ("terminal", actor, device, conversation, message);
+        let id = stable(Kind::Attachment, &identity);
+        let observation = stable(Kind::Lineage, &identity);
         let object = build_read_attachment(
             message,
             reference,
@@ -67,7 +74,12 @@ impl ReadContextSelection {
             },
         )?;
         self.include_terminal_outputs([object]);
-        Ok(())
+        Ok(
+            desk_agent_protocol::computer_use::TerminalOutputSelection::Pin {
+                reference: reference.clone(),
+                selection_id: id,
+            },
+        )
     }
 
     /// Native resends reuse the accepted metadata, including its original clock.
@@ -382,6 +394,13 @@ pub fn validate_objects(objects: &[ContextAttachment]) -> Result<(), AgentError>
             desk_utils::datetime::parse_rfc3339(&reference.expires_at)
                 .ok()
                 .and_then(|date| u64::try_from(desk_utils::datetime::unix_millis(date)).ok())
+                .map(|deadline| {
+                    if reference.object_kind == ObjectKind::TerminalOutput {
+                        deadline.saturating_add(TERMINAL_HOLD_EXTENSION_MS)
+                    } else {
+                        deadline
+                    }
+                })
         };
         if !kind_matches
             || !matches!(object.state, AttachmentState::Active)

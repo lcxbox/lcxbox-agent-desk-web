@@ -418,11 +418,7 @@ impl BrowserExtensionBroker {
             return;
         }
         state.linux_session_binding = binding;
-        fail_pending(&mut state, BrowserExtensionBridgeError::Disconnected);
-        state.connection = None;
-        state.surface = None;
-        state.readiness = None;
-        state.pages.clear();
+        Self::disconnect(&mut state);
     }
 
     #[cfg(target_os = "linux")]
@@ -448,23 +444,22 @@ impl BrowserExtensionBroker {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    pub(super) fn readiness(
+    pub(super) fn selected_state(
         &self,
-    ) -> Option<desk_agent_protocol::browser_control::BrowserReadiness> {
-        self.state
+    ) -> (
+        Option<desk_agent_protocol::browser_control::BrowserReadiness>,
+        Option<desk_agent_protocol::computer_use::ObjectRef>,
+    ) {
+        let state = self
+            .state
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .readiness
-            .clone()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        (state.readiness.clone(), state.surface.clone())
     }
 
-    pub(super) fn surface_ref(&self) -> Option<desk_agent_protocol::computer_use::ObjectRef> {
-        self.state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .surface
-            .as_ref()
-            .map(super::renew_browser_surface_ref)
+    #[cfg(test)]
+    fn surface_ref(&self) -> Option<desk_agent_protocol::computer_use::ObjectRef> {
+        self.selected_state().1
     }
 
     fn attach(
@@ -519,25 +514,10 @@ impl BrowserExtensionBroker {
             .validate()
             .map_err(|_| BrowserExtensionBridgeError::InvalidHello)?;
         let surface = desk_agent_protocol::computer_use::ObjectRef {
-            token: format!(
-                "browser-extension-surface-{:x}",
-                Sha256::digest(
-                    format!(
-                        "{}:{}:{}:{}",
-                        adapter.device_id,
-                        adapter.os_session_id,
-                        adapter.profile_incarnation,
-                        adapter.connection_revision
-                    )
-                    .as_bytes()
-                )
-            ),
+            token: uuid::Uuid::new_v4().to_string(),
             snapshot_id: format!("browser-extension-connection-{revision}"),
             object_kind: desk_agent_protocol::computer_use::ObjectKind::BrowserSurface,
-            expires_at: desk_utils::datetime::rfc3339(
-                jiff::Timestamp::now()
-                    + jiff::SignedDuration::from_secs(super::PERMISSION_FLOW_TTL_SECONDS),
-            ),
+            expires_at: String::new(),
         };
         let mut state = self
             .state
@@ -573,11 +553,24 @@ impl BrowserExtensionBroker {
         {
             return;
         }
-        fail_pending(&mut state, BrowserExtensionBridgeError::Disconnected);
+        Self::disconnect(&mut state);
+    }
+
+    pub(super) fn reset_worker_incarnation(&self) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Self::disconnect(&mut state);
+    }
+
+    fn disconnect(state: &mut BrowserExtensionState) {
+        fail_pending(state, BrowserExtensionBridgeError::Disconnected);
         state.connection = None;
         state.readiness = None;
         state.surface = None;
         state.pages.clear();
+        state.issued_calls.clear();
     }
 
     #[cfg(test)]
@@ -642,11 +635,7 @@ impl BrowserExtensionBroker {
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if state.surface.as_ref().is_none_or(|authoritative| {
-            !super::same_browser_surface_identity(surface, authoritative)
-        }) || !super::browser_surface_lease_is_current(surface)
-            || state.connection.is_none()
-        {
+        if state.surface.as_ref() != Some(surface) || state.connection.is_none() {
             return Err(BrowserExtensionBridgeError::StaleSurface);
         }
         if let Some(candidate) = extension_action_page(&request.action) {
@@ -755,11 +744,7 @@ impl BrowserExtensionBroker {
             {
                 return Err(BrowserExtensionBridgeError::Busy);
             }
-            if state
-                .surface
-                .as_ref()
-                .is_none_or(|current| !super::same_browser_surface_identity(surface, current))
-                || !super::browser_surface_lease_is_current(surface)
+            if state.surface.as_ref() != Some(surface)
                 || extension_action_page(&canonical_request.action).is_some_and(|page| {
                     state
                         .pages
@@ -1504,7 +1489,7 @@ mod tests {
         };
         assert!(broker.preflight(&surface, &followup).is_ok());
         assert_eq!(
-            broker.readiness().unwrap().adapter.engine,
+            broker.selected_state().0.unwrap().adapter.engine,
             BrowserEngineKind::ChromeExtension
         );
     }
@@ -1873,24 +1858,20 @@ mod tests {
     }
 
     #[test]
-    fn active_extension_renews_surface_lease_without_accepting_the_expired_copy() {
+    fn surface_is_stable_until_disconnect_and_never_shared_between_workers() {
         let broker = bound_test_broker();
         let (sender, _receiver) = mpsc::channel(dispatch::CAPACITY);
         broker
             .attach("device-1", "session-1", &extension_hello(), sender)
             .unwrap();
-        let expired = {
-            let mut state = broker.state.lock().unwrap();
-            let surface = state.surface.as_mut().unwrap();
-            surface.expires_at = desk_utils::datetime::rfc3339(
-                jiff::Timestamp::now() - jiff::SignedDuration::from_secs(1),
-            );
-            surface.clone()
-        };
-        let renewed = broker.surface_ref().unwrap();
+        let surface = broker.surface_ref().unwrap();
+        assert!(surface.expires_at.is_empty());
+        assert_eq!(broker.surface_ref().unwrap(), surface);
+        let mut forged = surface.clone();
+        forged.expires_at = "2099-01-01T00:00:00Z".into();
         let request = BrowserActionRequest {
             schema_version: BROWSER_CONTROL_SCHEMA_VERSION,
-            call_id: "call-after-renewal".into(),
+            call_id: "call-on-surface".into(),
             action: BrowserAction::OpenPage {
                 target: BrowserNavigationTarget {
                     url: "https://mail.google.com/".into(),
@@ -1903,14 +1884,27 @@ mod tests {
             },
         };
 
-        assert!(super::super::same_browser_surface_identity(
-            &expired, &renewed
-        ));
+        broker.preflight(&surface, &request).unwrap();
         assert_eq!(
-            broker.preflight(&expired, &request),
+            broker.preflight(&forged, &request),
             Err(BrowserExtensionBridgeError::StaleSurface)
         );
-        broker.preflight(&renewed, &request).unwrap();
+        let other = bound_test_broker();
+        let (sender, _receiver) = mpsc::channel(dispatch::CAPACITY);
+        other
+            .attach("device-1", "session-1", &extension_hello(), sender)
+            .unwrap();
+        assert_ne!(other.surface_ref().unwrap(), surface);
+        assert_eq!(
+            other.preflight(&surface, &request),
+            Err(BrowserExtensionBridgeError::StaleSurface)
+        );
+        broker.reset_worker_incarnation();
+        assert!(broker.surface_ref().is_none());
+        assert_eq!(
+            broker.preflight(&surface, &request),
+            Err(BrowserExtensionBridgeError::StaleSurface)
+        );
     }
 
     #[test]

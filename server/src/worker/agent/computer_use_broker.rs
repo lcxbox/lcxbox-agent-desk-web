@@ -77,8 +77,7 @@ use super::computer_use_writer::{
     WriterLeaseState,
 };
 
-// Non-desktop (for example Office) references retain a bounded observation window.
-// Desktop session, application, window and UI element references use native lifetimes.
+// Unbound front-document placeholders and raw input observations are short lived.
 const OBJECT_REF_TTL_SECS: i64 = 300;
 const READINESS_VALIDITY_SECS: i64 = 60;
 const MAX_UI_INSPECT_DEPTH: u16 = 16;
@@ -231,7 +230,7 @@ struct DocumentPlaceholders {
 struct StoredObject {
     snapshot_id: String,
     object_kind: ObjectKind,
-    expires_at: jiff::Timestamp,
+    expires_at: Option<jiff::Timestamp>,
     incarnation: String,
     resolved: ResolvedObject,
 }
@@ -705,10 +704,7 @@ impl ComputerUseBroker {
     }
 
     fn selected_browser_state(&self) -> (Option<BrowserReadiness>, Option<ObjectRef>) {
-        (
-            self.browser_extension.readiness(),
-            self.browser_extension.surface_ref(),
-        )
+        self.browser_extension.selected_state()
     }
 
     fn require_ui_application_verified(
@@ -3608,6 +3604,7 @@ impl ComputerUseBroker {
     /// used by portable daemon-side reads. Every prior ObjectRef becomes invalid
     /// before a replacement in-process worker starts.
     pub(crate) fn reset_worker_incarnation(&self) {
+        self.browser_extension.reset_worker_incarnation();
         #[cfg(target_os = "linux")]
         let _desktop_publication = self.fence_wayland_worker_reset();
         self.set_input_ownership_ready(false);
@@ -4001,31 +3998,44 @@ impl ComputerUseBroker {
                 true,
             )
         })?;
-        objects.retain(|_, object| {
-            object.object_kind.is_lifecycle_bound() || object.expires_at > jiff::Timestamp::now()
-        });
-        // References from one snapshot share the earliest expiry; never extend a snapshot.
-        let expires_at = objects
-            .values()
-            .find(|object| object.snapshot_id == snapshot_id)
-            .map(|object| object.expires_at)
-            .unwrap_or_else(|| {
-                jiff::Timestamp::now() + jiff::SignedDuration::from_secs(OBJECT_REF_TTL_SECS)
-            });
+        let now = jiff::Timestamp::now();
+        objects.retain(|_, object| object.expires_at.is_none_or(|expiry| expiry > now));
+        // A front-document placeholder keeps its original deadline after binding.
+        // The approved observation issues separate, version-bound document IDs.
+        let expires_at = matches!(resolved, ResolvedObject::FrontDocument { .. })
+            .then(|| now + jiff::SignedDuration::from_secs(OBJECT_REF_TTL_SECS));
         let object_ref = ObjectRef {
             token: token.clone(),
             snapshot_id: snapshot_id.to_string(),
             object_kind,
-            expires_at: if lifecycle {
-                String::new()
-            } else {
-                desk_utils::datetime::rfc3339(expires_at)
-            },
+            expires_at: expires_at
+                .map(desk_utils::datetime::rfc3339)
+                .unwrap_or_default(),
         };
 
-        if !objects.contains_key(&reference_storage_key(&token, snapshot_id))
-            && objects.len() >= MAX_OBJECT_REFS
-        {
+        let key = reference_storage_key(&token, snapshot_id);
+        if !objects.contains_key(&key) && objects.len() >= MAX_OBJECT_REFS {
+            // A document observation can include multiple related targets.
+            // Retire them together, never a partially issued snapshot.
+            if let Some(oldest) = objects
+                .values()
+                .filter(|object| {
+                    !object.object_kind.is_lifecycle_bound()
+                        && object.expires_at.is_none()
+                        && object.snapshot_id != snapshot_id
+                })
+                .min_by_key(|object| {
+                    object
+                        .snapshot_id
+                        .rsplit_once(':')
+                        .and_then(|(_, sequence)| sequence.parse::<u64>().ok())
+                })
+                .map(|object| object.snapshot_id.clone())
+            {
+                objects.retain(|_, object| object.snapshot_id != oldest);
+            }
+        }
+        if !objects.contains_key(&key) && objects.len() >= MAX_OBJECT_REFS {
             drop(objects);
             #[cfg(target_os = "macos")]
             let retained = super::macos_accessibility_observer::retained_element_ids()?;
@@ -4045,9 +4055,7 @@ impl ComputerUseBroker {
                 _ => true,
             });
         }
-        if !objects.contains_key(&reference_storage_key(&token, snapshot_id))
-            && objects.len() >= MAX_OBJECT_REFS
-        {
+        if !objects.contains_key(&key) && objects.len() >= MAX_OBJECT_REFS {
             return Err(error(
                 AgentErrorKind::OutputLimitExceeded,
                 "Computer Use object reference store reached its bounded capacity",
@@ -4055,7 +4063,7 @@ impl ComputerUseBroker {
             ));
         }
         objects.insert(
-            reference_storage_key(&token, snapshot_id),
+            key,
             StoredObject {
                 snapshot_id: snapshot_id.to_string(),
                 object_kind,
@@ -4107,6 +4115,14 @@ impl ComputerUseBroker {
     }
 
     fn resolve_stored(&self, object_ref: &ObjectRef) -> Result<ResolvedObject, AgentError> {
+        self.resolve_stored_at(object_ref, jiff::Timestamp::now())
+    }
+
+    fn resolve_stored_at(
+        &self,
+        object_ref: &ObjectRef,
+        now: jiff::Timestamp,
+    ) -> Result<ResolvedObject, AgentError> {
         let mut objects = self.objects.lock().map_err(|_| {
             error(
                 AgentErrorKind::Internal,
@@ -4114,7 +4130,6 @@ impl ComputerUseBroker {
                 true,
             )
         })?;
-        let now = jiff::Timestamp::now();
         if !object_ref.object_kind.is_lifecycle_bound()
             && desk_utils::datetime::parse_rfc3339(&object_ref.expires_at)
                 .is_ok_and(|expiry| expiry <= now)
@@ -4125,8 +4140,7 @@ impl ComputerUseBroker {
                 false,
             ));
         }
-        objects
-            .retain(|_, object| object.object_kind.is_lifecycle_bound() || object.expires_at > now);
+        objects.retain(|_, object| object.expires_at.is_none_or(|expiry| expiry > now));
         let Some(stored) = objects.get(&reference_storage_key(
             &object_ref.token,
             &object_ref.snapshot_id,
@@ -4147,7 +4161,11 @@ impl ComputerUseBroker {
         if stored.snapshot_id != object_ref.snapshot_id
             || stored.object_kind != object_ref.object_kind
             || (!stored.object_kind.is_lifecycle_bound()
-                && desk_utils::datetime::rfc3339(stored.expires_at) != object_ref.expires_at)
+                && stored
+                    .expires_at
+                    .map(desk_utils::datetime::rfc3339)
+                    .unwrap_or_default()
+                    != object_ref.expires_at)
             || !object_ref
                 .snapshot_id
                 .starts_with(&self.current_incarnation_nonce())
@@ -5467,13 +5485,14 @@ mod tests {
         assert_eq!(first.snapshot_id, second.snapshot_id);
         assert!(broker.resolve_ref(&first).is_ok());
         assert!(broker.resolve_ref(&second).is_ok());
-        broker
-            .objects
-            .lock()
-            .unwrap()
-            .get_mut(&reference_storage_key(&first.token, &first.snapshot_id))
-            .unwrap()
-            .expires_at = jiff::Timestamp::now() - jiff::SignedDuration::from_secs(1);
+        assert!(
+            broker
+                .resolve_stored_at(
+                    &first,
+                    jiff::Timestamp::now() + jiff::SignedDuration::from_hours(25)
+                )
+                .is_ok()
+        );
         assert!(broker.resolve_ref(&first).is_ok());
         assert_eq!(broker.resolve_ui_identity(&id).unwrap(), native);
         broker.note_external_input();
@@ -5700,6 +5719,97 @@ mod tests {
         assert_ne!(issue(2, 10).token, first.token);
         broker.reset_worker_incarnation();
         assert!(broker.resolve_ref(&first).is_err());
+    }
+
+    #[test]
+    fn document_observations_survive_waits_but_unbound_placeholders_do_not() {
+        let broker = ComputerUseBroker::new();
+        let front = broker
+            .issue_ref(
+                &broker.next_snapshot_id(),
+                "session",
+                ObjectKind::Document,
+                ResolvedObject::FrontDocument {
+                    application: FrontDocumentApplication::Pages,
+                },
+            )
+            .unwrap();
+        assert!(!front.expires_at.is_empty());
+        assert!(broker.resolve_ref(&front).is_err());
+        let mut forged = front.clone();
+        forged.expires_at.clear();
+        assert!(broker.resolve_stored(&forged).is_err());
+        let pages = ResolvedObject::IworkPagesDocument {
+            document_identity_sha256: "page-doc".into(),
+            before_sha256: "original".into(),
+        };
+        let bound = broker
+            .resolve_front_document(&front, |_| Ok(pages.clone()))
+            .unwrap();
+        let doc = broker
+            .issue_ref(
+                &broker.next_snapshot_id(),
+                "session",
+                ObjectKind::Document,
+                bound,
+            )
+            .unwrap();
+        assert!(doc.expires_at.is_empty());
+        let later = jiff::Timestamp::now() + jiff::SignedDuration::from_hours(25);
+        assert!(broker.resolve_stored_at(&front, later).is_err());
+        assert_eq!(broker.resolve_stored_at(&doc, later).unwrap(), pages);
+        assert!(broker.resolve_stored(&front).is_err());
+        broker.reset_worker_incarnation();
+        assert!(broker.resolve_ref(&doc).is_err());
+    }
+
+    #[test]
+    fn full_store_reclaims_a_whole_document_snapshot_and_keeps_desktop_objects() {
+        let broker = ComputerUseBroker::new();
+        let first = broker.next_snapshot_id();
+        let resolved = ResolvedObject::Range {
+            document_url_hash: "sheet".into(),
+            address: "A1".into(),
+        };
+        let issue = |snapshot: &str, kind| {
+            broker
+                .issue_ref(snapshot, "session", kind, resolved.clone())
+                .unwrap()
+        };
+        let document = issue(&first, ObjectKind::Document);
+        let sheet = issue(&first, ObjectKind::Worksheet);
+        let range = issue(&first, ObjectKind::Range);
+        assert_ne!(document.token, range.token);
+        assert_ne!(sheet.token, range.token);
+        assert_eq!(range.snapshot_id, first);
+        let next = broker.next_snapshot_id();
+        let kept = issue(&next, ObjectKind::Range);
+        let desktop = broker
+            .issue_ref(
+                &broker.next_snapshot_id(),
+                "session",
+                ObjectKind::DesktopSession,
+                ResolvedObject::DesktopSession {
+                    session_id: "one".into(),
+                },
+            )
+            .unwrap();
+        {
+            let mut objects = broker.objects.lock().unwrap();
+            let sample =
+                objects[&reference_storage_key(&desktop.token, &desktop.snapshot_id)].clone();
+            for i in objects.len()..MAX_OBJECT_REFS {
+                objects.insert(format!("other-{i}"), sample.clone());
+            }
+        }
+        let last = issue(&next, ObjectKind::Worksheet);
+        for old in [document, sheet, range] {
+            assert!(broker.resolve_ref(&old).is_err());
+        }
+        for current in [kept, last, desktop] {
+            assert!(broker.resolve_ref(&current).is_ok());
+        }
+        assert_eq!(broker.objects.lock().unwrap().len(), MAX_OBJECT_REFS - 2);
     }
 
     #[test]
@@ -6077,16 +6187,14 @@ mod tests {
         broker.note_browser_input();
         assert!(broker.human_input_epoch() > epoch);
         assert!(broker.resolve_ref(&reference).is_ok());
-        broker
-            .objects
-            .lock()
-            .unwrap()
-            .get_mut(&reference_storage_key(
-                &reference.token,
-                &reference.snapshot_id,
-            ))
-            .unwrap()
-            .expires_at = jiff::Timestamp::now() - jiff::SignedDuration::from_secs(1);
+        assert!(
+            broker
+                .resolve_stored_at(
+                    &reference,
+                    jiff::Timestamp::now() + jiff::SignedDuration::from_hours(25)
+                )
+                .is_ok()
+        );
         assert!(broker.resolve_ref(&reference).is_ok());
         let reference = broker
             .issue_ref(
@@ -6124,16 +6232,14 @@ mod tests {
             .unwrap();
         broker.note_external_input();
         assert!(broker.resolve_ref(&reference).is_ok());
-        broker
-            .objects
-            .lock()
-            .unwrap()
-            .get_mut(&reference_storage_key(
-                &reference.token,
-                &reference.snapshot_id,
-            ))
-            .unwrap()
-            .expires_at = jiff::Timestamp::now() - jiff::SignedDuration::from_secs(1);
+        assert!(
+            broker
+                .resolve_stored_at(
+                    &reference,
+                    jiff::Timestamp::now() + jiff::SignedDuration::from_hours(25)
+                )
+                .is_ok()
+        );
         assert!(broker.resolve_ref(&reference).is_ok());
     }
 

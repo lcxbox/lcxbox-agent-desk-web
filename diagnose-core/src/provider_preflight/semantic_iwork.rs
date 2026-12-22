@@ -21,6 +21,9 @@ const MAX_OBJECT_REF_COMPONENT_BYTES: usize = 4096;
 const MAX_DERIVED_OBJECT_REF_TTL_MS: u64 = 300_000;
 
 fn object_ref_expiry(reference: &ObjectRef, now_unix_ms: u64) -> Result<u64, AgentError> {
+    if reference.expires_at.is_empty() {
+        return Ok(u64::MAX);
+    }
     desk_utils::datetime::parse_rfc3339(&reference.expires_at)
         .ok()
         .and_then(|time| u64::try_from(desk_utils::datetime::unix_millis(time)).ok())
@@ -480,7 +483,7 @@ impl IworkCallPreflight {
                 let args: SpreadsheetActionArgs =
                     serde_json::from_str(&call.arguments_json).map_err(|_| unavailable())?;
                 let frozen = if let Some(device) = device_id {
-                    live_read::target(original, device, "inspect_live_spreadsheet", now_unix_ms)?
+                    live_read::bound_target(original, device, "inspect_live_spreadsheet")?
                 } else {
                     live_read::unique_target(original, "inspect_live_spreadsheet")?
                 };
@@ -503,7 +506,7 @@ impl IworkCallPreflight {
                 let args: DocumentActionArgs =
                     serde_json::from_str(&call.arguments_json).map_err(|_| unavailable())?;
                 let frozen = if let Some(device) = device_id {
-                    live_read::target(original, device, "inspect_live_document", now_unix_ms)?
+                    live_read::bound_target(original, device, "inspect_live_document")?
                 } else {
                     live_read::unique_target(original, "inspect_live_document")?
                 };
@@ -528,7 +531,7 @@ impl IworkCallPreflight {
                 let args: PresentationActionArgs =
                     serde_json::from_str(&call.arguments_json).map_err(|_| unavailable())?;
                 let frozen = if let Some(device) = device_id {
-                    live_read::target(original, device, "inspect_live_presentation", now_unix_ms)?
+                    live_read::bound_target(original, device, "inspect_live_presentation")?
                 } else {
                     live_read::unique_target(original, "inspect_live_presentation")?
                 };
@@ -623,13 +626,7 @@ impl IworkCallPreflight {
             return Err(unavailable());
         }
         for reference in &authority_refs {
-            if reference.object_kind == ObjectKind::Directory {
-                continue;
-            }
-            let expiry = desk_utils::datetime::parse_rfc3339(&reference.expires_at)
-                .ok()
-                .and_then(|time| u64::try_from(desk_utils::datetime::unix_millis(time)).ok())
-                .filter(|expiry| *expiry > now_unix_ms)
+            let expiry = crate::object_lifetime::current_until(reference, now_unix_ms)
                 .ok_or_else(unavailable)?;
             valid_until_unix_ms = valid_until_unix_ms.min(expiry);
         }

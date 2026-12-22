@@ -1,8 +1,8 @@
 //! Worker-lifetime, edge-issued references for explicit file selections.
 //!
 //! The file manager lists native paths for the human UI, but the Agent is
-//! only allowed to carry an opaque `ObjectRef`. Directory references have no
-//! fixed expiry; file references remain time-bounded. Resolution reopens the exact
+//! only allowed to carry an opaque `ObjectRef`. File versions and directories
+//! remain valid until replaced or reclaimed. Resolution reopens the exact
 //! path without following a final reparse point and compares filesystem identity
 //! before returning bounded metadata or an explicitly requested bounded read.
 
@@ -44,10 +44,9 @@ use desk_agent_protocol::{AgentError, AgentErrorKind};
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 use sha2::{Digest, Sha256};
 
-const DURABLE_ARTIFACT_REF_TTL_SECS: i64 = 24 * 60 * 60;
-const EPHEMERAL_SUBTREE_READ_TTL_SECS: i64 = 15 * 60;
-const DURABLE_ARTIFACT_REGISTRY_FILE: &str = "agent-artifact-registry.json";
-const DURABLE_ARTIFACT_REGISTRY_VERSION: u32 = 2;
+const CREATION_ANCHOR_TTL_SECONDS: i64 = 30 * 60;
+const DURABLE_ARTIFACT_REGISTRY_FILE: &str = "agent-artifact-registry-v3.json";
+const DURABLE_ARTIFACT_REGISTRY_VERSION: u32 = 3;
 const MAX_FILE_REFS: usize = 8_192;
 const MAX_SELECTED_ROOTS: usize = 32;
 const MAX_DIRECTORY_ENTRIES: usize = 256;
@@ -119,6 +118,14 @@ struct FileIdentity {
     content_revision: [u8; 32],
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
+enum Retention {
+    Worker,
+    // Restored after restart but recoverable by listing the directory again.
+    Listed,
+    Durable,
+}
+
 #[derive(Clone)]
 struct StoredFile {
     snapshot_id: String,
@@ -126,7 +133,7 @@ struct StoredFile {
     object_kind: ObjectKind,
     path: PathBuf,
     identity: FileIdentity,
-    durable_artifact: bool,
+    retention: Retention,
     pin: Option<std::sync::Arc<File>>,
     creation_leaf: Option<String>,
 }
@@ -170,7 +177,7 @@ struct DurableArtifactRegistry {
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 struct DurableArtifactRecord {
     snapshot_id: String,
-    expires_at: Option<jiff::Timestamp>,
+    retention: Retention,
     object_kind: ObjectKind,
     path: PathBuf,
     identity: FileIdentity,
@@ -233,11 +240,11 @@ pub fn configure_durable_artifact_store(data_root: Option<&Path>) {
     }
 }
 
-/// Mint one short-lived reference from the exact filesystem object currently
+/// Mint a worker-local reference from the exact filesystem object currently
 /// opened at `path`. Failure only removes the Agent affordance from that
 /// row; it must not break ordinary file-manager browsing.
 pub fn issue(path: &Path) -> Result<ObjectRef, AgentError> {
-    issue_with_lifetime(path, super::PERMISSION_FLOW_TTL_SECONDS, false)
+    issue_path(path, Retention::Worker)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -503,8 +510,7 @@ fn finish_directory(
     let result = prepare_directory(path, selected, parent, checkpoint);
     checkpoint(DirectoryStep::Issue)?;
     let (canonical, canonical_path, reopened) = result?;
-    let directory =
-        issue_opened_with_lifetime(&canonical, reopened, DURABLE_ARTIFACT_REF_TTL_SECS, true)?;
+    let directory = issue_opened(&canonical, reopened, Retention::Durable)?;
     Ok(DirectoryOutput {
         canonical_path,
         directory,
@@ -561,22 +567,17 @@ fn prepare_directory(
     Ok((canonical, canonical_path, reopened))
 }
 
-fn issue_with_lifetime(
-    path: &Path,
-    ttl_seconds: i64,
-    durable_artifact: bool,
-) -> Result<ObjectRef, AgentError> {
+fn issue_path(path: &Path, retention: Retention) -> Result<ObjectRef, AgentError> {
     let opened = open_verified(path)?;
-    issue_opened_with_lifetime(path, opened, ttl_seconds, durable_artifact)
+    issue_opened(path, opened, retention)
 }
 
-fn issue_opened_with_lifetime(
+fn issue_opened(
     path: &Path,
     opened: OpenedFile,
-    ttl_seconds: i64,
-    durable_artifact: bool,
+    retention: Retention,
 ) -> Result<ObjectRef, AgentError> {
-    issue_reference(path, opened, ttl_seconds, durable_artifact, false, None)
+    issue_reference(path, opened, retention, false, None)
 }
 fn is_artifact_stage(name: &str) -> bool {
     const PREFIX: &str = ".lad-artifact-";
@@ -590,8 +591,7 @@ fn is_artifact_stage(name: &str) -> bool {
 fn issue_reference(
     path: &Path,
     opened: OpenedFile,
-    ttl_seconds: i64,
-    durable_artifact: bool,
+    retention: Retention,
     pin: bool,
     creation_leaf: Option<String>,
 ) -> Result<ObjectRef, AgentError> {
@@ -617,9 +617,9 @@ fn issue_reference(
             false,
         ));
     };
-    let expires_at = (object_kind != ObjectKind::Directory || creation_leaf.is_some())
-        .then(|| jiff::Timestamp::now() + jiff::SignedDuration::from_secs(ttl_seconds));
-    let token = uuid::Uuid::new_v4().to_string();
+    let expires_at = creation_leaf.as_ref().map(|_| {
+        jiff::Timestamp::now() + jiff::SignedDuration::from_secs(CREATION_ANCHOR_TTL_SECONDS)
+    });
     let mut state = store().lock().map_err(|_| {
         error(
             AgentErrorKind::Internal,
@@ -631,6 +631,28 @@ fn issue_reference(
     state
         .objects
         .retain(|_, object| object.expires_at.is_none_or(|expiry| expiry > now));
+    if !pin {
+        // Never turn a temporary selection into a persistent receipt or share a
+        // handle pinned for a one-shot operation. A changed file gets a new ID.
+        if let Some((token, stored)) = state.objects.iter().find(|(_, stored)| {
+            stored.pin.is_none()
+                && stored.retention == retention
+                && stored.object_kind == object_kind
+                && stored.path == path
+                && stored.identity == opened.identity
+        }) {
+            return Ok(ObjectRef {
+                token: token.clone(),
+                snapshot_id: stored.snapshot_id.clone(),
+                object_kind,
+                expires_at: String::new(),
+            });
+        }
+        state.objects.retain(|_, stored| {
+            stored.pin.is_some() || stored.path != path || stored.retention != retention
+        });
+    }
+    let token = uuid::Uuid::new_v4().to_string();
     if pin {
         let pins = state.objects.iter().filter(|(_, o)| {
             o.pin.is_some() && o.creation_leaf.is_some() == creation_leaf.is_some()
@@ -649,17 +671,43 @@ fn issue_reference(
         }
     }
     if state.objects.len() >= MAX_FILE_REFS
-        && !durable_artifact
         && let Some(evict_token) = state
             .objects
             .iter()
             .filter(|(_, object)| {
-                !object.durable_artifact && object.object_kind == ObjectKind::File
+                object.retention != Retention::Durable
+                    && object.pin.is_none()
+                    && object.object_kind == ObjectKind::File
             })
-            .min_by_key(|(_, object)| object.expires_at)
+            .min_by_key(|(_, object)| {
+                object
+                    .snapshot_id
+                    .rsplit_once(':')
+                    .and_then(|(_, n)| n.parse::<u64>().ok())
+            })
             .map(|(token, _)| token.clone())
     {
         state.objects.remove(&evict_token);
+    }
+    if state.objects.len() >= MAX_FILE_REFS {
+        // Only reclaim persisted selections that are demonstrably stale.
+        // An unavailable volume or a transient access failure is not proof.
+        state.objects.retain(|_, stored| {
+            stored.retention == Retention::Worker
+                || match std::fs::symlink_metadata(&stored.path) {
+                    Err(cause) => cause.kind() != std::io::ErrorKind::NotFound,
+                    Ok(metadata) => {
+                        #[cfg(any(target_os = "linux", target_os = "macos"))]
+                        {
+                            identity_from_metadata(&metadata) == stored.identity
+                        }
+                        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+                        {
+                            metadata.is_dir() == (stored.object_kind == ObjectKind::Directory)
+                        }
+                    }
+                }
+        });
     }
     if state.objects.len() >= MAX_FILE_REFS {
         return Err(error(
@@ -688,10 +736,10 @@ fn issue_reference(
             identity: opened.identity,
             pin: pin.then(|| std::sync::Arc::new(opened.handle)),
             creation_leaf,
-            durable_artifact,
+            retention,
         },
     );
-    if durable_artifact {
+    if retention != Retention::Worker {
         #[cfg(test)]
         if state.durable_registry_path.is_none() {
             return Ok(object_ref);
@@ -731,25 +779,28 @@ fn reload_durable_artifacts(state: &mut StoreState) {
             return;
         }
     };
-    let now = jiff::Timestamp::now();
     for (token, record) in registry.artifacts {
-        if (record.object_kind != ObjectKind::Directory
-            && record.expires_at.is_none_or(|expiry| expiry <= now))
-            || !matches!(record.object_kind, ObjectKind::File | ObjectKind::Directory)
-        {
+        if !matches!(record.object_kind, ObjectKind::File | ObjectKind::Directory) {
             continue;
+        }
+        if let Some(sequence) = record
+            .snapshot_id
+            .rsplit_once(':')
+            .and_then(|(_, n)| n.parse::<u64>().ok())
+        {
+            state.sequence = state.sequence.max(sequence);
         }
         state.objects.insert(
             token,
             StoredFile {
                 snapshot_id: record.snapshot_id,
-                expires_at: record.expires_at,
+                expires_at: None,
                 object_kind: record.object_kind,
                 path: record.path,
                 identity: record.identity,
                 pin: None,
                 creation_leaf: None,
-                durable_artifact: true,
+                retention: record.retention,
             },
         );
     }
@@ -769,19 +820,13 @@ fn persist_durable_artifacts(state: &StoreState) -> std::io::Result<()> {
     let artifacts = state
         .objects
         .iter()
-        .filter(|(_, stored)| {
-            stored.durable_artifact
-                && (stored.object_kind == ObjectKind::Directory
-                    || stored
-                        .expires_at
-                        .is_some_and(|expiry| expiry > jiff::Timestamp::now()))
-        })
+        .filter(|(_, stored)| stored.retention != Retention::Worker)
         .map(|(token, stored)| {
             (
                 token.clone(),
                 DurableArtifactRecord {
                     snapshot_id: stored.snapshot_id.clone(),
-                    expires_at: stored.expires_at,
+                    retention: stored.retention,
                     object_kind: stored.object_kind,
                     path: stored.path.clone(),
                     identity: stored.identity.clone(),
@@ -1408,15 +1453,14 @@ fn enumerate_directory_from(
                         .and_then(|time| jiff::Timestamp::try_from(time).ok());
                     let identity = unix_file_identity(&child)
                         .map_err(|cause| io_error("read child identity", cause))?;
-                    Some(issue_opened_with_lifetime(
+                    Some(issue_opened(
                         &stored.path.join(file_name),
                         OpenedFile {
                             handle: child,
                             identity,
                             metadata,
                         },
-                        DURABLE_ARTIFACT_REF_TTL_SECS,
-                        true,
+                        Retention::Listed,
                     )?)
                 }
                 Err(cause)
@@ -1713,15 +1757,14 @@ pub fn read_text(params: &FileContentReadParams) -> Result<FileContentReadOutput
                 .handle
                 .try_clone()
                 .map_err(|cause| io_error("duplicate subtree file handle", cause))?;
-            issue_opened_with_lifetime(
+            issue_opened(
                 full_path,
                 OpenedFile {
                     handle: cloned,
                     identity: opened.identity,
                     metadata: opened.metadata,
                 },
-                EPHEMERAL_SUBTREE_READ_TTL_SECS,
-                false,
+                Retention::Worker,
             )?
         }
         (None, TargetSource::File { .. }) => unreachable!(),
@@ -2357,7 +2400,8 @@ fn resolve_with_leaf(object_ref: &ObjectRef, leaf: Option<&str>) -> Result<Store
             .map(desk_utils::datetime::rfc3339)
             .unwrap_or_default()
             != object_ref.expires_at
-        || (!stored.durable_artifact && !object_ref.snapshot_id.starts_with(&state.incarnation))
+        || (stored.retention == Retention::Worker
+            && !object_ref.snapshot_id.starts_with(&state.incarnation))
     {
         return Err(error(
             AgentErrorKind::InvalidInput,
@@ -2458,16 +2502,10 @@ fn windows_opened(file: File) -> Result<OpenedFile, AgentError> {
             false,
         ));
     }
-    let primary = information.dwVolumeSerialNumber as u64;
-    let secondary = ((information.nFileIndexHigh as u64) << 32) | information.nFileIndexLow as u64;
     Ok(OpenedFile {
         handle: file,
         metadata,
-        identity: FileIdentity {
-            primary,
-            secondary,
-            content_revision: [0; 32],
-        },
+        identity: subtree_windows::identity_from_info(&information),
     })
 }
 
@@ -2908,21 +2946,131 @@ mod tests {
         assert!(resolve_directory(link.to_str().unwrap()).is_err());
     }
 
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn full_listing_store_reclaims_oldest_observation_but_not_directory_or_publication() {
+        let _guard = file_store_test_lock();
+        let registry = tempfile::tempdir().unwrap();
+        let files = tempfile::tempdir().unwrap();
+        configure_durable_artifact_store(Some(registry.path()));
+        reset_worker_incarnation();
+        let directory = issue_path(files.path(), Retention::Durable).unwrap();
+        let artifact = create_text_artifact(&directory, "report.txt", "published").unwrap();
+        let entries = inspect(&FileMetadataInspectParams {
+            roots: vec![directory.clone()],
+            max_entries: 256,
+            max_bytes: 64 * 1024,
+            enumerate_directories: true,
+            file_extensions: vec![],
+            query: None,
+            paginate: false,
+            cursor: None,
+            min_file_bytes: None,
+            max_file_bytes: None,
+            modified_after: None,
+            modified_before: None,
+            relative_path: None,
+            max_depth: None,
+            include_ignored_dirs: false,
+        })
+        .unwrap();
+        let listed = entries.directory_entries[0].object_ref.as_ref().unwrap();
+        assert_ne!(listed, &artifact.file);
+        reset_worker_incarnation();
+        assert_eq!(resolve(listed).unwrap().retention, Retention::Listed);
+        // Fill the rest of the registry without serializing it once per entry.
+        {
+            let mut state = store().lock().unwrap();
+            let mut row = state.objects[&listed.token].clone();
+            for n in state.objects.len()..MAX_FILE_REFS {
+                state.sequence += 1;
+                row.snapshot_id = format!("{}:{}", state.incarnation, state.sequence);
+                row.path = files.path().join(format!("observed-{n}.txt"));
+                state.objects.insert(format!("item-{n}"), row.clone());
+            }
+        }
+        let fresh = create_text_artifact(&directory, "next.txt", "next").unwrap();
+        assert_eq!(store().lock().unwrap().objects.len(), MAX_FILE_REFS);
+        reset_worker_incarnation();
+        assert!(resolve(listed).is_err());
+        assert!(resolve(&directory).is_ok());
+        assert_eq!(
+            read_verified_bytes(&artifact.file, 32).unwrap().bytes,
+            b"published"
+        );
+        assert_eq!(read_verified_bytes(&fresh.file, 32).unwrap().bytes, b"next");
+        configure_durable_artifact_store(None);
+        reset_worker_incarnation();
+    }
+
+    #[test]
+    fn immutable_versions_are_reused_per_persistence_class_and_stale_entries_are_reclaimed() {
+        let _guard = file_store_test_lock();
+        let registry = tempfile::tempdir().unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        configure_durable_artifact_store(Some(registry.path()));
+        reset_worker_incarnation();
+        let path = temp.path().join("book.txt");
+        std::fs::write(&path, b"before").unwrap();
+        let runtime = issue(&path).unwrap();
+        let persistent = issue_path(&path, Retention::Durable).unwrap();
+        for _ in 0..128 {
+            assert_eq!(issue_path(&path, Retention::Durable).unwrap(), persistent);
+            assert_eq!(issue(&path).unwrap(), runtime);
+        }
+        assert_ne!(runtime.token, persistent.token);
+        assert!(persistent.expires_at.is_empty());
+        assert_eq!(store().lock().unwrap().objects.len(), 2);
+        reset_worker_incarnation();
+        assert!(resolve(&runtime).is_err());
+        assert_eq!(issue_path(&path, Retention::Durable).unwrap(), persistent);
+        {
+            let mut objects = store().lock().unwrap();
+            let mut stale = objects.objects[&persistent.token].clone();
+            stale.path = temp.path().join("deleted.txt");
+            for n in 1..MAX_FILE_REFS {
+                objects.objects.insert(format!("stale-{n}"), stale.clone());
+            }
+        }
+        let another = temp.path().join("other.txt");
+        std::fs::write(&another, b"other").unwrap();
+        let new_file = issue_path(&another, Retention::Durable).unwrap();
+        assert_eq!(store().lock().unwrap().objects.len(), 2);
+        reset_worker_incarnation();
+        assert_eq!(
+            read_verified_bytes(&persistent, 32).unwrap().bytes,
+            b"before"
+        );
+        assert_eq!(read_verified_bytes(&new_file, 32).unwrap().bytes, b"other");
+        configure_durable_artifact_store(None);
+        reset_worker_incarnation();
+    }
+
     #[test]
     fn selected_reference_survives_a_model_permission_round_trip() {
         let _guard = file_store_test_lock();
         let temp = tempfile::tempdir().unwrap();
         reset_worker_incarnation();
-        let issued_after = jiff::Timestamp::now();
         let file = temp.path().join("selected.txt");
         std::fs::write(&file, b"selected").unwrap();
         let object_ref = issue(&file).unwrap();
-        let expires_at = desk_utils::datetime::parse_rfc3339(&object_ref.expires_at).unwrap();
-
-        assert!(
-            expires_at - issued_after
-                >= jiff::SignedDuration::from_secs(super::super::PERMISSION_FLOW_TTL_SECONDS - 1)
+        assert!(object_ref.expires_at.is_empty());
+        assert_eq!(issue(&file).unwrap(), object_ref);
+        assert!(resolve(&object_ref).unwrap().expires_at.is_none());
+        let mut forged = object_ref.clone();
+        forged.expires_at = "2099-01-01T00:00:00Z".into();
+        assert!(resolve(&forged).is_err());
+        std::fs::write(&file, b"modified").unwrap();
+        assert!(read_verified_bytes(&object_ref, 32).is_err());
+        let current = issue(&file).unwrap();
+        assert_ne!(current, object_ref);
+        assert!(resolve(&object_ref).is_err());
+        assert_eq!(
+            read_verified_bytes(&current, 32).unwrap().bytes,
+            b"modified"
         );
+        reset_worker_incarnation();
+        assert!(resolve(&current).is_err());
     }
 
     #[cfg(windows)]

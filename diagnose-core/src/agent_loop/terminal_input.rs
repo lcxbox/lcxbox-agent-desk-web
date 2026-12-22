@@ -82,6 +82,11 @@ pub(super) async fn prepare<M: FnMut() -> String>(
             .find(|msg| msg.tool_call_id.as_deref() == Some(&call.id))
         {
             if !read_completed(result, item) {
+                for pending in &selection.terminal_outputs {
+                    deps.tools
+                        .release_terminal_output(&pending.attachment_id)
+                        .await;
+                }
                 return Err(unavailable());
             }
             continue;
@@ -203,6 +208,11 @@ pub(super) async fn prepare<M: FnMut() -> String>(
             .last()
             .is_some_and(|msg| read_completed(msg, item))
         {
+            for pending in &selection.terminal_outputs {
+                deps.tools
+                    .release_terminal_output(&pending.attachment_id)
+                    .await;
+            }
             return Err(unavailable());
         }
     }
@@ -232,6 +242,7 @@ fn approved_status_cannot_replace_a_terminal_read() {
         .select_terminal(
             &reference,
             "message",
+            "conv",
             "actor",
             "device",
             &DestinationIdentity::Model {

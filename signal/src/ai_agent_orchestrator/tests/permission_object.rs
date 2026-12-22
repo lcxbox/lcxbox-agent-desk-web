@@ -448,8 +448,61 @@ async fn run_case_with_live_inner(change: Option<&str>, mode: ResumeMode, live: 
             },
             None,
         )),
-    )
-    .await;
+    );
+    let mut terminal_holder = None;
+    if !live {
+        let Some(Ok(awc::ws::Frame::Text(text))) =
+            tokio::time::timeout(MODEL_IO_TIMEOUT, socket.next())
+                .await
+                .unwrap()
+        else {
+            panic!("missing metadata-only pin")
+        };
+        let frame: SignalingModel = serde_json::from_slice(&text).unwrap();
+        let request: RemoteToolRequest = frame.get_data().unwrap();
+        let ContextKind::TerminalOutputSelection(TerminalOutputSelection::Pin {
+            reference: pinned,
+            selection_id,
+        }) = request.envelope.operation.input.kind
+        else {
+            panic!("expected terminal pin")
+        };
+        assert_eq!(pinned, reference);
+        terminal_holder = Some(selection_id.clone());
+        assert_eq!(
+            request.envelope.caller.caller_type,
+            desk_agent_protocol::CallerType::Human
+        );
+        let output = RemoteToolOutput {
+            outcome: AgentOutcome::Ok(desk_agent_protocol::OperationOutput::ReadContext(
+                desk_agent_protocol::ReadContextOutput::TerminalOutputSelected(selection_id),
+            )),
+            image: None,
+            document_preview: None,
+            document_preview_page: None,
+        };
+        for chunk in chunk_bytes(
+            &request.request_id,
+            &serde_json::to_vec(&output).unwrap(),
+            32,
+        ) {
+            let response = SignalingModel::new(
+                "result",
+                SignalingType::RemoteToolOutputUpdated,
+                None,
+                None,
+                Some(serde_json::to_value(RemoteToolResponse::Chunk(chunk)).unwrap()),
+                None,
+            );
+            socket
+                .send(awc::ws::Message::Text(
+                    serde_json::to_string(&response).unwrap().into(),
+                ))
+                .await
+                .unwrap();
+        }
+    }
+    let initial = initial.await;
     assert!(
         initial.is_ok(),
         "initial turn timed out: {:?}",
@@ -881,11 +934,33 @@ async fn run_case_with_live_inner(change: Option<&str>, mode: ResumeMode, live: 
                 .is_empty()
         );
         capture.abort();
-        assert!(
-            tokio::time::timeout(Duration::from_millis(25), socket.next())
-                .await
-                .is_err()
-        );
+        // No content may be requested. A durable failure can dispose only of
+        // the original holder, even if the cleanup receipt never arrives.
+        let mut released = false;
+        if let Ok(frame) = tokio::time::timeout(Duration::from_millis(25), socket.next()).await {
+            let Some(Ok(awc::ws::Frame::Text(text))) = frame else {
+                panic!("unexpected frame after {change:?}")
+            };
+            let frame: SignalingModel = serde_json::from_slice(&text).unwrap();
+            assert_eq!(frame.signaling_type, SignalingType::InvokeRemoteTool);
+            let request: RemoteToolRequest = frame.get_data().unwrap();
+            let ContextKind::TerminalOutputSelection(TerminalOutputSelection::Release {
+                selection_id,
+            }) = request.envelope.operation.input.kind
+            else {
+                panic!("unexpected device read after {change:?}")
+            };
+            assert_eq!(Some(selection_id), terminal_holder);
+            released = true;
+            assert!(
+                tokio::time::timeout(Duration::from_millis(25), socket.next())
+                    .await
+                    .is_err()
+            );
+        }
+        if change == Some("denied") {
+            assert!(released, "a denied input must release its holder");
+        }
         let grants = crate::capability_grant_store::SignalCapabilityGrantStore::new(db.clone())
             .list_for_subject(&run_id, "1", "device")
             .await
@@ -1158,6 +1233,7 @@ async fn run_case_with_live_inner(change: Option<&str>, mode: ResumeMode, live: 
                 panic!("wrong read")
             };
             assert_eq!(read.roots.as_slice(), std::slice::from_ref(&reference));
+            assert_eq!(read.selection_ids.as_slice(), terminal_holder.as_slice());
             assert!(read.max_bytes <= 32 * 1024);
         }
         let output = RemoteToolOutput {
@@ -1231,6 +1307,48 @@ async fn run_case_with_live_inner(change: Option<&str>, mode: ResumeMode, live: 
                 ))
                 .await
                 .unwrap();
+        }
+        if !live {
+            let Some(Ok(awc::ws::Frame::Text(text))) = socket.next().await else {
+                panic!("missing release")
+            };
+            let frame: SignalingModel = serde_json::from_slice(&text).unwrap();
+            let request: RemoteToolRequest = frame.get_data().unwrap();
+            let ContextKind::TerminalOutputSelection(TerminalOutputSelection::Release {
+                selection_id,
+            }) = request.envelope.operation.input.kind
+            else {
+                panic!("expected terminal release")
+            };
+            assert_eq!(Some(&selection_id), terminal_holder.as_ref());
+            let output = RemoteToolOutput {
+                outcome: AgentOutcome::Ok(desk_agent_protocol::OperationOutput::ReadContext(
+                    desk_agent_protocol::ReadContextOutput::TerminalOutputSelected(selection_id),
+                )),
+                image: None,
+                document_preview: None,
+                document_preview_page: None,
+            };
+            for chunk in chunk_bytes(
+                &request.request_id,
+                &serde_json::to_vec(&output).unwrap(),
+                32,
+            ) {
+                let response = SignalingModel::new(
+                    "result",
+                    SignalingType::RemoteToolOutputUpdated,
+                    None,
+                    None,
+                    Some(serde_json::to_value(RemoteToolResponse::Chunk(chunk)).unwrap()),
+                    None,
+                );
+                socket
+                    .send(awc::ws::Message::Text(
+                        serde_json::to_string(&response).unwrap().into(),
+                    ))
+                    .await
+                    .unwrap();
+            }
         }
     };
     let completed =

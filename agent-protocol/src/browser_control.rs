@@ -920,10 +920,7 @@ fn validate_upload(
     digest_sha256: Option<&str>,
 ) -> Result<(), BrowserControlContractError> {
     element.validate_for_page(page)?;
-    if file.object_kind != ObjectKind::File
-        || file.token.is_empty()
-        || file.snapshot_id.is_empty()
-        || file.expires_at.is_empty()
+    if file.object_kind != ObjectKind::File || file.token.is_empty() || file.snapshot_id.is_empty()
     {
         return Err(BrowserControlContractError::InvalidUpload);
     }

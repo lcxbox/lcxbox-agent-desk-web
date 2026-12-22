@@ -104,32 +104,6 @@ async fn propose<F: FnMut() -> String>(
     )
     .await;
     tool_observation.preflight_result(&request);
-    let request = match request {
-        Ok(request) => {
-            if let Some((denied_request, denied_item)) =
-                crate::permission_tools::unchanged_ai_denied_item(
-                    &session.permission_requests,
-                    &session.permission_decisions,
-                    &request,
-                )
-            {
-                tool_observation
-                    .permission(crate::model_observability::PermissionOutcome::PolicyRejected);
-                Err(AgentError {
-                    kind: AgentErrorKind::InvalidInput,
-                    message: format!(
-                        "permission_denied: this action is unchanged from AI-denied item `{denied_item}` in request `{denied_request}`. Do not rename or repeat it on the same owner input. Narrow the actual action or ask the owner about this specific rejected operation."
-                    ),
-                    retryable: false,
-                    safe_for_model: true,
-                    error_code: None,
-                })
-            } else {
-                Ok(request)
-            }
-        }
-        Err(error) => Err(error),
-    };
     match request {
         Ok(request) => {
             let existing = session

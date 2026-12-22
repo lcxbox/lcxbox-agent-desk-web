@@ -18,6 +18,9 @@ pub struct Model {
     pub source_kind: String,
     pub source_id: String,
     pub action_sha256: String,
+    /// Per-request action identity used only to limit repeated AI refusals.
+    #[sea_orm(indexed)]
+    pub denial_key: Option<String>,
     /// Keyed digest of the transient approval context; never store a second
     /// copy of the user's messages, exact inputs or attachment contents.
     pub candidate_sha256: String,

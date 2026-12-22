@@ -361,9 +361,6 @@ pub fn committed_input_outcome(
 }
 
 /// The seams + config the loop runs over, borrowed for one turn.
-/// Concrete review refusals of one tool before the owner has to decide.
-const MAX_REVIEW_DENIALS_PER_TOOL: u32 = 2;
-
 pub struct LoopDeps<'a> {
     pub session_seam: &'a dyn SessionSeam,
     pub model: &'a dyn ModelSeam,
@@ -4193,29 +4190,6 @@ async fn run_mutating<F: FnMut() -> String>(
         executed: false,
         needs_replan: false,
     };
-    // Repeated reviewer refusals of one tool need the owner, not another attempt.
-    // Other tools stay available, so the agent may pursue a different method.
-    if session.review_denials.get(&call.name).copied().unwrap_or(0) >= MAX_REVIEW_DENIALS_PER_TOOL {
-        observation.permission(crate::model_observability::PermissionOutcome::PolicyRejected);
-        let note = format!(
-            "not executed: independent AI review already refused {} {MAX_REVIEW_DENIALS_PER_TOOL} times for this request. Do not call it again; tell the owner what was refused and ask how to proceed, or use a different method.",
-            call.name
-        );
-        append_mutating_result(
-            deps,
-            session,
-            call,
-            mint(),
-            // The tool name is the dispatched registry tool's.
-            &crate::model_content::ModelContent::server_text(note),
-            ServerResultSource::ExecutionPlaceholder,
-        )?;
-        finish_tool(session, &call.id, false, sink);
-        *halted = Some(crate::model_content::ModelContent::constant(
-            crate::exec_tools::PRIOR_COMMAND_NOT_RUN,
-        ));
-        return Ok(not_executed());
-    }
     // Defence in depth behind the exposure gate: a mutating tool is never
     // advertised to an automation turn ([`lookup_exposed`] would already reject
     // it), but should one still reach here it is refused before any work is
@@ -4520,7 +4494,6 @@ async fn run_mutating<F: FnMut() -> String>(
             );
         }
         Ok(ExecOutcome::ReviewDenied { reason }) => {
-            *session.review_denials.entry(call.name.clone()).or_default() += 1;
             let content = crate::proposal_review::provenance::action_denial_content(
                 session,
                 issuing_label(session, call).as_ref(),

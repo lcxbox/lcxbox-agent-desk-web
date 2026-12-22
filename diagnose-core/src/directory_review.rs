@@ -77,6 +77,7 @@ pub fn preflight_capacity(
 pub fn failure_reason(reason: Option<crate::approval_observation::ReviewReason>) -> &'static str {
     use crate::approval_observation::ReviewReason;
     match reason {
+        Some(ReviewReason::RepeatedAction) => crate::approval_review::denial::LIMIT_REASON,
         Some(ReviewReason::Configuration) => {
             "AI directory approval configuration is unavailable. No directory or file operation was authorized."
         }

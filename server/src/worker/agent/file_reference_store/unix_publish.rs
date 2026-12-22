@@ -248,15 +248,14 @@ pub(super) fn publish_bounded(
                 "artifact changed before reference issuance",
             ));
         }
-        let file = issue_opened_with_lifetime(
+        let file = issue_opened(
             &stored.path.join(file_name),
             OpenedFile {
                 handle: verified,
                 metadata,
                 identity: created_identity,
             },
-            DURABLE_ARTIFACT_REF_TTL_SECS,
-            true,
+            Retention::Durable,
         )
         .map_err(|error| std::io::Error::other(error.message))?;
         Ok(CreatedTextArtifact {

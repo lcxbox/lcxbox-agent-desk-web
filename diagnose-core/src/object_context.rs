@@ -79,6 +79,11 @@ pub fn build_read_attachment(
     {
         return Err(invalid());
     }
+    let expires_at_unix_ms = if object_ref.object_kind == ObjectKind::TerminalOutput {
+        expires_at_unix_ms.saturating_add(crate::input_read_context::TERMINAL_HOLD_EXTENSION_MS)
+    } else {
+        expires_at_unix_ms
+    };
     let (kind, provider, capability, tool, max_bytes, max_objects) = match object_ref.object_kind {
         ObjectKind::TerminalOutput => (
             ContextAttachmentKind::TerminalSessionRef,

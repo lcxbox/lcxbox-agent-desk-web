@@ -124,29 +124,7 @@ fn open_working_directory(candidate: &str) -> Result<CommandDirectory, AgentErro
 /// A durable reference to `path`, reusing one already issued for the same
 /// directory so that repeated commands in one directory do not grow the store.
 fn issue_command_directory(path: &Path, identity: &FileIdentity) -> Result<ObjectRef, AgentError> {
-    {
-        let state = store().lock().map_err(|_| {
-            error(
-                AgentErrorKind::Internal,
-                "file reference store is unavailable",
-                true,
-            )
-        })?;
-        if let Some((token, stored)) = state.objects.iter().find(|(_, stored)| {
-            stored.durable_artifact
-                && stored.object_kind == ObjectKind::Directory
-                && stored.path == path
-                && stored.identity == *identity
-        }) {
-            return Ok(ObjectRef {
-                token: token.clone(),
-                snapshot_id: stored.snapshot_id.clone(),
-                object_kind: ObjectKind::Directory,
-                expires_at: String::new(),
-            });
-        }
-    }
-    let reference = issue_with_lifetime(path, DURABLE_ARTIFACT_REF_TTL_SECS, true)?;
+    let reference = issue_path(path, Retention::Durable)?;
     if resolve(&reference)?.identity != *identity {
         return Err(unavailable(
             "the working directory changed while it was opened",

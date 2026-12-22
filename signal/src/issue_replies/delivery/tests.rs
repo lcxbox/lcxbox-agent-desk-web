@@ -39,7 +39,7 @@ async fn other_work(db: &DatabaseConnection) -> agent_session::Model {
     b.turn_state = TurnState::Running;
     b.chain_id = "chain-b".into();
     b.automation_turns_used = 3;
-    b.review_denials.insert("execute".into(), 2);
+    b.review_request_turn_id = "execute".into();
     agent_session::ActiveModel {
         conversation_id: Set("work-b".into()),
         actor_id: Set("1".into()),

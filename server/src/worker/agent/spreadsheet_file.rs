@@ -23,6 +23,7 @@ const MAX_WORKBOOK_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_ZIP_ENTRIES: usize = 512;
 const MAX_XML_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_RETAINED_PREVIEWS: usize = 32;
+const PREVIEW_TTL_SECONDS: i64 = 30 * 60;
 
 #[derive(Clone)]
 struct StoredMergePreview {
@@ -62,7 +63,7 @@ fn retain_preview(output: &SpreadsheetMergePreviewOutput) -> Result<(), AgentErr
     previews.insert(
         output.preview_id.clone(),
         StoredMergePreview {
-            expires_at: now + jiff::SignedDuration::from_secs(super::PERMISSION_FLOW_TTL_SECONDS),
+            expires_at: now + jiff::SignedDuration::from_secs(PREVIEW_TTL_SECONDS),
             output: output.clone(),
         },
     );

@@ -3758,7 +3758,7 @@ const PROMPT_FRAGMENTS: &[(Option<&[&str]>, &str)] = &[
     ),
     (
         None,
-        "\n\nPending means incomplete. Verify uncertain outcomes. Do not ask for redundant chat confirmation or repeat refused actions. Desktop session, UI and screen reads need no attached desktop context. Perform prerequisite reads before a mutation. Fix named validation errors before retry. Export destinations are fixed by the server. Failed actions do not block other authorized writes or require owner acknowledgement.",
+        "\n\nPending means incomplete. Verify uncertain outcomes. Do not ask for redundant chat confirmation or repeat refused actions. Three independent AI denials block further reviews of that action on that target for this request. Desktop session, UI and screen reads need no attached desktop context. Perform prerequisite reads before a mutation. Fix named validation errors before retry. Export destinations are fixed by the server. Failed actions do not block other authorized writes or require owner acknowledgement.",
     ),
     (
         Some(UI),

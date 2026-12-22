@@ -3375,7 +3375,20 @@ async fn run_selected_device_reads(scenario: SelectedReadScenario) {
             .unwrap();
             None
         } else {
-            turn.await;
+            if terminal {
+                tokio::join!(
+                    turn,
+                    respond_to_selected_desktop(
+                        &connections,
+                        target,
+                        peers.get_mut(target).unwrap(),
+                        "pin_terminal",
+                        false
+                    )
+                );
+            } else {
+                turn.await;
+            }
             let pending = store
                 .read_snapshot_for_subject(&run, &actor, storage)
                 .await
@@ -3492,6 +3505,20 @@ async fn run_selected_device_reads(scenario: SelectedReadScenario) {
             )
             .await
             .unwrap();
+            if terminal {
+                tokio::time::timeout(
+                    SCENARIO_TIMEOUT,
+                    respond_to_selected_desktop(
+                        &connections,
+                        target,
+                        peers.get_mut(target).unwrap(),
+                        "release_terminal",
+                        false,
+                    ),
+                )
+                .await
+                .unwrap();
+            }
             Some(request.request_id.clone())
         };
         let expected_answer = if name == "preview_document" {
@@ -3709,7 +3736,34 @@ async fn respond_to_selected_desktop(
         expires_at: String::new(),
     };
     let mut document_preview = None;
-    let (value, image) = if name == "resolve_directory" {
+    let (value, image) = if name == "pin_terminal" {
+        let ContextKind::TerminalOutputSelection(TerminalOutputSelection::Pin {
+            reference,
+            selection_id,
+        }) = read.envelope.operation.input.kind
+        else {
+            panic!("expected metadata-only terminal pin")
+        };
+        assert_eq!(reference.token, "selected-terminal-reference");
+        assert_eq!(
+            read.envelope.caller.caller_type,
+            desk_agent_protocol::CallerType::Human
+        );
+        (
+            ReadContextOutput::TerminalOutputSelected(selection_id),
+            None,
+        )
+    } else if name == "release_terminal" {
+        let ContextKind::TerminalOutputSelection(TerminalOutputSelection::Release { selection_id }) =
+            read.envelope.operation.input.kind
+        else {
+            panic!("expected terminal release")
+        };
+        (
+            ReadContextOutput::TerminalOutputSelected(selection_id),
+            None,
+        )
+    } else if name == "resolve_directory" {
         let ContextKind::FileDirectoryResolve(input) = read.envelope.operation.input.kind else {
             panic!("expected metadata-only directory resolution")
         };

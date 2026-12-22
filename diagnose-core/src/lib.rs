@@ -106,6 +106,7 @@ pub mod model_observability;
 pub mod model_preparation;
 pub mod model_profile;
 pub mod object_context;
+pub mod object_lifetime;
 pub mod observation_policy;
 pub mod output_contracts;
 pub mod owner_question;

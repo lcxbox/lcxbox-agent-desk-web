@@ -22,6 +22,7 @@ use desk_agent_protocol::capability_provider::{CapabilityDataCategory, ProductSu
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+pub mod denial;
 mod format;
 #[cfg(any(test, feature = "test-support"))]
 pub mod grouped_web;
@@ -2332,6 +2333,7 @@ pub fn system_review_reason(
 ) -> (&'static str, &'static str) {
     use crate::approval_observation::ReviewReason;
     match reason {
+        ReviewReason::RepeatedAction => ("approval_repeat_limit", denial::LIMIT_REASON),
         ReviewReason::Configuration => (
             "approval_configuration",
             "The approval model configuration is unavailable.",
@@ -2426,6 +2428,7 @@ pub fn review_hands_off_to_owner(status: &str, statistics_json: Option<&str>) ->
 pub fn system_review_reason_from_code(code: &str) -> crate::approval_observation::ReviewReason {
     use crate::approval_observation::ReviewReason;
     match code {
+        "approval_repeat_limit" => ReviewReason::RepeatedAction,
         "approval_configuration" => ReviewReason::Configuration,
         "approval_provider" => ReviewReason::Provider,
         "approval_transport" => ReviewReason::Transport,
@@ -2449,7 +2452,10 @@ pub fn system_review_reason_from_code(code: &str) -> crate::approval_observation
 
 pub fn system_review_outcome(code: &str) -> &'static str {
     match code {
-        "approval_budget" | "approval_policy" | "approval_context_capacity" => "policy_blocked",
+        "approval_repeat_limit"
+        | "approval_budget"
+        | "approval_policy"
+        | "approval_context_capacity" => "policy_blocked",
         "approval_revoked" => "cancelled",
         "approval_source_changed"
         | crate::permission_grant::StaleApprovalTarget::RECONNECTED_CODE
@@ -2467,6 +2473,9 @@ pub struct AiReviewDenialNotice {
 const UNCLASSIFIED_GUIDANCE: &str = "The action is unavailable. Do not repeat it.";
 
 fn blocked_action(code: &str) -> (&'static str, &'static str) {
+    if code == "approval_repeat_limit" {
+        return ("approval_repeat_limit", denial::LIMIT_REASON);
+    }
     match system_review_outcome(code) {
         "policy_blocked" => (
             "policy_blocked",

@@ -266,7 +266,7 @@ pub(super) fn publish_inner(
         if identity(&opened.handle)? != created_identity || !opened.metadata.is_file() {
             bail!("artifact identity changed before durable reference issuance");
         }
-        let file = issue_opened_with_lifetime(&path, opened, DURABLE_ARTIFACT_REF_TTL_SECS, true)
+        let file = issue_opened(&path, opened, Retention::Durable)
             .map_err(|error| anyhow!(error.message))?;
         drop(verified);
         Ok(CreatedTextArtifact {

@@ -49,7 +49,13 @@ pub(super) fn anchor(
     #[cfg(unix)]
     unix::controlled(&parent)?;
     checkpoint(DirectoryStep::Issue)?;
-    let directory = issue_reference(&canonical, parent, 1800, false, true, Some(name.to_owned()))?;
+    let directory = issue_reference(
+        &canonical,
+        parent,
+        Retention::Worker,
+        true,
+        Some(name.to_owned()),
+    )?;
     Ok(DirectoryOutput {
         canonical_path,
         directory,
@@ -103,7 +109,7 @@ pub(crate) fn create(
         }
         check(&stored.path, &stored.identity)?;
         lease()?;
-        let directory = issue_reference(&canonical, reopened, 0, false, true, None)?;
+        let directory = issue_reference(&canonical, reopened, Retention::Worker, true, None)?;
         Ok(DirectoryOutput {
             canonical_path,
             directory,
@@ -135,10 +141,18 @@ mod tests {
     use super::*;
     #[test]
     fn parent_is_single_use_and_publication_never_adopts_existing_objects() {
+        let _guard = file_store_test_lock();
         let tmp = tempfile::tempdir().unwrap();
         let path = std::fs::canonicalize(tmp.path()).unwrap();
         let new_anchor = || anchor(&path, "reports", &|_| Ok(())).unwrap().directory;
         let parent = new_anchor();
+        assert!(
+            desk_utils::datetime::parse_rfc3339(&parent.expires_at).unwrap()
+                > jiff::Timestamp::now()
+        );
+        let mut forged = parent.clone();
+        forged.expires_at.clear();
+        assert!(resolve_with_leaf(&forged, Some("reports")).is_err());
         assert!(resolve(&parent).is_err());
         let run =
             |target: &ObjectRef| create(target, path.to_str().unwrap(), "reports", None, || Ok(()));
@@ -147,6 +161,7 @@ mod tests {
         let Some(ComputerActionOutput::WorkDirectory(created)) = output else {
             panic!()
         };
+        assert!(created.directory.expires_at.is_empty());
         assert_eq!(
             resolve(&created.directory).unwrap().path,
             path.join("reports")
@@ -158,6 +173,7 @@ mod tests {
     }
     #[test]
     fn concurrent_creators_can_only_publish_one_directory() {
+        let _guard = file_store_test_lock();
         let tmp = tempfile::tempdir().unwrap();
         let path = std::fs::canonicalize(tmp.path()).unwrap();
         let targets = [(); 2].map(|_| anchor(&path, "shared", &|_| Ok(())).unwrap().directory);
@@ -182,6 +198,7 @@ mod tests {
 
     #[test]
     fn parent_replacement_or_lost_lease_writes_nothing() {
+        let _guard = file_store_test_lock();
         let tmp = tempfile::tempdir().unwrap();
         let path = std::fs::canonicalize(tmp.path()).unwrap().join("parent");
         std::fs::create_dir(&path).unwrap();

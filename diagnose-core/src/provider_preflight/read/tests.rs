@@ -479,7 +479,15 @@ fn terminal_authority_uses_only_original_attachment_refs() {
         ..Default::default()
     };
     original
-        .select_terminal(&reference, "selection", "7", "42", &destination, 1000)
+        .select_terminal(
+            &reference,
+            "selection",
+            "conv",
+            "7",
+            "42",
+            &destination,
+            1000,
+        )
         .unwrap();
     let call = ToolCall {
         id: original.terminal_outputs[0].attachment_id.clone(),
@@ -501,6 +509,32 @@ fn terminal_authority_uses_only_original_attachment_refs() {
         panic!("expected a bound terminal read")
     };
     assert_eq!(params.roots.as_slice(), std::slice::from_ref(&reference));
+    assert_eq!(
+        params.selection_ids.as_slice(),
+        std::slice::from_ref(&call.id)
+    );
+    let mut other = ReadContextSelection::default();
+    other
+        .select_terminal(
+            &reference,
+            "selection",
+            "other",
+            "7",
+            "42",
+            &destination,
+            1000,
+        )
+        .unwrap();
+    assert_ne!(other.terminal_outputs[0].attachment_id, call.id);
+    let candidate_deadline = desk_utils::datetime::unix_millis(
+        desk_utils::datetime::parse_rfc3339(&reference.expires_at).unwrap(),
+    ) as u64;
+    assert!(original.terminal_outputs[0].is_active_at(candidate_deadline + 1));
+    assert!(
+        !original.terminal_outputs[0].is_active_at(
+            candidate_deadline + crate::input_read_context::TERMINAL_HOLD_EXTENSION_MS
+        )
+    );
     let forged = ToolCall {
         id: "model-supplied".into(),
         ..call.clone()
@@ -512,7 +546,7 @@ fn terminal_authority_uses_only_original_attachment_refs() {
         ..reference.clone()
     };
     round
-        .select_terminal(&next, "next-message", "7", "42", &destination, 1000)
+        .select_terminal(&next, "next-message", "conv", "7", "42", &destination, 1000)
         .unwrap();
     round.validate().unwrap();
     assert_eq!(round.clone().for_message("selection"), original);

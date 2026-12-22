@@ -150,6 +150,10 @@ impl ObjectReadBinding<'_> {
         };
         match (call.name.as_str(), kind) {
             ("read_terminal_output", ContextKind::TerminalOutputInspect(params)) => {
+                params.selection_ids = selected
+                    .iter()
+                    .map(|item| item.attachment_id.clone())
+                    .collect();
                 params.roots = refs;
                 params.max_bytes = params.max_bytes.min(bytes);
             }

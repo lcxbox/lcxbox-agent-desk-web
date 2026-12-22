@@ -706,15 +706,14 @@ fn issue_updated(
             .map_err(|cause| io_error("identify updated file", cause))?;
         let identity = unix_file_identity(&handle)
             .map_err(|cause| io_error("identify updated file", cause))?;
-        issue_opened_with_lifetime(
+        issue_opened(
             &root.path.join(file_name),
             OpenedFile {
                 handle,
                 metadata,
                 identity,
             },
-            DURABLE_ARTIFACT_REF_TTL_SECS,
-            true,
+            Retention::Durable,
         )
     })();
     match reference {

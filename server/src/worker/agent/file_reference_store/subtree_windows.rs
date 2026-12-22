@@ -150,13 +150,24 @@ fn nt_open_relative(
     Ok((file, info))
 }
 
-fn identity_from_info(info: &BY_HANDLE_FILE_INFORMATION) -> FileIdentity {
-    let primary = info.dwVolumeSerialNumber as u64;
-    let secondary = ((info.nFileIndexHigh as u64) << 32) | info.nFileIndexLow as u64;
+pub(super) fn identity_from_info(info: &BY_HANDLE_FILE_INFORMATION) -> FileIdentity {
+    let mut content_revision = [0; 32];
+    if info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY.0 == 0 {
+        for (slot, value) in content_revision.chunks_exact_mut(4).zip([
+            info.nFileSizeHigh,
+            info.nFileSizeLow,
+            info.ftLastWriteTime.dwHighDateTime,
+            info.ftLastWriteTime.dwLowDateTime,
+            info.ftCreationTime.dwHighDateTime,
+            info.ftCreationTime.dwLowDateTime,
+        ]) {
+            slot.copy_from_slice(&value.to_le_bytes());
+        }
+    }
     FileIdentity {
-        primary,
-        secondary,
-        content_revision: [0; 32],
+        primary: info.dwVolumeSerialNumber as u64,
+        secondary: ((info.nFileIndexHigh as u64) << 32) | info.nFileIndexLow as u64,
+        content_revision,
     }
 }
 

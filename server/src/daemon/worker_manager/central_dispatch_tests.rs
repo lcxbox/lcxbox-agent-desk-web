@@ -235,6 +235,7 @@ async fn several_ready_sessions_are_refused_rather_than_guessed_between() {
         receivers.push(rx);
     }
     let terminal = ContextKind::TerminalOutputInspect(TerminalOutputInspectParams {
+        selection_ids: Vec::new(),
         roots: vec![ObjectRef {
             token: "opaque-terminal".into(),
             snapshot_id: "first".into(),

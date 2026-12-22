@@ -130,42 +130,6 @@ pub(crate) fn latest_tool_request_denied(
     }
 }
 
-/// Reject an unchanged AI-denied item even if the model changes item ids,
-/// explanatory prose, or requested grant lifetime. A narrower scope or a
-/// different concrete input is a new action that can receive a new review.
-/// Once one re-review has also been denied, stop repeating the same action on this
-/// input. The first denial can be a reviewer mistake and the retry is reviewed again,
-/// so allowing it grants nothing; it only avoids a dead end.
-pub(crate) fn unchanged_ai_denied_item<'a>(
-    requests: &'a [PermissionRequest],
-    decisions: &[crate::dynamic_run::PermissionDecisionProjection],
-    proposed: &PermissionRequest,
-) -> Option<(&'a str, &'a str)> {
-    let mut denials = requests
-        .iter()
-        .filter(|request| request.input_revision == proposed.input_revision)
-        .flat_map(|request| {
-            let decision = decisions
-                .iter()
-                .find(|decision| decision.request_id == request.request_id);
-            request.items.iter().filter_map(move |old| {
-                let denied = decision?.items.iter().any(|item| {
-                    item.item_id == old.item_id
-                        && !item.approved
-                        && item.actor == crate::dynamic_run::PermissionDecisionActor::AiApproval
-                });
-                (denied
-                    && proposed
-                        .items
-                        .iter()
-                        .any(|new| same_permission_action(old, new)))
-                .then_some((request.request_id.as_str(), old.item_id.as_str()))
-            })
-        });
-    let first = denials.next()?;
-    denials.next().map(|_| first)
-}
-
 /// Provider tools with an active exact-input grant whose approved input is
 /// still recorded. Hosts expose these tools so an approved call stays
 /// callable; the authorizer still matches every call against the grant.
@@ -771,7 +735,7 @@ pub fn build_permission_request(
             if input.target.object_kind != expected_kind
                 || input.target.token.is_empty()
                 || input.target.snapshot_id.is_empty()
-                || (!input.target.object_kind.is_lifecycle_bound()
+                || (!input.target.object_kind.permits_untimed_reference()
                     && input.target.expires_at.is_empty())
             {
                 return Err(invalid(
@@ -813,7 +777,6 @@ pub fn build_permission_request(
                     != desk_agent_protocol::computer_use::ObjectKind::Directory
                     || output.destination_parent.token.is_empty()
                     || output.destination_parent.snapshot_id.is_empty()
-                    || output.destination_parent.expires_at.is_empty()
                     || output.native_file_name.is_empty()
                 {
                     return Err(invalid(
@@ -1145,22 +1108,6 @@ pub(crate) fn equivalent_permission_request(
     })
 }
 
-pub(crate) fn same_permission_action(
-    left: &crate::dynamic_run::GrantRequestItem,
-    right: &crate::dynamic_run::GrantRequestItem,
-) -> bool {
-    left.provider_id == right.provider_id
-        && left.tool_name == right.tool_name
-        && left.expected_effect == right.expected_effect
-        && left.resource_scope == right.resource_scope
-        && left.operation_scope == right.operation_scope
-        && left.export_destinations == right.export_destinations
-        && left.canonical_input_digest_sha256 == right.canonical_input_digest_sha256
-        && left.command_confirmation == right.command_confirmation
-        && left.launch_confirmation == right.launch_confirmation
-        && left.skill_materialize_confirmation == right.skill_materialize_confirmation
-}
-
 /// Locate the direct agent call that proposed `request_id`: the request's
 /// first item id is that call's id. Returns (message index, call index).
 pub fn proposing_call(
@@ -1192,8 +1139,7 @@ pub fn proposing_call(
 }
 
 /// Whether the owner personally refused this tool for the current input. AI and
-/// system refusals do not block a new call-time proposal: an unchanged action is
-/// still caught by [`unchanged_ai_denied_item`] after synthesis.
+/// system refusals remain subject to the independent AI review claim limit.
 pub(crate) fn owner_denied_tool(
     requests: &[PermissionRequest],
     decisions: &[crate::dynamic_run::PermissionDecisionProjection],
@@ -1770,6 +1716,7 @@ mod tests {
             input_revision: 3,
             actor,
             items: vec![PermissionItemDisposition {
+                review_limited: false,
                 denial: None,
                 item_id: "capture".into(),
                 approved: false,
@@ -1834,6 +1781,7 @@ mod tests {
             actor: PermissionDecisionActor::AiApproval,
             items: vec![
                 PermissionItemDisposition {
+                    review_limited: false,
                     denial: None,
                     item_id: "first".into(),
                     approved: true,
@@ -1841,6 +1789,7 @@ mod tests {
                     reason_code: None,
                 },
                 PermissionItemDisposition {
+                    review_limited: false,
                     denial: None,
                     item_id: "second".into(),
                     approved: false,
@@ -1857,48 +1806,24 @@ mod tests {
             3,
         ));
 
-        let mut retry = request.clone();
-        retry.request_id = "permission-retry".into();
-        retry.items = vec![request.items[1].clone()];
-        retry.items[0].item_id = "renamed".into();
-        retry.items[0].reason = "new explanation".into();
-        // The first AI denial may be a reviewer mistake, so one re-review is allowed.
-        assert_eq!(
-            unchanged_ai_denied_item(
-                std::slice::from_ref(&request),
-                std::slice::from_ref(&decision),
-                &retry
-            ),
-            None,
-        );
-        let mut again = request.clone();
-        again.request_id = "permission-again".into();
-        let repeated = |decision: &crate::dynamic_run::PermissionDecisionProjection| {
-            let mut second = decision.clone();
-            second.request_id = "permission-again".into();
-            vec![decision.clone(), second]
-        };
-        let requests = [request.clone(), again];
-        assert_eq!(
-            unchanged_ai_denied_item(&requests, &repeated(&decision), &retry),
-            Some(("permission-partial", "second")),
-        );
         let mut mixed = decision.clone();
         mixed.actor = PermissionDecisionActor::Mixed;
         mixed.items[0].approved = false;
         mixed.items[0].actor = PermissionDecisionActor::System;
-        assert_eq!(
-            unchanged_ai_denied_item(&requests, &repeated(&mixed), &retry),
-            Some(("permission-partial", "second"))
-        );
-        mixed.items[1].actor = PermissionDecisionActor::System;
-        mixed.actor = PermissionDecisionActor::System;
-        assert!(unchanged_ai_denied_item(&requests, &repeated(&mixed), &retry).is_none());
-        retry.items[0].resource_scope = vec!["specific-resource".into()];
-        assert_eq!(
-            unchanged_ai_denied_item(&requests, &repeated(&decision), &retry),
-            None
-        );
+        request.state = PermissionRequestState::Denied;
+        mixed.validate_for(&request).unwrap();
+        assert!(latest_tool_request_denied(
+            std::slice::from_ref(&request),
+            std::slice::from_ref(&mixed),
+            "read_current_screen",
+            3
+        ));
+        assert!(!owner_denied_tool(
+            &[request],
+            &[mixed],
+            "read_current_screen",
+            3
+        ));
     }
 
     #[test]

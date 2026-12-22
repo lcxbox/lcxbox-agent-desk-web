@@ -227,7 +227,12 @@ async fn native_chrome_authenticates_and_round_trips_form_actions() {
         let new_surface = broker.surface_ref().unwrap();
         assert_ne!(surface.token, new_surface.token);
         assert_ne!(
-            broker.readiness().unwrap().adapter.profile_incarnation,
+            broker
+                .selected_state()
+                .0
+                .unwrap()
+                .adapter
+                .profile_incarnation,
             previous_page.adapter.profile_incarnation
         );
         let stale = request(

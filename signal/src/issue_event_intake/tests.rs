@@ -59,7 +59,7 @@ async fn database() -> DatabaseConnection {
         }
         held.chain_id = "original-chain".into();
         held.automation_turns_used = 3;
-        held.review_denials.insert("execute".into(), 2);
+        held.review_request_turn_id = "execute".into();
         agent_session::ActiveModel {
             conversation_id: Set(conversation.into()),
             actor_id: Set(ACTOR.into()),
@@ -500,7 +500,7 @@ async fn frozen_comment_uses_native_queue_and_cannot_claim_as_owner() {
         now.clone(),
     ).unwrap();
     held.automation_turns_used = 3;
-    held.review_denials.insert("prior-review".into(), 2);
+    held.review_request_turn_id = "prior-review".into();
     held.last_event_seq += 1;
     held.add_permission_request(request.clone()).unwrap();
     let requested = PermissionRequestedEvent {
@@ -714,7 +714,7 @@ async fn frozen_comment_uses_native_queue_and_cannot_claim_as_owner() {
     assert_eq!(resumed.input_revision, held.input_revision);
     assert_eq!(resumed.chain_id, held.chain_id);
     assert_eq!(resumed.automation_turns_used, held.automation_turns_used);
-    assert_eq!(resumed.review_denials, held.review_denials);
+    assert_eq!(resumed.review_request_turn_id, held.review_request_turn_id);
     assert_eq!(
         resumed.authorization_requirement(),
         held.authorization_requirement()

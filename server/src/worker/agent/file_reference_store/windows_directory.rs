@@ -210,5 +210,5 @@ fn issue_child(stored: &StoredFile, name: &str, expected_id: u64) -> Result<Obje
             false,
         ));
     }
-    issue_opened_with_lifetime(&path, child, DURABLE_ARTIFACT_REF_TTL_SECS, true)
+    issue_opened(&path, child, Retention::Listed)
 }

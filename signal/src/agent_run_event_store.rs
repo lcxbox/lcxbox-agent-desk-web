@@ -3752,7 +3752,7 @@ pub(crate) mod tests {
                     OwnerAdmissionResult::Waiting
                 ));
                 session.automation_turns_used = 3;
-                session.review_denials.insert("approval-a".into(), 2);
+                session.review_request_turn_id = "approval-a".into();
                 session.finish_turn(TurnState::Idle, input.created_at.clone());
                 if running_a {
                     running_a_works = Some(seed_running_works(&db, &mut session).await);
@@ -4703,6 +4703,7 @@ pub(crate) mod tests {
             .select_terminal(
                 &reference,
                 &params.message.message_id,
+                &params.run_id,
                 &params.actor_id,
                 &params.device_id,
                 &params

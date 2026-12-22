@@ -84,10 +84,8 @@ impl OutlookCallPreflight {
         {
             return Err(unavailable());
         }
-        let expiry = desk_utils::datetime::parse_rfc3339(&application.expires_at)
-            .ok()
-            .and_then(|time| u64::try_from(desk_utils::datetime::unix_millis(time)).ok())
-            .filter(|expiry| now_unix_ms > 0 && *expiry > now_unix_ms)
+        let expiry = crate::object_lifetime::current_until(application, now_unix_ms)
+            .filter(|_| now_unix_ms > 0)
             .ok_or_else(unavailable)?;
         let input: OutlookNewDraftHandoffInput =
             serde_json::from_str(&call.arguments_json).map_err(|_| unavailable())?;

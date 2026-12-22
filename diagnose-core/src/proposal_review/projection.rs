@@ -264,6 +264,17 @@ fn without_reason(value: &mut Value) {
     if object.get("decided_by").and_then(Value::as_str) == Some("approval_ai") {
         object.remove("decided_by");
     }
+    if object.get("reason_code").and_then(Value::as_str) == Some("approval_repeat_limit")
+        && ["decided_by", "authority"]
+            .iter()
+            .any(|key| object.get(*key).and_then(Value::as_str) == Some("system"))
+    {
+        object.insert(
+            "reason_guidance".into(),
+            crate::approval_review::denial::LIMIT_REASON.into(),
+        );
+        return;
+    }
     let code = object
         .remove("reason_code")
         .and_then(|code| code.as_str().and_then(ApprovalReasonCode::parse))

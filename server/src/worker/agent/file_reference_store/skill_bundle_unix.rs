@@ -156,14 +156,13 @@ pub(super) fn materialize_unix(
         ));
     }
 
-    issue_opened_with_lifetime(
+    issue_opened(
         &stored.path.join(".skill-bundles").join(leaf_name),
         OpenedFile {
             handle: bundle_dir,
             metadata: bundle_meta,
             identity: bundle_identity,
         },
-        DURABLE_ARTIFACT_REF_TTL_SECS,
-        true,
+        Retention::Durable,
     )
 }

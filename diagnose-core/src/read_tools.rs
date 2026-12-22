@@ -1043,6 +1043,7 @@ pub fn build_read_operation(call: &ToolCall) -> Result<(Capability, OperationInp
         "read_terminal_output" => {
             let _ = parse_params::<NoToolArgs>(&call.arguments_json)?;
             ContextKind::TerminalOutputInspect(TerminalOutputInspectParams {
+                selection_ids: Vec::new(),
                 // Replaced by the central orchestrator with exact user-attached
                 // edge refs; model arguments cannot nominate a terminal.
                 roots: Vec::new(),

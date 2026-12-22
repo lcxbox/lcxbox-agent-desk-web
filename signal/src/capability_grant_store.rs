@@ -541,7 +541,10 @@ impl SignalCapabilityGrantStore {
         now_unix_ms: u64,
         resolution: &str,
     ) -> Result<(), DbErr> {
-        if !matches!(resolution, "ai_review_denied" | "ai_review_unavailable") {
+        if !matches!(
+            resolution,
+            "ai_review_denied" | "ai_review_unavailable" | "ai_review_limited"
+        ) {
             return Err(DbErr::Custom("invalid concrete review closure".into()));
         }
         let txn = crate::db::begin_write(&self.db, agent_action_item::Entity).await?;
@@ -3695,7 +3698,11 @@ mod tests {
                     &call_id,
                     prepared.work_id,
                     600,
-                    "ai_review_unavailable",
+                    if index == 2 {
+                        "ai_review_limited"
+                    } else {
+                        "ai_review_unavailable"
+                    },
                 )
                 .await
                 .unwrap();
@@ -3953,12 +3960,18 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(remaining().await, 0);
-        // Releasing the source's last reservation restores its use.
+        // A policy stop also releases the source's last use without dispatch.
         store
-            .close_prepared_after_review("call-search", search.work_id, 500, "ai_review_denied")
+            .close_prepared_after_review("call-search", search.work_id, 500, "ai_review_limited")
             .await
             .unwrap();
         assert_eq!(remaining().await, 1);
+        assert!(
+            !store
+                .prepared_has_dispatch_intent("call-search", search.work_id)
+                .await
+                .unwrap()
+        );
         store
             .prepare(read("call-other", changed_json, &changed, &scope))
             .await

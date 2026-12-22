@@ -553,7 +553,9 @@ impl OperationInput {
                 ContextKind::FileContentRead(_) => Capability::FileContentRead,
                 ContextKind::SpreadsheetFileInspect(_) => Capability::SpreadsheetFileInspect,
                 ContextKind::SpreadsheetMergePreview(_) => Capability::SpreadsheetMergePreview,
-                ContextKind::TerminalOutputInspect(_) => Capability::TerminalOutputRead,
+                ContextKind::TerminalOutputInspect(_) | ContextKind::TerminalOutputSelection(_) => {
+                    Capability::TerminalOutputRead
+                }
                 ContextKind::ApplicationList(_) => Capability::ApplicationList,
                 ContextKind::ApplicationLaunchResolve(_) => Capability::ApplicationList,
                 ContextKind::DocumentPreview(_) | ContextKind::DocumentPreviewPage(_) => {
@@ -628,6 +630,7 @@ pub enum ContextKind {
     DocumentPreview(document_conversion::DocumentPreviewParams),
     DocumentPreviewPage(document_conversion::DocumentPreviewPageParams),
     FileContentSearch(computer_use::FileContentSearchParams),
+    TerminalOutputSelection(computer_use::TerminalOutputSelection),
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema)]
@@ -660,6 +663,7 @@ pub enum ReadContextOutput {
     DocumentPreview(document_conversion::DocumentPreviewOutput),
     DocumentPreviewPage(document_conversion::DocumentPreviewPageOutput),
     FileContentSearch(computer_use::FileContentSearchOutput),
+    TerminalOutputSelected(String),
 }
 
 // -------- read params (fields are additive) --------
@@ -1520,6 +1524,7 @@ mod tests {
             ),
             (
                 ContextKind::TerminalOutputInspect(computer_use::TerminalOutputInspectParams {
+                    selection_ids: Vec::new(),
                     roots: vec![],
                     max_bytes: 32_768,
                 }),

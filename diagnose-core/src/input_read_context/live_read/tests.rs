@@ -798,3 +798,21 @@ fn selected_live_reads_freeze_only_explicit_device_objects() {
     input.object_attachments.pop();
     assert!(!input.is_selectable_input());
 }
+
+#[test]
+fn current_session_may_validate_an_observed_object_but_cannot_reopen_an_expired_front_target() {
+    let mut input = captured();
+    let mut current = readiness();
+    current.observed_at = "2026-08-31T01:00:00Z".into();
+    current.expires_at = "2026-08-31T01:01:00Z".into();
+    let later = millis(&current.observed_at).unwrap() + 1;
+    current.context_references[0].object_ref.expires_at = "2026-08-31T01:05:00Z".into();
+    validate_session_binding(&input, "device", Some(&current), later).unwrap();
+    assert!(validate_current(&input, "device", Some(&current), later).is_err());
+    assert!(target(&input, "device", "inspect_live_document", later).is_err());
+    input.expires_at = Some(current.observed_at.clone());
+    assert!(validate_session_binding(&input, "device", Some(&current), later).is_err());
+    input.expires_at = None;
+    current.interactive_session_incarnation.push('x');
+    assert!(validate_session_binding(&input, "device", Some(&current), later).is_err());
+}

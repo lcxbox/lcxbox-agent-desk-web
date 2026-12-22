@@ -100,10 +100,5 @@ pub(super) fn materialize_windows(
         ));
     }
 
-    issue_opened_with_lifetime(
-        &bundle_path,
-        bundle_opened,
-        DURABLE_ARTIFACT_REF_TTL_SECS,
-        true,
-    )
+    issue_opened(&bundle_path, bundle_opened, Retention::Durable)
 }

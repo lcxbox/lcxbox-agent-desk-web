@@ -109,7 +109,7 @@ A Numbers sheet must have a single table. You can read existing text, numbers an
 
 For example, ask “Read B2 on the Sales sheet in Report.xlsx, set it to the number 100 and save Report-revised.xlsx in the output directory.” Choose an authorized directory and a new name of at most 255 UTF-8 bytes. Existing files are preserved. If the outcome is unknown, check the output directory before trying again.
 
-When a new request names a historical artifact, the agent restores its file reference only while it remains valid with enough time for model-request preparation. An expired reference does not delete the historical result or regenerate the file automatically. Select the file again on the controlled device and continue under the current permissions.
+Waiting for approval or analysis does not by itself invalidate a file or an observed document. The agent checks the original file and version before reuse. If the file was replaced, moved or edited, select or read it again. Permissions and data retention limits still apply. After a browser reconnect, inspect the page and controls again.
 
 The current Windows batch-file path requires local NTFS storage and rejects UNC network paths and reparse points. A drive root can be identity-checked as a directory, never as an input file. Actual reads and writes remain subject to the approved scope and Windows access permissions; the agent does not elevate automatically.
 

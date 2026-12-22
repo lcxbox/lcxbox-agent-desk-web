@@ -216,10 +216,10 @@ fn prepare_live_targets(
     use desk_diagnose_core::input_read_context::{ReadContextSelection, live_read};
     if let Some(original) = original {
         if !device_id.is_empty() {
-            live_read::validate_current(original, device_id, readiness, now)?;
+            live_read::validate_session_binding(original, device_id, readiness, now)?;
             for name in &original.tool_names {
                 if live_read::target_kind(name).is_some() {
-                    live_read::target(original, device_id, name, now)?;
+                    live_read::bound_target(original, device_id, name)?;
                 }
             }
         }
@@ -2850,14 +2850,21 @@ async fn prepare_composed_turn(
                                         } else if let Some(reference) =
                                             ask.terminal_output_ref.as_ref()
                                         {
-                                            selection.select_terminal(
+                                            let pin = selection.select_terminal(
                                                 reference,
                                                 &ask.client_message_id,
+                                                &conversation_id,
                                                 &actor_id,
                                                 &target_device_id,
                                                 &destination,
                                                 now_unix_ms,
                                             )?;
+                                            desk_diagnose_core::future::boxed(|| {
+                                                crate::remote_tool_edge::directory::terminal_selection(
+                                                    connections.as_ref(), &target_connection_id,
+                                                    &actor_id, &target_device_id, pin,
+                                                )
+                                            }).await?;
                                         }
                                         let targets = if target_device_id.is_empty() {
                                             if original_read_context.is_some() {

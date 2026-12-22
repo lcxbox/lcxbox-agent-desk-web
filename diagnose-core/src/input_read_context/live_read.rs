@@ -262,6 +262,32 @@ pub fn validate_current(
     readiness: Option<&ComputerUseReadiness>,
     now: u64,
 ) -> Result<(), AgentError> {
+    validate_session_binding(selection, device_id, readiness, now)?;
+    for target in selection
+        .live_targets
+        .iter()
+        .filter(|target| target.device_id == device_id)
+    {
+        if expiry(selection, target)? <= now {
+            return Err(invalid("original live target expired"));
+        }
+    }
+    Ok(())
+}
+
+/// Check availability when resuming an input or using an already observed
+/// document. Reading the front document still requires the timed target.
+pub fn validate_session_binding(
+    selection: &ReadContextSelection,
+    device_id: &str,
+    readiness: Option<&ComputerUseReadiness>,
+    now: u64,
+) -> Result<(), AgentError> {
+    if let Some(scope) = &selection.expires_at
+        && millis(scope)? <= now
+    {
+        return Err(invalid("original live selection expired"));
+    }
     validate_targets(selection)?;
     let mut targets = selection
         .live_targets
@@ -284,9 +310,6 @@ pub fn validate_current(
         return Err(invalid("live target readiness is not current"));
     }
     for original in targets {
-        if expiry(selection, original)? <= now {
-            return Err(invalid("original live target expired"));
-        }
         let (capability, _) = target_kind(&original.tool_name).expect("validated live tool");
         if original.interactive_session_incarnation != readiness.interactive_session_incarnation
             || !readiness
@@ -331,6 +354,21 @@ pub fn validate_input_on(
     if targets.peek().is_none() {
         return Ok(());
     }
+    validate_destination(message, destination)?;
+    for original in targets {
+        if expiry(selection, original)? <= now {
+            return Err(invalid("original live target expired"));
+        }
+    }
+    Ok(())
+}
+
+/// A concrete document action retains the model destination of the
+/// original selection. Its target is validated by the action preflight.
+pub fn validate_destination(
+    message: &crate::chat::ChatMessage,
+    destination: &desk_agent_protocol::data_lineage::DestinationIdentity,
+) -> Result<(), AgentError> {
     let envelope = message
         .data_envelope
         .as_ref()
@@ -341,11 +379,6 @@ pub fn validate_input_on(
     ) || envelope.allowed_destinations.as_slice() != [destination.clone()]
     {
         return Err(invalid("original live input model destination changed"));
-    }
-    for original in targets {
-        if expiry(selection, original)? <= now {
-            return Err(invalid("original live target expired"));
-        }
     }
     Ok(())
 }
