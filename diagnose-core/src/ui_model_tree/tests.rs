@@ -346,3 +346,28 @@ fn precise_history_restores_window_and_node_defaults() {
     assert_eq!(nodes[0]["enabled"], "enabled");
     assert_eq!(nodes[1]["enabled"], "unknown");
 }
+
+#[test]
+fn item_selection_text_range_and_toggle_are_independent() {
+    let mut nodes:Vec<_> = (1..=4).map(|i| json!({"element_id":format!("e{i}"), "role":"AXStaticText","name":"item","value":"line"})).collect();
+    nodes[0]["focused"] = false.into();
+    nodes[0]["selected"] = true.into();
+    nodes[1]["focused"] = true.into();
+    nodes[1]["editable"] = false.into();
+    nodes[1]["text_selection"] = "range".into();
+    nodes[2]["selected"] = false.into();
+    nodes[2]["toggle_state"] = true.into();
+    nodes[3]["focused"] = true.into();
+    nodes[3]["editable"] = true.into();
+    nodes[3]["text_selection"] = "caret".into();
+    let text = tree(json!(nodes));
+    for state in [
+        "focused=false selected",
+        "focused readonly text-range",
+        "selected=false on",
+        "focused editable caret",
+    ] {
+        assert!(text.contains(state), "{text}");
+    }
+    assert_eq!(text.matches("StaticText").count(), 4);
+}

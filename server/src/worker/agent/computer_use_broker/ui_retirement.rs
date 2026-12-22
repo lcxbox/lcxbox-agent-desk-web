@@ -405,6 +405,10 @@ mod tests {
             is_protected: false,
             enabled: desk_agent_protocol::computer_use::UiEnabledState::Enabled,
             toggle_state: None,
+            focused: None,
+            selected: None,
+            text_selection: None,
+            editable: None,
             supported_actions: vec![],
         };
         let typed = |output: &UiInspectOutput| {

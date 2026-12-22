@@ -577,3 +577,313 @@ fn overview_and_capture_can_be_combined_only_with_a_complete_successful_pair() {
         }
     }
 }
+
+pub(crate) fn folded_batch(
+    policy: &PinnedContextPolicy,
+    id: &str,
+    depth: u16,
+    limit: u32,
+    size: usize,
+) -> Vec<ChatMessage> {
+    let mut messages = batch(
+        policy,
+        id,
+        "win",
+        json!({"max_depth":depth,"max_nodes":limit}),
+        false,
+    );
+    let mut body: Value = serde_json::from_str(&messages[1].text).unwrap();
+    let nodes = body["ReadContext"]["DesktopUiInspect"]["nodes"]
+        .as_array_mut()
+        .unwrap();
+    for n in nodes.len()..size {
+        let mut node = nodes[0].clone();
+        let token = json!(format!("native-opaque-win-{n}"));
+        node["element_id"] = token.clone();
+        node["object_ref"]["token"] = token;
+        node["name"] = json!(format!("Button {id} {n}"));
+        nodes.push(node);
+    }
+    nodes[0]["role"] = json!("AXWindow");
+    for (i, node) in nodes.iter_mut().enumerate().skip(1) {
+        node["parent_index"] = json!(0);
+        if let Some(role) = ["AXGrid", "AXOutline/AXOutlineView", "AXTable"].get(i - 1) {
+            node["role"] = json!(role);
+            node["collapsed_children"] = json!(i * 10);
+        }
+    }
+    messages[1].text = body.to_string();
+    messages
+}
+
+fn add_companion(messages: &mut Vec<ChatMessage>, id: &str, first: bool, capture: bool) {
+    let (name, body) = if capture {
+        (
+            "read_current_screen",
+            json!({"ReadContext":{"ScreenCaptureCurrent":{"width":24}}}),
+        )
+    } else {
+        (
+            "inspect_desktop_session",
+            json!({"ReadContext":{"DesktopSessionInspect":{
+                "session":{"object_kind":"desktop_session","token":"session","snapshot_id":"generation","expires_at":""},
+                "os":"macos","interactive_session_incarnation":"generation","displays":[]
+            }}}),
+        )
+    };
+    let mut evidence = crate::result_model_ids::test_fixtures::evidence(name, id, json!({}), body);
+    let mut result = evidence.pop().unwrap();
+    result.message_id = id.into();
+    result.tool_status = Some(ToolStatus::Completed);
+    result
+        .data_envelope
+        .as_mut()
+        .unwrap()
+        .provenance
+        .source_object_id = Some(format!("device:{id}"));
+    messages[0]
+        .tool_calls
+        .append(&mut evidence.pop().unwrap().tool_calls);
+    messages.push(result);
+    if first {
+        messages[0].tool_calls.swap(0, 1);
+        messages.swap(1, 2);
+    }
+}
+
+#[test]
+fn nine_complete_overviews_keep_latest_and_every_companion() {
+    let mut h = History::default();
+    let mut others = Vec::new();
+    let mut old = Vec::new();
+    for (id, depth, limit, size, companion) in [
+        ("m17", 14, 400, 34, None),
+        ("m33", 6, 120, 33, Some("m34")),
+        ("m44", 12, 160, 42, Some("m45")),
+        ("m55", 10, 200, 42, Some("m54")),
+        ("m61", 8, 100, 33, None),
+        ("m67", 12, 220, 33, None),
+        ("m75", 14, 240, 33, None),
+        ("m99", 14, 260, 38, None),
+        ("m105", 14, 280, 38, Some("m106")),
+    ] {
+        let mut batch = folded_batch(&policy(), id, depth, limit, size);
+        if let Some(other) = companion {
+            add_companion(&mut batch, other, other == "m54", other == "m106");
+        }
+        h.messages.extend(batch);
+        h.refs.observe(&h.messages).unwrap();
+        let baseline = project_request(&h.plan(&Default::default(), false).1);
+        let request = h.accept();
+        let current = result_text(&request, id);
+        assert!(current.contains(&format!(" n={size} cut=0")));
+        assert_eq!(current.matches(" collapsed=").count(), 3);
+        assert!(current.contains(&format!("Button {id} 1")));
+        for &(prior, count) in &old {
+            let receipt = result(&request, prior);
+            assert_eq!(receipt["reason"], "superseded");
+            assert_eq!(receipt["nodes"], count);
+            assert_eq!(receipt["historical_only"], true);
+            assert!(receipt["result_message_id"].is_string());
+        }
+        if let Some(other) = companion {
+            others.push((other, result_text(&baseline, other).to_owned()));
+        }
+        for (other, text) in &others {
+            assert_eq!(result_text(&request, other), text);
+        }
+        assert_eq!(h.state.entries[0].tools.active.len(), old.len() + 1);
+        old.push((id, size));
+    }
+    assert_eq!(old.iter().map(|(_, count)| count).sum::<usize>(), 326);
+    let older = h.messages.iter().find(|m| m.message_id == "m17").unwrap();
+    assert!(older.text.contains("Button m17 1"));
+    let history = h.state.tools(&policy().key()).unwrap();
+    let loc = locators(&h.messages);
+    let rules = crate::redaction::custom::installed();
+    let secrets = crate::redaction::KnownSecrets::default();
+    let ctx = HistoryLoadContext {
+        ui_references: Some(&h.refs),
+        result_locators: &loc,
+        custom_redaction: Some(&rules),
+        known_secrets: Some(&secrets),
+        ..Default::default()
+    };
+    let call = ToolCall {
+        id: "recall".into(),
+        name: "load_conversation_history".into(),
+        arguments_json: json!({"result_message_id":"m17","field":"nodes","query":"Button m17 1$"})
+            .to_string(),
+    };
+    let page = exact::load(&call, &h.messages, None, None, &ctx, history, "session").unwrap();
+    assert!(page.content.contains("Button m17 1"));
+    assert!(!page.content.contains("Button m105"));
+    assert!(!page.content.contains("native-opaque-"));
+}
+
+#[test]
+fn bounds_are_irrelevant_only_to_complete_window_content() {
+    for (depth, limit) in [(6, 120), (12, 120), (6, 280), (14, 280), (4, 80)] {
+        for (old_cut, new_cut) in [(false, false), (false, true), (true, false)] {
+            let mut h = History::default();
+            h.add(
+                "old",
+                "win",
+                json!({"max_depth":6,"max_nodes":120}),
+                old_cut,
+            );
+            h.accept();
+            h.add(
+                "next",
+                "win",
+                json!({"max_depth":depth,"max_nodes":limit}),
+                new_cut,
+            );
+            let result = h.accept();
+            assert_eq!(
+                result_text(&result, "old").contains("superseded"),
+                !old_cut && !new_cut
+            );
+            assert!(result_text(&result, "next").contains("Button next"));
+        }
+    }
+    for args in [
+        json!({"query":"Save"}),
+        json!({"scope":"all"}),
+        json!({"scope":"menus"}),
+        json!({"overview":false,"allow_unfiltered":true}),
+        json!({"roles":["button"]}),
+    ] {
+        let mut h = History::default();
+        h.add("old", "win", args.clone(), false);
+        h.accept();
+        let mut next = args;
+        next["max_depth"] = json!(8);
+        h.add("next", "win", next, false);
+        check_full(&h.accept(), "old");
+    }
+    let mut h = History::default();
+    h.add("old", "win", json!({}), false);
+    h.accept();
+    h.add("different", "win", json!({"max_bytes":16384}), false);
+    check_full(&h.accept(), "old");
+    h.add(
+        "explicit",
+        "win",
+        json!({"max_depth":12,"max_nodes":300,"max_bytes":32768}),
+        false,
+    );
+    let request = h.accept();
+    assert_eq!(result(&request, "old")["reason"], "superseded");
+    check_full(&request, "different");
+}
+
+#[test]
+fn ambiguous_window_or_fold_does_not_cover_a_complete_overview() {
+    for issue in [
+        "root",
+        "role",
+        "parent",
+        "duplicate",
+        "descendant",
+        "window",
+        "generation",
+        "adapter",
+        "orphan",
+    ] {
+        let mut h = History::default();
+        h.add("old", "win", json!({}), false);
+        h.accept();
+        let mut next = folded_batch(&policy(), "next", 10, 100, 8);
+        let mut body: Value = serde_json::from_str(&next[1].text).unwrap();
+        let ui = &mut body["ReadContext"]["DesktopUiInspect"];
+        match issue {
+            "root" => {
+                ui["nodes"][0]["role"] = json!("AXGrid");
+                ui["nodes"][0]["collapsed_children"] = json!(10);
+            }
+            "role" => ui["nodes"][1]["role"] = json!("AXGridFake"),
+            "parent" => ui["nodes"][1]["parent_index"] = json!(10),
+            "duplicate" => ui["nodes"][1]["element_id"] = ui["nodes"][0]["element_id"].clone(),
+            "descendant" => ui["nodes"][4]["parent_index"] = json!(1),
+            "window" => {
+                ui["nodes"][0]["location"]["window"] = json!({"object_kind":"window","token":"other","snapshot_id":"generation","expires_at":""})
+            }
+            "generation" => ui["nodes"][2]["object_ref"]["snapshot_id"] = json!("other"),
+            "adapter" => ui["adapter"]["version"] = json!("unknown"),
+            "orphan" => ui["nodes"][1]["parent_index"] = Value::Null,
+            _ => unreachable!(),
+        }
+        next[1].text = body.to_string();
+        h.messages.extend(next);
+        h.refs.observe(&h.messages).unwrap();
+        let request = h.accept();
+        assert!(
+            result_text(&request, "old").contains("Button old"),
+            "{issue}"
+        );
+    }
+}
+
+#[test]
+fn desktop_companion_requires_a_complete_same_device_pair_and_overview() {
+    for issue in [
+        "failure",
+        "preview",
+        "missing",
+        "device",
+        "display",
+        "partial",
+        "protected",
+        "query",
+        "scope",
+        "extra",
+        "ok",
+    ] {
+        let mut h = History::default();
+        let args = match issue {
+            "query" => json!({"query":"button"}),
+            "scope" => json!({"scope":"all"}),
+            _ => json!({}),
+        };
+        h.add("old", "win", args.clone(), false);
+        add_companion(&mut h.messages, "desktop", false, false);
+        if issue == "extra" {
+            add_companion(&mut h.messages, "third", false, true);
+        }
+        h.refs.observe(&h.messages).unwrap();
+        h.accept();
+        let mut protection = ContextProtectionSet::default();
+        let session = &mut h.messages[2];
+        match issue {
+            "failure" => session.tool_ok = Some(false),
+            "preview" => session.sent_model_output = Some(SentModelOutput::PreviewIdentical),
+            "missing" => session.sent_model_output = None,
+            "device" => {
+                session
+                    .data_envelope
+                    .as_mut()
+                    .unwrap()
+                    .provenance
+                    .source_object_id = Some("other:desktop".into())
+            }
+            "display" => {
+                let mut body: Value = serde_json::from_str(&session.text).unwrap();
+                body["ReadContext"]["DesktopSessionInspect"]["display_list_error"] =
+                    json!("failed");
+                session.text = body.to_string();
+            }
+            "partial" => session.tool_status = Some(ToolStatus::Partial),
+            "protected" => protection.protect_message("desktop"),
+            _ => {}
+        }
+        h.add("new", "win", args, false);
+        let request = project_request(&h.plan(&protection, true).1);
+        assert_eq!(
+            result_text(&request, "old").contains("superseded"),
+            issue == "ok",
+            "{issue}"
+        );
+        assert!(result_text(&request, "desktop").contains("DesktopSessionInspect"));
+    }
+}

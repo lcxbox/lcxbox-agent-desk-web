@@ -10,6 +10,19 @@ vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string, opti
 } }) }));
 
 describe('observation summaries', () => {
+    it('separates item selection from focus and excludes protected editing details', () => {
+        const { container } = render(<AgentObservationResult data={{ ReadContext: { DesktopUiInspect: { nodes: [
+            { role: 'listitem', selected: true, focused: false },
+            { role: 'text_field', is_protected: false, focused: true, editable: false, text_selection: 'range' },
+            { role: 'text_field', is_protected: true, focused: true, editable: true, text_selection: 'caret' },
+        ] } } }} />);
+        const rows = container.querySelectorAll('li');
+        expect(rows[0].textContent).toContain('项目已选中');
+        expect(rows[0].textContent).toContain('无焦点');
+        expect(rows[1].textContent).toContain('只读');
+        expect(rows[1].textContent).toContain('已选中文字');
+        expect(rows[2].textContent).not.toMatch(/可编辑|插入点/);
+    });
     it('shows semantic scrolling only when advertised by the observed control', () => {
         const { rerender } = render(<AgentObservationResult data={{ ReadContext: { DesktopUiInspect: { nodes: [{ role: 'list', enabled: 'enabled', is_protected: false, name: '列表', supported_actions: ['scroll'] }] } } }} />);
         expect(screen.getByText('支持操作：滚动内容')).toBeTruthy();

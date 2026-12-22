@@ -1284,6 +1284,10 @@ pub(crate) mod tests {
                     value: None,
                     is_protected: false,
                     enabled: desk_agent_protocol::computer_use::UiEnabledState::Enabled,
+                    focused: None,
+                    selected: None,
+                    text_selection: None,
+                    editable: None,
                     toggle_state: None,
                     supported_actions: vec![],
                 })

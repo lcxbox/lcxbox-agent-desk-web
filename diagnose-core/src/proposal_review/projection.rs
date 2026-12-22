@@ -592,6 +592,84 @@ mod tests {
     }
 
     #[test]
+    fn direct_denial_rechecks_the_older_application_and_new_control_for_each_request() {
+        let mut session = paused_session();
+        let mut old_app = session.conversation[3].clone();
+        old_app.message_id = "m121".into();
+        old_app.data_envelope.as_mut().unwrap().envelope_id = "older-application".into();
+        old_app.text = "application discovery".into();
+        session.conversation.insert(1, old_app);
+        let issuing = proposing_output(&session).unwrap().clone();
+        for include_app in [false, true] {
+            let mut ids = vec!["owner", "device"];
+            if include_app {
+                ids.push("m121");
+            }
+            let ai = AiDecisionReason {
+                reason: DENIED.into(),
+                reason_code: "wrong_target".into(),
+                provenance: crate::proposal_review::provenance::ReviewProvenance {
+                    feedback: Some(Box::new(crate::proposal_review::provenance::Feedback {
+                        text: "verify-object-scope".into(),
+                        linked: Default::default(),
+                    })),
+                    ..provenance(&session, &ids)
+                },
+            };
+            let denial = crate::proposal_review::provenance::action_denial_content(
+                &session,
+                Some(&issuing),
+                &ai,
+            );
+            let item = ChatMessage::tool_result_from(
+                "m186",
+                "call",
+                &denial,
+                Some(&issuing),
+                ServerResultSource::ExecutionStatus,
+            )
+            .unwrap();
+            let restored: ChatMessage =
+                serde_json::from_slice(&serde_json::to_vec(&item).unwrap()).unwrap();
+            assert_eq!(
+                restored.review_feedback.as_deref(),
+                Some("verify-object-scope")
+            );
+            let mut missing = session.clone();
+            missing.conversation.remove(1);
+            let fallback = crate::proposal_review::provenance::action_denial_content(
+                &missing,
+                Some(&issuing),
+                &ai,
+            );
+            assert_eq!(fallback.review_feedback.is_some(), !include_app);
+            for history in [false, true] {
+                for keep_app in [false, true] {
+                    let mut messages = if keep_app {
+                        session.conversation.clone()
+                    } else {
+                        missing.conversation.clone()
+                    };
+                    messages.push(restored.clone());
+                    if history {
+                        project_history_decisions(&mut messages).unwrap()
+                    } else {
+                        project_decisions(&mut messages).unwrap()
+                    }
+                    let result = &messages.last().unwrap().text;
+                    assert!(
+                        result.contains("object, scope and effect") && !result.contains(DENIED)
+                    );
+                    assert_eq!(
+                        result.matches("verify-object-scope").count(),
+                        usize::from(!include_app || keep_app)
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn history_projection_strips_unverified_execution_status_and_goal_proposal_reasons() {
         let session = paused_session();
         let owner_env = proposing_output(&session).unwrap().clone();

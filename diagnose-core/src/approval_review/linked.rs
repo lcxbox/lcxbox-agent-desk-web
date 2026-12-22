@@ -52,6 +52,30 @@ impl FocusQuery {
     }
 }
 
+// Only the latest uninterrupted device observation can describe the first step.
+// Stable target metadata remains useful even after this state has expired.
+fn latest_observation(session: &PersistedAgentSession, source: &str) -> bool {
+    session
+        .conversation
+        .iter()
+        .rev()
+        .find(|m| {
+            matches!(
+                m.role,
+                ChatRole::User | ChatRole::Tool | ChatRole::UntrustedOutput | ChatRole::SystemEvent
+            )
+        })
+        .is_some_and(|m| m.message_id == source && m.is_tool_evidence())
+}
+
+fn include_observed_state(node: &Value, note: &mut Value) {
+    for key in ["focused", "selected", "editable", "text_selection"] {
+        if !node[key].is_null() {
+            note["observed_state"][key] = node[key].clone();
+        }
+    }
+}
+
 impl LinkedEvidence {
     pub(super) fn include_call(&mut self, session: &PersistedAgentSession, call: &str) {
         if !self.facts.is_empty()
@@ -119,7 +143,17 @@ impl LinkedEvidence {
             .as_ref()
             .is_some_and(|(id, alias)| refs.device_alias_for_source(id) != Some(alias))
             || self.facts.iter().any(|fact| {
-                fact.query.as_ref().is_some_and(|q| !q.matches(session))
+                let note = &fact.observation;
+                let dynamic = !note["observed_state"].is_null()
+                    || note["returned"]
+                        .as_array()
+                        .is_some_and(|nodes| nodes.iter().any(|n| !n["observed_state"].is_null()));
+                (dynamic
+                    && fact
+                        .messages
+                        .last()
+                        .is_none_or(|m| !latest_observation(session, &m.event_id)))
+                    || fact.query.as_ref().is_some_and(|q| !q.matches(session))
                     || fact.aliases.iter().any(|(alias, token)| {
                         refs.observed_reference(alias)
                             .is_none_or(|r| r["token"] != *token)
@@ -351,6 +385,7 @@ impl Selection<'_> {
                 continue;
             };
             crate::ui_model_output::expand_value(&mut body);
+            refs.restrict_observation_values(&mut body);
             let ui = &body["ReadContext"]["DesktopUiInspect"];
             let mut observation =
                 json!({"step":i+1,"target":alias,"application":a,"kind":target["object_kind"]});
@@ -360,6 +395,9 @@ impl Selection<'_> {
                 .flatten()
                 .find(|n| n["object_ref"] == *target);
             if let Some(n) = node {
+                if i == 0 && latest_observation(self.session, id) {
+                    include_observed_state(n, &mut observation);
+                }
                 for key in ["role", "enabled", "is_protected"] {
                     if !n[key].is_null() {
                         observation[key] = n[key].clone()
@@ -420,6 +458,7 @@ impl Selection<'_> {
                 break;
             };
             crate::ui_model_output::expand_value(&mut body);
+            refs.restrict_observation_values(&mut body);
             let ui = &body["ReadContext"]["DesktopUiInspect"];
             if ui["application_token"] != app["token"] {
                 break;
@@ -470,7 +509,11 @@ impl Selection<'_> {
                     && let Some(role) = node["role"].as_str().filter(|s| s.len() <= 96)
                 {
                     aliases.push((alias.into(), token.into()));
-                    returned.push(json!({"id":alias,"role":role}));
+                    let mut item = json!({"id":alias,"role":role});
+                    if latest_observation(self.session, &result.message_id) {
+                        include_observed_state(node, &mut item);
+                    }
+                    returned.push(item);
                 }
                 if returned.len() == 4 {
                     break;
@@ -917,6 +960,44 @@ mod tests {
         other.device = "other";
         other.desktop(&input);
         assert!(other.links.is_empty());
+    }
+
+    #[test]
+    fn observed_state_is_bound_to_the_first_step_and_original_read() {
+        let (mut s, mut input) = desktop();
+        input["remaining_steps"] = json!([input.clone()]);
+        let mut raw: Value = serde_json::from_str(&s.conversation[2].text).unwrap();
+        let node = &mut raw["ReadContext"]["DesktopUiInspect"]["nodes"][1];
+        node["focused"] = true.into();
+        node["selected"] = false.into();
+        s.conversation[2].text = raw.to_string();
+        s.conversation[2].tool_ok = Some(true);
+        let mut sel = selection(&s);
+        sel.desktop(&input);
+        let body = json!(sel.links.observations());
+        assert_eq!(
+            body[1]["observed_state"],
+            json!({"focused":true, "selected":false})
+        );
+        assert_eq!(
+            body[2]["returned"][0]["observed_state"],
+            body[1]["observed_state"]
+        );
+        assert!(body[3].get("observed_state").is_none());
+        assert!(!body.to_string().contains("private-title"));
+        let frozen: LinkedEvidence = serde_json::from_value(json!(sel.links)).unwrap();
+        frozen.require_current(&s).unwrap();
+        s.conversation
+            .push(ChatMessage::tool_result("later", "input", "done"));
+        assert!(frozen.require_current(&s).is_err());
+        let mut after = selection(&s);
+        after.desktop(&input);
+        assert!(after.links.observations()[1]["role"] == "window");
+        assert!(
+            !json!(after.links.observations())
+                .to_string()
+                .contains("observed_state")
+        );
     }
 
     #[test]

@@ -3304,6 +3304,10 @@ impl ComputerUseBroker {
                 is_protected: node.is_protected,
                 enabled: node.enabled,
                 toggle_state: node.toggle_state,
+                focused: node.focused,
+                selected: node.selected,
+                text_selection: node.text_selection,
+                editable: node.editable,
                 supported_actions: node.supported_actions,
             };
             if !budget.try_push(
@@ -4670,6 +4674,14 @@ impl CompactUiBudgetEstimator {
             enabled: Option<desk_agent_protocol::computer_use::UiEnabledState>,
             #[serde(skip_serializing_if = "Option::is_none")]
             toggle_state: Option<bool>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            focused: Option<bool>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            selected: Option<bool>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            text_selection: Option<desk_agent_protocol::computer_use::UiTextSelection>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            editable: Option<bool>,
             #[serde(skip_serializing_if = "Vec::is_empty")]
             supported_actions: &'a Vec<desk_agent_protocol::computer_use::UiSemanticActionKind>,
         }
@@ -4723,6 +4735,10 @@ impl CompactUiBudgetEstimator {
                 Some(projection.enabled)
             },
             toggle_state: projection.toggle_state,
+            focused: projection.focused,
+            selected: projection.selected,
+            text_selection: projection.text_selection,
+            editable: projection.editable,
             supported_actions: &projection.supported_actions,
         };
         serde_json::to_vec(&node)
@@ -4765,6 +4781,14 @@ pub(super) struct CollectedUiNode {
     pub(super) is_protected: bool,
     pub(super) enabled: desk_agent_protocol::computer_use::UiEnabledState,
     pub(super) toggle_state: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) focused: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) selected: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) text_selection: Option<desk_agent_protocol::computer_use::UiTextSelection>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) editable: Option<bool>,
     pub(super) supported_actions: Vec<desk_agent_protocol::computer_use::UiSemanticActionKind>,
     pub(super) fingerprint: String,
 }
@@ -5125,6 +5149,10 @@ mod tests {
             value: None,
             is_protected: false,
             toggle_state: None,
+            focused: None,
+            selected: None,
+            text_selection: None,
+            editable: None,
             enabled: desk_agent_protocol::computer_use::UiEnabledState::Enabled,
             supported_actions: vec![],
             ancestor_path: vec![],
@@ -5243,6 +5271,10 @@ mod tests {
             value: None,
             is_protected: false,
             toggle_state: None,
+            focused: None,
+            selected: None,
+            text_selection: None,
+            editable: None,
             enabled: desk_agent_protocol::computer_use::UiEnabledState::Enabled,
             supported_actions: vec![],
             ancestor_path: vec![],
@@ -5294,6 +5326,10 @@ mod tests {
             value: Some("16".into()),
             is_protected: false,
             toggle_state: None,
+            focused: None,
+            selected: None,
+            text_selection: None,
+            editable: None,
             enabled: desk_agent_protocol::computer_use::UiEnabledState::Enabled,
             supported_actions: vec![],
             ancestor_path: vec![],
@@ -7452,6 +7488,10 @@ mod tests {
             value: None,
             is_protected: false,
             toggle_state: None,
+            focused: None,
+            selected: None,
+            text_selection: None,
+            editable: None,
             enabled: desk_agent_protocol::computer_use::UiEnabledState::Enabled,
             supported_actions: vec![],
             ancestor_path: vec![],
@@ -7574,6 +7614,10 @@ mod tests {
                     value: None,
                     is_protected: false,
                     toggle_state: None,
+                    focused: None,
+                    selected: None,
+                    text_selection: None,
+                    editable: None,
                     enabled: desk_agent_protocol::computer_use::UiEnabledState::Enabled,
                     supported_actions: vec![],
                     ancestor_path: vec![],
@@ -7591,6 +7635,10 @@ mod tests {
                     value: None,
                     is_protected: false,
                     toggle_state: None,
+                    focused: None,
+                    selected: None,
+                    text_selection: None,
+                    editable: None,
                     enabled: desk_agent_protocol::computer_use::UiEnabledState::Enabled,
                     supported_actions: vec![],
                     ancestor_path: vec![],
@@ -7608,6 +7656,10 @@ mod tests {
                     value: None,
                     is_protected: false,
                     toggle_state: None,
+                    focused: None,
+                    selected: None,
+                    text_selection: None,
+                    editable: None,
                     enabled: desk_agent_protocol::computer_use::UiEnabledState::Enabled,
                     supported_actions: vec![],
                     ancestor_path: vec![],
@@ -7675,6 +7727,10 @@ mod tests {
                     [Enabled, Disabled, Unsupported, Unknown][idx as usize % 4]
                 },
                 toggle_state: None,
+                focused: None,
+                selected: None,
+                text_selection: None,
+                editable: None,
                 supported_actions: Vec::new(),
             };
             raw_total += serde_json::to_vec(&projection).unwrap().len();
@@ -7707,6 +7763,22 @@ mod tests {
             owner_selectable_windows: Vec::new(),
             truncated,
         };
+        let plain = inspect_output_serialized_len(&output).unwrap();
+        let estimate =
+            |node: &UiNodeProjection| budget.compact_node_len(node, false, "macos").unwrap();
+        let before = estimate(&output.nodes[0]);
+        let node = &mut output.nodes[0];
+        node.focused = Some(true);
+        node.selected = Some(false);
+        node.editable = Some(false);
+        node.text_selection = Some(desk_agent_protocol::computer_use::UiTextSelection::Range);
+        let delta = estimate(node) - before;
+        assert!(delta > 0);
+        assert_eq!(
+            inspect_output_serialized_len(&output).unwrap(),
+            plain + delta
+        );
+
         while inspect_output_serialized_len(&output).unwrap() > effective_max_bytes {
             output.nodes.pop().unwrap();
             output.truncated = true;

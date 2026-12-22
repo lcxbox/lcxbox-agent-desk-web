@@ -300,6 +300,15 @@ pub(super) async fn run<F: FnMut() -> String>(
         .await)
             .map(Some);
     }
+    let ui_read = call.name == crate::tool_names::INSPECT_DESKTOP_UI;
+    let ok = ok
+        && !(ui_read
+            && session.conversation.last().is_some_and(|result| {
+                result
+                    .raw_result
+                    .as_ref()
+                    .is_some_and(|raw| !raw.restorable)
+            }));
     let executed_wait = verified_wait.and_then(|status| {
         crate::model_observability::permission::classify_ui_wait_call(
             session,
@@ -345,8 +354,21 @@ pub(super) async fn run<F: FnMut() -> String>(
             current_input_revision,
         }));
     }
-    if call.name == terminal_input::TOOL {
+    // A native tree needs a completed result and the originating call to
+    // register short references. Only revisit the current batch.
+    if ui_read || call.name == terminal_input::TOOL {
         record_tool_completion(session, &call.id, ok);
+    }
+    if ui_read
+        && ok
+        && let Some(start) = session
+            .conversation
+            .iter()
+            .rposition(|m| m.tool_calls.iter().any(|issued| issued.id == call.id))
+    {
+        session
+            .ui_references
+            .observe(&session.conversation[start..])?;
     }
     let custom_redaction = crate::redaction::custom::installed();
     preview_tool_completion(session, &call.id, &custom_redaction, &deps.known_secrets);
@@ -380,7 +402,11 @@ pub(super) async fn run<F: FnMut() -> String>(
             .transpose()?;
         sink.on_document_preview(preview, target_ref.as_deref());
     }
-    finish_tool(session, &call.id, ok, sink);
+    if ui_read || call.name == terminal_input::TOOL {
+        notify_tool_completion(session, &call.id, ok, sink);
+    } else {
+        finish_tool(session, &call.id, ok, sink);
+    }
     if let Some(event_id) = event_id {
         let _ = deps.tools.ack_delivery(&event_id).await;
     }

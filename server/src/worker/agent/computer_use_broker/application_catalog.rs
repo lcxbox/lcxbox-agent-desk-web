@@ -128,6 +128,10 @@ impl ComputerUseBroker {
                 value: None,
                 is_protected: false,
                 toggle_state: None,
+                focused: None,
+                selected: None,
+                text_selection: None,
+                editable: None,
                 enabled: desk_agent_protocol::computer_use::UiEnabledState::Unknown,
                 supported_actions: Vec::new(),
             });

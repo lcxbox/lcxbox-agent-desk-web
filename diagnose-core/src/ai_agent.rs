@@ -3762,11 +3762,11 @@ const PROMPT_FRAGMENTS: &[(Option<&[&str]>, &str)] = &[
     ),
     (
         Some(UI),
-        "\n\nMenu inspection and selection need separate authorization. For an authorized GUI task use execute_ui_actions on observed controls; when an entry supports invoke, invoke it yourself and inspect the popover. Continue authorized GUI work without shell calculations or delegating ordinary steps to the user. For necessary reads of known controls use element_id and element_only=true before refreshing the entire tree. A search miss alone is not a blocker.",
+        "\n\nMenu inspection and selection need separate authorization. Use execute_ui_actions for authorized GUI work on observed controls. Choose a listed action by intended effect. Verify the intended object, including any save or deletion, separately. A closed editor or a search miss cannot prove success. After uncertain writes or before leaving an editor, check the target container for changes and drafts. Avoid shell calculations and delegating routine steps to the user. Use one observation for the missing fact. Request both UI and a screenshot only for distinct facts. Honor requested or required screenshots. For known controls prefer element_id with element_only=true. If a change is missing, check scope, foreground and focus before trying another method. Use authorized waits only for supported conditions.",
     ),
     (
         Some(&["execute_ui_actions"]),
-        "\n\nUse invoke/select/focus/toggle/set_value/scroll; semantic scroll needs an observed scrollable element and discrete amounts. type_text/key_press/click/double_click and pixel scroll belong only to send_background_input; never mix them. Verify the intended field on the intended object. For set_value, toggle, focus and select, matched confirms that control at that step. already_satisfied means no toggle was sent. Skip redundant reads for these checks. For mismatched or unavailable, review the submitted step before acting. Recheck only what is needed using a valid element_id and element_only=true with permission. Refresh expired IDs. Verify invoke, scroll and business results separately. Never infer save state or replay a batch.",
+        "\n\nUse invoke/select/focus/toggle/set_value/scroll; semantic scroll needs an observed scrollable element and discrete amounts. type_text/key_press/click/double_click and pixel scroll belong only to send_background_input; never mix them. Verify the intended field on the intended object. For set_value, toggle, focus and select, matched confirms that control at that step. already_satisfied means no toggle was sent. Skip redundant reads for these checks unless the state may have changed or a consequential action needs a fresh check. For mismatched or unavailable, review the submitted step before acting. Recheck only what is needed using a valid element_id and element_only=true with permission. Refresh expired IDs. Verify invoke, scroll and business results separately. Never infer save state or replay a batch.",
     ),
     (
         Some(UI_RAW),
@@ -4683,6 +4683,31 @@ mod tests {
     }
 
     #[test]
+    fn scoped_ui_guidance_separates_action_choice_from_observation() {
+        for tools in [
+            &["execute_ui_actions"][..],
+            &["inspect_desktop_ui"],
+            &[
+                "inspect_desktop_ui",
+                "execute_ui_actions",
+                "read_current_screen",
+            ],
+        ] {
+            let prompt = scoped_prompt(tools);
+            for rule in [
+                "Choose a listed action by intended effect",
+                "both UI and a screenshot only for distinct facts",
+                "Honor requested or required screenshots",
+                "closed editor or a search miss cannot prove success",
+                "check scope, foreground and focus",
+            ] {
+                assert!(prompt.contains(rule), "{rule}");
+            }
+            assert!(!prompt.contains("inspect the popover"));
+        }
+    }
+
+    #[test]
     fn semantic_checks_and_input_dispatch_have_separate_evidence_rules() {
         let semantic = scoped_prompt(&["execute_ui_actions"]);
         assert!(semantic.contains("Skip redundant reads"));
@@ -4700,7 +4725,10 @@ mod tests {
         // Cross-tool rules live in the tool group's prompt fragment.
         for (tool, rule) in [
             ("inspect_desktop_session", "launch if absent"),
-            ("inspect_desktop_ui", "invoke it yourself"),
+            (
+                "inspect_desktop_ui",
+                "Choose a listed action by intended effect",
+            ),
             (
                 "inspect_desktop_ui",
                 "absence of window lines is not evidence",
@@ -4800,6 +4828,16 @@ mod tests {
                 "Never retry OutcomeUnknown automatically",
             ),
             ("execute_ui_actions", "secure/password fields"),
+            (
+                "execute_ui_actions",
+                "i invoke, t toggle, s select, v set_value, r scroll, f focus",
+            ),
+            ("execute_ui_actions", "+itf"),
+            ("execute_ui_actions", "select requires s"),
+            ("execute_ui_actions", "depends on changed focus"),
+            ("inspect_desktop_ui", "caret or text-range"),
+            ("inspect_desktop_ui", "menu recipient"),
+            ("read_current_screen", "distinct facts"),
             ("execute_ui_actions", "RFC3339"),
             ("send_background_input", "pixels, not percentages"),
             ("send_raw_input", "observation_id"),

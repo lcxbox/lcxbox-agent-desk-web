@@ -248,6 +248,10 @@ pub fn validate_output(
         (ContextKind::ApplicationList(_), ReadContextOutput::ApplicationList(p)) => p.entries.len(),
         (ContextKind::DesktopUiInspect(params), ReadContextOutput::DesktopUiInspect(p)) => {
             if (params.element_only && params.wait.is_none() && !valid_exact_read(&params, p))
+                || p.nodes.iter().any(|node| {
+                    (node.text_selection.is_some() || node.editable.is_some())
+                        && (node.is_protected || node.focused != Some(true))
+                })
                 || p.wait.is_some() != params.wait.is_some()
                 || p.wait.as_ref().is_some_and(|report| {
                     report.status != desk_agent_protocol::computer_use::UiWaitStatus::Matched

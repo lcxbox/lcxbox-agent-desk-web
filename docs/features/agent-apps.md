@@ -22,6 +22,8 @@ A timeout after execution starts does not prove cancellation or absence of effec
 
 Set value, toggle, focus and select actions report [the state of the target control](#ui-checks). Clicks, scrolling and background input still need a separate observation to confirm their effects.
 
+The observation card shows focus, item selection and text selection separately when the app reports them. For example, a list item may still be selected while the title field has focus. Before deleting, check whether the action will remove the item or the selected text. Unavailable states are omitted.
+
 By default, the agent inspects ordinary controls. Ask it to check menus or both if it cannot find the target. On macOS, select the application to inspect its menu bar. A window selection covers only menus inside that window.
 
 App, control, process and service searches use a case-insensitive regular expression in `query` by default. For example, `^(Save|Apply)$` matches a whole field. Set `regex: false` to find a literal substring.

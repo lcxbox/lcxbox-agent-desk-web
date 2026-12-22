@@ -43,21 +43,11 @@ pub(super) async fn read_back(
     check_mutation()?;
     match action {
         UiSemanticAction::Toggle { desired } => Ok(checked(&states).map(|value| value == *desired)),
-        UiSemanticAction::Focus => Ok((states.len() >= 2).then(|| state(&states, 12))),
-        UiSemanticAction::Select => Ok((states.len() >= 2).then(|| state(&states, 23))),
+        UiSemanticAction::Focus => Ok((states.len() >= 2).then(|| state(&states, FOCUSED))),
+        UiSemanticAction::Select => Ok((states.len() >= 2).then(|| state(&states, SELECTED))),
         UiSemanticAction::SetValue { value } => read_text(bus, object, value).await,
         UiSemanticAction::Invoke | UiSemanticAction::Scroll { .. } => unreachable!(),
     }
-}
-
-async fn text_proxy<'a>(bus: &'a Bus, object: &'a Object) -> zbus::Result<Proxy<'a>> {
-    zbus::proxy::Builder::new(&bus.connection)
-        .destination(object.0.as_str())?
-        .path(object.1.as_str())?
-        .interface("org.a11y.atspi.Text")?
-        .cache_properties(zbus::proxy::CacheProperties::No)
-        .build()
-        .await
 }
 
 async fn read_text(bus: &Bus, object: &Object, expected: &str) -> Result<Option<bool>> {

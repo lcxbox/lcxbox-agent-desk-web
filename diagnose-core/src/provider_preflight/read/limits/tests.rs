@@ -163,6 +163,10 @@ fn desktop_ui_limits_narrow_request_and_count_returned_nodes() {
         name: Some("Apply".into()),
         value: None,
         is_protected: false,
+        focused: None,
+        selected: None,
+        text_selection: None,
+        editable: None,
         toggle_state: None,
         enabled: desk_agent_protocol::computer_use::UiEnabledState::Enabled,
         supported_actions: vec![],
@@ -182,6 +186,27 @@ fn desktop_ui_limits_narrow_request_and_count_returned_nodes() {
     }));
     assert!(validate_output(&registry, &ui_call, &ui_output, &limit(4096, 1)).is_err());
     validate_output(&registry, &ui_call, &ui_output, &limit(4096, 2)).unwrap();
+
+    for (focused, protected, accepted) in [
+        (true, false, true),
+        (false, false, false),
+        (true, true, false),
+    ] {
+        let mut body: serde_json::Value = serde_json::from_str(&ui_output.content).unwrap();
+        let item = &mut body["ReadContext"]["DesktopUiInspect"]["nodes"][0];
+        item["focused"] = focused.into();
+        item["is_protected"] = protected.into();
+        item["editable"] = false.into();
+        item["text_selection"] = "range".into();
+        let observed = ToolRunOutput {
+            content: body.to_string(),
+            ..ui_output.clone()
+        };
+        assert_eq!(
+            validate_output(&registry, &ui_call, &observed, &limit(4096, 2)).is_ok(),
+            accepted
+        );
+    }
 
     let target = UiRetirementTarget {
         application: "past".into(),
@@ -458,6 +483,10 @@ fn exact_ui_read_checks_identity_and_distinguishes_filtered_empty() {
         name: Some("Apply".into()),
         value: None,
         is_protected: false,
+        focused: None,
+        selected: None,
+        text_selection: None,
+        editable: None,
         toggle_state: None,
         enabled: desk_agent_protocol::computer_use::UiEnabledState::Enabled,
         supported_actions: vec![],

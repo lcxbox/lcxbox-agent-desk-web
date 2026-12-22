@@ -16,13 +16,19 @@ use desk_agent_protocol::{
     OperationOutput, ReadContextOutput,
     agent_event::ToolStatus,
     computer_use::{
-        ComputerUseAdapterKind, ObjectKind, UiInspectOutput, UiInspectParams, UiRetirementTarget,
+        ComputerUseAdapterKind, ObjectKind, UiInspectOutput, UiInspectParams, UiInspectScope,
+        UiRetirementTarget,
     },
 };
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
-fn scope(ui: &UiInspectOutput, selection: &UiInspectParams, device: &str) -> Option<Vec<u8>> {
+fn scope(
+    ui: &UiInspectOutput,
+    mut selection: UiInspectParams,
+    device: &str,
+    targets: &[UiRetirementTarget],
+) -> Option<Vec<u8>> {
     if selection.root.is_none()
         || selection.focused_only
         || selection.element_only
@@ -36,6 +42,10 @@ fn scope(ui: &UiInspectOutput, selection: &UiInspectParams, device: &str) -> Opt
     {
         return None;
     }
+    let content = selection.overview && selection.scope == UiInspectScope::Content;
+    if content && !targets.iter().any(|t| t.window.is_some()) {
+        return None;
+    }
     let desktop = &ui.nodes.first()?.object_ref.snapshot_id;
     let application = ui.application_token.as_ref()?;
     let mut ids = HashSet::new();
@@ -44,11 +54,29 @@ fn scope(ui: &UiInspectOutput, selection: &UiInspectParams, device: &str) -> Opt
         if id.is_empty()
             || !ids.insert(id)
             || &node.object_ref.snapshot_id != desktop
-            || node.collapsed_children != 0
-            || node.parent_index.is_some_and(|parent| parent as usize >= i)
+            || node
+                .parent_index
+                .is_some_and(|p| p as usize >= i || ui.nodes[p as usize].collapsed_children != 0)
         {
             return None;
         }
+        // AX folds non-root collections in place and appends optional subroles.
+        if node.collapsed_children != 0
+            && (!content
+                || node.parent_index.is_none()
+                || !matches!(
+                    node.role.split('/').next(),
+                    Some("AXGrid" | "AXOutline" | "AXTable")
+                ))
+        {
+            return None;
+        }
+    }
+    if content {
+        // Only a complete traversal makes the bounds irrelevant. This selector
+        // is reconstructed for comparison and never used to execute a call.
+        selection.max_depth = 0;
+        selection.max_nodes = 0;
     }
     serde_json::to_vec(&(device, desktop, &ui.adapter, application, selection)).ok()
 }
@@ -101,10 +129,31 @@ impl<'a> Later<'a> {
     }
 }
 
-fn mixed_capture_batch(batch: &[ChatMessage], active: &super::tool_history::ToolHistory) -> bool {
+enum Companion {
+    Capture,
+    DesktopSession,
+}
+
+fn mixed_batch(
+    batch: &[ChatMessage],
+    active: &super::tool_history::ToolHistory,
+) -> Option<Companion> {
     let calls = &batch[0].tool_calls;
-    calls.iter().any(|c| c.name == "read_current_screen")
-        && batch.len() == calls.len() + 1
+    let companion = if calls.iter().any(|c| c.name == "read_current_screen") {
+        Companion::Capture
+    } else if calls.len() == 2 && calls.iter().any(|c| c.name == "inspect_desktop_session") {
+        let [_, first, second] = batch else {
+            return None;
+        };
+        let source = device(first)?;
+        if source.is_empty() || source != device(second)? {
+            return None;
+        }
+        Companion::DesktopSession
+    } else {
+        return None;
+    };
+    (batch.len() == calls.len() + 1
         && batch[1..].iter().all(|m| {
             m.role == ChatRole::Tool
                 && m.tool_status == Some(ToolStatus::Completed)
@@ -119,10 +168,19 @@ fn mixed_capture_batch(batch: &[ChatMessage], active: &super::tool_history::Tool
                     Some("inspect_desktop_ui") => {
                         eligible(m) && active.active.contains_key(&m.message_id)
                     }
-                    Some("read_current_screen") => true,
+                    Some("read_current_screen") => matches!(companion, Companion::Capture),
+                    Some("inspect_desktop_session") => {
+                        matches!(companion, Companion::DesktopSession)
+                            && matches!(
+                                serde_json::from_str(&m.text),
+                                Ok(OperationOutput::ReadContext(ReadContextOutput::DesktopSessionInspect(s)))
+                                    if s.display_list_error.is_none()
+                            )
+                    }
                     _ => false,
                 }
-        })
+        }))
+        .then_some(companion)
 }
 
 pub(crate) struct Replacement {
@@ -165,7 +223,11 @@ pub(crate) fn select(
             continue;
         }
         let allowed = allow_retirement && !protection.protects_group(batch);
-        let mixed = allowed && mixed_capture_batch(batch, &view.tools);
+        let companion = if allowed {
+            mixed_batch(batch, &view.tools)
+        } else {
+            None
+        };
         let active = &mut view.tools.active;
         let replace = allowed
             && replaceable_batch(batch)
@@ -206,12 +268,22 @@ pub(crate) fn select(
                 continue;
             }
             let selection = params(call, refs);
-            let key = selection.as_ref().and_then(|p| scope(&ui, p, device));
             let previous = active.get(&m.message_id).map(|d| &d.replay);
-            let targets = if has_facts {
+            let overview = selection.as_ref().is_some_and(|p| p.overview);
+            let content = overview
+                && selection
+                    .as_ref()
+                    .is_some_and(|p| p.scope == UiInspectScope::Content);
+            let targets = if has_facts || content {
                 observed_targets(&ui, selection.as_ref())
             } else {
                 Vec::new()
+            };
+            let key = selection.and_then(|p| scope(&ui, p, device, &targets));
+            let mixed = match companion {
+                Some(Companion::Capture) => true,
+                Some(Companion::DesktopSession) => content && key.is_some(),
+                None => false,
             };
             let replay = if let Some(reason) =
                 later.reason(device, targets, key.as_deref(), previous, replace, mixed)
@@ -229,7 +301,7 @@ pub(crate) fn select(
                 changes.push(Replacement {
                     old: m.message_id.clone(),
                     successor: (*successor).to_owned(),
-                    expanded: mixed || selection.as_ref().is_some_and(|p| p.overview),
+                    expanded: mixed || overview,
                 });
             }
             if previous != Some(&replay)

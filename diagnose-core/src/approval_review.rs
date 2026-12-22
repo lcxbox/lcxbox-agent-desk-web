@@ -3918,6 +3918,8 @@ pub(crate) mod tests {
                 .text()
                 .contains(ApprovalReasonCode::WrongTarget.guidance())
         );
+        assert!(known.text().contains("object, scope and effect"));
+        assert!(known.text().contains("Do not repeat the blocked action"));
         assert!(known.sources().is_server_only());
         let unknown = action_denial_content(None);
         assert!(unknown.text().contains("reason_code=unclassified"));

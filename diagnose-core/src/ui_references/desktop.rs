@@ -184,7 +184,10 @@ impl UiReferenceState {
             return;
         };
         for node in nodes {
-            if node.get("value").is_none() {
+            if ["value", "text_selection", "editable"]
+                .iter()
+                .all(|key| node.get(key).is_none())
+            {
                 continue;
             }
             let current = serde_json::from_value::<ObjectRef>(node["object_ref"].clone())
@@ -195,6 +198,8 @@ impl UiReferenceState {
                 && let Some(fields) = node.as_object_mut()
             {
                 fields.remove("value");
+                fields.remove("editable");
+                fields.remove("text_selection");
             }
         }
     }
@@ -261,7 +266,11 @@ impl UiReferenceState {
         self.fact(reference, device)?.name.as_deref()
     }
 
-    pub(crate) fn preflight_ui(&self, call: &ToolCall, device: &str) -> Result<(), AgentError> {
+    pub(crate) fn preflight_ui(
+        &self,
+        call: &ToolCall,
+        device: &str,
+    ) -> Result<(), crate::ui_model_ids::ResolutionFailure<'_>> {
         if call.name != "execute_ui_actions" {
             return Ok(());
         }
@@ -277,10 +286,10 @@ impl UiReferenceState {
                 unreachable!()
             };
             let reject = |reason: &str| {
-                invalid(&format!(
+                crate::ui_model_ids::ResolutionFailure::from(invalid(&format!(
                     "Step {}: {reason}. Choose an unprotected control in the same application listing the requested action after +. No steps ran.",
                     index + 1
-                ))
+                )))
             };
             let app = self
                 .fact(&application, device)
@@ -315,7 +324,12 @@ impl UiReferenceState {
                 Action::Scroll { .. } => UiSemanticActionKind::Scroll,
             };
             if !node.actions.contains(&kind) {
-                return Err(reject("Control does not support this action"));
+                let name = crate::ui_model_ids::action_name(kind);
+                let mut failure = reject(&format!("Control does not support {name}"));
+                if let ReferenceSource::Message(id) = &node.source {
+                    failure.unsupported = Some((id, &node.actions));
+                }
+                return Err(failure);
             }
         }
         Ok(())
@@ -342,10 +356,11 @@ mod tests {
     }
 
     fn batch(kind: &str) -> ToolCall {
-        let action = if kind == "scroll" {
-            json!({"kind":kind,"params":{"horizontal":0,"vertical":1}})
-        } else {
-            json!({"kind":kind})
+        let action = match kind {
+            "scroll" => json!({"kind":kind,"params":{"horizontal":0,"vertical":1}}),
+            "toggle" => json!({"kind":kind,"params":{"desired":true}}),
+            "set_value" => json!({"kind":kind,"params":{"value":"private-draft"}}),
+            _ => json!({"kind":kind}),
         };
         ToolCall{id:"write".into(),name:"execute_ui_actions".into(),arguments_json:json!({
             "application":reference("application","owner"),"target":reference("ui_element","item"),"action":action,
@@ -372,6 +387,26 @@ mod tests {
     }
 
     #[test]
+    fn editing_facts_without_a_value_are_removed_after_protection_changes() {
+        let mut history = history();
+        history[2] = message("a", json!("enabled"), true, json!([]));
+        let mut raw: Value = serde_json::from_str(&history[1].text).unwrap();
+        let item = &mut raw["ReadContext"]["DesktopUiInspect"]["nodes"][1];
+        item["focused"] = true.into();
+        item["text_selection"] = "range".into();
+        item["editable"] = false.into();
+        let mut refs = UiReferenceState::default();
+        for (len, allowed) in [(0, false), (2, true), (3, false)] {
+            refs.observe(&history[..len]).unwrap();
+            let mut projected = raw.clone();
+            refs.restrict_observation_values(&mut projected);
+            let item = &projected["ReadContext"]["DesktopUiInspect"]["nodes"][1];
+            assert_eq!(item.get("text_selection").is_some(), allowed);
+            assert_eq!(item.get("editable").is_some(), allowed);
+        }
+    }
+
+    #[test]
     fn newest_observation_is_by_message_order_and_removing_it_never_revives_old_actions() {
         let history = history();
         let mut refs = UiReferenceState::default();
@@ -379,6 +414,7 @@ mod tests {
         assert!(
             refs.preflight_ui(&batch("invoke"), "")
                 .unwrap_err()
+                .error
                 .message
                 .contains("disabled")
         );
@@ -393,12 +429,77 @@ mod tests {
         assert!(
             refs.preflight_ui(&batch("focus"), "")
                 .unwrap_err()
+                .error
                 .message
                 .contains("disabled")
         );
         refs.retain_sources(&BTreeSet::from(["z".into()]), &BTreeSet::new());
         refs.observe(&history[..2]).unwrap();
         assert!(refs.preflight_ui(&batch("invoke"), "").is_err());
+    }
+
+    #[test]
+    fn action_names_and_eligibility_follow_the_concrete_control() {
+        let mut history = history();
+        history.pop();
+        for kind in ["invoke", "toggle", "select", "set_value", "scroll", "focus"] {
+            for allowed in [false, true] {
+                let supported = if allowed { json!([kind]) } else { json!([]) };
+                history[1] = message("z", json!("enabled"), false, supported);
+                let mut refs = UiReferenceState::default();
+                refs.observe(&history).unwrap();
+                let result = refs.preflight_ui(&batch(kind), "");
+                if allowed {
+                    result.unwrap();
+                } else {
+                    let failure = result.unwrap_err();
+                    let (source, actions) = failure.unsupported.unwrap();
+                    assert_eq!(source, "z");
+                    assert!(actions.is_empty());
+                    assert!(
+                        failure
+                            .error
+                            .message
+                            .contains(&format!("does not support {kind}."))
+                    );
+                    assert!(!failure.error.message.contains("private-draft"));
+                }
+                let wrong_device = refs.preflight_ui(&batch(kind), "other").unwrap_err();
+                assert!(wrong_device.unsupported.is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn selection_depends_on_the_exact_control_even_when_labels_match() {
+        let mut history = history();
+        history.pop();
+        let mut body: Value = serde_json::from_str(&history[1].text).unwrap();
+        let nodes = body["ReadContext"]["DesktopUiInspect"]["nodes"]
+            .as_array_mut()
+            .unwrap();
+        nodes[1]["name"] = json!("Choice");
+        nodes[1]["supported_actions"] = json!(["invoke", "select"]);
+        let mut sibling = nodes[1].clone();
+        sibling["object_ref"] = reference("ui_element", "other");
+        sibling["supported_actions"] = json!(["invoke", "toggle", "focus"]);
+        nodes.push(sibling);
+        history[1].text = body.to_string();
+        let mut refs = UiReferenceState::default();
+        refs.observe(&history).unwrap();
+        let mut call = batch("select");
+        refs.preflight_ui(&call, "").unwrap();
+        let mut args: Value = serde_json::from_str(&call.arguments_json).unwrap();
+        args["target"] = reference("ui_element", "other");
+        call.arguments_json = args.to_string();
+        let failure = refs.preflight_ui(&call, "").unwrap_err();
+        assert_eq!(failure.unsupported.unwrap().0, "z");
+        assert!(
+            failure
+                .error
+                .message
+                .contains("Step 1: Control does not support select")
+        );
     }
 
     #[test]
@@ -414,7 +515,12 @@ mod tests {
             history[1] = message("z", enabled, protected, json!(["focus"]));
             let mut refs = UiReferenceState::default();
             refs.observe(&history).unwrap();
-            let error = refs.preflight_ui(&batch("scroll"), "").unwrap_err();
+            let failure = refs.preflight_ui(&batch("scroll"), "").unwrap_err();
+            assert_eq!(
+                failure.unsupported.is_some(),
+                expected == "does not support"
+            );
+            let error = failure.error;
             assert!(error.message.contains("Step 1"), "{error:?}");
             assert!(error.message.contains(expected), "{error:?}");
             if expected == "does not support" {

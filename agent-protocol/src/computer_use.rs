@@ -441,6 +441,16 @@ impl UiEnabledState {
     }
 }
 
+/// Shape of a focused text control's selection. Never carries the selected text or offsets.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum UiTextSelection {
+    Caret,
+    Range,
+}
+
 #[derive(
     Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
 )]
@@ -471,6 +481,16 @@ pub struct UiNodeProjection {
     pub enabled: UiEnabledState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub toggle_state: Option<bool>,
+    /// Native control focus in this observation, independent of the foreground application.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub focused: Option<bool>,
+    /// Native item selection, independent of toggle state and text ranges.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selected: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_selection: Option<UiTextSelection>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub editable: Option<bool>,
     pub supported_actions: Vec<UiSemanticActionKind>,
 }
 
@@ -4511,8 +4531,39 @@ mod required_ui_search_tests {
             is_protected: false,
             enabled: UiEnabledState::Enabled,
             toggle_state: None,
+            focused: None,
+            selected: None,
+            text_selection: None,
+            editable: None,
             supported_actions: vec![],
         };
+        let sparse = serde_json::to_value(&node).unwrap();
+        for field in ["focused", "selected", "text_selection", "editable"] {
+            assert!(sparse.get(field).is_none());
+        }
+        for (selection, expected) in [
+            (UiTextSelection::Caret, "caret"),
+            (UiTextSelection::Range, "range"),
+        ] {
+            let observed = UiNodeProjection {
+                role: "TextField".into(),
+                focused: Some(true),
+                selected: Some(false),
+                text_selection: Some(selection),
+                editable: Some(false),
+                ..node.clone()
+            };
+            let json = serde_json::to_value(&observed).unwrap();
+            assert_eq!(json["text_selection"], expected);
+            assert_eq!(json["editable"], false);
+            assert_eq!(
+                serde_json::from_value::<UiNodeProjection>(json).unwrap(),
+                observed
+            );
+            let bytes = wincode::config::serialize(&observed, cfg).unwrap();
+            let decoded: UiNodeProjection = wincode::config::deserialize(&bytes, cfg).unwrap();
+            assert_eq!(decoded, observed);
+        }
         use UiEnabledState::*;
         for enabled in [Enabled, Disabled, Unsupported, Unknown] {
             let node = UiNodeProjection {

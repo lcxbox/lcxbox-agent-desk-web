@@ -23,7 +23,7 @@ use windows::Win32::System::Variant::{VARIANT, VT_BOOL};
 
 use super::native_ui_identity::{IdentityStore, NativeElement, check_mutation};
 use super::ui_readback::{AppliedUiAction, ReadbackBudget};
-use desk_agent_protocol::computer_use::{UiSemanticAction, UiSemanticActionKind};
+use desk_agent_protocol::computer_use::{UiSemanticAction, UiSemanticActionKind, UiTextSelection};
 use desk_agent_protocol::{AgentError, AgentErrorKind};
 use desk_diagnose_core::application_batch::UiCheckState;
 use std::cell::RefCell;
@@ -392,12 +392,15 @@ fn collect_foreground_selection_inner(
                     }
                     ancestors.reverse();
                     let identity = element_identity(&focused)?;
-                    let (node, _) = read_node(&focused, identity, None, ancestors, &config);
+                    let (mut node, strings_truncated, patterns) =
+                        read_node(&focused, identity, None, ancestors, &config);
                     if super::computer_use_broker::ui_query_matches(
                         config.matcher,
                         config.query,
                         &node,
                     ) {
+                        patterns.observe(&focused, &mut node, &config);
+                        state.truncated |= strings_truncated;
                         let encoded_bytes = serde_json::to_vec(&node)
                             .map_or(config.max_bytes.saturating_add(1), |d| d.len())
                             .saturating_add(OBJECT_REF_BUDGET);
@@ -1110,7 +1113,7 @@ fn walk(
         } else {
             Vec::new()
         };
-        let (mut node, strings_truncated) = read_node(
+        let (mut node, strings_truncated, patterns) = read_node(
             &element,
             identity.clone(),
             parent.as_ref().and_then(|(index, _)| *index),
@@ -1153,6 +1156,9 @@ fn walk(
         if !super::computer_use_broker::ui_query_matches(config.matcher, config.query, &node) {
             (next_ancestors, (None, node.fingerprint))
         } else {
+            if !sampling {
+                patterns.observe(&element, &mut node, config);
+            }
             let encoded_bytes = serde_json::to_vec(&node)
                 .map_or(config.max_bytes.saturating_add(1), |encoded| encoded.len())
                 .saturating_add(OBJECT_REF_BUDGET);
@@ -1224,13 +1230,111 @@ fn walk(
     Ok(())
 }
 
+// Keep the existing pattern lookups local to a single visit. Query dynamic
+// properties only after the selector matches, before charging the wire bytes.
+struct SelectionPatterns {
+    control_type: i32,
+    item: Option<IUIAutomationSelectionItemPattern>,
+    read_only: Option<bool>,
+}
+
+impl SelectionPatterns {
+    fn observe(
+        &self,
+        element: &IUIAutomationElement,
+        node: &mut CollectedUiNode,
+        config: &WalkConfig<'_>,
+    ) {
+        use windows::Win32::UI::Accessibility::{
+            UIA_DocumentControlTypeId, UIA_EditControlTypeId, UIA_HasKeyboardFocusPropertyId,
+            UIA_TextControlTypeId,
+        };
+        if node.is_protected || Instant::now() >= config.deadline {
+            return;
+        }
+        let focus = if config.focused_only {
+            Some(true)
+        } else {
+            // Ignore default values so unsupported properties cannot become false.
+            unsafe { element.GetCurrentPropertyValueEx(UIA_HasKeyboardFocusPropertyId, true) }
+                .ok()
+                .filter(|v| v.vt() == VT_BOOL)
+                .and_then(|v| bool::try_from(&v).ok())
+        };
+        node.focused = focus.filter(|b| *b || config.element_only);
+        node.selected = self
+            .item
+            .as_ref()
+            .and_then(|pattern| unsafe { pattern.CurrentIsSelected() }.ok())
+            .map(|v| v.as_bool())
+            .filter(|b| *b || config.element_only);
+        if focus == Some(true)
+            && [
+                UIA_EditControlTypeId.0,
+                UIA_DocumentControlTypeId.0,
+                UIA_TextControlTypeId.0,
+            ]
+            .contains(&self.control_type)
+            && Instant::now() < config.deadline
+        {
+            node.editable = self.read_only.map(|read_only| !read_only);
+            node.text_selection = read_text_selection(element, config.deadline);
+        }
+    }
+}
+
+fn text_range_shape(
+    count: i32,
+    mut compare: impl FnMut(i32) -> Option<i32>,
+) -> Option<UiTextSelection> {
+    // A partial scan can establish a range but never a caret.
+    let mut collapsed = (1..=16).contains(&count);
+    for index in 0..count.min(16) {
+        match compare(index) {
+            Some(n) if n < 0 => return Some(UiTextSelection::Range),
+            Some(0) => {}
+            _ => collapsed = false,
+        }
+    }
+    collapsed.then_some(UiTextSelection::Caret)
+}
+
+fn read_text_selection(
+    element: &IUIAutomationElement,
+    deadline: Instant,
+) -> Option<UiTextSelection> {
+    use windows::Win32::UI::Accessibility::{
+        IUIAutomationTextPattern, TextPatternRangeEndpoint_End, TextPatternRangeEndpoint_Start,
+        UIA_TextPatternId,
+    };
+    unsafe {
+        let pattern = element
+            .GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)
+            .ok()?;
+        let ranges = pattern.GetSelection().ok()?;
+        text_range_shape(ranges.Length().ok()?, |index| {
+            if Instant::now() >= deadline {
+                return None;
+            }
+            let range = ranges.GetElement(index).ok()?;
+            range
+                .CompareEndpoints(
+                    TextPatternRangeEndpoint_Start,
+                    &range,
+                    TextPatternRangeEndpoint_End,
+                )
+                .ok()
+        })
+    }
+}
+
 fn read_node(
     element: &IUIAutomationElement,
     fingerprint: String,
     parent_index: Option<u32>,
     ancestor_path: Vec<String>,
     config: &WalkConfig<'_>,
-) -> (CollectedUiNode, bool) {
+) -> (CollectedUiNode, bool, SelectionPatterns) {
     unsafe {
         let control_type = element
             .CurrentControlType()
@@ -1318,14 +1422,12 @@ fn read_node(
         if select.is_some() {
             supported_actions.push(UiSemanticActionKind::Select);
         }
-        if !is_protected
-            && value_pattern.as_ref().is_some_and(|pattern| {
-                !pattern
-                    .CurrentIsReadOnly()
-                    .map(|value| value.as_bool())
-                    .unwrap_or(true)
-            })
-        {
+        let read_only = value_pattern
+            .as_ref()
+            .filter(|_| !is_protected)
+            .and_then(|pattern| pattern.CurrentIsReadOnly().ok())
+            .map(|value| value.as_bool());
+        if read_only == Some(false) {
             supported_actions.push(UiSemanticActionKind::SetValue);
         }
         if !is_protected
@@ -1370,11 +1472,20 @@ fn read_node(
                 is_protected,
                 enabled,
                 toggle_state: toggle,
+                focused: None,
+                selected: None,
+                text_selection: None,
+                editable: None,
                 supported_actions,
                 ancestor_path,
                 fingerprint,
             },
             role_truncated || name_truncated || value_truncated || automation_id.len() > 512,
+            SelectionPatterns {
+                control_type,
+                item: select,
+                read_only,
+            },
         )
     }
 }
@@ -1571,6 +1682,17 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn text_selection_needs_known_endpoints_to_report_a_caret() {
+        use UiTextSelection::*;
+        assert_eq!(text_range_shape(0, |_| panic!()), None);
+        assert_eq!(text_range_shape(2, |_| Some(0)), Some(Caret));
+        assert_eq!(text_range_shape(2, |i| (i == 1).then_some(-1)), Some(Range));
+        assert_eq!(text_range_shape(2, |i| (i == 1).then_some(0)), None);
+        assert_eq!(text_range_shape(1, |_| Some(1)), None);
+        assert_eq!(text_range_shape(17, |_| Some(0)), None);
+    }
 
     #[test]
     fn menu_classification_uses_native_types_instead_of_localized_names() {

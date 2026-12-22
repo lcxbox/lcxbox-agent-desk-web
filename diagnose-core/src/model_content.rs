@@ -696,6 +696,7 @@ impl crate::chat::ChatMessage {
             Source::UnloadedToolCall => Status::NotLoaded,
             Source::UnavailableToolCall => Status::Unavailable,
             Source::InvalidDesktopId
+            | Source::UnsupportedUiAction
             | Source::InvalidToolArguments
             | Source::InvalidServerBoundWebEvidence => Status::InvalidInput,
             Source::SupersedeToolCall | Source::SupersededToolCall => Status::Superseded,

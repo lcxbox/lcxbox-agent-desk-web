@@ -9,7 +9,7 @@ use super::native_ui_identity::{IdentityStore, NativeElement, check_mutation};
 use super::ui_readback::{AppliedUiAction, ReadbackBudget};
 use core_graphics::geometry::{CGPoint, CGRect, CGSize};
 use desk_agent_protocol::computer_use::{
-    ComputerUseAdapterKind, UiEnabledState, UiSemanticAction, UiSemanticActionKind,
+    ComputerUseAdapterKind, UiEnabledState, UiSemanticAction, UiSemanticActionKind, UiTextSelection,
 };
 use desk_agent_protocol::{AgentError, AgentErrorKind};
 use desk_diagnose_core::application_batch::UiCheckState;
@@ -48,6 +48,7 @@ const CF_NUMBER_SINT64_TYPE: i32 = 4;
 pub(super) const CF_NUMBER_DOUBLE_TYPE: i32 = 13;
 const AX_VALUE_CGPOINT_TYPE: i32 = 1;
 const AX_VALUE_CGSIZE_TYPE: i32 = 2;
+const AX_VALUE_RANGE_TYPE: i32 = 4;
 pub(super) const CG_WINDOW_LIST_ON_SCREEN_EXCLUDE_DESKTOP: u32 = 1 | 16;
 
 #[link(name = "AppKit", kind = "framework")]
@@ -88,6 +89,9 @@ unsafe extern "C" {
         value: CfTypeRef,
     ) -> i32;
     fn AXUIElementSetMessagingTimeout(element: AxUiElementRef, timeout_seconds: f32) -> i32;
+    fn AXValueGetTypeID() -> CfTypeId;
+    #[cfg(test)]
+    fn AXValueCreate(value_type: i32, value_ptr: *const c_void) -> CfTypeRef;
     fn AXValueGetType(value: CfTypeRef) -> i32;
     fn AXValueGetValue(value: CfTypeRef, value_type: i32, value_ptr: *mut c_void) -> bool;
 }
@@ -154,6 +158,33 @@ struct WalkState {
     read_bytes: usize,
     encoded_bytes: usize,
     truncated: bool,
+}
+
+impl WalkState {
+    // A known folded count completes an overview. At the depth boundary,
+    // even one unvisited child makes the result partial.
+    fn folded_count(&mut self, count: Option<usize>) -> u32 {
+        count
+            .and_then(|n| u32::try_from(n).ok())
+            .unwrap_or_else(|| {
+                self.truncated = true;
+                0
+            })
+    }
+
+    fn depth_boundary(&mut self, count: Option<usize>, overview: bool) {
+        self.truncated |= count.map_or(overview, |n| n > 0);
+    }
+
+    fn charge_node(&mut self, bytes: usize, limit: usize, strings_truncated: bool) -> bool {
+        if self.encoded_bytes.saturating_add(bytes) > limit {
+            self.truncated = true;
+            return false;
+        }
+        self.encoded_bytes += bytes;
+        self.truncated |= strings_truncated;
+        true
+    }
 }
 
 struct WalkConfig {
@@ -1642,12 +1673,66 @@ fn read_node_stage2(
             is_protected: stage1.is_protected,
             enabled,
             toggle_state,
+            focused: None,
+            selected: None,
+            text_selection: None,
+            editable: None,
             supported_actions,
             ancestor_path,
             fingerprint,
         },
         stage1.strings_truncated || value_truncated,
     )
+}
+
+fn text_range_shape(value: &OwnedCf) -> Option<UiTextSelection> {
+    use core_foundation::base::CFRange;
+    if unsafe {
+        CFGetTypeID(value.0) != AXValueGetTypeID() || AXValueGetType(value.0) != AX_VALUE_RANGE_TYPE
+    } {
+        return None;
+    }
+    let mut range = CFRange::init(0, 0);
+    if !unsafe {
+        AXValueGetValue(
+            value.0,
+            AX_VALUE_RANGE_TYPE,
+            (&mut range as *mut CFRange).cast(),
+        )
+    } || range.location < 0
+        || range.length < 0
+    {
+        return None;
+    }
+    range.location.checked_add(range.length)?;
+    Some(if range.length == 0 {
+        UiTextSelection::Caret
+    } else {
+        UiTextSelection::Range
+    })
+}
+
+fn observe_selection(
+    node: &mut CollectedUiNode,
+    exact: bool,
+    focused: Option<bool>,
+    selected: impl FnOnce() -> Option<bool>,
+    range: impl FnOnce() -> Option<OwnedCf>,
+) {
+    if node.is_protected {
+        return;
+    }
+    node.focused = focused.filter(|value| *value || exact);
+    node.selected = selected().filter(|value| *value || exact);
+    // A writable AXValue alone does not establish text editability.
+    if node.focused == Some(true)
+        && matches!(
+            node.role.split('/').next(),
+            Some("AXTextField" | "AXTextArea" | "AXComboBox")
+        )
+    {
+        node.text_selection = range().as_ref().and_then(text_range_shape);
+    }
 }
 
 fn collect_focused_element_scoped(
@@ -1783,8 +1868,15 @@ fn collect_focused_element_scoped(
     }
     let fingerprint = element_identity(focused.0, config)?;
     let path = ancestor_path(focused.0, window_boundary.as_ref().map(|b| b.0));
-    let (node, strings_truncated) =
+    let (mut node, strings_truncated) =
         read_node_stage2(focused.0, stage1, fingerprint, None, 0, path, config);
+    observe_selection(
+        &mut node,
+        false,
+        Some(true),
+        || attribute_bool(focused.0, "AXSelected"),
+        || copy_attribute(focused.0, "AXSelectedTextRange"),
+    );
     let read_bytes = serde_json::to_vec(&node)
         .map_or(config.max_bytes, |data| data.len())
         .saturating_add(OBJECT_REF_BUDGET);
@@ -1814,6 +1906,22 @@ fn bfs_collect(
     output: &mut Vec<CollectedUiNode>,
 ) -> Result<(), AgentError> {
     let sampling = super::native_ui_identity::sample_deadline().is_some();
+    // Only the exact focused object in this process can match an emitted node.
+    let focused = (!sampling && !config.element_only && config.scope != UiInspectScope::Menus)
+        .then(|| {
+            if !is_app_root {
+                set_messaging_timeout(app_root).ok()?;
+            }
+            copy_attribute(app_root, "AXFocusedUIElement")
+        })
+        .flatten()
+        .filter(|focus| {
+            let mut pid = 0;
+            unsafe {
+                AXUIElementGetPid(focus.0, &mut pid) == AX_SUCCESS
+                    && pid == config.process_id as libc::pid_t
+            }
+        });
     let has_filters = config.query.as_ref().is_some_and(|q| q.has_filters());
     let overview = config.overview && !has_filters && !config.element_only;
     let include_ancestors = has_filters || config.scope == UiInspectScope::Menus;
@@ -1916,18 +2024,12 @@ fn bfs_collect(
         }
         let selected = config.menu_window.is_none() || within_window;
         let unwrap_anonymous_group = entry.depth > 0
-            && config.overview
-            && !has_filters
-            && !config.element_only
+            && overview
             && stage1.raw_role == "AXGroup"
             && stage1.name.is_none()
             && stage1.native_id.is_none()
             && !stage1.is_protected;
-        let fold_collection_in_place = config.overview
-            && !has_filters
-            && !config.element_only
-            && entry.depth > 0
-            && stage1.is_collection;
+        let fold_collection_in_place = overview && entry.depth > 0 && stage1.is_collection;
         let id_ok =
             super::computer_use_broker::ui_target_matches(selected, config.query.as_ref(), |_| {
                 query_target
@@ -1969,12 +2071,7 @@ fn bfs_collect(
             };
         let next_parent = if emit {
             let collapsed_children = if fold_collection_in_place {
-                ax_children_count(entry.element.0, "AXChildren")
-                    .and_then(|c| u32::try_from(c).ok())
-                    .unwrap_or_else(|| {
-                        state.truncated = true;
-                        0
-                    })
+                state.folded_count(ax_children_count(entry.element.0, "AXChildren"))
             } else {
                 0
             };
@@ -1985,7 +2082,7 @@ fn bfs_collect(
             } else {
                 Vec::new()
             };
-            let (node, strings_truncated) = read_node_stage2(
+            let (mut node, strings_truncated) = read_node_stage2(
                 entry.element.0,
                 stage1,
                 identity.clone(),
@@ -1994,6 +2091,22 @@ fn bfs_collect(
                 ancestor_path,
                 config,
             );
+            if !sampling && !node.is_protected && Instant::now() < config.deadline {
+                let has_focus = if config.element_only {
+                    attribute_bool(entry.element.0, "AXFocused")
+                } else {
+                    focused
+                        .as_ref()
+                        .map(|f| unsafe { CFEqual(f.0, entry.element.0) != 0 })
+                };
+                observe_selection(
+                    &mut node,
+                    config.element_only,
+                    has_focus,
+                    || attribute_bool(entry.element.0, "AXSelected"),
+                    || copy_attribute(entry.element.0, "AXSelectedTextRange"),
+                );
+            }
             if sampling {
                 state.read_bytes = state
                     .read_bytes
@@ -2009,12 +2122,9 @@ fn bfs_collect(
             let encoded_bytes = serde_json::to_vec(&node)
                 .map_or(config.max_bytes.saturating_add(1), |encoded| encoded.len())
                 .saturating_add(OBJECT_REF_BUDGET);
-            if state.encoded_bytes.saturating_add(encoded_bytes) > config.max_bytes {
-                state.truncated = true;
+            if !state.charge_node(encoded_bytes, config.max_bytes, strings_truncated) {
                 break;
             }
-            state.encoded_bytes += encoded_bytes;
-            state.truncated |= strings_truncated;
             let index = output.len() as u32;
             output.push(node);
             Some((Some(index), identity))
@@ -2039,10 +2149,7 @@ fn bfs_collect(
             0
         };
         if entry.depth >= config.max_depth {
-            if ax_children_count(entry.element.0, "AXChildren").map_or(overview, |count| count > 0)
-            {
-                state.truncated = true;
-            }
+            state.depth_boundary(ax_children_count(entry.element.0, "AXChildren"), overview);
             continue;
         }
         let is_scrollable_or_collection = matches!(
@@ -3444,6 +3551,103 @@ fn failure(kind: AgentErrorKind, message: &str, retryable: bool) -> AgentError {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn overview_folding_does_not_hide_incomplete_traversal() {
+        let mut state = WalkState::default();
+        assert_eq!(state.folded_count(Some(42)), 42);
+        assert_eq!(state.folded_count(Some(0)), 0);
+        state.depth_boundary(Some(0), true);
+        assert!(state.charge_node(12, 12, false));
+        assert!(!state.truncated);
+        assert!(!state.charge_node(1, 12, false));
+        assert!(state.truncated);
+        assert_eq!(state.encoded_bytes, 12);
+        assert_eq!(state.folded_count(Some(3)), 3);
+        assert!(state.truncated);
+        for count in [None, Some(usize::MAX)] {
+            let mut state = WalkState::default();
+            assert_eq!(state.folded_count(count), 0);
+            assert!(state.truncated);
+        }
+        for count in [None, Some(1)] {
+            let mut state = WalkState::default();
+            state.depth_boundary(count, true);
+            assert!(state.truncated);
+        }
+        let mut state = WalkState::default();
+        assert!(state.charge_node(1, 12, true));
+        assert!(state.truncated);
+    }
+
+    #[test]
+    fn selection_reads_only_native_shapes_on_focused_unprotected_text() {
+        use UiTextSelection::*;
+        use core_foundation::base::CFRange;
+        let make_range = |start, len| {
+            let range = CFRange::init(start, len);
+            let value = OwnedCf(unsafe {
+                AXValueCreate(AX_VALUE_RANGE_TYPE, (&range as *const CFRange).cast())
+            });
+            assert!(!value.0.is_null());
+            value
+        };
+        assert_eq!(text_range_shape(&make_range(4, 0)), Some(Caret));
+        assert_eq!(text_range_shape(&make_range(4, 3)), Some(Range));
+        assert_eq!(text_range_shape(&make_range(-1, 0)), None);
+        assert_eq!(text_range_shape(&make_range(0, -1)), None);
+        assert_eq!(text_range_shape(&create_string("invalid").unwrap()), None);
+        let mut node = CollectedUiNode {
+            location: Default::default(),
+            window_fingerprint: None,
+            is_collection: false,
+            collapsed_children: 0,
+            native_id: None,
+            parent_index: None,
+            role: "AXTextField/AXSearchField".into(),
+            name: None,
+            value: None,
+            is_protected: true,
+            enabled: UiEnabledState::Enabled,
+            toggle_state: None,
+            focused: None,
+            selected: None,
+            text_selection: None,
+            editable: None,
+            supported_actions: vec![],
+            ancestor_path: vec![],
+            fingerprint: "input".into(),
+        };
+        observe_selection(&mut node, true, Some(true), || panic!(), || panic!());
+        assert!(node.text_selection.is_none());
+        node.is_protected = false;
+        observe_selection(&mut node, false, Some(false), || Some(false), || panic!());
+        assert_eq!((node.focused, node.selected), (None, None));
+        observe_selection(&mut node, true, Some(false), || Some(false), || panic!());
+        assert_eq!((node.focused, node.selected), (Some(false), Some(false)));
+        observe_selection(
+            &mut node,
+            false,
+            Some(true),
+            || None,
+            || Some(make_range(11, 2)),
+        );
+        assert_eq!(node.text_selection, Some(Range));
+        assert_eq!(node.editable, None);
+        let json = serde_json::to_value(&node).unwrap();
+        assert_eq!(json["text_selection"], "range");
+        assert!(json.get("editable").is_none());
+        let mut item = CollectedUiNode {
+            role: "AXRow".into(),
+            text_selection: None,
+            ..node
+        };
+        observe_selection(&mut item, false, Some(true), || Some(true), || panic!());
+        assert_eq!(
+            (item.focused, item.selected, item.text_selection),
+            (Some(true), Some(true), None)
+        );
+    }
+
     #[test]
     fn enabled_evidence_and_explicit_invoke_names() {
         assert!(!semantic_protected("AXStaticText", "", false));

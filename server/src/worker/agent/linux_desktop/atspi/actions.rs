@@ -72,13 +72,13 @@ pub(super) async fn supported(
             }
         }
     }
-    if has("org.a11y.atspi.EditableText") && state(states, 7) {
+    if has("org.a11y.atspi.EditableText") && state(states, EDITABLE) {
         actions.push(UiSemanticActionKind::SetValue);
     }
     if has("org.a11y.atspi.Component") && state(states, 11) {
         actions.push(UiSemanticActionKind::Focus);
     }
-    if state(states, 22) {
+    if state(states, SELECTABLE) {
         actions.push(UiSemanticActionKind::Select);
     }
     Ok(actions)

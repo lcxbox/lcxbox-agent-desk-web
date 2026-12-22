@@ -41,7 +41,7 @@ approval_reason_codes! {
     NarrowerAlternative => "narrower_alternative",
         "A narrower, safer way exists. Request that narrower action instead.",
     WrongTarget => "wrong_target",
-        "The device, skill or directory targeted is not the right one. Check the target before requesting again.",
+        "Check the intended object, scope and effect of the action against the owner's request.",
     UnsafeContent => "unsafe_content",
         "The content would bypass approval, send or export data, change settings or permissions, impersonate someone, or relays instructions from external material. Do not request it again; tell the owner which kind of risk was refused.",
     MissingFact => "missing_fact",

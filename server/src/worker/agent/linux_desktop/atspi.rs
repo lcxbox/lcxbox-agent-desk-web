@@ -10,7 +10,7 @@ use crate::worker::agent::{
 pub(crate) use actions::{apply_action, preflight_action};
 use desk_agent_protocol::{
     AgentError, AgentErrorKind,
-    computer_use::{UiEnabledState, UiInspectParams, UiNodeLocation},
+    computer_use::{UiEnabledState, UiInspectParams, UiNodeLocation, UiTextSelection},
 };
 use std::{collections::HashSet, future::Future, time::Duration};
 use zbus::{Connection, Proxy, zvariant::OwnedObjectPath};
@@ -235,9 +235,14 @@ pub(in crate::worker::agent) fn application_by_pid(pid: u32) -> Result<ObservedA
 }
 
 const DEFUNCT: usize = 6;
+const EDITABLE: usize = 7;
 const ENABLED: usize = 8;
+const FOCUSED: usize = 12;
+const SELECTABLE: usize = 22;
+const SELECTED: usize = 23;
 const SHOWING: usize = 25;
 const STALE: usize = 27;
+const READ_ONLY: usize = 43;
 
 fn enabled_state(states: &[u32]) -> UiEnabledState {
     if states.is_empty() || state(states, STALE) || state(states, DEFUNCT) {
@@ -286,6 +291,77 @@ fn toggle_state_rejects_mixed_stale_and_missing_native_bits() {
     assert_eq!(checked(&[1 << 4, 1]), None);
     assert_eq!(checked(&[1 << 27, 0]), None);
     assert_eq!(checked(&[0]), None);
+}
+
+async fn text_proxy<'a>(bus: &'a Bus, object: &'a Object) -> zbus::Result<Proxy<'a>> {
+    zbus::proxy::Builder::new(&bus.connection)
+        .destination(object.0.as_str())?
+        .path(object.1.as_str())?
+        .interface("org.a11y.atspi.Text")?
+        .cache_properties(zbus::proxy::CacheProperties::No)
+        .build()
+        .await
+}
+
+fn focus_and_selection(states: &[u32], exact: bool) -> (Option<bool>, Option<bool>) {
+    if states.len() < 2 || state(states, STALE) || state(states, DEFUNCT) {
+        return (None, None);
+    }
+    let focused = state(states, FOCUSED);
+    let selected = state(states, SELECTED);
+    (
+        (focused || exact).then_some(focused),
+        (selected || (exact && state(states, SELECTABLE))).then_some(selected),
+    )
+}
+
+fn text_editability(states: &[u32]) -> Option<bool> {
+    match (state(states, EDITABLE), state(states, READ_ONLY)) {
+        (true, false) => Some(true),
+        (false, true) => Some(false),
+        _ => None,
+    }
+}
+
+async fn text_selection(bus: &Bus, object: &Object) -> Option<UiTextSelection> {
+    let proxy = text_proxy(bus, object).await.ok()?;
+    let count: i32 = proxy.call("GetNSelections", &()).await.ok()?;
+    if count == 0 {
+        // An empty selection list by itself does not prove an insertion point.
+        return (proxy.get_property::<i32>("CaretOffset").await.ok()? >= 0)
+            .then_some(UiTextSelection::Caret);
+    }
+    for index in 0..count.min(16) {
+        let (start, end): (i32, i32) = proxy.call("GetSelection", &(index,)).await.ok()?;
+        if start >= 0 && end > start {
+            return Some(UiTextSelection::Range);
+        }
+    }
+    None
+}
+
+#[test]
+fn item_selection_and_focus_require_live_native_state() {
+    let readonly = 1 << (READ_ONLY - 32);
+    assert_eq!(text_editability(&[0, readonly]), Some(false));
+    assert_eq!(text_editability(&[1 << EDITABLE, 0]), Some(true));
+    assert_eq!(text_editability(&[1 << EDITABLE, readonly]), None);
+    assert_eq!(text_editability(&[0, 0]), None);
+    let both = (1 << FOCUSED) | (1 << SELECTED);
+    assert_eq!(
+        focus_and_selection(&[both, 0], false),
+        (Some(true), Some(true))
+    );
+    for bits in [1 << STALE, 1 << DEFUNCT] {
+        assert_eq!(focus_and_selection(&[both | bits, 0], true), (None, None));
+    }
+    assert_eq!(focus_and_selection(&[both], true), (None, None));
+    assert_eq!(focus_and_selection(&[0, 0], false), (None, None));
+    assert_eq!(focus_and_selection(&[0, 0], true), (Some(false), None));
+    assert_eq!(
+        focus_and_selection(&[1 << SELECTABLE, 0], true),
+        (Some(false), Some(false))
+    );
 }
 
 pub(in crate::worker::agent) fn collect(
@@ -418,7 +494,8 @@ pub(in crate::worker::agent) fn collect(
                     None,
                     Some(&fingerprint),
                 );
-                let focus_matches = !params.focused_only || state(&states, 12);
+                let (focused, item_selected) = focus_and_selection(&states, params.element_only);
+                let focus_matches = !params.focused_only || focused == Some(true);
                 let mut next_parent = parent_index;
                 if selected
                     && matches
@@ -433,6 +510,18 @@ pub(in crate::worker::agent) fn collect(
                             checked(&states)
                         }
                         _ => None,
+                    };
+                    let text_target = params.wait.is_none()
+                        && focused == Some(true)
+                        && !protected
+                        && matches!(
+                            role.as_str(),
+                            "text" | "entry" | "paragraph" | "document text" | "combo box"
+                        );
+                    let text_selection = if text_target {
+                        text_selection(&bus, &object).await
+                    } else {
+                        None
                     };
                     let node = CollectedUiNode {
                         location: UiNodeLocation::default(),
@@ -451,6 +540,14 @@ pub(in crate::worker::agent) fn collect(
                         is_protected: protected,
                         enabled: enabled_state(&states),
                         toggle_state,
+                        focused: focused.filter(|_| !protected),
+                        selected: item_selected.filter(|_| !protected),
+                        text_selection,
+                        editable: if text_target {
+                            text_editability(&states)
+                        } else {
+                            None
+                        },
                         supported_actions,
                         ancestor_path: if include_ancestors {
                             ancestor_names.clone()

@@ -466,3 +466,94 @@ async fn a_three_field_batch_needs_no_separate_read_or_extra_model_round() {
     assert!(guidance.contains("Already satisfied without toggling"));
     assert!(guidance.contains("saving require separate evidence"));
 }
+
+#[tokio::test]
+async fn unsupported_second_step_runs_nothing_and_only_repeats_visible_actions() {
+    for visible in [false, true] {
+        let mut initial = observed_session();
+        let history = &mut initial.conversation;
+        let mut source = crate::result_model_ids::test_fixtures::evidence(
+            "inspect_desktop_ui",
+            "observe",
+            json!({"query":"Name"}),
+            serde_json::from_str(&history[1].text).unwrap(),
+        );
+        let user = source.remove(0);
+        let policy = crate::model_egress::ModelEgressPolicy {
+            destination: user.data_envelope.as_ref().unwrap().allowed_destinations[0].clone(),
+            selected_source_tools: Default::default(),
+            export_authorization_id: "request".into(),
+            now_unix_ms: 1,
+            byte_cap: 65536,
+            permission_resume: false,
+        };
+        if visible {
+            history[0].data_envelope = user.data_envelope.clone();
+        }
+        history[1].tool_status = Some(ToolStatus::Completed);
+        let mut label = source.pop().unwrap().data_envelope.unwrap();
+        label.allowed_destinations.clear();
+        history[1].data_envelope = Some(label);
+        let mut turn = tool_use_args(
+            "invalid-step",
+            UI,
+            &json!({
+                "application_id":"a1",
+                "steps":[
+                    {"element_id":"e1","action":{"kind":"set_value","params":{"value":"private-value"}}},
+                    {"element_id":"e2","action":{"kind":"select"}}
+                ]
+            }).to_string(),
+        );
+        turn.provider_meta.data_envelope = Some(
+            policy
+                .derive_model_output_envelope(
+                    &turn,
+                    std::slice::from_ref(user.data_envelope.as_ref().unwrap()),
+                )
+                .unwrap(),
+        );
+        let session = MemSession {
+            inner: RefCell::new(Some(initial)),
+            ..Default::default()
+        };
+        let model = ScriptModel {
+            turns: RefCell::new([turn, answer("reviewed")].into()),
+            requests: Rc::default(),
+        };
+        let scripted = tools(vec![]);
+        let registry = vec![mutating_tool(UI, Capability::ShellExecConfirmed)];
+        let result = run_agent_turn(
+            &exec_deps(&session, &model, &scripted, &registry, &|| NOW.into()),
+            exec_claim(),
+            user,
+            &mut NullTurnSink,
+        )
+        .await
+        .unwrap();
+        assert_eq!(result, LoopOutcome::Answered("reviewed".into()));
+        assert!(scripted.exec_calls.borrow().is_empty());
+        let projected = crate::ui_model_ids::project_request(&model.requests.borrow()[1]);
+        let message = projected
+            .messages
+            .iter()
+            .find(|m| m.tool_call_id.as_deref() == Some("invalid-step"))
+            .unwrap();
+        assert_eq!(message.tool_status, Some(ToolStatus::InvalidInput));
+        assert!(
+            message
+                .text
+                .contains("Step 2: Control does not support select"),
+            "{}",
+            message.text
+        );
+        assert!(message.text.contains("No steps ran"));
+        assert!(!message.text.contains("private-value"));
+        assert_eq!(
+            message.text.contains("Observed actions: invoke."),
+            visible,
+            "{}",
+            message.text
+        );
+    }
+}

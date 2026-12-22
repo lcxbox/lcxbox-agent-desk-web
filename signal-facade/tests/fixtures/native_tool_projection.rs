@@ -387,8 +387,65 @@ pub fn ui_latest(render: impl Fn(&ModelRequest) -> Value) {
         && l.contains(" protected")));
     assert!(!new.contains("changes"));
 
+    verify_mixed_overviews(request.clone(), &render);
     if body["messages"][2]["role"] == "tool" {
         verify_desktop_replay(request, render);
+    }
+}
+
+fn verify_mixed_overviews(mut request: ModelRequest, render: impl Fn(&ModelRequest) -> Value) {
+    for (i, depth, limit) in [(1, 14, 400), (3, 6, 120)] {
+        request.messages[i].tool_calls[0].arguments_json =
+            json!({"max_depth":depth,"max_nodes":limit}).to_string();
+        let result = &mut request.messages[i + 1];
+        let mut tree: Value = serde_json::from_str(&result.text).unwrap();
+        let nodes = tree["ReadContext"]["DesktopUiInspect"]["nodes"]
+            .as_array_mut()
+            .unwrap();
+        let mut grid = nodes[0].clone();
+        grid["object_ref"]["token"] = json!(format!("native-opaque-grid-{i}"));
+        grid["element_id"] = grid["object_ref"]["token"].clone();
+        grid["role"] = json!("AXGrid");
+        grid["name"] = json!(format!("Grid {i}"));
+        grid["parent_index"] = json!(0);
+        grid["collapsed_children"] = json!(i * 10);
+        nodes.push(grid);
+        result.text = tree.to_string();
+    }
+    request.messages[1].tool_calls.push(ToolCallRef {
+        id: "desktop".into(),
+        name: "inspect_desktop_session".into(),
+        arguments_json: "{}".into(),
+    });
+    request.messages.insert(3, ChatMessage::tool_result("receipt-desktop", "desktop",
+        json!({"ReadContext":{"DesktopSessionInspect":{
+            "session":{"object_kind":"desktop_session","token":"native-opaque-session","snapshot_id":"desktop","expires_at":""},
+            "os":"macos","interactive_session_incarnation":"desktop",
+            "active_application_name":"SessionHost","displays":[]
+        }}}).to_string()));
+    request
+        .ui_references
+        .as_mut()
+        .unwrap()
+        .observe(&request.messages)
+        .unwrap();
+    let wire = render(&request).to_string();
+    for retained in [
+        "superseded",
+        "inspect_desktop_session",
+        "SessionHost",
+        "UI msg2 n=2 cut=0",
+        "collapsed=30",
+    ] {
+        assert!(wire.contains(retained), "missing {retained}");
+    }
+    for omitted in [
+        "collapsed=10",
+        "Button prior",
+        "native-opaque-",
+        "protected-field",
+    ] {
+        assert!(!wire.contains(omitted), "leaked {omitted}");
     }
 }
 

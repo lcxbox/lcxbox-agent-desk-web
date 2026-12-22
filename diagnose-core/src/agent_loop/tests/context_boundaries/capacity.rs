@@ -449,11 +449,13 @@ mod result_overlap;
 
 #[tokio::test]
 async fn ui_latest_fits_fifty_observations_without_a_checkpoint_or_early_commit() {
-    ui_fifty_observations(65536).await;
-    ui_fifty_observations(40960).await;
+    for maximum in [65536, 40960] {
+        ui_fifty_observations(maximum, false).await;
+        ui_fifty_observations(maximum, true).await;
+    }
 }
 
-async fn ui_fifty_observations(maximum: usize) {
+async fn ui_fifty_observations(maximum: usize, folded: bool) {
     use crate::agent_loop::{
         assemble_context_request,
         pressure::{sync_projection, try_fit},
@@ -463,7 +465,7 @@ async fn ui_fifty_observations(maximum: usize) {
     };
     use crate::model_context::{
         tool_history::{Accepted, Replay},
-        ui_latest::tests::batch,
+        ui_latest::tests::{batch, folded_batch},
     };
 
     let overhead = 4096;
@@ -486,9 +488,11 @@ async fn ui_fifty_observations(maximum: usize) {
 
     for step in 1..=50 {
         let id = format!("receipt-capacity-ui-{step}");
-        session
-            .conversation
-            .extend(batch(&policy, &id, "main", json!({"query":"Save"}), false));
+        session.conversation.extend(if folded {
+            folded_batch(&policy, &id, 6 + step % 9, 100 + u32::from(step), 8)
+        } else {
+            batch(&policy, &id, "main", json!({"query":"Save"}), false)
+        });
         if step < 50 {
             session.conversation.last_mut().unwrap().sent_model_output =
                 Some(crate::chat::SentModelOutput::Identical);
@@ -585,6 +589,9 @@ async fn ui_fifty_observations(maximum: usize) {
     assert!(results[49].contains("UI msg"));
     assert!(results[49].contains(" n=8 cut=0"));
     assert_eq!(results[49].matches(" protected").count(), 8);
+    if folded {
+        assert_eq!(results[49].matches(" collapsed=").count(), 3);
+    }
     assert!(!results[49].contains("native-opaque-"));
     assert_eq!(session.model_context_state, before);
     session.model_context_state = ready.next_state;

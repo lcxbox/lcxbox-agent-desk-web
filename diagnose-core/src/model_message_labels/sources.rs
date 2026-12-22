@@ -47,6 +47,7 @@ server_result_sources! {
     HaltedToolCall => "halted_tool_call",
     InactiveGrantToolCall => "inactive_grant_tool_call",
     InvalidDesktopId => "invalid_desktop_id",
+    UnsupportedUiAction => "unsupported_ui_action",
     InvalidServerBoundWebEvidence => "invalid_server_bound_web_evidence",
     InvalidToolArguments => "invalid_tool_arguments",
     LeaseLostToolCall => "lease_lost_tool_call",

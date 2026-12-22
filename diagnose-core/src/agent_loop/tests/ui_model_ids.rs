@@ -94,3 +94,204 @@ async fn model_ids_resolve_for_execution_without_rewriting_original_proposal() {
         assert_eq!(original.arguments_json, input);
     }
 }
+
+struct DialogRead;
+#[async_trait(?Send)]
+impl ToolSeam for DialogRead {
+    fn read_data_envelope(
+        &self,
+        call: &ToolCall,
+        output: &ToolRunOutput,
+    ) -> Result<Option<desk_agent_protocol::data_lineage::DataEnvelope>, AgentError> {
+        crate::model_message_labels::read_result_envelope(
+            crate::ai_agent::ai_agent_provider_registry_ref(),
+            call,
+            output,
+            crate::model_message_labels::ReadResultLabel {
+                envelope_id: format!("result-{}", call.id),
+                observation_id: format!("observation-{}", call.id),
+                source_object_id: Some(format!("device:{}", call.id)),
+                observed_at_unix_ms: 1789084800000,
+            },
+        )
+        .map(Some)
+    }
+    async fn run_read(&self, _: &ToolCall) -> Result<ToolRunOutput, AgentError> {
+        let nodes: Vec<_> = (0..13).map(|i| {
+            let token = format!("native-dialog-opaque-{i}");
+            serde_json::json!({
+                "object_ref":{"object_kind":"ui_element","token":token,"snapshot_id":"generation","expires_at":"2030-01-01T00:00:00Z"},
+                "element_id":token,"name":format!("Field {i}"),"role":"button","location":{"status":"unavailable"},
+                "enabled":"enabled","is_protected":false,"supported_actions":["invoke"]
+            })
+        }).collect();
+        Ok(ToolRunOutput {
+            ui_retirements: vec![],
+            directory_registration: false,
+            authorization: None,
+            format: crate::seam::ToolOutputFormat::Json,
+            content: serde_json::json!({"ReadContext":{"DesktopUiInspect":{
+                "application_token":"native-owner","adapter":{"kind":"macos_accessibility","version":"1"},
+                "snapshot_id":"generation","truncated":false,"nodes":nodes
+            }}}).to_string(),
+            image_data_url: None,
+            document_preview: None,
+        })
+    }
+}
+
+#[derive(Default)]
+struct PreviewSink(Vec<String>);
+impl TurnSink for PreviewSink {
+    fn on_text_delta(&mut self, _: &str) {}
+    fn on_tool_outcome_with_preview(
+        &mut self,
+        _: Option<&str>,
+        call: &str,
+        ok: bool,
+        _: &str,
+        preview: Option<Option<&str>>,
+        _: Option<&str>,
+        _: Option<desk_agent_protocol::agent_event::ToolStatus>,
+        _: Option<desk_agent_protocol::agent_event::ToolAuthorization>,
+    ) {
+        if ok {
+            assert!(
+                preview
+                    .flatten()
+                    .is_some_and(|text| text.contains("e13 button"))
+            );
+            self.0.push(call.to_owned());
+        }
+    }
+}
+
+#[tokio::test]
+async fn dialog_preview_uses_registered_aliases_before_first_delivery() {
+    for fail in [false, true] {
+        check_dialog_preview(fail).await;
+    }
+}
+
+async fn check_dialog_preview(fail: bool) {
+    let broad = AgentScope {
+        granted: vec![Capability::DesktopUiInspect],
+        ..scope()
+    };
+    let sess = MemSession::default();
+    let model = ScriptModel {
+        turns: RefCell::new(
+            ["inspect", "again"]
+                .into_iter()
+                .map(|id| tool_use_args(id, "inspect_desktop_ui", r#"{"query":"Field"}"#))
+                .chain([answer("done")])
+                .collect(),
+        ),
+        requests: Rc::default(),
+    };
+    let registry = vec![read_tool(
+        "inspect_desktop_ui",
+        Capability::DesktopUiInspect,
+    )];
+    if fail {
+        sess.fail_next_role.set(Some(ChatRole::Tool));
+    }
+    let mut sink = PreviewSink::default();
+    let result = run_agent_turn(
+        &deps(&sess, &model, &DialogRead, &registry, &|| {
+            "2026-09-11T00:00:00Z".to_string()
+        }),
+        ClaimTurnParams {
+            current_pdp_scope: broad,
+            ..claim()
+        },
+        ChatMessage::text("user", ChatRole::User, "Find fields"),
+        &mut sink,
+    )
+    .await;
+    if fail {
+        assert!(result.is_err());
+        assert!(sink.0.is_empty());
+        assert!(sess.fail_next_role.get().is_none());
+        return;
+    }
+    assert_eq!(result.unwrap(), LoopOutcome::Answered("done".into()));
+    assert_eq!(sink.0, ["inspect", "again"]);
+    for call in ["inspect", "again"] {
+        let saved = sess.saved_states.borrow();
+        let mut results = saved
+            .iter()
+            .flat_map(|s| &s.conversation)
+            .filter(|m| m.tool_call_id.as_deref() == Some(call));
+        let first = results.next().unwrap();
+        assert!(
+            first.text.contains("native-dialog-opaque-0"),
+            "{}",
+            first.text
+        );
+        let Some(crate::chat::SentModelOutput::PreviewProjected(preview)) =
+            &first.sent_model_output
+        else {
+            panic!("expected preview")
+        };
+        assert!(
+            preview.contains("n=13 cut=0")
+                && preview.contains("e13 button")
+                && !preview.contains("native-dialog"),
+            "{preview}"
+        );
+        assert!(first.is_tool_evidence());
+        let requests = model.requests.borrow();
+        let mut request = requests
+            .iter()
+            .find(|r| r.messages.iter().any(|m| m.message_id == first.message_id))
+            .unwrap()
+            .clone();
+        let get_text = |request: &ModelRequest| {
+            crate::ui_model_ids::project_request(request)
+                .messages
+                .into_iter()
+                .find(|m| m.message_id == first.message_id)
+                .unwrap()
+                .text
+        };
+        let normal = get_text(&request);
+        request.use_case = crate::model_profile::ModelUseCase::ContextCompression;
+        let compression = get_text(&request);
+        let mut exact = first.clone();
+        crate::ui_model_ids::project_model_message(
+            &mut exact,
+            request.ui_references.as_ref(),
+            &request.result_locators,
+            crate::model_profile::ModelUseCase::Agent,
+        );
+        crate::ui_model_tree::exact_nodes(&mut exact, request.ui_references.as_ref());
+        for body in [&compression, &exact.text] {
+            let data: serde_json::Value = serde_json::from_str(body).unwrap();
+            assert_eq!(
+                data["ReadContext"]["DesktopUiInspect"]["nodes"]
+                    .as_array()
+                    .unwrap()
+                    .len(),
+                13
+            );
+            assert!(!body.contains("native-dialog"));
+        }
+        assert!(normal.contains("e13 button") && normal.len() < compression.len());
+        eprintln!(
+            "synthetic UI result bytes, preview {}, normal {}, compression {}, exact {}",
+            preview.len(),
+            normal.len(),
+            compression.len(),
+            exact.text.len()
+        );
+        let frozen = results
+            .next_back()
+            .unwrap()
+            .sent_model_output
+            .as_ref()
+            .unwrap();
+        assert!(frozen.is_frozen());
+        assert!(frozen.projected_text().unwrap().contains("e13 button"));
+    }
+}

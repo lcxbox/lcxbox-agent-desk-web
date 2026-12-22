@@ -1769,6 +1769,7 @@ fn assemble_context_request(
             locator.replay = d.replay.clone();
         }
     }
+    crate::ui_model_ids::project_action_feedback(&mut request, session, now_unix_ms);
     crate::model_context::tool_history::file_overlap::select(&mut request, &view.tools);
     let built_ws = crate::work_state::build(
         &view.tools,

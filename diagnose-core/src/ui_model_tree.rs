@@ -138,6 +138,21 @@ fn details(
         }
         _ => {}
     }
+    for key in ["focused", "selected"] {
+        if let Some(value) = node[key].as_bool() {
+            write!(line, " {key}{}", if value { "" } else { "=false" }).ok()?;
+        }
+    }
+    if node["focused"] == true && node["is_protected"] != true {
+        if let Some(editable) = node["editable"].as_bool() {
+            line.push_str(if editable { " editable" } else { " readonly" });
+        }
+        match node["text_selection"].as_str() {
+            Some("caret") => line.push_str(" caret"),
+            Some("range") => line.push_str(" text-range"),
+            _ => {}
+        }
+    }
     if let Some(toggle) = node["toggle_state"].as_bool() {
         line.push_str(if toggle { " on" } else { " off" });
     }
@@ -210,6 +225,8 @@ fn group_item(node: &Value) -> Option<(&str, &str)> {
         || node.get("supported_actions").is_some()
         || node.get("native_id").is_some()
         || node.get("toggle_state").is_some()
+        || node.get("focused").is_some()
+        || node.get("selected").is_some()
         || node.get("application_state").is_some()
         || node.get("collapsed_children").is_some()
         || node["name"].as_str()?.is_empty()
@@ -481,6 +498,8 @@ fn sanitize(
             || fields.get("is_protected").is_some_and(|v| v == true)
         {
             fields.remove("value");
+            fields.remove("editable");
+            fields.remove("text_selection");
         }
         if view != View::Tree {
             let actions = available_actions(node, adapter, refs);

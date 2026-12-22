@@ -532,7 +532,7 @@ pub(super) async fn run<M: FnMut() -> String>(
                 false,
             );
         }
-        let resolved_call = match crate::ui_model_ids::resolve_session_call_with_context(
+        let resolved_call = match crate::ui_model_ids::resolve_for_step(
             call,
             session,
             if crate::ui_model_ids::needs_resolution(&call.name) {
@@ -540,10 +540,11 @@ pub(super) async fn run<M: FnMut() -> String>(
             } else {
                 0
             },
-            deps.tools.original_read_context(),
         ) {
             Ok(call) => call,
-            Err(error) => {
+            Err(failure) => {
+                let source = failure.source();
+                let error = failure.error;
                 tool_batch.reject(
                     call_index,
                     crate::model_observability::Stage::Reference,
@@ -560,7 +561,7 @@ pub(super) async fn run<M: FnMut() -> String>(
                     &call.id,
                     &crate::model_content::ToolError::validation(&error)
                         .describe(call, parent_envelope),
-                    ServerResultSource::InvalidDesktopId,
+                    source,
                 )?;
                 record_tool_completion(session, &call.id, false);
                 deps.session_seam.save(session).await?;
