@@ -1,7 +1,16 @@
 //! Authorization for compression is checked against the original messages,
 //! not inferred from their redacted or summarized representation.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    cell::OnceCell,
+    collections::{BTreeMap, BTreeSet, HashSet},
+};
+
+#[cfg(test)]
+thread_local! {
+    static EXPORT_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static SOURCE_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 use desk_agent_protocol::data_lineage::{ContentRef, DataEnvelope};
 
@@ -202,6 +211,16 @@ pub fn authorize_context_checkpoint(
     key: &ContextPolicyKey,
     conversation: &[ChatMessage],
 ) -> Result<(), ModelContextError> {
+    authorize_checkpoint(policy, state, key, conversation, &OnceCell::new())
+}
+
+fn authorize_checkpoint(
+    policy: &ModelEgressPolicy,
+    state: &ModelContextState,
+    key: &ContextPolicyKey,
+    conversation: &[ChatMessage],
+    history_exports: &OnceCell<HashSet<String>>,
+) -> Result<(), ModelContextError> {
     let Some(checkpoint) = state
         .entries
         .iter()
@@ -220,7 +239,7 @@ pub fn authorize_context_checkpoint(
         return Err(lineage_error());
     }
     for step in &lineage.derivations {
-        authorize_sources(policy, &step.sources, conversation)?;
+        authorize_sources(policy, &step.sources, conversation, history_exports)?;
     }
     authorize_bytes(policy, &lineage.envelope, canonical.as_bytes())?;
     Ok(())
@@ -235,9 +254,16 @@ pub fn authorize_compression_input(
     plan: &CompressionPlan,
     conversation: &[ChatMessage],
 ) -> Result<AuthorizedCompressionInput, ModelContextError> {
-    authorize_context_checkpoint(policy, &plan.base_state, &plan.policy_key, conversation)?;
+    let history_exports = OnceCell::new();
+    authorize_checkpoint(
+        policy,
+        &plan.base_state,
+        &plan.policy_key,
+        conversation,
+        &history_exports,
+    )?;
     let sources = compression_source_bindings(plan, conversation)?;
-    let mut parents = authorize_sources(policy, &sources, conversation)?;
+    let mut parents = authorize_sources(policy, &sources, conversation, &history_exports)?;
     if let Some(checkpoint) = prior_checkpoint(plan) {
         let lineage = checkpoint.lineage.as_ref().ok_or_else(lineage_error)?;
         // Prior model output is itself a source: its shorter TTL and stricter
@@ -561,9 +587,16 @@ fn authorize_sources(
     policy: &ModelEgressPolicy,
     sources: &[ContextSummarySourceV1],
     conversation: &[ChatMessage],
+    history_exports: &OnceCell<HashSet<String>>,
 ) -> Result<Vec<DataEnvelope>, ModelContextError> {
     validate_source_bindings(sources, conversation)?;
     let messages = conversation_index(conversation)?;
+    // All generations share this history and policy for just this authorization.
+    let exports = history_exports.get_or_init(|| {
+        #[cfg(test)]
+        EXPORT_BUILDS.set(EXPORT_BUILDS.get() + 1);
+        policy.history_export_ids(conversation)
+    });
     sources
         .iter()
         .map(|source| {
@@ -574,10 +607,12 @@ fn authorize_sources(
             if normalized.image_data_url.is_some() {
                 crate::image_input::remove_image(&mut normalized);
             }
+            #[cfg(test)]
+            SOURCE_CHECKS.set(SOURCE_CHECKS.get() + 1);
             let authorized = policy
-                .authorize_request_with_history(
+                .authorize_request_with_exports(
                     ModelRequest::text_only(vec![normalized], ResponseFormatSpec::None),
-                    conversation,
+                    exports,
                 )
                 .map_err(|_| lineage_error())?;
             if authorized.request.messages.len() != 1 {

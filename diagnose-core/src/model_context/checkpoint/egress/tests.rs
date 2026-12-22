@@ -189,7 +189,7 @@ fn completed_tool_call_and_result_remain_paired_on_next_day_followup() {
         tool_ok: conversation[2].tool_ok,
     }];
     assert_eq!(
-        authorize_sources(&later, &sources, &conversation)
+        authorize_sources(&later, &sources, &conversation, &OnceCell::new())
             .unwrap()
             .len(),
         1
@@ -631,6 +631,25 @@ fn summary_output_and_persisted_dependency_tampering_are_rejected() {
 }
 
 #[test]
+fn exports_are_built_only_for_an_authorization_with_bound_sources() {
+    let history = history();
+    let (state, _) = checkpoint(&history);
+    let key = context_policy().key();
+    EXPORT_BUILDS.set(0);
+    SOURCE_CHECKS.set(0);
+    authorize_context_checkpoint(&policy(), &ModelContextState::default(), &key, &history).unwrap();
+    assert!(authorize_context_checkpoint(&policy(), &state, &key, &history[1..]).is_err());
+    assert_eq!((EXPORT_BUILDS.get(), SOURCE_CHECKS.get()), (0, 0));
+    for requests in 1..=2 {
+        authorize_context_checkpoint(&policy(), &state, &key, &history).unwrap();
+        assert_eq!(
+            (EXPORT_BUILDS.get(), SOURCE_CHECKS.get()),
+            (requests, requests * 2)
+        );
+    }
+}
+
+#[test]
 fn another_compression_generation_keeps_prior_retention_and_all_dependencies() {
     let mut conversation = history();
     let (state, _) = checkpoint(&conversation);
@@ -650,7 +669,10 @@ fn another_compression_generation_keeps_prior_retention_and_all_dependencies() {
     let next_plan = plan(&conversation, &state);
     assert_eq!(next_plan.generation, 2);
     assert!(next_plan.input.prior_checkpoint.is_some());
+    EXPORT_BUILDS.set(0);
+    SOURCE_CHECKS.set(0);
     let input = authorize_compression_input(&policy(), &next_plan, &conversation).unwrap();
+    assert_eq!((EXPORT_BUILDS.get(), SOURCE_CHECKS.get()), (1, 4));
     let turn = response(&input);
     let mut validated =
         parse_validated_context_summary(&turn.text, &next_plan, provenance()).unwrap();
@@ -710,6 +732,7 @@ fn another_compression_generation_keeps_prior_retention_and_all_dependencies() {
         &conversation,
     )
     .unwrap();
+    assert_eq!((EXPORT_BUILDS.get(), SOURCE_CHECKS.get()), (2, 8));
     // Revoking an earlier-generation source must still block egress even though
     // `lineage.sources` only stores the latest generation's bindings.
     let mut revoked = conversation.clone();
