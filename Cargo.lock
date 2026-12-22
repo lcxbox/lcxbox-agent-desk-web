@@ -3173,6 +3173,8 @@ dependencies = [
  "jiff 1.0.2",
  "libc",
  "log",
+ "objc2 0.5.2",
+ "objc2-foundation 0.2.2",
  "rand 0.9.4",
  "serde",
  "serde_json",

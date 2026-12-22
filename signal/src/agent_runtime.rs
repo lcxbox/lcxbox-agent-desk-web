@@ -546,6 +546,7 @@ async fn resume_completion_turn_inner(
         )
         .await;
     }
+    let _activity = desk_utils::process_activity::Activity::BackgroundAgent.begin();
     // A subagent's result is interpreted like the main conversation's, while
     // the subagent and the scheduled run it works for still exist.
     if !crate::agent_subagent_store::check_child_action_on(&db, &session)

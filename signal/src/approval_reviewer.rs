@@ -29,6 +29,7 @@ pub async fn call_claimed_permission_review(
     candidate: &ApprovalReviewCandidate,
     claim: &ClaimedPermissionReview,
 ) -> Result<ReviewerResponse, AgentError> {
+    let _activity = desk_utils::process_activity::Activity::PermissionReview.begin();
     let mut sink =
         Box::pin(crate::approval_trace::Store::new(db.clone()).capture(candidate, claim)).await;
     sink.tracking = Some(claim.statistics.clone());

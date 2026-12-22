@@ -8,6 +8,7 @@ pub mod logs;
 pub mod network;
 pub mod patch;
 pub mod permission;
+pub mod process_activity;
 pub mod process_sandbox;
 pub mod rest;
 pub mod settings_catalog;

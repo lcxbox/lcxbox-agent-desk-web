@@ -1409,6 +1409,14 @@ fn compose_turn_with_queue(
     entered_secret_refs: Vec<String>,
 ) -> std::pin::Pin<Box<impl std::future::Future<Output = Result<Option<LoopOutcome>, AgentError>>>>
 {
+    let user_initiated = scheduled.is_none()
+        && goal_resume.is_none()
+        && delegated.is_none()
+        && resume_conversation_id.is_none()
+        && owner_queue
+            .as_deref()
+            .and_then(OwnerQueueTurn::issue_source)
+            .is_none();
     let preparation = desk_diagnose_core::future::boxed(|| {
         prepare_composed_turn(
             connections,
@@ -1428,6 +1436,7 @@ fn compose_turn_with_queue(
         )
     });
     Box::pin(async move {
+        let _activity = desk_utils::process_activity::Activity::agent(user_initiated).begin();
         let mut preparation: TurnPreparation = preparation;
         let prepared = loop {
             match preparation.await? {

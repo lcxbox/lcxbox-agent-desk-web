@@ -42,6 +42,7 @@ pub(super) fn spawn_video_pipeline_thread(
                     return;
                 }
             };
+            let _activity = desk_utils::process_activity::Activity::Video.begin();
             let local = tokio::task::LocalSet::new();
             runtime.block_on(local.run_until(async move {
                 if let Err(e) = video_pipeline_loop(
@@ -106,6 +107,7 @@ pub(super) fn spawn_audio_pipeline_thread(
                     return;
                 }
             };
+            let _activity = desk_utils::process_activity::Activity::Audio.begin();
             let local = tokio::task::LocalSet::new();
             runtime.block_on(local.run_until(async move {
                 let _ = error_tx.send(WorkerToService::AudioPipelineStateChanged(
