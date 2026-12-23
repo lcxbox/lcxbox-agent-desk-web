@@ -94,6 +94,23 @@ impl Fixture {
                         )
                     }
                     .expect("create value readback fixture control");
+                    unsafe {
+                        CreateWindowExW(
+                            Default::default(),
+                            w!("BUTTON"),
+                            w!("Fixture toggle"),
+                            WS_CHILD | WS_VISIBLE | WINDOW_STYLE(BS_AUTOCHECKBOX as u32),
+                            10,
+                            40,
+                            180,
+                            25,
+                            Some(hwnd),
+                            None,
+                            None,
+                            None,
+                        )
+                    }
+                    .expect("create toggle fixture control");
                 }
                 if password && index == 1 {
                     unsafe {
@@ -147,7 +164,7 @@ impl Fixture {
 }
 
 #[test]
-#[ignore = "scrolls only a disposable listbox through the production UIA adapter"]
+#[ignore = "operates only on disposable controls through the production UIA adapter"]
 fn owned_window_semantic_scroll_moves_only_the_selected_control() {
     use desk_agent_protocol::computer_use::UiInspectParams;
     use windows::Win32::UI::Accessibility::{IUIAutomationScrollPattern, UIA_ScrollPatternId};
@@ -189,6 +206,36 @@ fn owned_window_semantic_scroll_moves_only_the_selected_control() {
         })
         .expect("observed editable fixture control");
     let mut budget = ReadbackBudget::fixture();
+    let toggle = tree
+        .nodes
+        .iter()
+        .find(|node| node.name.as_deref() == Some("Fixture toggle"))
+        .unwrap();
+    for expected in [UiCheckState::Matched, UiCheckState::AlreadySatisfied] {
+        let result = apply_action(
+            native.process_id,
+            &native.image_path,
+            &toggle.fingerprint,
+            &UiSemanticAction::Toggle { desired: true },
+            &mut budget,
+        )
+        .unwrap();
+        assert_eq!(result.check, Some(expected));
+    }
+    let row = tree
+        .nodes
+        .iter()
+        .find(|node| node.name.as_deref() == Some("Fixture row 01"))
+        .unwrap();
+    let selected_row = apply_action(
+        native.process_id,
+        &native.image_path,
+        &row.fingerprint,
+        &UiSemanticAction::Select,
+        &mut budget,
+    )
+    .unwrap();
+    assert_eq!(selected_row.check, Some(UiCheckState::Matched));
     for value in [" 样例😀 ", ""] {
         let action = UiSemanticAction::SetValue {
             value: value.into(),
@@ -203,6 +250,43 @@ fn owned_window_semantic_scroll_moves_only_the_selected_control() {
         .unwrap();
         assert_eq!(result.check, Some(UiCheckState::Matched));
     }
+    // Withdraw authority as soon as the write is visible, before verifying it.
+    let field_id = field.fingerprint.clone();
+    let observed = field_id.clone();
+    let path = native.image_path.clone();
+    let started = native.process_started_at;
+    let failed_readback = super::super::native_ui_identity::run_guarded(
+        move || {
+            Ok(apply_action(
+                std::process::id(),
+                &path,
+                &field_id,
+                &UiSemanticAction::SetValue {
+                    value: "changed".into(),
+                },
+                &mut ReadbackBudget::fixture(),
+            ))
+        },
+        move || {
+            let element = retained_element(&observed, std::process::id(), started)?;
+            let pattern = value_pattern(&element)?;
+            if value_matches(
+                &unsafe { pattern.CurrentValue() }.unwrap(),
+                &BSTR::from("changed"),
+            ) {
+                return Err(action_failure("fixture lease withdrawn"));
+            }
+            Ok(())
+        },
+    )
+    .unwrap();
+    let Err((error, may_have_effect)) = failed_readback else {
+        panic!("readback must stop when the fixture lease is withdrawn");
+    };
+    assert!(may_have_effect);
+    assert!(!error.retryable);
+    assert!(error.message.contains("verification was interrupted"));
+    assert!(error.message.contains("Do not replay"));
     let target = tree
         .nodes
         .iter()
@@ -237,6 +321,20 @@ fn owned_window_semantic_scroll_moves_only_the_selected_control() {
         .is_err()
     );
     assert_eq!(before, read());
+    assert!(matches!(
+        apply_action(
+            native.process_id,
+            &native.image_path,
+            &target,
+            &UiSemanticAction::Scroll {
+                horizontal: 1,
+                vertical: 0
+            },
+            &mut budget,
+        ),
+        Err((_, false))
+    ));
+    assert_eq!(before, read());
     let action = UiSemanticAction::Scroll {
         horizontal: 0,
         vertical: 2,
@@ -253,16 +351,16 @@ fn owned_window_semantic_scroll_moves_only_the_selected_control() {
     assert!(read() > before, "fresh scroll position must move down");
     assert_eq!(unsafe { GetForegroundWindow() }, foreground);
     drop(fixture);
-    assert!(
+    assert!(matches!(
         apply_action(
             native.process_id,
             &native.image_path,
             &target,
             &action,
             &mut ReadbackBudget::fixture()
-        )
-        .is_err()
-    );
+        ),
+        Err((_, false))
+    ));
 }
 
 #[test]

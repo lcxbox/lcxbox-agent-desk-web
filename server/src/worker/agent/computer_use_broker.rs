@@ -986,21 +986,13 @@ impl ComputerUseBroker {
         #[cfg(windows)]
         {
             let _ = scoped_window_id;
-            super::windows_uia_observer::preflight_action(
-                process_id,
-                &image_path,
-                &fingerprint,
-                action,
-            )
-            .map_err(|error| (error, false))?;
             let result = super::windows_uia_observer::apply_action(
                 process_id,
                 &image_path,
                 &fingerprint,
                 action,
                 budget,
-            )
-            .map_err(|error| (error, true))?;
+            )?;
             Ok(result.check)
         }
         #[cfg(target_os = "linux")]
@@ -6439,7 +6431,6 @@ mod tests {
         let observed = desk_utils::datetime::parse_rfc3339(&readiness.observed_at).unwrap();
         let expires = desk_utils::datetime::parse_rfc3339(&readiness.expires_at).unwrap();
         assert_eq!((expires - observed).as_secs(), 60);
-        assert_eq!(readiness.capabilities.len(), 47);
         assert!(readiness.capabilities.iter().all(|entry| {
             if matches!(
                 entry.capability,
@@ -6483,58 +6474,74 @@ mod tests {
                 !entry.ready
             }
         }));
-        assert!(readiness.capabilities.iter().all(|entry| {
-            matches!(
-                entry.capability,
-                Capability::SystemInfo
-                    | Capability::ProcessList
-                    | Capability::NetworkPorts
-                    | Capability::ServiceStatus
-                    | Capability::ContainerList
-                    | Capability::DesktopSessionInspect
-                    | Capability::DesktopUiInspect
-                    | Capability::DesktopUiActionConfirmed
-                    | Capability::DesktopBackgroundInputConfirmed
-                    | Capability::DesktopInputFallbackConfirmed
-                    | Capability::DesktopOutputInputConfirmed
-                    | Capability::SpreadsheetLiveInspect
-                    | Capability::SpreadsheetLivePatchConfirmed
-                    | Capability::DocumentLiveInspect
-                    | Capability::DocumentLivePatchConfirmed
-                    | Capability::PresentationLiveInspect
-                    | Capability::PresentationLivePatchConfirmed
-                    | Capability::SpreadsheetCopyInspect
-                    | Capability::SpreadsheetCopyPatchConfirmed
-                    | Capability::DocumentCopyInspect
-                    | Capability::DocumentCopyPatchConfirmed
-                    | Capability::PresentationCopyInspect
-                    | Capability::PresentationCopyPatchConfirmed
-                    | Capability::FileMetadataRead
-                    | Capability::FileContentRead
-                    | Capability::SpreadsheetFileInspect
-                    | Capability::SpreadsheetMergePreview
-                    | Capability::SpreadsheetWorkbookCreateConfirmed
-                    | Capability::SpreadsheetFormulaWorkbookCreateConfirmed
-                    | Capability::WordDocumentCreateConfirmed
-                    | Capability::WorkDirectoryCreateConfirmed
-                    | Capability::FileArtifactCreateConfirmed
-                    | Capability::SkillBundleMaterializeConfirmed
-                    | Capability::FilePatchConfirmed
-                    | Capability::FileDeleteConfirmed
-                    | Capability::CommunicationLocalDraftCreateConfirmed
-                    | Capability::CommunicationOutlookNewHandoffConfirmed
-                    | Capability::TerminalOutputRead
-                    | Capability::ScreenCaptureCurrent
-                    | Capability::ShellExecConfirmed
-                    | Capability::BrowserPageObserve
-                    | Capability::BrowserPageNavigateConfirmed
-                    | Capability::BrowserInputFallbackConfirmed
-                    | Capability::ApplicationList
-                    | Capability::ApplicationLaunchConfirmed
-                    | Capability::DocumentPreview
-                    | Capability::DocumentConvertConfirmed
-            )
-        }));
+        let expected = std::collections::HashSet::from([
+            Capability::SystemInfo,
+            Capability::ProcessList,
+            Capability::NetworkPorts,
+            Capability::ServiceStatus,
+            Capability::ContainerList,
+            Capability::DesktopSessionInspect,
+            Capability::DesktopUiInspect,
+            Capability::DesktopUiActionConfirmed,
+            Capability::DesktopBackgroundInputConfirmed,
+            Capability::DesktopInputFallbackConfirmed,
+            Capability::DesktopOutputInputConfirmed,
+            #[cfg(target_os = "macos")]
+            Capability::SpreadsheetLiveInspect,
+            #[cfg(target_os = "macos")]
+            Capability::SpreadsheetLivePatchConfirmed,
+            #[cfg(target_os = "macos")]
+            Capability::DocumentLiveInspect,
+            #[cfg(target_os = "macos")]
+            Capability::DocumentLivePatchConfirmed,
+            #[cfg(target_os = "macos")]
+            Capability::PresentationLiveInspect,
+            #[cfg(target_os = "macos")]
+            Capability::PresentationLivePatchConfirmed,
+            #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+            Capability::SpreadsheetCopyInspect,
+            #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+            Capability::SpreadsheetCopyPatchConfirmed,
+            #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+            Capability::DocumentCopyInspect,
+            #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+            Capability::DocumentCopyPatchConfirmed,
+            #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+            Capability::PresentationCopyInspect,
+            #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+            Capability::PresentationCopyPatchConfirmed,
+            Capability::FileMetadataRead,
+            Capability::FileContentRead,
+            Capability::SpreadsheetFileInspect,
+            Capability::SpreadsheetMergePreview,
+            Capability::SpreadsheetWorkbookCreateConfirmed,
+            Capability::SpreadsheetFormulaWorkbookCreateConfirmed,
+            Capability::WordDocumentCreateConfirmed,
+            Capability::WorkDirectoryCreateConfirmed,
+            Capability::FileArtifactCreateConfirmed,
+            Capability::SkillBundleMaterializeConfirmed,
+            Capability::FilePatchConfirmed,
+            Capability::FileDeleteConfirmed,
+            Capability::CommunicationLocalDraftCreateConfirmed,
+            Capability::CommunicationOutlookNewHandoffConfirmed,
+            Capability::TerminalOutputRead,
+            Capability::ScreenCaptureCurrent,
+            Capability::ShellExecConfirmed,
+            Capability::BrowserPageObserve,
+            Capability::BrowserPageNavigateConfirmed,
+            Capability::BrowserInputFallbackConfirmed,
+            Capability::ApplicationList,
+            Capability::ApplicationLaunchConfirmed,
+            Capability::DocumentPreview,
+            Capability::DocumentConvertConfirmed,
+        ]);
+        assert_eq!(readiness.capabilities.len(), expected.len());
+        let actual: std::collections::HashSet<_> = readiness
+            .capabilities
+            .iter()
+            .map(|entry| entry.capability)
+            .collect();
+        assert_eq!(actual, expected);
 
         // Once recovery storage is ready, text writes and command restore
         // are available with Computer Use still off; Computer Use itself is not.

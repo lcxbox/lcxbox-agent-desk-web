@@ -40,9 +40,11 @@ fn axes(pattern: &IUIAutomationScrollPattern) -> Result<(bool, bool), AgentError
     }
 }
 
-fn validate_axes(horizontal: i32, vertical: i32, axes: (bool, bool)) -> Result<(), AgentError> {
-    amount(horizontal)?;
-    amount(vertical)?;
+fn validate_axes(
+    horizontal: i32,
+    vertical: i32,
+    axes: (bool, bool),
+) -> Result<(ScrollAmount, ScrollAmount), AgentError> {
     if (horizontal == 0 && vertical == 0)
         || (horizontal != 0 && !axes.0)
         || (vertical != 0 && !axes.1)
@@ -51,7 +53,7 @@ fn validate_axes(horizontal: i32, vertical: i32, axes: (bool, bool)) -> Result<(
             "semantic scroll requires at least one supported, nonzero axis",
         ));
     }
-    Ok(())
+    Ok((amount(horizontal)?, amount(vertical)?))
 }
 
 pub(super) fn available(element: &IUIAutomationElement) -> bool {
@@ -60,26 +62,31 @@ pub(super) fn available(element: &IUIAutomationElement) -> bool {
         .is_ok_and(|(h, v)| h || v)
 }
 
-pub(super) fn validate(
-    element: &IUIAutomationElement,
-    horizontal: i32,
-    vertical: i32,
-) -> Result<(), AgentError> {
-    validate_axes(horizontal, vertical, axes(&pattern(element)?)?)
+pub(super) struct PreparedScroll {
+    pattern: IUIAutomationScrollPattern,
+    horizontal: ScrollAmount,
+    vertical: ScrollAmount,
 }
 
-pub(super) fn apply(
+pub(super) fn prepare(
     element: &IUIAutomationElement,
     horizontal: i32,
     vertical: i32,
-) -> Result<(), AgentError> {
+) -> Result<PreparedScroll, AgentError> {
     let pattern = pattern(element)?;
-    validate_axes(horizontal, vertical, axes(&pattern)?)?;
-    let horizontal = amount(horizontal)?;
-    let vertical = amount(vertical)?;
-    super::super::native_ui_identity::check_mutation()?;
-    unsafe { pattern.Scroll(horizontal, vertical) }
-        .map_err(|_| action_failure("the UI Automation semantic scroll was rejected; inspect the current state before replanning"))
+    let (horizontal, vertical) = validate_axes(horizontal, vertical, axes(&pattern)?)?;
+    Ok(PreparedScroll {
+        pattern,
+        horizontal,
+        vertical,
+    })
+}
+
+impl PreparedScroll {
+    pub(super) fn apply(self) -> Result<(), AgentError> {
+        unsafe { self.pattern.Scroll(self.horizontal, self.vertical) }
+            .map_err(|_| action_failure("the UI Automation semantic scroll was rejected; inspect the current state before replanning"))
+    }
 }
 
 #[cfg(test)]

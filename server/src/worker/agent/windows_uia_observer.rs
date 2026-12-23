@@ -39,10 +39,10 @@ use windows::Win32::System::Threading::{
     GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationInvokePattern,
-    IUIAutomationSelectionItemPattern, IUIAutomationTogglePattern, IUIAutomationTreeWalker,
-    IUIAutomationValuePattern, ToggleState, ToggleState_Off, ToggleState_On,
-    UIA_DataGridControlTypeId, UIA_InvokePatternId, UIA_ListControlTypeId,
+    CUIAutomation, CUIAutomation8, IUIAutomation, IUIAutomation2, IUIAutomationElement,
+    IUIAutomationInvokePattern, IUIAutomationSelectionItemPattern, IUIAutomationTogglePattern,
+    IUIAutomationTreeWalker, IUIAutomationValuePattern, ToggleState, ToggleState_Off,
+    ToggleState_On, UIA_DataGridControlTypeId, UIA_InvokePatternId, UIA_ListControlTypeId,
     UIA_SelectionItemPatternId, UIA_TableControlTypeId, UIA_TogglePatternId, UIA_TreeControlTypeId,
     UIA_ValuePatternId, UIA_WindowControlTypeId,
 };
@@ -58,6 +58,16 @@ const ACTION_MAX_NODES: usize = 1_024;
 use super::computer_use_broker::{CollectedUiNode, CollectedUiTree};
 
 struct ComGuard;
+
+fn observation_client() -> Result<IUIAutomation2, AgentError> {
+    let client: IUIAutomation2 =
+        unsafe { CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER) }
+            .map_err(|_| failure("Windows UI Automation is unavailable", true))?;
+    // Retained elements use the focus policy of the client that discovered them.
+    unsafe { client.SetAutoSetFocus(false) }
+        .map_err(|_| failure("cannot disable implicit UI Automation focus", true))?;
+    Ok(client)
+}
 
 impl ComGuard {
     fn initialize() -> Result<Self, AgentError> {
@@ -214,9 +224,7 @@ fn collect_foreground_selection_inner(
         ));
     }
 
-    let automation: IUIAutomation =
-        unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) }
-            .map_err(|_| failure("Windows UI Automation is unavailable", true))?;
+    let automation = observation_client()?;
     let walker = unsafe { automation.ControlViewWalker() }
         .map_err(|_| failure("cannot create a UI Automation tree walker", true))?;
     let (windows, enumeration_truncated) = if foreground.window_handle == 0 && selection.is_none() {
@@ -545,7 +553,7 @@ fn preflight_action_inner(
 ) -> Result<(), AgentError> {
     let target =
         locate_action_target(expected_process_id, expected_image_path, target_fingerprint)?;
-    validate_action_target(&target, action)
+    prepare_action(&target, action).map(drop)
 }
 
 pub(super) fn apply_action(
@@ -554,19 +562,21 @@ pub(super) fn apply_action(
     target_fingerprint: &str,
     action: &UiSemanticAction,
     budget: &mut ReadbackBudget,
-) -> Result<AppliedUiAction, AgentError> {
+) -> Result<AppliedUiAction, (AgentError, bool)> {
     let expected_image_path = expected_image_path.to_owned();
     let target_fingerprint = target_fingerprint.to_owned();
     let action = action.clone();
-    budget.run(move |budget| {
-        apply_action_inner(
-            expected_process_id,
-            &expected_image_path,
-            &target_fingerprint,
-            &action,
-            budget,
-        )
-    })?
+    budget
+        .run(move |budget| {
+            apply_action_inner(
+                expected_process_id,
+                &expected_image_path,
+                &target_fingerprint,
+                &action,
+                budget,
+            )
+        })
+        .map_err(|error| (error, false))?
 }
 
 fn apply_action_inner(
@@ -575,10 +585,12 @@ fn apply_action_inner(
     target_fingerprint: &str,
     action: &UiSemanticAction,
     budget: &mut ReadbackBudget,
-) -> Result<AppliedUiAction, AgentError> {
-    let target =
-        locate_action_target(expected_process_id, expected_image_path, target_fingerprint)?;
-    validate_action_target(&target, action)?;
+) -> Result<AppliedUiAction, (AgentError, bool)> {
+    let before = |error| (error, false);
+    let after = |error| (error, true);
+    let target = locate_action_target(expected_process_id, expected_image_path, target_fingerprint)
+        .map_err(before)?;
+    let prepared = prepare_action(&target, action).map_err(before)?;
     let confirm_identity = || {
         let current =
             application_for_element(expected_process_id, expected_image_path, target_fingerprint)?;
@@ -590,52 +602,51 @@ fn apply_action_inner(
         Ok(())
     };
     let mut submitted = |read: &mut dyn FnMut() -> Option<bool>| {
-        let check = budget.verify_sync(|| {
-            confirm_identity()?;
-            let observed = guarded_control_read(&target, &mut *read)?;
-            confirm_identity()?;
-            Ok(observed)
-        })?;
+        let check = budget
+            .verify_sync(|| {
+                confirm_identity()?;
+                let observed = guarded_control_read(&target, &mut *read)?;
+                confirm_identity()?;
+                Ok(observed)
+            })
+            .map_err(after)?;
         Ok(AppliedUiAction { check: Some(check) })
     };
-    match action {
-        UiSemanticAction::Invoke => {
-            let pattern = invoke_pattern(&target.element)?;
-            check_mutation()?;
+    check_mutation().map_err(before)?;
+    match prepared {
+        PreparedAction::Invoke(pattern) => {
             unsafe { pattern.Invoke() }.map_err(|_| {
-                action_failure("the UI Automation invoke action was rejected by the target")
+                after(action_failure(
+                    "the UI Automation invoke action was rejected by the target",
+                ))
             })?;
             Ok(AppliedUiAction::accepted())
         }
-        UiSemanticAction::Toggle { desired } => {
-            let pattern = toggle_pattern(&target.element)?;
-            let current = || {
+        PreparedAction::Toggle(pattern, desired) => {
+            unsafe { pattern.Toggle() }.map_err(|_| {
+                after(action_failure(
+                    "the UI Automation toggle action was rejected by the target",
+                ))
+            })?;
+            submitted(&mut || {
                 unsafe { pattern.CurrentToggleState() }
                     .ok()
                     .and_then(toggle_state)
-            };
-            let before = guarded_control_read(&target, current)?.ok_or_else(|| {
-                unsupported("the UI Automation toggle has an indeterminate or unknown state")
-            })?;
-            if before != *desired {
-                check_mutation()?;
-                unsafe { pattern.Toggle() }.map_err(|_| {
-                    action_failure("the UI Automation toggle action was rejected by the target")
-                })?;
-                submitted(&mut || current().map(|value| value == *desired))
-            } else {
-                confirm_identity()?;
-                check_mutation()?;
-                Ok(AppliedUiAction {
-                    check: Some(UiCheckState::AlreadySatisfied),
-                })
-            }
+                    .map(|value| value == desired)
+            })
         }
-        UiSemanticAction::Select => {
-            let pattern = selection_pattern(&target.element)?;
-            check_mutation()?;
+        PreparedAction::AlreadySatisfied => {
+            confirm_identity().map_err(before)?;
+            check_mutation().map_err(before)?;
+            Ok(AppliedUiAction {
+                check: Some(UiCheckState::AlreadySatisfied),
+            })
+        }
+        PreparedAction::Select(pattern) => {
             unsafe { pattern.Select() }.map_err(|_| {
-                action_failure("the UI Automation selection action was rejected by the target")
+                after(action_failure(
+                    "the UI Automation selection action was rejected by the target",
+                ))
             })?;
             submitted(&mut || {
                 unsafe { pattern.CurrentIsSelected() }
@@ -643,19 +654,11 @@ fn apply_action_inner(
                     .map(|value| value.as_bool())
             })
         }
-        UiSemanticAction::SetValue { value } => {
-            if value.len() > MAX_STRING_BYTES {
-                return Err(failure_with_kind(
-                    AgentErrorKind::OutputLimitExceeded,
-                    "the UI Automation value exceeds its bounded action ceiling",
-                    false,
-                ));
-            }
-            let pattern = value_pattern(&target.element)?;
-            let expected = BSTR::from(value);
-            check_mutation()?;
+        PreparedAction::SetValue(pattern, expected) => {
             unsafe { pattern.SetValue(&expected) }.map_err(|_| {
-                action_failure("the UI Automation value action was rejected by the target")
+                after(action_failure(
+                    "the UI Automation value action was rejected by the target",
+                ))
             })?;
             submitted(&mut || {
                 unsafe { pattern.CurrentValue() }
@@ -663,10 +666,11 @@ fn apply_action_inner(
                     .map(|value| value_matches(&value, &expected))
             })
         }
-        UiSemanticAction::Focus => {
-            check_mutation()?;
+        PreparedAction::Focus => {
             unsafe { target.element.SetFocus() }.map_err(|_| {
-                action_failure("the UI Automation focus action was rejected by the target")
+                after(action_failure(
+                    "the UI Automation focus action was rejected by the target",
+                ))
             })?;
             submitted(&mut || {
                 // Ignore UIA's default false when a provider omits the focus property.
@@ -680,11 +684,8 @@ fn apply_action_inner(
                 bool::try_from(&current).ok()
             })
         }
-        UiSemanticAction::Scroll {
-            horizontal,
-            vertical,
-        } => {
-            scroll::apply(&target.element, *horizontal, *vertical)?;
+        PreparedAction::Scroll(scroll) => {
+            scroll.apply().map_err(after)?;
             Ok(AppliedUiAction::accepted())
         }
     }
@@ -843,10 +844,20 @@ fn locate_action_target(
     })
 }
 
-fn validate_action_target(
+enum PreparedAction {
+    Invoke(IUIAutomationInvokePattern),
+    Toggle(IUIAutomationTogglePattern, bool),
+    AlreadySatisfied,
+    Select(IUIAutomationSelectionItemPattern),
+    SetValue(IUIAutomationValuePattern, BSTR),
+    Focus,
+    Scroll(scroll::PreparedScroll),
+}
+
+fn prepare_action(
     target: &LocatedElement,
     action: &UiSemanticAction,
-) -> Result<(), AgentError> {
+) -> Result<PreparedAction, AgentError> {
     let element = &target.element;
     let is_password = unsafe { element.CurrentIsPassword() }
         .map(|value| value.as_bool())
@@ -860,17 +871,22 @@ fn validate_action_target(
     }
     target.check_enabled()?;
     match action {
-        UiSemanticAction::Invoke => invoke_pattern(element).map(|_| ()),
-        UiSemanticAction::Toggle { .. } => {
+        UiSemanticAction::Invoke => invoke_pattern(element).map(PreparedAction::Invoke),
+        UiSemanticAction::Toggle { desired } => {
             let pattern = toggle_pattern(element)?;
             let state =
                 guarded_control_read(target, || unsafe { pattern.CurrentToggleState() }.ok())?
                     .ok_or_else(|| action_failure("cannot read the UI Automation toggle state"))?;
-            toggle_state(state).map(|_| ()).ok_or_else(|| {
+            let current = toggle_state(state).ok_or_else(|| {
                 unsupported("the UI Automation toggle has an indeterminate or unknown state")
+            })?;
+            Ok(if current == *desired {
+                PreparedAction::AlreadySatisfied
+            } else {
+                PreparedAction::Toggle(pattern, *desired)
             })
         }
-        UiSemanticAction::Select => selection_pattern(element).map(|_| ()),
+        UiSemanticAction::Select => selection_pattern(element).map(PreparedAction::Select),
         UiSemanticAction::SetValue { value } => {
             if value.len() > MAX_STRING_BYTES {
                 return Err(failure_with_kind(
@@ -886,7 +902,7 @@ fn validate_action_target(
             {
                 Err(unsupported("the UI Automation value target is read-only"))
             } else {
-                Ok(())
+                Ok(PreparedAction::SetValue(pattern, BSTR::from(value)))
             }
         }
         UiSemanticAction::Focus => {
@@ -894,7 +910,7 @@ fn validate_action_target(
                 .map(|value| value.as_bool())
                 .unwrap_or(false)
             {
-                Ok(())
+                Ok(PreparedAction::Focus)
             } else {
                 Err(unsupported(
                     "the UI Automation target cannot receive keyboard focus",
@@ -904,7 +920,7 @@ fn validate_action_target(
         UiSemanticAction::Scroll {
             horizontal,
             vertical,
-        } => scroll::validate(element, *horizontal, *vertical),
+        } => scroll::prepare(element, *horizontal, *vertical).map(PreparedAction::Scroll),
     }
 }
 
@@ -1711,6 +1727,135 @@ mod tests {
     use super::*;
 
     const ACTION_OBSERVATION_MAX_BYTES: u32 = 1024 * 1024;
+
+    #[test]
+    fn retained_controls_are_observed_without_implicit_focus() {
+        let _com = ComGuard::initialize().unwrap();
+        let client = observation_client().unwrap();
+        assert!(!unsafe { client.AutoSetFocus() }.unwrap().as_bool());
+    }
+
+    #[test]
+    #[ignore = "requires a fresh standard Calculator specified by UIA_TEST_CALCULATOR_PID"]
+    fn live_calculator_batch_uses_retained_buttons_within_one_native_wait() {
+        use super::super::native_ui_identity::run_guarded;
+        let pid: u32 = std::env::var("UIA_TEST_CALCULATOR_PID")
+            .unwrap()
+            .parse()
+            .unwrap();
+        let app = running_applications()
+            .unwrap()
+            .0
+            .into_iter()
+            .find(|app| {
+                app.process_id == pid
+                    && app
+                        .image_path
+                        .to_ascii_lowercase()
+                        .ends_with("\\calculatorapp.exe")
+            })
+            .expect("isolated Calculator window");
+        let inspect = || {
+            let app = app.clone();
+            super::super::native_ui_identity::run(move || {
+                collect_foreground_selection_inner(
+                    Some(&app),
+                    pid,
+                    &app.image_path,
+                    ACTION_MAX_DEPTH,
+                    ACTION_MAX_NODES as u32,
+                    ACTION_OBSERVATION_MAX_BYTES,
+                    UiInspectScope::All,
+                    None,
+                    None,
+                    false,
+                    &None,
+                    false,
+                    PathPolicy {
+                        tuning: UiAncestorTuning::default(),
+                        attach_focus: false,
+                    },
+                )
+            })
+            .unwrap()
+        };
+        let digits = |tree: &CollectedUiTree| {
+            tree.nodes
+                .iter()
+                .find(|n| n.native_id.as_deref() == Some("CalculatorResults"))
+                .and_then(|n| n.name.as_ref())
+                .expect("calculator display")
+                .chars()
+                .filter(char::is_ascii_digit)
+                .collect::<String>()
+        };
+        let tree = inspect();
+        assert_eq!(digits(&tree), "0");
+        let targets = [
+            "num4Button",
+            "num8Button",
+            "num5Button",
+            "num5Button",
+            "num8Button",
+            "multiplyButton",
+            "num5Button",
+            "num4Button",
+            "divideButton",
+            "num5Button",
+            "num7Button",
+            "equalButton",
+        ]
+        .map(|id| {
+            tree.nodes
+                .iter()
+                .find(|n| {
+                    n.native_id.as_deref() == Some(id)
+                        && n.supported_actions.contains(&UiSemanticActionKind::Invoke)
+                })
+                .unwrap_or_else(|| panic!("missing button {id}"))
+                .fingerprint
+                .clone()
+        });
+        for preflight in [true, false] {
+            let targets = targets.clone();
+            let path = app.image_path.clone();
+            let start = Instant::now();
+            run_guarded(
+                move || {
+                    let mut budget = ReadbackBudget::fixture();
+                    for (index, target) in targets.into_iter().enumerate() {
+                        if preflight {
+                            preflight_action(pid, &path, &target, &UiSemanticAction::Invoke)?;
+                        } else {
+                            apply_action(
+                                pid,
+                                &path,
+                                &target,
+                                &UiSemanticAction::Invoke,
+                                &mut budget,
+                            )
+                            .map_err(|(error, _)| error)?;
+                        }
+                        if index < 2 {
+                            println!(
+                                "{} Calculator buttons, preflight={preflight}, elapsed={:?}",
+                                index + 1,
+                                start.elapsed()
+                            );
+                        }
+                    }
+                    Ok(())
+                },
+                || Ok(()),
+            )
+            .unwrap();
+            println!(
+                "12 Calculator buttons, preflight={preflight}, elapsed={:?}",
+                start.elapsed()
+            );
+        }
+        assert!(digits(&inspect()).starts_with("46002315789"));
+    }
 
     fn collect_foreground(
         expected_process_id: u32,

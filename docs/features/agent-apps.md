@@ -10,6 +10,8 @@ Apps may expose incomplete Accessibility data; an empty observation does not pro
 
 Windows uses the same **List applications** and selection controls. The catalog groups visible top-level windows by process in the current interactive session and displays executable names. Selecting an application reads its windows and controls through UIA; selecting a window limits observation to that window. Enumeration and read limits mark incomplete results. Application references follow the process lifetime; closed windows cannot be accessed through old window references.
 
+On Windows, the agent can press a button or change a field without first moving keyboard focus to it. If you ask the agent to focus a control, it still does so explicitly. The application itself may also bring a window to the front, for example when opening a dialog.
+
 Windows independent window screenshots use WGC and return a PNG of the selected window. Minimized, closed, changed, or password-bearing windows, and windows whose protection checks cannot finish, are rejected without falling back to a whole-screen capture. Screenshot authorization still applies. Background input has its own capability checks; application selection does not imply that background input is available.
 
 Windows controls that expose UIA semantic scrolling show Scroll content in their observed actions. Semantic scrolling targets that control without activating its window: each axis accepts 0 (none), ±1 (small), or ±2 (large), with positive values moving right/down. At least one axis must be nonzero. Unsupported axes are rejected; there is no mouse-wheel fallback. Semantic and background scrolling require separate tool approvals; background scrolling retains its pixel units.
