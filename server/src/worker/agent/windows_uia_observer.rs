@@ -84,6 +84,7 @@ struct LocatedElement {
     automation: IUIAutomation,
     walker: IUIAutomationTreeWalker,
     window_handle: isize,
+    root_id: Vec<u8>,
     _com: ComGuard,
 }
 
@@ -103,10 +104,11 @@ impl Drop for ComGuard {
 
 struct WalkConfig<'a> {
     path: PathPolicy,
-    focus_id: Option<&'a str>,
-    window_root: Option<&'a str>,
+    focus_id: Option<&'a [u8]>,
+    window: &'a WindowsForegroundApplication,
+    root_id: &'a [u8],
+    boundary: &'a [u8],
     automation: &'a IUIAutomation,
-    window_handle: isize,
     selection: Option<&'a str>,
     matcher: &'a super::computer_use_broker::UiMatcher,
     query: Option<&'a desk_agent_protocol::computer_use::UiInspectQuery>,
@@ -114,7 +116,6 @@ struct WalkConfig<'a> {
     element_only: bool,
     scope: UiInspectScope,
     walker: &'a IUIAutomationTreeWalker,
-    process_id: u32,
     max_depth: u16,
     max_nodes: usize,
     max_bytes: usize,
@@ -124,7 +125,7 @@ struct WalkConfig<'a> {
 #[derive(Default)]
 struct WalkState {
     focus: FocusCandidate,
-    found_selection: bool,
+    incomplete: bool,
     found_target: bool,
     visited: usize,
     read_bytes: usize,
@@ -132,46 +133,57 @@ struct WalkState {
     truncated: bool,
 }
 
-fn find_process_root(
-    element: &IUIAutomationElement,
+const MAX_VISITS: usize = 4096;
+
+fn in_window(element: &IUIAutomationElement, window_handle: isize) -> bool {
+    unsafe { element.CurrentNativeWindowHandle() }
+        .is_ok_and(|hwnd| belongs_to_window(hwnd, window_handle))
+}
+
+fn belongs_to_window(hwnd: windows::Win32::Foundation::HWND, window_handle: isize) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{GA_ROOT, GetAncestor};
+    hwnd.0.is_null() || unsafe { GetAncestor(hwnd, GA_ROOT) }.0 as isize == window_handle
+}
+
+fn logical_root(
+    root: &IUIAutomationElement,
     walker: &IUIAutomationTreeWalker,
-    expected_process_id: u32,
-    depth: u16,
+    window: &WindowsForegroundApplication,
     deadline: Instant,
     visited: &mut usize,
     max_visits: usize,
 ) -> Option<IUIAutomationElement> {
-    if *visited >= max_visits || Instant::now() >= deadline {
-        return None;
+    let mut logical = root.clone();
+    let current = application::window_application(window.window_handle, |_, host| {
+        let (pid, selected) =
+            application::hosted_root(root, walker, host, deadline, visited, max_visits)?;
+        logical = selected;
+        Ok(pid)
+    })
+    .ok()?;
+    (current.process_id == window.process_id
+        && current.process_started_at == window.process_started_at
+        && path_eq(&current.image_path, &window.image_path))
+    .then_some(logical)
+}
+
+impl WalkState {
+    fn exhausted(&self, max_nodes: usize, max_bytes: usize, deadline: Instant) -> bool {
+        self.visited >= MAX_VISITS
+            || Instant::now() >= deadline
+            || (super::native_ui_identity::sample_deadline().is_some()
+                && (self.visited >= max_nodes || self.read_bytes >= max_bytes || self.truncated))
     }
-    *visited += 1;
-    let process_id = unsafe { element.CurrentProcessId() }.ok()?.max(0) as u32;
-    if process_id == expected_process_id {
-        return Some(element.clone());
-    }
-    if depth >= ACTION_MAX_DEPTH {
-        return None;
-    }
-    let mut child = unsafe { walker.GetFirstChildElement(element) }.ok()?;
-    loop {
-        if let Some(found) = find_process_root(
-            &child,
-            walker,
-            expected_process_id,
-            depth + 1,
-            deadline,
-            visited,
-            max_visits,
-        ) {
-            return Some(found);
+
+    fn finish(self, nodes: Vec<CollectedUiNode>) -> CollectedUiTree {
+        CollectedUiTree {
+            application_state: None,
+            focus_node: self.focus.finish(),
+            nodes,
+            visited: self.visited as u32,
+            read_bytes: self.read_bytes as u32,
+            truncated: self.truncated || self.incomplete,
         }
-        if *visited >= max_visits || Instant::now() >= deadline {
-            return None;
-        }
-        let Ok(next) = (unsafe { walker.GetNextSiblingElement(&child) }) else {
-            return None;
-        };
-        child = next;
     }
 }
 
@@ -245,140 +257,50 @@ fn collect_foreground_selection_inner(
     };
     let deadline = super::native_ui_identity::sample_deadline()
         .unwrap_or_else(|| Instant::now() + HARD_DEADLINE);
-    let focus_id = (path.attach_focus
-        && query.is_some_and(|q| q.has_filters())
-        && scope != UiInspectScope::Menus)
+    let focus = (focused_only
+        || (path.attach_focus
+            && query.is_some_and(|q| q.has_filters())
+            && scope != UiInspectScope::Menus))
         .then(|| {
-            let focus = unsafe { automation.GetFocusedElement() }.ok()?;
-            let pid = unsafe { focus.CurrentProcessId() }.ok()?;
-            if pid.max(0) as u32 != expected_process_id {
-                return None;
-            }
-            element_identity(&focus).ok()
+            let element = unsafe { automation.GetFocusedElement() }.ok()?;
+            let hwnd = application::element_window(&element, &walker).ok()?;
+            Some((hwnd, element))
         })
         .flatten();
-    let config = WalkConfig {
-        path,
-        focus_id: focus_id.as_deref(),
-        window_root: None,
-        automation: &automation,
-        window_handle: foreground.window_handle,
-        matcher,
-        selection,
-        query,
-        focused_only,
-        element_only,
-        scope,
-        walker: &walker,
-        process_id: expected_process_id,
-        max_depth,
-        max_nodes: max_nodes as usize,
-        max_bytes: max_bytes as usize,
-        deadline,
-    };
-    if focused_only {
-        let mut state = WalkState::default();
-        let mut nodes = Vec::new();
-        if let Ok(focused) = unsafe { automation.GetFocusedElement() } {
-            let pid_ok = unsafe { focused.CurrentProcessId() }
-                .ok()
-                .is_some_and(|p| p.max(0) as u32 == expected_process_id);
-            let mut checked_parents = Vec::new();
-            let boundary_ok = match selection {
-                None => true,
-                Some(sel) => {
-                    retained_element(sel, expected_process_id, foreground.process_started_at)
-                        .ok()
-                        .and_then(|boundary| runtime_key(&boundary).ok())
-                        .is_some_and(|boundary_key| {
-                            let mut cur = Some(focused.clone());
-                            let mut matched = false;
-                            for distance in 0..32 {
-                                let Some(el) = cur else { break };
-                                if runtime_key(&el).ok().as_ref() == Some(&boundary_key) {
-                                    matched = true;
-                                    break;
-                                }
-                                cur = unsafe { walker.GetParentElement(&el) }.ok();
-                                if distance > 0 && distance <= path.tuning.max_ancestor_depth {
-                                    checked_parents.push(el);
-                                }
-                            }
-                            matched
-                        })
-                }
-            };
-            if pid_ok && boundary_ok && config.max_nodes > 0 {
-                let inside_menu =
-                    unsafe { focused.CurrentControlType() }.is_ok_and(is_menu_control);
-                let scope_ok = match config.scope {
-                    UiInspectScope::All => true,
-                    UiInspectScope::Content => !inside_menu,
-                    UiInspectScope::Menus => inside_menu,
-                };
-                if scope_ok {
-                    let (ancestors, containers) =
-                        parent_path(&focused, &config, selection.map(|_| checked_parents))
-                            .project(path.tuning, |id| Some(id.clone()));
-                    let identity = element_identity(&focused)?;
-                    let (mut node, strings_truncated, patterns) =
-                        read_node(&focused, identity, None, ancestors, &config);
-                    node.ancestors = containers;
-                    if super::computer_use_broker::ui_query_matches(
-                        config.matcher,
-                        config.query,
-                        &node,
-                    ) {
-                        patterns.observe(&focused, &mut node, &config);
-                        state.truncated |= strings_truncated;
-                        let encoded_bytes = estimated_node_bytes(&mut node, config.max_bytes)
-                            .saturating_add(OBJECT_REF_BUDGET);
-                        if encoded_bytes <= config.max_bytes {
-                            state.encoded_bytes = encoded_bytes;
-                            nodes.push(node);
-                        } else {
-                            state.truncated = true;
-                        }
-                    }
-                }
-            }
-            state.visited = 1;
-        }
-        return Ok(CollectedUiTree {
-            application_state: None,
-            focus_node: state.focus.finish(),
-            nodes,
-            visited: state.visited as u32,
-            read_bytes: state.read_bytes as u32,
-            truncated: state.truncated,
-        });
-    }
     let mut state = WalkState {
-        truncated: enumeration_truncated,
+        incomplete: enumeration_truncated,
         ..Default::default()
     };
     let mut nodes = Vec::new();
+    let sampling = super::native_ui_identity::sample_deadline().is_some();
+    let max_nodes = max_nodes as usize;
+    let max_bytes = max_bytes as usize;
     for window in windows {
-        if state.found_target {
-            break;
+        let focused = focus
+            .as_ref()
+            .filter(|(hwnd, _)| *hwnd == window.window_handle)
+            .map(|(_, element)| element);
+        if focused_only && focused.is_none() {
+            continue;
         }
-        if Instant::now() >= config.deadline || nodes.len() >= config.max_nodes {
+        if nodes.len() >= max_nodes || state.exhausted(max_nodes, max_bytes, deadline) {
             state.truncated = true;
             break;
         }
-        let root = if let Some(id) = selection {
-            retained_element(id, expected_process_id, foreground.process_started_at)?
-        } else {
-            let current = application_by_window(window.window_handle)?;
-            if current.process_id != expected_process_id
-                || current.process_started_at != foreground.process_started_at
-                || !path_eq(&current.image_path, expected_image_path)
+        let (root, root_id, boundary) = if let Some(id) = selection {
+            let retained =
+                retained_identity(id, expected_process_id, foreground.process_started_at)?;
+            if retained.window_handle != window.window_handle
+                || application::element_window(&retained.element, &walker)? != window.window_handle
+                || runtime_key(&retained.element)? != retained.runtime_id
             {
                 return Err(failure(
-                    "the selected window changed during inspection",
+                    "the selected UI element changed windows or identity",
                     false,
                 ));
             }
+            (retained.element, retained.root_id, retained.runtime_id)
+        } else {
             let root = unsafe {
                 automation.ElementFromHandle(windows::Win32::Foundation::HWND(
                     window.window_handle as *mut std::ffi::c_void,
@@ -386,94 +308,127 @@ fn collect_foreground_selection_inner(
             }
             .map_err(|_| failure("the selected window has no UI Automation root", true))?;
             let before = state.visited;
-            let sampling = super::native_ui_identity::sample_deadline().is_some();
-            let limit = if sampling {
-                ACTION_MAX_NODES
-                    .min(config.max_nodes)
-                    .min(before + config.max_bytes.saturating_sub(state.read_bytes) / 4)
-            } else {
-                ACTION_MAX_NODES
-            };
-            let root = find_process_root(
-                &root,
-                &walker,
-                expected_process_id,
-                0,
-                config.deadline,
-                &mut state.visited,
-                limit,
-            );
+            let mut limit = (before + ACTION_MAX_NODES).min(MAX_VISITS);
+            if sampling {
+                limit = limit
+                    .min(max_nodes)
+                    .min(before + max_bytes.saturating_sub(state.read_bytes) / 4);
+            }
+            let root = logical_root(&root, &walker, &window, deadline, &mut state.visited, limit);
             if sampling {
                 state.read_bytes += 4 * (state.visited - before);
-                if root.is_none() && state.visited >= limit {
+            }
+            let Some(root) = root else {
+                if state.visited >= limit || Instant::now() >= deadline {
                     state.truncated = true;
                     break;
                 }
-            }
-            root.ok_or_else(|| failure("the selected window has no application root", false))?
-        };
-        let root_identity = element_identity(&root)?;
-        let is_window_root = selection.is_none()
-            || unsafe {
-                automation.ElementFromHandle(windows::Win32::Foundation::HWND(
-                    window.window_handle as *mut std::ffi::c_void,
-                ))
-            }
-            .ok()
-            .is_some_and(|native_root| {
-                match (runtime_key(&native_root), runtime_key(&root)) {
-                    (Ok(expected), Ok(actual)) => expected == actual,
-                    _ => false,
+                return Err(failure(
+                    "the selected window has no application root",
+                    false,
+                ));
+            };
+            let key = match runtime_key(&root) {
+                Ok(key) => key,
+                Err(_) if foreground.window_handle == 0 => {
+                    state.incomplete = true;
+                    continue;
                 }
-            });
-        if is_window_root
-            && window.window_handle != 0
-            && super::native_ui_identity::sample_deadline().is_none()
-        {
-            IDENTITIES.with(|store| {
-                store.borrow_mut().bind_window(&root_identity, || {
-                    let handle = windows::Win32::Foundation::HWND(window.window_handle as *mut _);
-                    let mut owner = 0;
-                    unsafe { GetWindowThreadProcessId(handle, Some(&mut owner)) };
-                    (owner == expected_process_id).then_some(window.window_handle)
-                });
-            });
-        }
-        let window_config = WalkConfig {
-            window_handle: window.window_handle,
-            window_root: is_window_root.then_some(root_identity.as_str()),
-            ..config
+                Err(error) => return Err(error),
+            };
+            (root, key.clone(), key)
         };
+        let focus_id = focused.and_then(|element| runtime_key(element).ok());
+        let config = WalkConfig {
+            path,
+            focus_id: focus_id.as_deref(),
+            window: &window,
+            root_id: &root_id,
+            boundary: &boundary,
+            automation: &automation,
+            matcher,
+            selection,
+            query,
+            focused_only,
+            element_only,
+            scope,
+            walker: &walker,
+            max_depth,
+            max_nodes,
+            max_bytes,
+            deadline,
+        };
+        if focused_only {
+            if let Some(target) = focused {
+                observe_focus(target, &config, &mut state, &mut nodes)?;
+            }
+            break;
+        }
         walk(
             root,
             None,
             &AncestorPath::default(),
             0,
-            0,
             false,
-            false,
-            &window_config,
+            &config,
             &mut state,
             &mut nodes,
         )?;
+        if state.found_target {
+            break;
+        }
     }
-    if ((selection.is_some() && !state.found_selection)
-        || (config.element_only && !state.found_target))
-        && !(state.truncated && super::native_ui_identity::sample_deadline().is_some())
-    {
+    if !focused_only && element_only && !state.found_target && !(state.truncated && sampling) {
         return Err(failure(
             "selected UI root was not found within the bounded search",
             true,
         ));
     }
-    Ok(CollectedUiTree {
-        application_state: None,
-        focus_node: state.focus.finish(),
-        nodes,
-        visited: state.visited as u32,
-        read_bytes: state.read_bytes as u32,
-        truncated: state.truncated,
-    })
+    Ok(state.finish(nodes))
+}
+
+fn observe_focus(
+    target: &IUIAutomationElement,
+    config: &WalkConfig<'_>,
+    state: &mut WalkState,
+    nodes: &mut Vec<CollectedUiNode>,
+) -> Result<(), AgentError> {
+    state.visited += 1;
+    let Some(key) = config.focus_id else {
+        state.incomplete = true;
+        return Ok(());
+    };
+    let Some(parents) = scoped_parents(target, config, config.boundary) else {
+        return Ok(());
+    };
+    let menu = unsafe { target.CurrentControlType() }.is_ok_and(is_menu_control);
+    if config.scope != UiInspectScope::All && (config.scope == UiInspectScope::Menus) != menu {
+        return Ok(());
+    }
+    let identity = element_identity(target, key.to_vec(), config)?;
+    let (ancestors, containers) =
+        parent_path(parents, config).project(config.path.tuning, |id| Some(id.clone()));
+    let (mut node, short, patterns) = read_node(
+        target,
+        identity,
+        None,
+        ancestors,
+        config,
+        key == config.root_id,
+    );
+    node.ancestors = containers;
+    if super::computer_use_broker::ui_query_matches(config.matcher, config.query, &node) {
+        patterns.observe(target, &mut node, config);
+        state.truncated |= short;
+        if estimated_node_bytes(&mut node, config.max_bytes).saturating_add(OBJECT_REF_BUDGET)
+            <= config.max_bytes
+        {
+            nodes.push(node);
+        } else {
+            state.truncated = true;
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn collect_application_selection(
@@ -612,6 +567,13 @@ fn apply_action_inner(
             .map_err(after)?;
         Ok(AppliedUiAction { check: Some(check) })
     };
+    if application::element_window(&target.element, &target.walker).map_err(before)?
+        != target.window_handle
+    {
+        return Err(before(action_failure(
+            "the UI Automation target moved to another window",
+        )));
+    }
     check_mutation().map_err(before)?;
     match prepared {
         PreparedAction::Invoke(pattern) => {
@@ -716,8 +678,8 @@ fn native_enabled(element: &IUIAutomationElement, automation: &IUIAutomation) ->
     })
 }
 
-// Only an explicit unsupported property needs an ancestor check. The caller must
-// prove membership of the bound top-level window, even for a filtered subtree.
+// Actions check the ancestor chain even for explicitly enabled controls.
+// Unsupported means no ancestor vetoed the target's own state.
 fn inherited_enabled(mut next: impl FnMut() -> Option<(UiEnabledState, bool)>) -> UiEnabledState {
     use UiEnabledState::*;
     for _ in 0..64 {
@@ -736,25 +698,21 @@ fn effective_enabled(
     automation: &IUIAutomation,
     walker: &IUIAutomationTreeWalker,
     window: isize,
-    pid: u32,
+    root_id: &[u8],
     deadline: Instant,
-    check_parents: bool,
+    state: UiEnabledState,
 ) -> UiEnabledState {
-    let state = native_enabled(element, automation);
-    if state != UiEnabledState::Unsupported || !check_parents {
+    use windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
+    // A provider may report an enabled child even while its host is disabled.
+    if !unsafe { IsWindowEnabled(windows::Win32::Foundation::HWND(window as *mut _)) }.as_bool() {
+        return UiEnabledState::Disabled;
+    }
+    if matches!(state, UiEnabledState::Disabled | UiEnabledState::Unknown) {
         return state;
     }
-    if window == 0 {
-        return UiEnabledState::Unknown;
-    }
-    let Ok(root) = (unsafe {
-        automation.ElementFromHandle(windows::Win32::Foundation::HWND(window as *mut _))
-    }) else {
-        return UiEnabledState::Unknown;
-    };
     let mut current = element.clone();
     let mut first = true;
-    inherited_enabled(|| {
+    let inherited = inherited_enabled(|| {
         if Instant::now() >= deadline {
             return None;
         }
@@ -763,30 +721,35 @@ fn effective_enabled(
             state
         } else {
             current = unsafe { walker.GetParentElement(&current) }.ok()?;
-            if unsafe { current.CurrentProcessId() }.ok()? as u32 != pid {
+            let hwnd = unsafe { current.CurrentNativeWindowHandle() }.ok()?;
+            if !belongs_to_window(hwnd, window) {
                 return None;
+            }
+            if !hwnd.0.is_null() && !unsafe { IsWindowEnabled(hwnd) }.as_bool() {
+                return Some((UiEnabledState::Disabled, false));
             }
             native_enabled(&current, automation)
         };
-        let root_reached = unsafe { automation.CompareElements(&current, &root) }
-            .ok()?
-            .as_bool();
+        let root_reached = runtime_id(&current).ok()?.as_deref() == Some(root_id);
         Some((enabled, root_reached))
-    })
+    });
+    if inherited == UiEnabledState::Unsupported {
+        state
+    } else {
+        inherited
+    }
 }
 
 impl LocatedElement {
     fn check_enabled(&self) -> Result<(), AgentError> {
-        let pid = unsafe { self.element.CurrentProcessId() }
-            .map_err(|_| action_failure("UI Automation target lost"))? as u32;
         effective_enabled(
             &self.element,
             &self.automation,
             &self.walker,
             self.window_handle,
-            pid,
+            &self.root_id,
             Instant::now() + HARD_DEADLINE,
-            true,
+            native_enabled(&self.element, &self.automation),
         )
         .check_action(Some(ComputerUseAdapterKind::WindowsUia), false, true)
         .map_err(|reason| failure_with_kind(AgentErrorKind::InvalidInput, reason, false))
@@ -815,31 +778,23 @@ fn locate_action_target(
     target_fingerprint: &str,
 ) -> Result<LocatedElement, AgentError> {
     let com = ComGuard::initialize()?;
-    let foreground =
-        application_for_element(expected_process_id, expected_image_path, target_fingerprint)?;
-    if foreground.process_id != expected_process_id
-        || !path_eq(&foreground.image_path, expected_image_path)
-    {
-        return Err(failure(
-            "the selected application changed before the UI Automation action",
-            false,
-        ));
-    }
-    let element = retained_element(
-        target_fingerprint,
-        foreground.process_id,
-        foreground.process_started_at,
-    )?;
     let automation: IUIAutomation =
         unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) }
             .map_err(|_| failure("Windows UI Automation is unavailable", true))?;
     let walker = unsafe { automation.ControlViewWalker() }
         .map_err(|_| failure("cannot create a UI Automation tree walker", true))?;
+    let target = application::resolve_element_window(
+        &automation,
+        expected_process_id,
+        expected_image_path,
+        target_fingerprint,
+    )?;
     Ok(LocatedElement {
-        element,
+        element: target.selected.element,
+        root_id: target.selected.root_id,
         automation,
         walker,
-        window_handle: foreground.window_handle,
+        window_handle: target.application.window_handle,
         _com: com,
     })
 }
@@ -969,23 +924,37 @@ fn is_menu_control(kind: windows::Win32::UI::Accessibility::UIA_CONTROLTYPE_ID) 
         || kind == UIA_MenuItemControlTypeId
 }
 
-fn element_identity(element: &IUIAutomationElement) -> Result<String, AgentError> {
-    let process_id = unsafe { element.CurrentProcessId() }
-        .map_err(|_| failure("cannot identify UI element process", false))?
-        .max(0) as u32;
-    let started = process_start(process_id)
-        .ok_or_else(|| failure("cannot identify UI process lifetime", false))?;
-    let key = runtime_key(element)?;
+fn element_identity(
+    element: &IUIAutomationElement,
+    key: Vec<u8>,
+    config: &WalkConfig<'_>,
+) -> Result<String, AgentError> {
+    let window = config.window;
+    let is_root = key == config.root_id;
+    let mut scoped = window.window_handle.to_le_bytes().to_vec();
+    scoped.extend_from_slice(&key);
     IDENTITIES.with(|store| {
-        store.borrow_mut().identify(
-            process_id,
-            started,
-            key.clone(),
+        let mut store = store.borrow_mut();
+        let id = store.identify(
+            window.process_id,
+            window.process_started_at,
+            scoped,
             RetainedUiaElement {
                 element: element.clone(),
                 runtime_id: key,
+                window_handle: window.window_handle,
+                root_id: config.root_id.to_vec(),
             },
-        )
+        )?;
+        if is_root && super::native_ui_identity::sample_deadline().is_none() {
+            store.bind_window(&id, || {
+                let handle = windows::Win32::Foundation::HWND(window.window_handle as *mut _);
+                let mut owner = 0;
+                unsafe { GetWindowThreadProcessId(handle, Some(&mut owner)) };
+                (owner == window.process_id).then_some(window.window_handle)
+            });
+        }
+        Ok(id)
     })
 }
 
@@ -1039,48 +1008,53 @@ fn extend_path(
     }
 }
 
-fn parent_path(
+// Global focus and label relations are not descendants by construction.
+// Collect only the requested context, and expose it only after reaching the boundary.
+fn scoped_parents(
     target: &IUIAutomationElement,
     config: &WalkConfig<'_>,
-    checked: Option<Vec<IUIAutomationElement>>,
-) -> AncestorPath<String> {
-    let mut chain = Vec::new();
-    let mut element = target.clone();
-    let mut checked = checked.map(Vec::into_iter);
-    for _ in 0..config.path.tuning.max_ancestor_depth {
-        if Instant::now() >= config.deadline {
-            break;
+    boundary: &[u8],
+) -> Option<Vec<IUIAutomationElement>> {
+    let mut current = target.clone();
+    let mut parents = Vec::new();
+    for distance in 0..=64 {
+        if Instant::now() >= config.deadline || !in_window(&current, config.window.window_handle) {
+            return None;
         }
-        let next = match &mut checked {
-            Some(verified) => verified.next(),
-            None => unsafe { config.walker.GetParentElement(&element) }.ok(),
-        };
-        let Some(parent) = next else {
-            break;
-        };
-        if !unsafe { parent.CurrentProcessId() }
-            .is_ok_and(|pid| pid.max(0) as u32 == config.process_id)
-            || unsafe { parent.CurrentControlType() }.is_ok_and(|t| t == UIA_WindowControlTypeId)
-        {
-            break;
+        let key = runtime_id(&current).ok().flatten();
+        if key.as_deref() == Some(boundary) {
+            return Some(parents);
         }
-        let Ok(id) = element_identity(&parent) else {
-            break;
-        };
-        if config.selection == Some(id.as_str()) {
-            break;
+        if key.as_deref() == Some(config.root_id) {
+            return None;
         }
-        element = parent.clone();
-        chain.push((parent, id));
+        if distance > 0 && distance <= config.path.tuning.max_ancestor_depth {
+            parents.push(current.clone());
+        }
+        current = unsafe { config.walker.GetParentElement(&current) }.ok()?;
     }
+    None
+}
+
+fn parent_path(
+    parents: Vec<IUIAutomationElement>,
+    config: &WalkConfig<'_>,
+) -> AncestorPath<String> {
     let mut path = AncestorPath::default();
-    for (element, identity) in chain.into_iter().rev() {
+    for element in parents.into_iter().rev() {
         if Instant::now() >= config.deadline {
             return AncestorPath::default();
         }
-        path = extend_path(&path, &element, identity);
+        path = match runtime_key(&element).and_then(|key| element_identity(&element, key, config)) {
+            Ok(id) => extend_path(&path, &element, id),
+            Err(_) => anonymous_path(&path),
+        };
     }
     path
+}
+
+fn anonymous_path(path: &AncestorPath<String>) -> AncestorPath<String> {
+    path.extend(String::new(), "", None, None)
 }
 
 #[allow(
@@ -1089,12 +1063,10 @@ fn parent_path(
 )]
 fn walk(
     element: IUIAutomationElement,
-    parent: Option<(Option<u32>, String)>,
+    parent: Option<u32>,
     ancestors: &AncestorPath<String>,
     depth: u16,
-    _sibling_ordinal: usize,
     inside_menu: bool,
-    within_selection: bool,
     config: &WalkConfig<'_>,
     state: &mut WalkState,
     output: &mut Vec<CollectedUiNode>,
@@ -1103,10 +1075,7 @@ fn walk(
         return Ok(());
     }
     let sampling = super::native_ui_identity::sample_deadline().is_some();
-    if state.visited >= 4096
-        || Instant::now() >= config.deadline
-        || (sampling && (state.visited >= config.max_nodes || state.read_bytes >= config.max_bytes))
-    {
+    if state.exhausted(config.max_nodes, config.max_bytes, config.deadline) {
         state.truncated = true;
         return Ok(());
     }
@@ -1119,174 +1088,185 @@ fn walk(
     if config.scope == UiInspectScope::Content && inside_menu {
         return Ok(());
     }
-    let identity = element_identity(&element)?;
-    let within_selection =
-        within_selection || config.selection.is_some_and(|target| target == identity);
-    state.found_selection |= within_selection;
-    let selected = config.selection.is_none() || within_selection;
-    state.found_target = config.element_only
-        && super::computer_use_broker::ui_target_matches(selected, config.query, |id| {
-            id == identity
-        });
-    let emit = selected
-        && (!config.element_only || state.found_target)
-        && (config.scope != UiInspectScope::Menus || inside_menu);
-    if output.len() >= config.max_nodes || Instant::now() >= config.deadline {
-        state.truncated = true;
-        return Ok(());
-    }
-    let element_process_id = unsafe { element.CurrentProcessId() }
-        .unwrap_or_default()
-        .max(0) as u32;
-    if element_process_id != config.process_id {
-        state.truncated = true;
-        return Ok(());
-    }
-    let include_ancestors = config.path.tuning.max_ancestor_depth > 0;
-    let (child_ancestors, (index, fingerprint)) = if emit {
-        let (mut node, strings_truncated, patterns) = read_node(
-            &element,
-            identity.clone(),
-            parent.as_ref().and_then(|(index, _)| *index),
-            Vec::new(),
-            config,
-        );
-        if !node.is_protected && config.window_root == Some(identity.as_str()) {
-            node.window_fingerprint = Some(identity.clone());
-            node.role = format!("window/{}", node.role);
+    if !in_window(&element, config.window.window_handle) {
+        if depth == 0 {
+            return Err(failure("the selected UI root changed windows", false));
         }
-        let matches =
-            super::computer_use_broker::ui_query_matches(config.matcher, config.query, &node);
-        let attach = !matches && config.focus_id == Some(identity.as_str()) && !node.is_protected;
-        let next_ancestors = if include_ancestors {
-            let kind = if node.is_protected || (depth == 0 && config.selection.is_some()) {
-                None
-            } else {
-                container_kind(patterns.control_type)
-            };
-            ancestors.extend(
+        state.incomplete = true;
+        return Ok(());
+    }
+    let key = if depth == 0 {
+        Some(config.boundary.to_vec())
+    } else {
+        runtime_id(&element).ok().flatten()
+    };
+    let include_ancestors = config.path.tuning.max_ancestor_depth > 0;
+    let (child_ancestors, index) = if let Some(key) = key {
+        let focused = config.focus_id == Some(&key);
+        let is_root = depth == 0 && key == config.root_id;
+        let identity = element_identity(&element, key, config)?;
+        if depth == 0 && config.selection.is_some_and(|target| target != identity) {
+            return Err(failure(
+                "the selected UI root is no longer available",
+                false,
+            ));
+        }
+        state.found_target = config.element_only
+            && super::computer_use_broker::ui_target_matches(true, config.query, |id| {
+                id == identity
+            });
+        let emit = (!config.element_only || state.found_target)
+            && (config.scope != UiInspectScope::Menus || inside_menu);
+        if emit {
+            let (mut node, strings_truncated, patterns) = read_node(
+                &element,
                 identity.clone(),
-                &node.role,
-                node.name.as_deref(),
-                kind.filter(|k| *k != AncestorKind::Group || node.name.is_some())
-                    .or_else(|| (matches || attach).then_some(AncestorKind::Matched)),
-            )
+                parent,
+                Vec::new(),
+                config,
+                is_root,
+            );
+            let matches =
+                super::computer_use_broker::ui_query_matches(config.matcher, config.query, &node);
+            let attach = !matches && focused && !node.is_protected;
+            let next_ancestors = if include_ancestors {
+                let kind = if node.is_protected || (depth == 0 && config.selection.is_some()) {
+                    None
+                } else {
+                    container_kind(patterns.control_type)
+                };
+                ancestors.extend(
+                    identity.clone(),
+                    &node.role,
+                    node.name.as_deref(),
+                    kind.filter(|k| *k != AncestorKind::Group || node.name.is_some())
+                        .or_else(|| (matches || attach).then_some(AncestorKind::Matched)),
+                )
+            } else {
+                AncestorPath::default()
+            };
+            if matches || attach || sampling {
+                let direct = !sampling
+                    && config.element_only
+                    && depth == 0
+                    && !node.is_protected
+                    && !is_root
+                    && include_ancestors;
+                let path = if direct {
+                    scoped_parents(&element, config, config.root_id)
+                        .map(|parents| parent_path(parents, config))
+                        .unwrap_or_default()
+                } else {
+                    ancestors.clone()
+                };
+                (node.ancestor_path, node.ancestors) =
+                    path.project(config.path.tuning, |id| Some(id.clone()));
+            }
+            if sampling {
+                state.read_bytes = state
+                    .read_bytes
+                    .saturating_add(
+                        serde_json::to_vec(&node).map_or(config.max_bytes, |data| data.len()),
+                    )
+                    .min(config.max_bytes);
+                if strings_truncated || state.read_bytes >= config.max_bytes {
+                    state.truncated = true;
+                    return Ok(());
+                }
+            }
+            if !matches {
+                if attach {
+                    patterns.observe(&element, &mut node, config);
+                    if node.focused == Some(true) {
+                        state.focus.observe(node);
+                    }
+                }
+                (next_ancestors, None)
+            } else {
+                if !sampling {
+                    patterns.observe(&element, &mut node, config);
+                }
+                let encoded_bytes = if sampling {
+                    serde_json::to_vec(&node)
+                        .map_or(config.max_bytes.saturating_add(1), |encoded| encoded.len())
+                } else {
+                    estimated_node_bytes(&mut node, config.max_bytes)
+                }
+                .saturating_add(OBJECT_REF_BUDGET);
+                if state.encoded_bytes.saturating_add(encoded_bytes) > config.max_bytes {
+                    state.truncated = true;
+                    return Ok(());
+                }
+                state.encoded_bytes += encoded_bytes;
+                state.truncated |= strings_truncated;
+                let index = output.len() as u32;
+                output.push(node);
+                (next_ancestors, Some(index))
+            }
         } else {
-            AncestorPath::default()
-        };
-        if matches || attach || sampling {
-            let direct = !sampling
-                && config.element_only
-                && depth == 0
-                && !node.is_protected
-                && config.window_root.is_none();
-            let path = if direct {
-                parent_path(&element, config, None)
+            let next_ancestors = if include_ancestors && !sampling {
+                if depth == 0 && config.selection.is_some() {
+                    AncestorPath::default()
+                } else {
+                    extend_path(ancestors, &element, identity.clone())
+                }
             } else {
                 ancestors.clone()
             };
-            (node.ancestor_path, node.ancestors) =
-                path.project(config.path.tuning, |id| Some(id.clone()));
-        }
-        if sampling {
-            state.read_bytes = state
-                .read_bytes
-                .saturating_add(
-                    serde_json::to_vec(&node).map_or(config.max_bytes, |data| data.len()),
-                )
-                .min(config.max_bytes);
-            if strings_truncated || state.read_bytes >= config.max_bytes {
-                state.truncated = true;
-                return Ok(());
-            }
-        }
-        if !matches {
-            if attach {
-                patterns.observe(&element, &mut node, config);
-                if node.focused == Some(true) {
-                    state.focus.observe(node);
-                }
-            }
-            (next_ancestors, (None, identity))
-        } else {
-            if !sampling {
-                patterns.observe(&element, &mut node, config);
-            }
-            let encoded_bytes = if sampling {
-                serde_json::to_vec(&node)
-                    .map_or(config.max_bytes.saturating_add(1), |encoded| encoded.len())
-            } else {
-                estimated_node_bytes(&mut node, config.max_bytes)
-            }
-            .saturating_add(OBJECT_REF_BUDGET);
-            if state.encoded_bytes.saturating_add(encoded_bytes) > config.max_bytes {
-                state.truncated = true;
-                return Ok(());
-            }
-            state.encoded_bytes += encoded_bytes;
-            state.truncated |= strings_truncated;
-            let index = output.len() as u32;
-            let fingerprint = node.fingerprint.clone();
-            output.push(node);
-            (next_ancestors, (Some(index), fingerprint))
+            (next_ancestors, None)
         }
     } else {
-        let next_ancestors = if include_ancestors && selected && !sampling {
-            if depth == 0 && config.selection.is_some() {
-                AncestorPath::default()
+        state.incomplete = true;
+        (
+            if include_ancestors {
+                anonymous_path(ancestors)
             } else {
-                extend_path(ancestors, &element, identity.clone())
-            }
-        } else {
-            ancestors.clone()
-        };
-        (next_ancestors, (None, identity))
+                ancestors.clone()
+            },
+            parent,
+        )
     };
-
     if state.found_target {
         return Ok(());
     }
-    if depth >= config.max_depth {
-        if unsafe { config.walker.GetFirstChildElement(&element) }.is_ok() {
-            state.truncated = true;
-        }
-        return Ok(());
-    }
-    let Ok(mut child) = (unsafe { config.walker.GetFirstChildElement(&element) }) else {
-        return Ok(());
-    };
-    let mut ordinal = 0usize;
+    let mut sibling = None;
     loop {
+        if output.len() >= config.max_nodes
+            || state.exhausted(config.max_nodes, config.max_bytes, config.deadline)
+        {
+            state.truncated = true;
+            break;
+        }
+        let child = match protection::adjacent(
+            config.walker,
+            sibling.as_ref().unwrap_or(&element),
+            sibling.is_none(),
+        ) {
+            Ok(Some(child)) => child,
+            Ok(None) => break,
+            Err(_) => {
+                state.incomplete = true;
+                break;
+            }
+        };
+        if depth >= config.max_depth {
+            state.truncated = true;
+            break;
+        }
         walk(
             child.clone(),
-            Some((index, fingerprint.clone())),
+            index,
             &child_ancestors,
             depth + 1,
-            ordinal,
             inside_menu,
-            within_selection,
             config,
             state,
             output,
         )?;
         if state.found_target {
-            return Ok(());
-        }
-        if output.len() >= config.max_nodes
-            || Instant::now() >= config.deadline
-            || sampling
-                && (state.truncated
-                    || state.visited >= config.max_nodes
-                    || state.read_bytes >= config.max_bytes)
-        {
-            state.truncated = true;
-            return Ok(());
-        }
-        let Ok(next) = (unsafe { config.walker.GetNextSiblingElement(&child) }) else {
             break;
-        };
-        ordinal += 1;
-        child = next;
+        }
+        sibling = Some(child);
     }
     Ok(())
 }
@@ -1395,6 +1375,7 @@ fn read_node(
     parent_index: Option<u32>,
     ancestor_path: Vec<String>,
     config: &WalkConfig<'_>,
+    is_root: bool,
 ) -> (CollectedUiNode, bool, SelectionPatterns) {
     unsafe {
         let control_type = element
@@ -1432,6 +1413,7 @@ fn read_node(
                             .CurrentIsPassword()
                             .is_ok_and(|value| !value.as_bool())
                     })
+                    .filter(|label| scoped_parents(label, config, config.boundary).is_some())
                     .and_then(|label| label.CurrentName().ok())
                     .map(|value| value.to_string())
                     .unwrap_or_default();
@@ -1500,21 +1482,28 @@ fn read_node(
             supported_actions.push(UiSemanticActionKind::Focus);
         }
 
-        let enabled = effective_enabled(
-            element,
-            config.automation,
-            config.walker,
-            config.window_handle,
-            config.process_id,
-            config.deadline,
-            !is_protected && !supported_actions.is_empty(),
-        );
+        let enabled = native_enabled(element, config.automation);
+        let enabled = if enabled == UiEnabledState::Unsupported
+            && !is_protected
+            && !supported_actions.is_empty()
+        {
+            effective_enabled(
+                element,
+                config.automation,
+                config.walker,
+                config.window.window_handle,
+                config.root_id,
+                config.deadline,
+                enabled,
+            )
+        } else {
+            enabled
+        };
         (
             CollectedUiNode {
                 ancestors: Vec::new(),
                 location: Default::default(),
-                window_fingerprint: (control_type == UIA_WindowControlTypeId.0 && !is_protected)
-                    .then(|| fingerprint.clone()),
+                window_fingerprint: (is_root && !is_protected).then(|| fingerprint.clone()),
                 is_collection: [
                     UIA_DataGridControlTypeId.0,
                     UIA_TableControlTypeId.0,
@@ -1528,7 +1517,11 @@ fn read_node(
                     && automation_id.len() <= 512)
                     .then(|| automation_id.clone()),
                 parent_index,
-                role,
+                role: if is_root && !is_protected {
+                    format!("window/{role}")
+                } else {
+                    role
+                },
                 name,
                 value,
                 is_protected,
@@ -1570,13 +1563,17 @@ thread_local! { static IDENTITIES: RefCell<IdentityStore<RetainedUiaElement>> = 
 struct RetainedUiaElement {
     element: IUIAutomationElement,
     runtime_id: Vec<u8>,
+    window_handle: isize,
+    root_id: Vec<u8>,
 }
 
 impl NativeElement for RetainedUiaElement {
     fn same_element(&self, other: &Self) -> bool {
         // Compare cached native identity; transient provider errors must not
         // allocate a different identity for the same still-live element.
-        self.runtime_id == other.runtime_id
+        self.window_handle == other.window_handle
+            && self.root_id == other.root_id
+            && self.runtime_id == other.runtime_id
     }
     fn definitely_destroyed(&self) -> bool {
         unsafe { self.element.CurrentProcessId() }.is_err_and(|e| e.code().0 as u32 == 0x80040201)
@@ -1584,6 +1581,10 @@ impl NativeElement for RetainedUiaElement {
 }
 
 fn runtime_key(element: &IUIAutomationElement) -> Result<Vec<u8>, AgentError> {
+    runtime_id(element)?.ok_or_else(|| failure("UI element has an empty runtime identity", false))
+}
+
+fn runtime_id(element: &IUIAutomationElement) -> Result<Option<Vec<u8>>, AgentError> {
     use windows::Win32::System::Ole::{
         SafeArrayDestroy, SafeArrayGetDim, SafeArrayGetElement, SafeArrayGetElemsize,
         SafeArrayGetLBound, SafeArrayGetUBound,
@@ -1601,20 +1602,29 @@ fn runtime_key(element: &IUIAutomationElement) -> Result<Vec<u8>, AgentError> {
             .map_err(|_| failure("invalid UI runtime identity", false))?;
         let upper = SafeArrayGetUBound(array, 1)
             .map_err(|_| failure("invalid UI runtime identity", false))?;
-        if upper < lower || i64::from(upper) - i64::from(lower) >= 128 {
-            return Err(failure("UI runtime identity exceeds bounds", false));
+        let length = identity_length(lower, upper)?;
+        if length == 0 {
+            return Ok(None);
         }
-        let mut key = Vec::new();
+        let mut key = Vec::with_capacity(length * 4);
         for index in lower..=upper {
             let mut value = 0i32;
             SafeArrayGetElement(array, &index, (&mut value as *mut i32).cast())
                 .map_err(|_| failure("cannot read UI runtime identity", false))?;
             key.extend_from_slice(&value.to_le_bytes());
         }
-        Ok(key)
+        Ok(Some(key))
     })();
     let _ = unsafe { SafeArrayDestroy(array) };
     result
+}
+
+fn identity_length(lower: i32, upper: i32) -> Result<usize, AgentError> {
+    match i64::from(upper) - i64::from(lower) + 1 {
+        len @ 0..=128 => Ok(len as usize),
+        ..0 => Err(failure("invalid UI runtime identity range", false)),
+        _ => Err(failure("UI runtime identity exceeds bounds", false)),
+    }
 }
 
 pub(super) fn process_start(process_id: u32) -> Option<u64> {
@@ -1712,13 +1722,21 @@ pub(super) fn retained_element_ids() -> Result<std::collections::HashSet<String>
     super::native_ui_identity::run(|| Ok(IDENTITIES.with(|store| store.borrow().retained_ids())))
 }
 
+#[cfg(test)]
 fn retained_element(
     id: &str,
     process_id: u32,
     started: u64,
 ) -> Result<IUIAutomationElement, AgentError> {
+    Ok(retained_identity(id, process_id, started)?.element)
+}
+
+fn retained_identity(
+    id: &str,
+    process_id: u32,
+    started: u64,
+) -> Result<RetainedUiaElement, AgentError> {
     IDENTITIES.with(|store| store.borrow_mut().get(id, process_id, started))
-        .map(|retained| retained.element)
         .ok_or_else(|| failure("the native UI element was destroyed or belongs to a different process lifetime; search for a new element", false))
 }
 
@@ -1727,6 +1745,127 @@ mod tests {
     use super::*;
 
     const ACTION_OBSERVATION_MAX_BYTES: u32 = 1024 * 1024;
+
+    #[test]
+    fn runtime_identity_bounds_distinguish_empty_and_invalid_ranges() {
+        assert_eq!(identity_length(0, -1).unwrap(), 0);
+        assert_eq!(identity_length(7, 7).unwrap(), 1);
+        assert_eq!(identity_length(-3, 124).unwrap(), 128);
+        assert!(identity_length(0, 128).is_err());
+        assert!(identity_length(12, 10).is_err());
+        assert!(identity_length(i32::MIN, i32::MAX).is_err());
+    }
+
+    #[test]
+    fn anonymous_parent_consumes_depth_without_a_label_or_reference() {
+        let path = anonymous_path(&AncestorPath::default().extend(
+            "section".to_owned(),
+            "group",
+            Some("Section"),
+            Some(AncestorKind::Group),
+        ));
+        let mut tuning = UiAncestorTuning {
+            max_ancestor_depth: 1,
+            max_ancestor_labels: 2,
+            max_context_ancestors: 2,
+        };
+        let (labels, refs) = path.project(tuning, |_| {
+            panic!("anonymous parent must not issue a reference")
+        });
+        assert!(labels.is_empty() && refs.is_empty());
+        tuning.max_ancestor_depth = 2;
+        let (labels, refs) = path.project(tuning, |id| Some(id.clone()));
+        assert_eq!(labels, ["Section"]);
+        assert_eq!(refs.len(), 1);
+        assert_eq!(refs[0].fingerprint, "section");
+    }
+
+    #[test]
+    fn incomplete_samples_continue_until_the_visit_budget_and_report_truncation() {
+        let deadline = Instant::now() + HARD_DEADLINE;
+        super::super::native_ui_identity::run_until(deadline, move || {
+            let mut state = WalkState {
+                incomplete: true,
+                visited: 2,
+                ..Default::default()
+            };
+            assert!(!state.exhausted(3, 128, deadline));
+            state.visited += 1;
+            assert!(state.exhausted(3, 128, deadline));
+            state.visited = MAX_VISITS;
+            assert!(state.exhausted(MAX_VISITS + 1, 128, deadline));
+            assert!(state.finish(Vec::new()).truncated);
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires a selected multi-process UIA window in UIA_TEST_WINDOW"]
+    fn live_embedded_controls_resolve_under_the_selected_window() {
+        let hwnd = std::env::var("UIA_TEST_WINDOW")
+            .unwrap()
+            .parse::<isize>()
+            .unwrap();
+        super::super::native_ui_identity::run(move || {
+            let app = application_by_window(hwnd)?;
+            let inspect = |selection: Option<&str>| {
+                collect_foreground_selection_inner(
+                    Some(&app),
+                    app.process_id,
+                    &app.image_path,
+                    10,
+                    300,
+                    262144,
+                    UiInspectScope::All,
+                    selection,
+                    None,
+                    selection.is_some(),
+                    &None,
+                    false,
+                    PathPolicy {
+                        tuning: Default::default(),
+                        attach_focus: false,
+                    },
+                )
+            };
+            let started = Instant::now();
+            let tree = inspect(None)?;
+            let elapsed = started.elapsed();
+            let mut foreign = Vec::new();
+            let mut roots = 0;
+            for node in &tree.nodes {
+                let element =
+                    retained_element(&node.fingerprint, app.process_id, app.process_started_at)?;
+                if node.window_fingerprint.is_some() {
+                    roots += 1;
+                }
+                if unsafe { element.CurrentProcessId() }.is_ok_and(|id| id as u32 != app.process_id)
+                    && !node.is_protected
+                {
+                    foreign.push(&node.fingerprint);
+                }
+            }
+            println!(
+                "visited={}, returned={}, embedded={}, roots={}, truncated={}, elapsed={elapsed:?}",
+                tree.visited,
+                tree.nodes.len(),
+                foreign.len(),
+                roots,
+                tree.truncated
+            );
+            assert_eq!(roots, 1);
+            let id = foreign.first().expect("embedded control");
+            let resolved = application_for_element(app.process_id, &app.image_path, id)?;
+            assert_eq!(resolved.window_handle, hwnd);
+            let exact = inspect(Some(id))?;
+            assert_eq!(exact.nodes.len(), 1);
+            assert_eq!(&exact.nodes[0].fingerprint, *id);
+            assert!(exact.nodes[0].window_fingerprint.is_none());
+            Ok(())
+        })
+        .unwrap();
+    }
 
     #[test]
     fn retained_controls_are_observed_without_implicit_focus() {

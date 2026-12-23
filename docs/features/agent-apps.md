@@ -8,11 +8,13 @@ On macOS, **List applications** returns regular desktop app names and lifecycle-
 
 Apps may expose incomplete Accessibility data; an empty observation does not prove an app is closed.
 
-Windows uses the same **List applications** and selection controls. The catalog groups visible top-level windows by process in the current interactive session and displays executable names. Selecting an application reads its windows and controls through UIA; selecting a window limits observation to that window. Enumeration and read limits mark incomplete results. Application references follow the process lifetime; closed windows cannot be accessed through old window references.
+On Windows, click **List applications** and select an app by its executable name. Each process with a visible window on the current desktop appears once. When you select a window, the agent inspects only that window. With permission, it can also interact with controls in embedded content. Select a separate pop-up window to inspect it.
+
+If the agent cannot reliably identify a control, it skips that control and continues looking for others. Results are marked incomplete if the agent skips controls or reaches a read limit. Select the target again if the app restarts, the window closes, or the control moves to another window.
 
 On Windows, the agent can press a button or change a field without first moving keyboard focus to it. If you ask the agent to focus a control, it still does so explicitly. The application itself may also bring a window to the front, for example when opening a dialog.
 
-Windows independent window screenshots use WGC and return a PNG of the selected window. Minimized, closed, changed, or password-bearing windows, and windows whose protection checks cannot finish, are rejected without falling back to a whole-screen capture. Screenshot authorization still applies. Background input has its own capability checks; application selection does not imply that background input is available.
+Window screenshots on Windows require separate authorization and return a PNG of the selected window only. The safety check covers the entire window, including areas skipped during control inspection. The agent refuses capture if the window is minimized, closed, or replaced, if a password field is visible, or if the safety check cannot finish. It never switches to a full-screen capture. Background input depends on device support.
 
 Windows controls that expose UIA semantic scrolling show Scroll content in their observed actions. Semantic scrolling targets that control without activating its window: each axis accepts 0 (none), ±1 (small), or ±2 (large), with positive values moving right/down. At least one axis must be nonzero. Unsupported axes are rejected; there is no mouse-wheel fallback. Semantic and background scrolling require separate tool approvals; background scrolling retains its pixel units.
 

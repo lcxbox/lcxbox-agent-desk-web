@@ -3,7 +3,7 @@
 use super::*;
 use windows::Win32::Foundation::{HWND, LPARAM};
 use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
-use windows::Win32::UI::WindowsAndMessaging::{EnumWindows, IsWindowVisible};
+use windows::Win32::UI::WindowsAndMessaging::{EnumWindows, GA_ROOT, GetAncestor, IsWindowVisible};
 use windows::core::BOOL;
 
 pub(crate) fn resolve_foreground_application() -> Result<WindowsForegroundApplication, AgentError> {
@@ -34,6 +34,23 @@ pub(crate) fn application_by_process(
 pub(crate) fn application_by_window(
     window_handle: isize,
 ) -> Result<WindowsForegroundApplication, AgentError> {
+    window_application(window_handle, |hwnd, host| {
+        let _com = ComGuard::initialize()?;
+        let automation: IUIAutomation =
+            unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) }
+                .map_err(|_| failure("Windows UI Automation is unavailable", true))?;
+        let root = unsafe { automation.ElementFromHandle(hwnd) }
+            .map_err(|_| failure("the foreground window has no UI Automation root", true))?;
+        let walker = unsafe { automation.ControlViewWalker() }
+            .map_err(|_| failure("cannot create a UI Automation tree walker", true))?;
+        Ok(current_hosted_root(&root, &walker, host)?.0)
+    })
+}
+
+pub(super) fn window_application(
+    window_handle: isize,
+    resolve_hosted: impl FnOnce(HWND, u32) -> Result<u32, AgentError>,
+) -> Result<WindowsForegroundApplication, AgentError> {
     let hwnd = HWND(window_handle as *mut std::ffi::c_void);
     if hwnd.0.is_null() {
         return Err(failure("the selected window disappeared", true));
@@ -45,47 +62,19 @@ pub(crate) fn application_by_window(
         .ok_or_else(|| failure("cannot identify the window host lifetime", false))?;
     let host_image_path = process_image(host_process_id)
         .ok_or_else(|| failure("cannot resolve the foreground process image", true))?;
-    let (process_id, image_path) = if executable_name(&host_image_path)
-        .eq_ignore_ascii_case("ApplicationFrameHost.exe")
-    {
-        let _com = ComGuard::initialize()?;
-        let automation: IUIAutomation =
-            unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) }
-                .map_err(|_| failure("Windows UI Automation is unavailable", true))?;
-        let root = unsafe { automation.ElementFromHandle(hwnd) }
-            .map_err(|_| failure("the foreground window has no UI Automation root", true))?;
-        let walker = unsafe { automation.ControlViewWalker() }
-            .map_err(|_| failure("cannot create a UI Automation tree walker", true))?;
-        let mut candidates = Vec::new();
-        let mut visited = 0usize;
-        collect_hosted_window_processes(
-            &root,
-            &walker,
-            host_process_id,
-            0,
-            Instant::now() + HARD_DEADLINE,
-            &mut visited,
-            &mut candidates,
-        );
-        candidates.sort_unstable();
-        candidates.dedup();
-        if candidates.len() != 1 {
-            return Err(failure(
-                "the hosted foreground window does not resolve to exactly one application process",
-                false,
-            ));
-        }
-        let process_id = candidates[0];
-        let image_path = process_image(process_id).ok_or_else(|| {
-            failure(
-                "cannot resolve the hosted foreground application image",
-                false,
-            )
-        })?;
-        (process_id, image_path)
-    } else {
-        (host_process_id, host_image_path)
-    };
+    let (process_id, image_path) =
+        if executable_name(&host_image_path).eq_ignore_ascii_case("ApplicationFrameHost.exe") {
+            let process_id = resolve_hosted(hwnd, host_process_id)?;
+            let image_path = process_image(process_id).ok_or_else(|| {
+                failure(
+                    "cannot resolve the hosted foreground application image",
+                    false,
+                )
+            })?;
+            (process_id, image_path)
+        } else {
+            (host_process_id, host_image_path)
+        };
     let process_started_at = process_start(process_id).ok_or_else(|| {
         failure(
             "cannot bind the foreground application to its process incarnation",
@@ -172,45 +161,95 @@ pub(crate) fn application_for_element(
     let image_path = image_path.to_owned();
     let fingerprint = fingerprint.to_owned();
     super::super::native_ui_identity::run(move || {
-        require_current_session(process_id)?;
-        let started = process_start(process_id)
-            .ok_or_else(|| failure("the selected UI process is unavailable", false))?;
-        let mut element = retained_element(&fingerprint, process_id, started)?;
         let _com = ComGuard::initialize()?;
         let automation: IUIAutomation =
             unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) }
                 .map_err(|_| failure("Windows UI Automation is unavailable", false))?;
-        let walker = unsafe { automation.ControlViewWalker() }
-            .map_err(|_| failure("cannot resolve the selected element window", false))?;
-        for _ in 0..64 {
-            if let Ok(hwnd) = unsafe { element.CurrentNativeWindowHandle() }
-                && !hwnd.0.is_null()
-            {
-                let root = unsafe {
-                    windows::Win32::UI::WindowsAndMessaging::GetAncestor(
-                        hwnd,
-                        windows::Win32::UI::WindowsAndMessaging::GA_ROOT,
-                    )
-                };
-                let application = application_by_window(root.0 as isize)?;
-                if application.process_id == process_id
-                    && application.process_started_at == started
-                    && path_eq(&application.image_path, &image_path)
-                {
-                    return Ok(application);
-                }
-                return Err(failure(
-                    "the selected UI element no longer belongs to its application",
-                    false,
-                ));
-            }
-            element = unsafe { walker.GetParentElement(&element) }
-                .map_err(|_| failure("the selected UI element has no live window", false))?;
+        Ok(resolve_element_window(&automation, process_id, &image_path, &fingerprint)?.application)
+    })
+}
+
+/// Native child windows belong to their GA_ROOT, not to a popup's owner.
+pub(super) fn element_window(
+    element: &IUIAutomationElement,
+    walker: &IUIAutomationTreeWalker,
+) -> Result<isize, AgentError> {
+    let deadline = Instant::now() + HARD_DEADLINE;
+    let mut current = element.clone();
+    for _ in 0..64 {
+        if Instant::now() >= deadline {
+            break;
         }
-        Err(failure(
-            "the selected element window search exceeded its bounds",
+        let hwnd = unsafe { current.CurrentNativeWindowHandle() }
+            .map_err(|_| failure("cannot identify the UI element window", false))?;
+        if !hwnd.0.is_null() {
+            let root = unsafe { GetAncestor(hwnd, GA_ROOT) };
+            if root.0.is_null() {
+                return Err(failure("the selected UI window disappeared", false));
+            }
+            return Ok(root.0 as isize);
+        }
+        current = unsafe { walker.GetParentElement(&current) }
+            .map_err(|_| failure("the selected UI element has no live window", false))?;
+    }
+    Err(failure(
+        "the selected element window search exceeded its bounds",
+        false,
+    ))
+}
+
+pub(super) struct ElementWindow {
+    pub(super) application: WindowsForegroundApplication,
+    pub(super) native_root: IUIAutomationElement,
+    pub(super) selected: RetainedUiaElement,
+}
+
+pub(super) fn resolve_element_window(
+    automation: &IUIAutomation,
+    process_id: u32,
+    image_path: &str,
+    fingerprint: &str,
+) -> Result<ElementWindow, AgentError> {
+    require_current_session(process_id)?;
+    let started = process_start(process_id)
+        .ok_or_else(|| failure("the selected UI process is unavailable", false))?;
+    let selected = retained_identity(fingerprint, process_id, started)?;
+    let walker = unsafe { automation.ControlViewWalker() }
+        .map_err(|_| failure("cannot resolve the selected element window", false))?;
+    let window_handle = element_window(&selected.element, &walker)?;
+    if window_handle != selected.window_handle
+        || runtime_key(&selected.element)? != selected.runtime_id
+    {
+        return Err(failure(
+            "the selected UI element changed or moved to another window",
             false,
-        ))
+        ));
+    }
+    let native_root = unsafe { automation.ElementFromHandle(HWND(window_handle as *mut _)) }
+        .map_err(|_| failure("selected native window disappeared", false))?;
+    // Resolve the application and its logical root from the same host traversal.
+    let mut root = native_root.clone();
+    let application = window_application(window_handle, |_, host| {
+        let (pid, logical) = current_hosted_root(&native_root, &walker, host)?;
+        root = logical;
+        Ok(pid)
+    })?;
+    if application.process_id != process_id
+        || application.process_started_at != started
+        || !path_eq(&application.image_path, image_path)
+    {
+        return Err(failure(
+            "the selected UI element no longer belongs to its application",
+            false,
+        ));
+    }
+    if runtime_key(&root)? != selected.root_id {
+        return Err(failure("the selected UI window root changed", false));
+    }
+    Ok(ElementWindow {
+        application,
+        native_root,
+        selected,
     })
 }
 
@@ -243,53 +282,111 @@ fn executable_name(path: &str) -> &str {
     path.rsplit(['\\', '/']).next().unwrap_or(path)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn collect_hosted_window_processes(
-    element: &IUIAutomationElement,
+fn current_hosted_root(
+    root: &IUIAutomationElement,
     walker: &IUIAutomationTreeWalker,
     host_process_id: u32,
-    depth: u16,
+) -> Result<(u32, IUIAutomationElement), AgentError> {
+    hosted_root(
+        root,
+        walker,
+        host_process_id,
+        Instant::now() + HARD_DEADLINE,
+        &mut 0,
+        ACTION_MAX_NODES,
+    )
+}
+
+pub(super) fn hosted_root(
+    root: &IUIAutomationElement,
+    walker: &IUIAutomationTreeWalker,
+    host_process_id: u32,
     deadline: Instant,
     visited: &mut usize,
-    candidates: &mut Vec<u32>,
-) {
-    if *visited >= ACTION_MAX_NODES || Instant::now() >= deadline {
-        return;
+    max_visits: usize,
+) -> Result<(u32, IUIAutomationElement), AgentError> {
+    let hwnd = unsafe { root.CurrentNativeWindowHandle() }.map_err(|_| hosted_incomplete())?;
+    if hwnd.0.is_null() {
+        return Err(hosted_incomplete());
     }
-    *visited += 1;
-    let process_id = unsafe { element.CurrentProcessId() }
-        .unwrap_or_default()
-        .max(0) as u32;
-    let control_type = unsafe { element.CurrentControlType() }
-        .map(|value| value.0)
-        .unwrap_or_default();
-    if process_id != 0 && process_id != host_process_id && control_type == UIA_WindowControlTypeId.0
-    {
-        candidates.push(process_id);
-    }
-    if depth >= ACTION_MAX_DEPTH {
-        return;
-    }
-    let Ok(mut child) = (unsafe { walker.GetFirstChildElement(element) }) else {
-        return;
-    };
+    unique_hosted_root(
+        root.clone(),
+        deadline,
+        visited,
+        max_visits,
+        |node| {
+            if !in_window(node, hwnd.0 as isize) {
+                return Err(hosted_incomplete());
+            }
+            let pid = unsafe { node.CurrentProcessId() }.map_err(|_| hosted_incomplete())?;
+            if pid <= 0 {
+                return Err(hosted_incomplete());
+            }
+            if pid as u32 != host_process_id
+                && unsafe { node.CurrentControlType() }.map_err(|_| hosted_incomplete())?
+                    == UIA_WindowControlTypeId
+            {
+                return Ok(Some(pid as u32));
+            }
+            Ok(None)
+        },
+        |node, first| protection::adjacent(walker, node, first),
+    )
+}
+
+fn hosted_incomplete() -> AgentError {
+    failure(
+        "cannot fully identify the hosted window's application root",
+        false,
+    )
+}
+
+// Descendants of a logical window are rendered content, not additional
+// applications. Examine its siblings before accepting a unique root.
+fn unique_hosted_root<T: Clone>(
+    root: T,
+    deadline: Instant,
+    visited: &mut usize,
+    max_visits: usize,
+    mut candidate: impl FnMut(&T) -> Result<Option<u32>, AgentError>,
+    mut adjacent: impl FnMut(&T, bool) -> windows::core::Result<Option<T>>,
+) -> Result<(u32, T), AgentError> {
+    let mut ancestors = Vec::new();
+    let mut current = root;
+    let mut found = None;
     loop {
-        collect_hosted_window_processes(
-            &child,
-            walker,
-            host_process_id,
-            depth + 1,
-            deadline,
-            visited,
-            candidates,
-        );
-        if *visited >= ACTION_MAX_NODES || Instant::now() >= deadline {
-            return;
+        if *visited >= max_visits || Instant::now() >= deadline {
+            return Err(hosted_incomplete());
         }
-        let Ok(next) = (unsafe { walker.GetNextSiblingElement(&child) }) else {
-            return;
-        };
-        child = next;
+        *visited += 1;
+        if let Some(pid) = candidate(&current)? {
+            if found.replace((pid, current.clone())).is_some() {
+                return Err(failure(
+                    "the hosted window has multiple application roots",
+                    false,
+                ));
+            }
+        } else if let Some(child) = adjacent(&current, true).map_err(|_| hosted_incomplete())? {
+            if ancestors.len() >= usize::from(ACTION_MAX_DEPTH) {
+                return Err(hosted_incomplete());
+            }
+            ancestors.push(current);
+            current = child;
+            continue;
+        }
+        loop {
+            if Instant::now() >= deadline {
+                return Err(hosted_incomplete());
+            }
+            if ancestors.is_empty() {
+                return found.ok_or_else(hosted_incomplete);
+            }
+            if let Some(next) = adjacent(&current, false).map_err(|_| hosted_incomplete())? {
+                current = next;
+                break;
+            }
+            current = ancestors.pop().expect("non-root element has a parent");
+        }
     }
 }
 
@@ -320,5 +417,74 @@ mod tests {
     #[test]
     fn missing_window_never_falls_back_to_foreground() {
         assert!(application_by_window(0).is_err());
+    }
+
+    #[test]
+    fn hosted_lookup_stops_at_the_application_but_checks_other_branches() {
+        let mut visited = 4;
+        let found = unique_hosted_root(
+            0,
+            Instant::now() + HARD_DEADLINE,
+            &mut visited,
+            8,
+            |node| Ok((*node == 2).then_some(73)),
+            |node, first| match (*node, first) {
+                (0, true) => Ok(Some(1)),
+                (1, true) => Ok(Some(2)),
+                (2, true) => panic!("nested renderer must not be inspected"),
+                (1, false) => Ok(Some(3)),
+                _ => Ok(None),
+            },
+        )
+        .unwrap();
+        assert_eq!(found, (73, 2));
+        assert_eq!(visited, 8);
+    }
+
+    #[test]
+    fn incomplete_or_ambiguous_hosted_tree_never_returns_a_partial_match() {
+        for (limit, second) in [(2, Some(74)), (3, Some(73)), (3, Some(74)), (3, None)] {
+            let mut visited = 0;
+            let result = unique_hosted_root(
+                0,
+                Instant::now() + HARD_DEADLINE,
+                &mut visited,
+                limit,
+                |node| {
+                    Ok(match node {
+                        1 => Some(73),
+                        2 => second,
+                        _ => None,
+                    })
+                },
+                |node, first| match (*node, first) {
+                    (0, true) => Ok(Some(1)),
+                    (1, false) if second.is_none() => Err(windows::core::Error::from_hresult(
+                        windows::Win32::Foundation::E_FAIL,
+                    )),
+                    (1, false) => Ok(Some(2)),
+                    _ => Ok(None),
+                },
+            );
+            assert!(result.is_err());
+            assert!(visited <= limit);
+        }
+    }
+
+    #[test]
+    fn hosted_lookup_stops_at_the_depth_limit_and_deadline() {
+        for deadline in [Instant::now(), Instant::now() + HARD_DEADLINE] {
+            let mut visited = 0;
+            let result = unique_hosted_root(
+                0,
+                deadline,
+                &mut visited,
+                ACTION_MAX_NODES,
+                |_| Ok(None),
+                |node, first| Ok(first.then_some(*node + 1)),
+            );
+            assert!(result.is_err());
+            assert!(visited <= usize::from(ACTION_MAX_DEPTH) + 1);
+        }
     }
 }

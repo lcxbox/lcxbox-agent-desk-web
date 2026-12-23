@@ -4,7 +4,10 @@ use std::sync::mpsc;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::w;
 
+mod cross_process;
+
 struct Fixture {
+    windows: [isize; 2],
     stop: mpsc::Sender<()>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
@@ -136,7 +139,9 @@ impl Fixture {
                 }
                 handles.push(hwnd);
             }
-            ready.send(()).unwrap();
+            ready
+                .send([handles[0].0 as isize, handles[1].0 as isize])
+                .unwrap();
             while stopped.try_recv().is_err() {
                 let mut message = MSG::default();
                 while unsafe { PeekMessageW(&mut message, None, 0, 0, PM_REMOVE) }.as_bool() {
@@ -145,7 +150,8 @@ impl Fixture {
                         DispatchMessageW(&message);
                     }
                 }
-                std::thread::sleep(Duration::from_millis(5));
+                // UIA uses synchronous window messages. Wake for them immediately.
+                unsafe { MsgWaitForMultipleObjectsEx(None, 10, QS_ALLINPUT, MWMO_INPUTAVAILABLE) };
             }
             for hwnd in handles {
                 unsafe {
@@ -153,10 +159,11 @@ impl Fixture {
                 }
             }
         });
-        started
+        let windows = started
             .recv_timeout(Duration::from_secs(5))
             .expect("fixture started");
         Self {
+            windows,
             stop,
             thread: Some(thread),
         }
