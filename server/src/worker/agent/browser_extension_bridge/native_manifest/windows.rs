@@ -8,8 +8,9 @@ use std::path::{Path, PathBuf};
 use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, WIN32_ERROR};
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::Registry::{
-    HKEY, KEY_READ, KEY_WRITE, REG_OPTION_NON_VOLATILE, REG_SZ, RegCloseKey, RegCreateKeyExW,
-    RegDeleteKeyW, RegOpenCurrentUser, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
+    HKEY, KEY_READ, KEY_WRITE, REG_OPTION_NON_VOLATILE, REG_SZ, REG_VALUE_TYPE, RegCloseKey,
+    RegCreateKeyExW, RegDeleteKeyW, RegOpenCurrentUser, RegOpenKeyExW, RegQueryValueExW,
+    RegSetValueExW,
 };
 use windows::Win32::UI::Shell::{FOLDERID_LocalAppData, KF_FLAG_DEFAULT, SHGetKnownFolderPath};
 use windows_core::PCWSTR;
@@ -105,7 +106,7 @@ fn read_registry_default_string(root: HKEY, subkey: &str) -> std::io::Result<Opt
         return Err(std::io::Error::from_raw_os_error(status.0 as i32));
     }
     let result = (|| {
-        let mut reg_type = 0u32;
+        let mut reg_type = REG_VALUE_TYPE::default();
         let mut len = 0u32;
         let query_len = unsafe {
             RegQueryValueExW(
@@ -123,7 +124,7 @@ fn read_registry_default_string(root: HKEY, subkey: &str) -> std::io::Result<Opt
         if query_len != WIN32_ERROR(0) {
             return Err(std::io::Error::from_raw_os_error(query_len.0 as i32));
         }
-        if reg_type != REG_SZ.0 || len == 0 || len > 8192 {
+        if reg_type != REG_SZ || len == 0 || len > 8192 {
             return Ok(None);
         }
         let mut buf = vec![0u8; len as usize];
@@ -141,8 +142,10 @@ fn read_registry_default_string(root: HKEY, subkey: &str) -> std::io::Result<Opt
             return Err(std::io::Error::from_raw_os_error(query_data.0 as i32));
         }
         let wide: Vec<u16> = buf[..len as usize]
-            .chunks_exact(2)
-            .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&pair| u16::from_le_bytes(pair))
             .take_while(|&ch| ch != 0)
             .collect();
         Ok(Some(String::from_utf16_lossy(&wide)))
@@ -165,12 +168,9 @@ pub(super) fn register_platform(
         )
     })?;
     let root = open_current_user_root(KEY_READ | KEY_WRITE)?;
-    let write_res = (|| {
-        for subkey in REGISTRY_SUBKEYS {
-            write_registry_default_string(root, subkey, manifest_str)?;
-        }
-        Ok(())
-    })();
+    let write_res = REGISTRY_SUBKEYS
+        .iter()
+        .try_for_each(|subkey| write_registry_default_string(root, subkey, manifest_str));
     unsafe {
         let _ = RegCloseKey(root);
     }
@@ -241,4 +241,19 @@ pub(super) fn uninstall_platform() -> std::io::Result<usize> {
         }
     }
     Ok(removed)
+}
+
+#[test]
+fn registry_default_string_round_trips_a_unicode_manifest_path() {
+    use windows::Win32::System::Registry::HKEY_CURRENT_USER;
+
+    let subkey = format!(r"Software\LcxboxManifestTest-{}", uuid::Uuid::new_v4());
+    let path = r"C:\测试\Native Messaging\host.json";
+    write_registry_default_string(HKEY_CURRENT_USER, &subkey, path).unwrap();
+    let result = read_registry_default_string(HKEY_CURRENT_USER, &subkey);
+    let wide = to_wide_null(&subkey);
+    unsafe { RegDeleteKeyW(HKEY_CURRENT_USER, PCWSTR(wide.as_ptr())) }
+        .ok()
+        .unwrap();
+    assert_eq!(result.unwrap().as_deref(), Some(path));
 }

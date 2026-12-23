@@ -18,8 +18,8 @@ pub use access::ListPolicy;
 pub fn get_logical_driver_list() -> Result<Vec<FileInfo>, DeskError> {
     let mut file_info_list = vec![];
 
+    use ::windows::Win32::Storage::FileSystem::GetLogicalDriveStringsW;
     use log::info;
-    use windows::Win32::Storage::FileSystem::GetLogicalDriveStringsW;
 
     let lp_buffer: Vec<u16> = unsafe {
         let str_len = GetLogicalDriveStringsW(None);
@@ -38,8 +38,7 @@ pub fn get_logical_driver_list() -> Result<Vec<FileInfo>, DeskError> {
         lp_buffer.into_iter().take(str_len as usize).collect()
     };
     let mut start_index = 0;
-    let mut end_index = 0;
-    for item in lp_buffer.iter() {
+    for (end_index, item) in lp_buffer.iter().enumerate() {
         if *item == 0 && end_index > start_index {
             let driver = String::from_utf16_lossy(&lp_buffer[start_index..end_index]);
             info!("driver: {}", driver);
@@ -47,7 +46,6 @@ pub fn get_logical_driver_list() -> Result<Vec<FileInfo>, DeskError> {
             file_info_list.push(FileInfo::new(driver_path_buf)?);
             start_index = end_index + 1;
         }
-        end_index += 1;
     }
     Ok(file_info_list)
 }

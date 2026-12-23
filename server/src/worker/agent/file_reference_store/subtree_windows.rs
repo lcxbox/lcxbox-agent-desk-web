@@ -10,10 +10,10 @@ use windows::Win32::Foundation::{
     HANDLE, NTSTATUS, OBJ_CASE_INSENSITIVE, STATUS_SUCCESS, UNICODE_STRING,
 };
 use windows::Win32::Storage::FileSystem::{
-    BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL,
-    FILE_ATTRIBUTE_REPARSE_POINT, FILE_GENERIC_READ, FILE_ID_BOTH_DIR_INFO, FILE_NAME_INFO,
-    FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
-    FileIdBothDirectoryInfo, FileIdBothDirectoryRestartInfo, FileNameInfo,
+    BY_HANDLE_FILE_INFORMATION, FILE_ACCESS_RIGHTS, FILE_ATTRIBUTE_DIRECTORY,
+    FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT, FILE_GENERIC_READ, FILE_ID_BOTH_DIR_INFO,
+    FILE_NAME_INFO, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_MODE, FILE_SHARE_READ,
+    FILE_SHARE_WRITE, FileIdBothDirectoryInfo, FileIdBothDirectoryRestartInfo, FileNameInfo,
     GetFileInformationByHandle, GetFileInformationByHandleEx, SYNCHRONIZE,
 };
 use windows::Win32::System::IO::IO_STATUS_BLOCK;
@@ -63,8 +63,10 @@ fn verify_exact_segment_name(handle: &File, expected_segment: &str) -> Result<()
         ));
     }
     let name_utf16 = buffer[header_len..header_len + byte_len]
-        .chunks_exact(2)
-        .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|&pair| u16::from_le_bytes(pair))
         .collect::<Vec<_>>();
     let full_name = String::from_utf16(&name_utf16).map_err(|_| {
         error(
@@ -87,8 +89,8 @@ fn verify_exact_segment_name(handle: &File, expected_segment: &str) -> Result<()
 fn nt_open_relative(
     parent: &File,
     segment: &str,
-    access: u32,
-    share: u32,
+    access: FILE_ACCESS_RIGHTS,
+    share: FILE_SHARE_MODE,
     options: NTCREATEFILE_CREATE_OPTIONS,
 ) -> Result<(File, BY_HANDLE_FILE_INFORMATION), NTSTATUS> {
     if segment.is_empty()
@@ -153,7 +155,7 @@ fn nt_open_relative(
 pub(super) fn identity_from_info(info: &BY_HANDLE_FILE_INFORMATION) -> FileIdentity {
     let mut content_revision = [0; 32];
     if info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY.0 == 0 {
-        for (slot, value) in content_revision.chunks_exact_mut(4).zip([
+        for (slot, value) in content_revision.as_chunks_mut::<4>().0.iter_mut().zip([
             info.nFileSizeHigh,
             info.nFileSizeLow,
             info.ftLastWriteTime.dwHighDateTime,
@@ -161,7 +163,7 @@ pub(super) fn identity_from_info(info: &BY_HANDLE_FILE_INFORMATION) -> FileIdent
             info.ftCreationTime.dwHighDateTime,
             info.ftCreationTime.dwLowDateTime,
         ]) {
-            slot.copy_from_slice(&value.to_le_bytes());
+            *slot = value.to_le_bytes();
         }
     }
     FileIdentity {
@@ -183,8 +185,8 @@ pub(super) fn open_subdirectory_handle(
         let (next, info) = nt_open_relative(
             &current,
             segment,
-            FILE_GENERIC_READ.0,
-            (FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE).0,
+            FILE_GENERIC_READ,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
             FILE_DIRECTORY_FILE,
         )
         .map_err(|status| {
@@ -244,9 +246,9 @@ pub(super) fn open_subtree_target(
     let (handle, info) = nt_open_relative(
         &parent,
         leaf,
-        FILE_GENERIC_READ.0,
-        (FILE_SHARE_READ | FILE_SHARE_DELETE).0,
-        0,
+        FILE_GENERIC_READ,
+        FILE_SHARE_READ | FILE_SHARE_DELETE,
+        NTCREATEFILE_CREATE_OPTIONS::default(),
     )
     .map_err(|status| {
         error(
@@ -322,8 +324,8 @@ pub(super) fn open_subtree_file(
     let (handle, info) = nt_open_relative(
         &parent,
         leaf,
-        FILE_GENERIC_READ.0,
-        (FILE_SHARE_READ | FILE_SHARE_DELETE).0,
+        FILE_GENERIC_READ,
+        FILE_SHARE_READ | FILE_SHARE_DELETE,
         FILE_NON_DIRECTORY_FILE,
     )
     .map_err(|status| {
@@ -436,8 +438,10 @@ pub(super) fn list_subdirectory_entries(
                 ));
             }
             let name_utf16 = buffer[name_start..name_start + name_len]
-                .chunks_exact(2)
-                .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|&pair| u16::from_le_bytes(pair))
                 .collect::<Vec<_>>();
             if let Ok(name) = String::from_utf16(&name_utf16) {
                 let reparse = info.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0;
@@ -492,8 +496,8 @@ pub(super) fn open_child_directory_for_walk(
     let Ok((child, info)) = nt_open_relative(
         parent_handle,
         segment,
-        FILE_READ_ATTRIBUTES.0 | FILE_GENERIC_READ.0,
-        (FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE).0,
+        FILE_READ_ATTRIBUTES | FILE_GENERIC_READ,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
         FILE_DIRECTORY_FILE,
     ) else {
         return Ok(None);
@@ -515,8 +519,8 @@ pub(super) fn open_child_file_for_search(
     let Ok((handle, info)) = nt_open_relative(
         parent_handle,
         segment,
-        FILE_GENERIC_READ.0,
-        (FILE_SHARE_READ | FILE_SHARE_DELETE).0,
+        FILE_GENERIC_READ,
+        FILE_SHARE_READ | FILE_SHARE_DELETE,
         FILE_NON_DIRECTORY_FILE,
     ) else {
         return Ok(None);

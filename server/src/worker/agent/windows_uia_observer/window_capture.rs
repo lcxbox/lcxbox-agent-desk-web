@@ -35,6 +35,7 @@ pub(crate) fn resolve_window_capture_target(
             0,
             Instant::now() + HARD_DEADLINE,
             &mut visited,
+            ACTION_MAX_NODES,
         )
         .ok_or_else(|| failure("selected window has no application root", false))?;
         let selected = retained_element(&fingerprint, process_id, application.process_started_at)?;
