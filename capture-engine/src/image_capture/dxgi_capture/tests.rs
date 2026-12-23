@@ -399,6 +399,53 @@ fn save_screenshot_to_file(
     Ok(())
 }
 
+/// A cold capture on a desktop with visible content must return more than the pointer.
+#[test]
+#[ignore = "requires an interactive desktop with a non-black window on the default display"]
+fn cold_capture_includes_desktop_pixels() -> Result<(), CaptureError> {
+    let display = DxgiImageOutputEnumerator::new()
+        .get_output_list()?
+        .into_iter()
+        .find(|d| {
+            d.attached_to_desktop
+                && d.desktop_coordinates.left == 0
+                && d.desktop_coordinates.top == 0
+        })
+        .expect("primary display");
+    let settings = DeskSettings {
+        video_device_name: display.device_name,
+        ..Default::default()
+    };
+    for cursor_mode in [
+        CursorCaptureMode::RenderInFrame,
+        CursorCaptureMode::SyncNative,
+    ] {
+        let mut capture = DxgiImageCapture::new(&settings)?;
+        let result = capture.capture(CaptureRequest { cursor_mode })?;
+        assert!(result.content_changed);
+        let frame = result.image;
+        let width = frame.get_width() as usize;
+        let height = frame.get_height() as usize;
+        assert!(width > 0 && height > 0);
+        let nonblack = frame
+            .get_data()
+            .chunks_exact(frame.get_stride() as usize)
+            .take(height)
+            .flat_map(|row| row[..width * 4].as_chunks::<4>().0)
+            .filter(|pixel| pixel[..3] != [0, 0, 0])
+            .count();
+        println!(
+            "Cold DXGI capture: {nonblack} non-black pixels out of {}",
+            width * height
+        );
+        assert!(
+            nonblack > width * height / 100,
+            "expected visible desktop content"
+        );
+    }
+    Ok(())
+}
+
 /// Hardware + interactive-desktop dependent: needs a live D3D11
 /// adapter and an attached display. Fails on headless CI / RDP-only
 /// sessions with `DXGI_ERROR_DEVICE_HUNG` (0x887A0005) once another
@@ -506,13 +553,6 @@ fn list_desktop_by_station_handle(handle: HWINSTA) {
             }
 
             let mut capture = capture_result.unwrap();
-            // first frame is black, skip it
-            capture
-                .capture(CaptureRequest {
-                    cursor_mode: CursorCaptureMode::Disable,
-                })
-                .unwrap();
-
             let tmp_dir = tempfile::tempdir().unwrap();
             let sanitized_name: String = output
                 .device_name

@@ -12,6 +12,8 @@ pub struct ScreenOutput {
     pub copy_buffer_texture_2d: ID3D11Texture2D,
     pub copy_buffer_surface: IDXGISurface,
     pub pointer_shape_buffer: Vec<u8>,
+    /// A pointer update alone cannot initialize a new duplication's desktop.
+    has_desktop_frame: bool,
     pub last_mouse_update_time: i64,
     pub pointer_position: Point,
     pub pointer_visible: bool,
@@ -164,6 +166,7 @@ impl ScreenOutput {
             copy_buffer_texture_2d,
             copy_buffer_surface,
             pointer_shape_buffer: vec![],
+            has_desktop_frame: false,
             last_mouse_update_time: 0,
             pointer_position: Point::default(),
             pointer_visible: false,

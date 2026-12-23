@@ -1,16 +1,53 @@
 use super::*;
+use std::time::{Duration, Instant};
+
+const FRAME_WAIT: Duration = Duration::from_millis(500);
+
+fn frame_has_content(
+    info: &DXGI_OUTDUPL_FRAME_INFO,
+    has_desktop_frame: bool,
+    cursor_in_frame: bool,
+    last_mouse_update: i64,
+) -> bool {
+    info.LastPresentTime != 0
+        || (has_desktop_frame
+            && cursor_in_frame
+            && info.LastMouseUpdateTime != 0
+            && info.LastMouseUpdateTime != last_mouse_update)
+}
 
 impl ScreenOutput {
     pub(crate) fn get_frame<'a>(
         &mut self,
         draw_mouse: bool,
     ) -> Result<FrameAcquisitionResult<'a>, CaptureError> {
+        // DXGI may deliver pointer metadata before the first desktop present.
+        // Keep the pointer state, but share one wait budget across these events.
+        let start = Instant::now();
+        let mut remaining = FRAME_WAIT;
+        loop {
+            let frame = self.acquire_frame(draw_mouse, remaining.as_millis() as u32)?;
+            if self.has_desktop_frame || !matches!(frame, FrameAcquisitionResult::NoContentChange) {
+                return Ok(frame);
+            }
+            remaining = FRAME_WAIT.saturating_sub(start.elapsed());
+            if remaining.as_millis() == 0 {
+                return Ok(frame);
+            }
+        }
+    }
+
+    fn acquire_frame<'a>(
+        &mut self,
+        draw_mouse: bool,
+        timeout_ms: u32,
+    ) -> Result<FrameAcquisitionResult<'a>, CaptureError> {
         let mut frame_info: DXGI_OUTDUPL_FRAME_INFO = unsafe { std::mem::zeroed() };
         let mut desktop_resource: Option<IDXGIResource> = None;
 
         let acquire_result = unsafe {
             self.dup_output
-                .AcquireNextFrame(500, &mut frame_info, &mut desktop_resource)
+                .AcquireNextFrame(timeout_ms, &mut frame_info, &mut desktop_resource)
         };
 
         if let Err(ref err) = acquire_result
@@ -65,19 +102,12 @@ impl ScreenOutput {
             return Ok(FrameAcquisitionResult::Rebuild);
         }
 
-        // LastPresentTime == 0: compositor did not present a new desktop frame (cursor-only event).
-        let desktop_unchanged = frame_info.LastPresentTime == 0;
-        let cursor_moved = frame_info.LastMouseUpdateTime != 0
-            && frame_info.LastMouseUpdateTime != self.last_mouse_update_time;
-        // In RenderInFrame mode the cursor is baked into the video frame, so a cursor move with
-        // static desktop still requires encoding a new frame. The
-        // same holds when the OS composites the cursor itself
-        // (`embedded_now`): the cursor pixel is already inside the
-        // acquired image, so a cursor-only event must propagate down
-        // the video pipeline or the embedded cursor stays frozen at
-        // its previous location.
-        let content_changed =
-            !desktop_unchanged || (draw_mouse && cursor_moved) || (embedded_now && cursor_moved);
+        let content_changed = frame_has_content(
+            &frame_info,
+            self.has_desktop_frame,
+            draw_mouse || embedded_now,
+            self.last_mouse_update_time,
+        );
 
         // Capture cursor's previous-frame drawn rect *before*
         // `update_mouse_info` overwrites `self.pointer_*`. We rely on
@@ -94,10 +124,12 @@ impl ScreenOutput {
         };
 
         // Always update mouse tracking so SyncNative cursor sync stays accurate.
-        self.update_mouse_info(&frame_info)?;
+        let mouse_update = self.update_mouse_info(&frame_info);
 
-        if !content_changed {
-            unsafe { self.dup_output.ReleaseFrame().ok() };
+        if !content_changed || mouse_update.is_err() {
+            let release = unsafe { self.dup_output.ReleaseFrame() };
+            mouse_update?;
+            release?;
             return Ok(FrameAcquisitionResult::NoContentChange);
         }
 
@@ -238,6 +270,7 @@ impl ScreenOutput {
             )
         };
 
+        self.has_desktop_frame = true;
         Ok(FrameAcquisitionResult::ContentFrame(SceenFrame {
             height: self.dup_output_desc.ModeDesc.Height,
             width: self.dup_output_desc.ModeDesc.Width,
@@ -247,5 +280,42 @@ impl ScreenOutput {
             dup_output: self.dup_output.clone(),
             dirty_rects: dirty_rects_opt,
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn initial_pointer_updates_wait_for_a_present() {
+        let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
+        for time in 1..=3 {
+            info.LastMouseUpdateTime = time;
+            assert!(!frame_has_content(&info, false, true, time - 1));
+        }
+        info.LastPresentTime = 4;
+        assert!(frame_has_content(&info, false, true, 3));
+    }
+
+    #[test]
+    fn first_present_needs_no_warmup_or_pointer_update() {
+        let info = DXGI_OUTDUPL_FRAME_INFO {
+            LastPresentTime: 1,
+            ..Default::default()
+        };
+        assert!(frame_has_content(&info, false, false, 0));
+        assert!(frame_has_content(&info, false, true, 0));
+    }
+
+    #[test]
+    fn only_a_changed_in_frame_cursor_repaints_an_existing_desktop() {
+        let info = DXGI_OUTDUPL_FRAME_INFO {
+            LastMouseUpdateTime: 2,
+            ..Default::default()
+        };
+        assert!(frame_has_content(&info, true, true, 1));
+        assert!(!frame_has_content(&info, true, false, 1));
+        assert!(!frame_has_content(&info, true, true, 2));
     }
 }
