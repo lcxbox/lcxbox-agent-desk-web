@@ -163,7 +163,7 @@ Manager 目录授权更新还须覆盖 `file_scope::update_file_scope_guarded`�
 
 记忆工具的参数拒绝、批次拒绝和提交回执继续保留实际父来源及其留存约束。两宿主 `visible_history::native::resolve_policy_on` 必须采到真实执行 poll；每个父输出保留原 SELECT，只读归档头部，写入时确定的留存结果不再递归重算。显式 1 MiB/2 MiB 组合覆盖错误反馈后的新增和更新。
 
-模型调用校验父输出只读归档头部和收据小列，每次 SELECT 保留，不加载证明正文或条目。历史读取、引用等读取完整证明的路径还原条目并校验指纹。
+模型调用校验父输出与回答引用定位（`citation_roots_on`）只读归档头部和收据小列，每次 SELECT 保留，不加载证明正文或条目。历史读取及回答本体等读取完整证明的路径还原条目并校验指纹。
 
 定时工具的原始参数保留须覆盖共享 `ui_model_ids::resolve_session_call_with_context`、定时提议 Schema/解析及两宿主 `manage_schedule_tool` 的真实执行。创建、查询与取消仍按原始调用、会话版本和租约核验，不用 JSON 重序列化替代原参数；输入错误与会话不可用分别处理。显式 1 MiB/2 MiB 组合通过真实模型出口覆盖非法周期规则的反馈、原始格式查询及待演练草稿创建，保持 16 KiB 原始 future 和 128 KiB 单帧上限。
 

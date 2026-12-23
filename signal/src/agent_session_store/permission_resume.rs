@@ -368,7 +368,7 @@ impl SignalAgentSessionStore {
             .filter(resume::Column::State.is_in(["pending", "started"]))
             .order_by_asc(resume::Column::Id)
             .limit(limit)
-            .all(&self.db)
+            .all(&self.db.read())
             .await
             .map_err(storage)
     }

@@ -271,15 +271,7 @@ async fn maintain_proxy_connection_inner(
     let credential_query = serde_urlencoded::to_string([("token", auth_token.as_str())])
         .map_err(|_| "Failed to encode signaling credential")?;
 
-    let mut root_store = RootCertStore::empty();
-    for cert in load_native_certs().expect("could not load platform certs") {
-        root_store.add(cert).unwrap();
-    }
-    let tls_config = Arc::new(
-        ClientConfig::builder()
-            .with_root_certificates(Arc::new(root_store))
-            .with_no_client_auth(),
-    );
+    let tls_config = Arc::new(crate::transport_guard::build_ring_tls_config());
     let scheme_is_tls = signaling_scheme_is_tls(&url_clean);
     let (target_host, target_port) = dial_host_and_port(&url_clean)?;
     let guard = crate::transport_guard::TransportGuardResolver::system(

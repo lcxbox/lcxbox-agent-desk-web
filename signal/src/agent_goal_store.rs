@@ -32,7 +32,10 @@ fn as_i64(value: u64) -> Result<i64, DbErr> {
     value.try_into().map_err(|_| invalid())
 }
 
-async fn active_deadline_cutoff(db: &DatabaseConnection, now_ms: u64) -> Result<i64, DbErr> {
+async fn active_deadline_cutoff<C: crate::config::ConfigConnection>(
+    db: &C,
+    now_ms: u64,
+) -> Result<i64, DbErr> {
     let policy = crate::goal_budget_policy::read(db).await?;
     as_i64(
         policy
@@ -966,9 +969,12 @@ pub async fn continuation_candidates(
     after: Option<&ContinuationCursor>,
 ) -> Result<Vec<GoalRun>, DbErr> {
     let now = as_i64(now_unix_ms)?;
+    let read_db = db.read();
     let mut query = goal_row::Entity::find()
         .filter(goal_row::Column::Status.eq("queued"))
-        .filter(goal_row::Column::CreatedAt.gt(active_deadline_cutoff(db, now_unix_ms).await?))
+        .filter(
+            goal_row::Column::CreatedAt.gt(active_deadline_cutoff(&read_db, now_unix_ms).await?),
+        )
         .filter(
             Condition::any()
                 .add(goal_row::Column::NextAttemptAt.is_null())
@@ -989,7 +995,7 @@ pub async fn continuation_candidates(
         .order_by_asc(goal_row::Column::UpdatedAt)
         .order_by_asc(goal_row::Column::GoalId)
         .limit(limit.min(128))
-        .all(db)
+        .all(&read_db)
         .await?;
     rows.iter().map(decode).collect()
 }
@@ -1002,14 +1008,17 @@ pub async fn waiting_device_candidates(
     limit: u64,
 ) -> Result<Vec<GoalRun>, DbErr> {
     let now = as_i64(now_unix_ms)?;
+    let read_db = db.read();
     let rows = goal_row::Entity::find()
         .filter(goal_row::Column::Status.eq("waiting_device"))
-        .filter(goal_row::Column::CreatedAt.gt(active_deadline_cutoff(db, now_unix_ms).await?))
+        .filter(
+            goal_row::Column::CreatedAt.gt(active_deadline_cutoff(&read_db, now_unix_ms).await?),
+        )
         .filter(goal_row::Column::NextAttemptAt.lte(now))
         .order_by_asc(goal_row::Column::NextAttemptAt)
         .order_by_asc(goal_row::Column::Id)
         .limit(limit.min(128))
-        .all(db)
+        .all(&read_db)
         .await?;
     rows.iter().map(decode).collect()
 }
@@ -1020,14 +1029,17 @@ pub async fn waiting_model_candidates(
     limit: u64,
 ) -> Result<Vec<GoalRun>, DbErr> {
     let now = as_i64(now_unix_ms)?;
+    let read_db = db.read();
     let rows = goal_row::Entity::find()
         .filter(goal_row::Column::Status.eq("waiting_model"))
-        .filter(goal_row::Column::CreatedAt.gt(active_deadline_cutoff(db, now_unix_ms).await?))
+        .filter(
+            goal_row::Column::CreatedAt.gt(active_deadline_cutoff(&read_db, now_unix_ms).await?),
+        )
         .filter(goal_row::Column::NextAttemptAt.lte(now))
         .order_by_asc(goal_row::Column::NextAttemptAt)
         .order_by_asc(goal_row::Column::Id)
         .limit(limit.min(128))
-        .all(db)
+        .all(&read_db)
         .await?;
     rows.iter().map(decode).collect()
 }
@@ -1039,9 +1051,12 @@ pub async fn waiting_work_candidates(
     now_unix_ms: u64,
     limit: u64,
 ) -> Result<Vec<GoalRun>, DbErr> {
+    let read_db = db.read();
     let rows = goal_row::Entity::find()
         .filter(goal_row::Column::Status.eq("waiting_work"))
-        .filter(goal_row::Column::CreatedAt.gt(active_deadline_cutoff(db, now_unix_ms).await?))
+        .filter(
+            goal_row::Column::CreatedAt.gt(active_deadline_cutoff(&read_db, now_unix_ms).await?),
+        )
         .filter(
             Condition::any()
                 .add(goal_row::Column::NextAttemptAt.is_null())
@@ -1051,7 +1066,7 @@ pub async fn waiting_work_candidates(
         .order_by_asc(goal_row::Column::UpdatedAt)
         .order_by_asc(goal_row::Column::Id)
         .limit(limit.min(128))
-        .all(db)
+        .all(&read_db)
         .await?;
     rows.iter().map(decode).collect()
 }
@@ -1065,7 +1080,8 @@ pub async fn expire_due(
     limit: u64,
 ) -> Result<(), DbErr> {
     let now_ms = u64::try_from(now.timestamp_millis()).map_err(|_| invalid())?;
-    let policy = crate::goal_budget_policy::read(db).await?;
+    let read_db = db.read();
+    let policy = crate::goal_budget_policy::read(&read_db).await?;
     let Some(deadline_ms) = policy.limits.deadline_ms else {
         return Ok(());
     };
@@ -1074,7 +1090,7 @@ pub async fn expire_due(
         .filter(goal_row::Column::Status.is_not_in(["completed", "failed", "cancelled", "running"]))
         .order_by_asc(goal_row::Column::AbsoluteDeadline)
         .limit(limit.min(128))
-        .all(db)
+        .all(&read_db)
         .await?;
     for row in rows {
         let goal = decode(&row)?;

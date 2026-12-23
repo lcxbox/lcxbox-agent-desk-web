@@ -405,6 +405,67 @@ pub async fn find_head_on<C: ConnectionTrait>(
     Ok(Some(head))
 }
 
+const HEAD_QUERY_CHUNK_SIZE: usize = 256;
+
+/// Batch lookup of accepted-output heads aligned 1:1 with `outputs`.
+/// Duplicate `(output_envelope_id, output_digest_sha256)` rows fail closed, and
+/// every input entry independently checks its own digest and label hash.
+pub async fn find_heads_by_envelopes_on<C: ConnectionTrait>(
+    db: &C,
+    conversation: &str,
+    outputs: &[&DataEnvelope],
+) -> Result<Vec<Option<ArchiveHead>>, AgentStoreError> {
+    if outputs.is_empty() {
+        return Ok(Vec::new());
+    }
+    desk_diagnose_core::future::boxed(|| async move {
+        let unique_envelopes: Vec<String> = outputs
+            .iter()
+            .map(|output| output.envelope_id.as_str())
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        let mut by_key: BTreeMap<(String, String), ArchiveHead> = BTreeMap::new();
+        for chunk in unique_envelopes.chunks(HEAD_QUERY_CHUNK_SIZE) {
+            let rows = head_query()
+                .filter(archived::Column::ConversationId.eq(conversation))
+                .filter(archived::Column::OutputEnvelopeId.is_in(chunk.to_vec()))
+                .order_by_asc(archived::Column::Id)
+                .into_model::<ArchiveHead>()
+                .all(db)
+                .await?;
+            for head in rows {
+                let key = (
+                    head.output_envelope_id.clone(),
+                    head.output_digest_sha256.clone(),
+                );
+                if by_key.insert(key, head).is_some() {
+                    return Err(AgentStoreError::Inaccessible);
+                }
+            }
+        }
+        let mut resolved = Vec::with_capacity(outputs.len());
+        for output in outputs {
+            let key = (
+                output.envelope_id.clone(),
+                output.content_sha256().unwrap_or_default().to_owned(),
+            );
+            let Some(head) = by_key.get(&key) else {
+                resolved.push(None);
+                continue;
+            };
+            let label = sink_metadata_sha256(output).map_err(AgentStoreError::Invalid)?;
+            if head.output_label_sha256 != label {
+                return Err(AgentStoreError::Inaccessible);
+            }
+            resolved.push(Some(head.clone()));
+        }
+        Ok(resolved)
+    })
+    .await
+}
+
 pub async fn find_head_by_call_on<C: ConnectionTrait>(
     db: &C,
     actor: &str,
@@ -418,6 +479,42 @@ pub async fn find_head_by_call_on<C: ConnectionTrait>(
         .into_model::<ArchiveHead>()
         .one(db)
         .await?)
+}
+
+/// Batch lookup of accepted-output heads keyed by `physical_call_id`.
+pub async fn find_heads_by_calls_on<C: ConnectionTrait>(
+    db: &C,
+    actor: &str,
+    conversation: &str,
+    physical_call_ids: &[&str],
+) -> Result<BTreeMap<String, ArchiveHead>, AgentStoreError> {
+    if physical_call_ids.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    desk_diagnose_core::future::boxed(|| async move {
+        let unique_calls: Vec<String> = physical_call_ids
+            .iter()
+            .copied()
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        let mut by_call = BTreeMap::new();
+        for chunk in unique_calls.chunks(HEAD_QUERY_CHUNK_SIZE) {
+            let rows = head_query()
+                .filter(archived::Column::ActorId.eq(actor))
+                .filter(archived::Column::ConversationId.eq(conversation))
+                .filter(archived::Column::PhysicalCallId.is_in(chunk.to_vec()))
+                .into_model::<ArchiveHead>()
+                .all(db)
+                .await?;
+            for head in rows {
+                by_call.insert(head.physical_call_id.clone(), head);
+            }
+        }
+        Ok(by_call)
+    })
+    .await
 }
 
 #[cfg(test)]
@@ -467,5 +564,164 @@ mod tests {
         let collected = collect_items_on(&db, "a1", "c1").await.unwrap();
         assert_eq!(collected, expected);
         assert_eq!(collect_items_on(&db, "a1", "c1").await.unwrap(), 0);
+    }
+
+    fn test_envelope(id: &str, digest_hex: &str, source_tool: &str) -> DataEnvelope {
+        use desk_agent_protocol::data_lineage::{
+            ContentRef, DATA_ENVELOPE_SCHEMA_VERSION, DataProvenance, DestinationIdentity,
+            ExternalIssueAudience, RetentionBoundary, Sensitivity,
+        };
+        DataEnvelope {
+            schema_version: DATA_ENVELOPE_SCHEMA_VERSION,
+            envelope_id: id.into(),
+            content: ContentRef::ImmutableBlob {
+                blob_id: format!("blob-{id}"),
+                sha256: digest_hex.into(),
+                size_bytes: 16,
+                media_type: "text/plain".into(),
+            },
+            sensitivity: Sensitivity::Public,
+            retention: RetentionBoundary {
+                expires_at_unix_ms: None,
+                delete_with_run: false,
+            },
+            provenance: DataProvenance {
+                source_provider_id: "p1".into(),
+                source_tool_name: source_tool.into(),
+                source_object_id: None,
+                source_envelope_ids: Vec::new(),
+            },
+            allowed_destinations: vec![DestinationIdentity::ExternalIssue {
+                connection_id: "conn-1".into(),
+                instance_sha256: "a".repeat(64),
+                account_id: 1,
+                repository_id: 1,
+                issue_id: 1,
+                audience: ExternalIssueAudience::Public,
+            }],
+        }
+    }
+
+    fn test_archive_row(
+        id: i64,
+        actor: &str,
+        conversation: &str,
+        call_id: &str,
+        env: &DataEnvelope,
+    ) -> archived::ActiveModel {
+        let digest = env.content_sha256().unwrap_or_default().to_owned();
+        let label = sink_metadata_sha256(env).unwrap();
+        let summary = serde_json::to_string(&ParentSummary {
+            source_contract_revision: 1,
+            policy_revision: 1,
+            retained_policy: None,
+            retained_roots: Vec::new(),
+        })
+        .unwrap();
+        archived::ActiveModel {
+            id: Set(id),
+            actor_id: Set(actor.into()),
+            conversation_id: Set(conversation.into()),
+            device_ref: Set("dev-1".into()),
+            physical_call_id: Set(call_id.into()),
+            output_envelope_id: Set(env.envelope_id.clone()),
+            output_digest_sha256: Set(digest),
+            output_label_sha256: Set(label),
+            actor_input_seq: Set(1),
+            input_revision: Set(1),
+            input_recorded_at_ms: Set(1),
+            statement_timezone: Set("UTC".into()),
+            completed_at_ms: Set(1),
+            proof_json: Set("{}".into()),
+            parent_summary_json: Set(summary),
+        }
+    }
+
+    #[tokio::test]
+    async fn find_heads_batches_chunks_detects_duplicates_and_checks_each_label() {
+        let db = Database::connect("sqlite::memory:").await.unwrap();
+        let schema = Schema::new(db.get_database_backend());
+        db.execute(&schema.entity_table(archived::Entity))
+            .await
+            .unwrap();
+
+        assert!(
+            find_heads_by_envelopes_on(&db, "c1", &[])
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            find_heads_by_calls_on(&db, "a1", "c1", &[])
+                .await
+                .unwrap()
+                .is_empty()
+        );
+
+        let envs: Vec<DataEnvelope> = (0..300)
+            .map(|i| test_envelope(&format!("env-{i:03}"), &format!("{i:064x}"), "tool"))
+            .collect();
+        for (idx, env) in envs.iter().enumerate() {
+            archived::Entity::insert(test_archive_row(
+                (idx + 1) as i64,
+                "a1",
+                "c1",
+                &format!("call-{idx:03}"),
+                env,
+            ))
+            .exec(&db)
+            .await
+            .unwrap();
+        }
+        let missing = test_envelope("env-missing", &"f".repeat(64), "tool");
+        let mut refs: Vec<&DataEnvelope> = envs.iter().collect();
+        refs.push(&missing);
+        let heads = find_heads_by_envelopes_on(&db, "c1", &refs).await.unwrap();
+        assert_eq!(heads.len(), 301);
+        for (idx, head) in heads[..300].iter().enumerate() {
+            assert_eq!(
+                head.as_ref().unwrap().physical_call_id,
+                format!("call-{idx:03}")
+            );
+        }
+        assert!(heads[300].is_none());
+
+        let call_ids: Vec<String> = (0..300).map(|i| format!("call-{i:03}")).collect();
+        let mut call_refs: Vec<&str> = call_ids.iter().map(String::as_str).collect();
+        call_refs.push("call-missing");
+        let by_call = find_heads_by_calls_on(&db, "a1", "c1", &call_refs)
+            .await
+            .unwrap();
+        assert_eq!(by_call.len(), 300);
+        assert!(!by_call.contains_key("call-missing"));
+
+        // Same envelope_id with a different digest must coexist cleanly.
+        let alt_digest = test_envelope("env-000", &"b".repeat(64), "tool");
+        archived::Entity::insert(test_archive_row(301, "a1", "c1", "call-alt", &alt_digest))
+            .exec(&db)
+            .await
+            .unwrap();
+        let pair = find_heads_by_envelopes_on(&db, "c1", &[&envs[0], &alt_digest])
+            .await
+            .unwrap();
+        assert_eq!(pair[0].as_ref().unwrap().physical_call_id, "call-000");
+        assert_eq!(pair[1].as_ref().unwrap().physical_call_id, "call-alt");
+
+        // Duplicate input envelope_id with a tampered label must be rejected.
+        let tampered_label = test_envelope("env-000", &format!("{:064x}", 0), "other-tool");
+        let err = find_heads_by_envelopes_on(&db, "c1", &[&envs[0], &tampered_label])
+            .await
+            .unwrap_err();
+        assert!(matches!(err, AgentStoreError::Inaccessible));
+
+        // Duplicate (envelope_id, digest) rows at the tail of a chunk must fail closed.
+        archived::Entity::insert(test_archive_row(302, "a1", "c1", "call-dup", &envs[299]))
+            .exec(&db)
+            .await
+            .unwrap();
+        let err = find_heads_by_envelopes_on(&db, "c1", &refs)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, AgentStoreError::Inaccessible));
     }
 }

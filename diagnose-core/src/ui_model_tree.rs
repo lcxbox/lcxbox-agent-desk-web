@@ -59,6 +59,8 @@ fn action_code(action: UiSemanticActionKind) -> char {
         Toggle => 't',
         Select => 's',
         SetValue => 'v',
+        SetRangeValue => 'n',
+        SetExpanded => 'x',
         Scroll => 'r',
         Focus => 'f',
     }
@@ -121,6 +123,7 @@ fn details(
     adapter: Option<ComputerUseAdapterKind>,
     refs: Option<&UiReferenceState>,
     show_bounds: bool,
+    shared_window: Option<&str>,
     line: &mut String,
 ) -> Option<()> {
     if let Some(name) = node["name"].as_str() {
@@ -171,18 +174,48 @@ fn details(
     {
         write!(line, " value={}", quoted(value)).ok()?;
     }
+    if node["is_protected"] != true {
+        if let Some(range) = node.get("range")
+            && let Ok(range) = serde_json::from_value::<
+                desk_agent_protocol::computer_use::UiRangeValue,
+            >(range.clone())
+        {
+            write!(
+                line,
+                " range={}[{},{}]",
+                range.value, range.minimum, range.maximum
+            )
+            .ok()?;
+            if range.read_only {
+                line.push_str(" readonly");
+            }
+            if let Some(small) = range.small_change {
+                write!(line, " small={small}").ok()?;
+            }
+            if let Some(large) = range.large_change {
+                write!(line, " large={large}").ok()?;
+            }
+        }
+        if let Some(state @ ("collapsed" | "expanded" | "partially_expanded" | "leaf")) =
+            node["expansion"].as_str()
+        {
+            write!(line, " expansion={state}").ok()?;
+        }
+    }
     if let Some(count) = node["collapsed_children"].as_u64().filter(|&c| c > 0) {
         write!(line, " collapsed={count}").ok()?;
     }
     let location = &node["location"];
-    if let Some(win) = location["window"]["id"].as_str() {
+    if let Some(win) = location["window"]["id"].as_str()
+        && Some(win) != shared_window
+    {
         write!(line, " win={win}").ok()?;
     }
     let codes = available_actions(node, adapter, refs)
         .into_iter()
         .map(action_code)
         .collect::<String>();
-    let actions = "itsvrf"
+    let actions = "itsvrfnx"
         .chars()
         .filter(|&c| codes.contains(c))
         .collect::<String>();
@@ -221,10 +254,14 @@ fn group_item(node: &Value) -> Option<(&str, &str)> {
     if node["role"] != "AXStaticText"
         || node["location"]["status"] != "unavailable"
         || node["location"].get("window").is_some()
-        || node.get("enabled").is_some()
-        || node.get("is_protected").is_some()
-        || node.get("supported_actions").is_some()
+        || node.get("enabled").is_some_and(|v| v != "enabled")
+        || node["is_protected"] == true
+        || node
+            .get("supported_actions")
+            .is_some_and(|v| !v.as_array().is_some_and(Vec::is_empty))
         || node.get("native_id").is_some()
+        || node.get("range").is_some()
+        || node.get("expansion").is_some()
         || node.get("toggle_state").is_some()
         || node.get("focused").is_some()
         || node.get("selected").is_some()
@@ -281,7 +318,18 @@ fn render(value: &Value, refs: Option<&UiReferenceState>) -> Option<String> {
     }
     let cut = ui["truncated"].as_bool()?;
     write!(text, " n={} cut={}", nodes.len(), u8::from(cut)).ok()?;
-    if let Some(id) = ui["window_defaults"]["id"].as_str() {
+    if ui["shown_cut"] == true {
+        text.push_str(" shown_cut=1");
+    }
+    let shared_window = nodes
+        .first()
+        .and_then(|node| node["location"]["window"]["id"].as_str())
+        .filter(|id| {
+            (nodes.len() > 1 || ui["focus_node"].is_object())
+                && crate::ui_model_output::observed_nodes(ui)
+                    .all(|n| n["location"]["window"]["id"].as_str() == Some(*id))
+        });
+    if let Some(id) = shared_window {
         write!(text, " win={id}").ok()?;
     }
     if let Some(state @ ("foreground" | "background" | "hidden")) = ui["application_state"].as_str()
@@ -310,14 +358,21 @@ fn render(value: &Value, refs: Option<&UiReferenceState>) -> Option<String> {
             write!(text, " {}", quoted(title)).ok()?;
         }
     }
-    if ui.get("window_discovery_hint").is_some() {
+    if !nodes.is_empty()
+        && nodes
+            .iter()
+            .all(|n| n["object_ref"]["kind"] == "application")
+    {
         text.push_str(
             "\nApplications only. Query windows under the application ID before capture.",
         );
     }
+    if ui["shown_cut"] == true {
+        text.push_str("\nDisplay shortened. Narrow root_id or query; absence is unknown.");
+    }
     if cut {
         text.push_str("\nIncomplete. Narrow root_id, query or roles; absence is unknown.");
-    } else if nodes.is_empty() {
+    } else if nodes.is_empty() && ui["shown_cut"] != true {
         text.push_str("\nNo matching nodes in this scope.");
     }
 
@@ -401,7 +456,14 @@ fn render(value: &Value, refs: Option<&UiReferenceState>) -> Option<String> {
         write!(text, "{id} {}", role(node["role"].as_str()?)).ok()?;
         let ambiguous =
             node["location"]["status"] == "available" && occurrences[&identity(node)] > 1;
-        details(node, adapter, refs, matches == 1 || ambiguous, &mut text)?;
+        details(
+            node,
+            adapter,
+            refs,
+            matches == 1 || ambiguous,
+            shared_window,
+            &mut text,
+        )?;
         if parents[i] {
             stack.push((i, indent));
         }
@@ -429,9 +491,6 @@ fn project(message: &ChatMessage, refs: Option<&UiReferenceState>, view: View) -
         return None;
     }
     let mut value = serde_json::from_str::<Value>(&message.text).ok()?;
-    if view == View::Exact {
-        crate::ui_model_output::expand_references(&mut value);
-    }
     let ui = value.pointer_mut("/ReadContext/DesktopUiInspect")?;
     // A recognized observation must never fall back to the structured payload.
     if sanitize(ui, refs, &message.message_id, view).is_none() {
@@ -446,8 +505,6 @@ fn sanitize(
     source: &str,
     view: View,
 ) -> Option<()> {
-    let enabled_default = ui["node_defaults"]["enabled"] == "enabled";
-    let unprotected_default = ui["node_defaults"]["is_protected"] == false;
     let adapter = serde_json::from_value(ui["adapter"]["kind"].clone()).ok();
     let ui = ui.as_object_mut()?;
     let registered = |id: &Value, prefix: &str| {
@@ -467,12 +524,6 @@ fn sanitize(
     {
         ui.remove("observation_message_id");
     }
-    if ui
-        .get("window_defaults")
-        .is_some_and(|w| !registered(&w["id"], "w"))
-    {
-        ui.remove("window_defaults");
-    }
     if let Some(windows) = ui
         .get_mut("owner_selectable_windows")
         .and_then(Value::as_array_mut)
@@ -484,7 +535,7 @@ fn sanitize(
     ui.get("nodes")?.as_array()?;
     for node in crate::ui_model_output::observed_nodes_mut(ui) {
         let fields = node.as_object_mut()?;
-        if !enabled_default && !fields.contains_key("enabled")
+        if !fields.contains_key("enabled")
             || fields.get("enabled").is_some_and(|v| {
                 !matches!(
                     v.as_str(),
@@ -494,7 +545,7 @@ fn sanitize(
         {
             fields.insert("enabled".into(), "unknown".into());
         }
-        if !unprotected_default && !fields.contains_key("is_protected")
+        if !fields.contains_key("is_protected")
             || fields.get("is_protected").is_some_and(|v| !v.is_boolean())
         {
             fields.insert("is_protected".into(), true.into());
@@ -524,6 +575,8 @@ fn sanitize(
         {
             fields.remove("value");
             fields.remove("editable");
+            fields.remove("range");
+            fields.remove("expansion");
             fields.remove("text_selection");
         }
         if view != View::Tree {
@@ -571,14 +624,158 @@ pub(crate) fn exact_nodes(message: &mut ChatMessage, refs: Option<&UiReferenceSt
     }
 }
 
+pub(crate) const UNAVAILABLE: &str = "UI observation unavailable. Inspect the target again.";
+const MAX_TREE_BYTES: usize = 32 * 1024;
+
+pub(crate) fn display_truncated(text: &str) -> bool {
+    text.lines()
+        .find(|line| line.starts_with("UI "))
+        .is_some_and(|line| line.split_ascii_whitespace().any(|v| v == "shown_cut=1"))
+}
+
+/// History selects from the redacted source, including matches beyond the first display.
+pub(crate) fn render_selected(
+    value: &Value,
+    mut selected: Vec<Value>,
+    refs: Option<&UiReferenceState>,
+) -> Option<String> {
+    let ui = value.pointer("/ReadContext/DesktopUiInspect")?;
+    let original = ui["nodes"].as_array()?;
+    if selected.len() == original.len() {
+        return render(value, refs);
+    }
+    let mut indices = HashMap::new();
+    let mut remaining = original.iter().enumerate();
+    for (new, node) in selected.iter_mut().enumerate() {
+        let (old, _) = remaining.find(|(_, n)| *n == node)?;
+        if let Some(p) = parent(node, old) {
+            if let Some(&index) = indices.get(&p) {
+                node["parent_index"] = Value::from(index);
+            } else {
+                node.as_object_mut()?.remove("parent_index");
+            }
+        }
+        indices.insert(old, new);
+    }
+    let mut value = value.clone();
+    let body = value
+        .pointer_mut("/ReadContext/DesktopUiInspect")?
+        .as_object_mut()?;
+    body.insert("nodes".into(), Value::Array(selected));
+    for field in [
+        "focus_node",
+        "context_edges",
+        "context_ancestors",
+        "owner_selectable_windows",
+    ] {
+        body.remove(field);
+    }
+    render(&value, refs)
+}
+
+fn aliases(value: &Value) -> std::collections::BTreeSet<String> {
+    let ui = &value["ReadContext"]["DesktopUiInspect"];
+    let mut ids = std::collections::BTreeSet::new();
+    let mut add = |id: Option<&str>| {
+        if let Some(id) = id {
+            ids.insert(id.to_owned());
+        }
+    };
+    for w in ui["owner_selectable_windows"]
+        .as_array()
+        .into_iter()
+        .flatten()
+    {
+        add(w["object_ref"]["id"].as_str());
+    }
+    if let Some((rows, _)) = ui["nodes"]
+        .as_array()
+        .and_then(|nodes| layout::rows(ui, nodes))
+    {
+        for n in rows.iter() {
+            add(node_id(n));
+            add(n["location"]["window"]["id"].as_str());
+        }
+    }
+    ids
+}
+
+/// Retain whole rows, including their paths. Render the actual UTF-8 representation
+/// because quoting, grouping and the number of aliases all affect its size.
+fn bounded(value: &mut Value, refs: Option<&UiReferenceState>, limit: usize) -> Option<String> {
+    let full = render(value, refs)?;
+    if full.len() <= limit {
+        return Some(full);
+    }
+    let body = value.pointer_mut("/ReadContext/DesktopUiInspect")?;
+    body["shown_cut"] = true.into();
+    let Value::Array(nodes) = body["nodes"].take() else {
+        return None;
+    };
+    let windows = match body.as_object_mut()?.remove("owner_selectable_windows") {
+        Some(Value::Array(windows)) => windows,
+        _ => Vec::new(),
+    };
+    let edges = body.as_object_mut()?.remove("context_edges");
+    let mut candidate = |n: usize, w: usize| {
+        let body = &mut value["ReadContext"]["DesktopUiInspect"];
+        body["nodes"] = Value::Array(nodes[..n].to_vec());
+        body["owner_selectable_windows"] = Value::Array(windows[..w].to_vec());
+        if let Some(edges) = edges.as_ref().and_then(Value::as_array) {
+            body["context_edges"] = Value::Array(
+                edges
+                    .iter()
+                    .filter(|e| {
+                        ["child", "parent"]
+                            .iter()
+                            .all(|k| e[*k]["node"].as_u64().is_none_or(|i| i < n as u64))
+                    })
+                    .cloned()
+                    .collect(),
+            );
+        }
+        render(value, refs).filter(|s| s.len() <= limit)
+    };
+    // Preserve the main query first. Window-only queries still retain their window list.
+    let count = |total: usize, fits: &mut dyn FnMut(usize) -> bool| {
+        let (mut lo, mut hi) = (0, total);
+        while lo < hi {
+            let mid = lo + (hi - lo).div_ceil(2);
+            if fits(mid) {
+                lo = mid;
+            } else {
+                hi = mid - 1;
+            }
+        }
+        lo
+    };
+    let n = count(nodes.len(), &mut |n| candidate(n, 0).is_some());
+    let w = count(windows.len(), &mut |w| candidate(n, w).is_some());
+    candidate(n, w)
+}
+
 pub(crate) fn format(message: &mut ChatMessage, refs: Option<&UiReferenceState>) -> bool {
-    let Some(value) = project(message, refs, View::Tree) else {
+    format_with_visibility(message, refs, None)
+}
+
+pub(crate) fn format_with_visibility(
+    message: &mut ChatMessage,
+    refs: Option<&UiReferenceState>,
+    visible: Option<&mut std::collections::BTreeSet<String>>,
+) -> bool {
+    let Some(mut value) = project(message, refs, View::Tree) else {
         return false;
     };
-    message.replace_identifiers(
-        render(&value, refs)
-            .unwrap_or_else(|| "UI observation unavailable. Inspect the target again.".into()),
-    );
+    let prefix = refs
+        .and_then(|r| r.evidence_alias(message))
+        .map_or(0, |id| "[evidence_ref=]\n".len() + id.len());
+    let text = bounded(&mut value, refs, MAX_TREE_BYTES.saturating_sub(prefix));
+    if let Some(visible) = visible
+        && text.is_some()
+    {
+        visible.extend(aliases(&value));
+    }
+    message.replace_identifiers(text.unwrap_or_else(|| UNAVAILABLE.into()));
     true
 }
 

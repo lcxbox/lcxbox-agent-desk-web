@@ -108,7 +108,7 @@ impl Store {
         let row = agent_session::Entity::find()
             .filter(agent_session::Column::ConversationId.eq(conversation))
             .filter(agent_session::Column::ActorId.eq(owner))
-            .one(&self.db)
+            .one(&self.db.read())
             .await?
             .ok_or_else(invalid)?;
         let session = PersistedAgentSession::decode_json(&row.state_json).map_err(|_| invalid())?;
@@ -125,7 +125,7 @@ impl Store {
                 .filter(agent_session::Column::ConversationId.eq(root))
                 .filter(agent_session::Column::ActorId.eq(owner))
                 .filter(agent_session::Column::DeviceId.eq(&row.device_id))
-                .one(&self.db)
+                .one(&self.db.read())
                 .await?
                 .ok_or_else(invalid)?;
             let parent =
@@ -233,13 +233,13 @@ impl Store {
             .order_by_desc(review::Column::CreatedAt)
             .order_by_desc(review::Column::CandidateId)
             .limit((limit + 1) as u64)
-            .all(&self.db)
+            .all(&self.db.read())
             .await?;
         let early = events
             .order_by_desc(agent_run_event::Column::ApprovalStatisticsAtMs)
             .order_by_desc(agent_run_event::Column::EventId)
             .limit((limit + 1) as u64)
-            .all(&self.db)
+            .all(&self.db.read())
             .await?;
         let mut records = Vec::new();
         for row in rows {
@@ -348,10 +348,10 @@ impl Store {
         let row = agent_subagent::Entity::find()
             .filter(agent_subagent::Column::ChildConversationId.eq(session))
             .filter(agent_subagent::Column::ActorId.eq(owner))
-            .one(&self.db)
+            .one(&self.db.read())
             .await?;
         match row {
-            Some(row) => crate::agent_subagent_store::summary_on(&self.db, &row)
+            Some(row) => crate::agent_subagent_store::summary_on(&self.db.read(), &row)
                 .await
                 .map(Some),
             None => Ok(None),
@@ -361,7 +361,7 @@ impl Store {
         Ok(agent_subagent::Entity::find()
             .filter(agent_subagent::Column::ChildConversationId.eq(session))
             .filter(agent_subagent::Column::ActorId.eq(owner))
-            .one(&self.db)
+            .one(&self.db.read())
             .await?
             .map(|row| row.name))
     }
@@ -376,7 +376,7 @@ impl Store {
                 owner,
                 true,
             ))
-            .one(&self.db)
+            .one(&self.db.read())
             .await?
             .ok_or_else(invalid)
     }
@@ -391,7 +391,7 @@ impl Store {
             .filter(trace::Column::OwnerId.eq(row.actor_id.clone()))
             .filter(trace::Column::ConversationId.eq(&row.conversation_id))
             .filter(trace::Column::DeviceId.eq(&row.device_id))
-            .one(&self.db)
+            .one(&self.db.read())
             .await?;
         let now = jiff::Timestamp::now().as_millisecond();
         let owner = row.actor_id.clone();
@@ -415,7 +415,7 @@ impl Store {
             .filter(grant::Column::RunId.eq(&row.conversation_id))
             .filter(grant::Column::ActorId.eq(&owner))
             .limit(100)
-            .all(&self.db)
+            .all(&self.db.read())
             .await?;
         for item in grants {
             if let Ok(issued) = serde_json::from_str::<
@@ -463,7 +463,7 @@ impl Store {
                 .filter(goal_event::Column::RunId.eq(&row.conversation_id))
                 .filter(goal_event::Column::EventId.is_in(event_ids))
                 .filter(goal_event::Column::Kind.eq("goal_open_decided"))
-                .one(&self.db)
+                .one(&self.db.read())
                 .await?
             {
                 let decision: desk_diagnose_core::goal::GoalOpenRequestEvent =
@@ -498,7 +498,7 @@ impl Store {
                 desk_diagnose_core::file_scope::transaction::receipt_event_id(&subject, &client_id);
             if let Some(event) = crate::entity::agent_run_event::Entity::find()
                 .filter(crate::entity::agent_run_event::Column::EventId.eq(event_id))
-                .one(&self.db)
+                .one(&self.db.read())
                 .await?
             {
                 let receipt: desk_diagnose_core::file_scope::transaction::FileScopeReceipt =
@@ -527,7 +527,7 @@ impl Store {
                 .filter(work::Column::ConversationId.eq(&row.conversation_id))
                 .filter(work::Column::ActorId.eq(&owner))
                 .filter(work::Column::ToolCallId.eq(&row.source_id))
-                .one(&self.db)
+                .one(&self.db.read())
                 .await?
             {
                 execution_state = Some(if item.result_json.is_none() && item.status == "done" {
@@ -650,7 +650,7 @@ impl Store {
                     owner,
                     true,
                 ))
-                .one(&self.db)
+                .one(&self.db.read())
                 .await?
                 .ok_or_else(invalid)?;
             let values: Vec<ReviewTracking> = event
@@ -711,7 +711,7 @@ impl Store {
         let mut rows = select
             .order_by_asc(part::Column::Sequence)
             .limit(5)
-            .all(&self.db)
+            .all(&self.db.read())
             .await?;
         let more = rows.len() > 4;
         rows.truncate(4);
@@ -815,11 +815,147 @@ impl Store {
             .await?;
         Ok(())
     }
+    async fn has_cleanup_work(
+        &self,
+        settings: &ApprovalTraceSettings,
+        now: i64,
+    ) -> Result<bool, DbErr> {
+        let read_db = self.db.read();
+        let any_trace = trace::Entity::find()
+            .select_only()
+            .column(trace::Column::Id)
+            .filter(trace::Column::Id.ne(QUOTA))
+            .limit(1)
+            .into_tuple::<String>()
+            .one(&read_db)
+            .await?
+            .is_some();
+        if !any_trace {
+            return Ok(false);
+        }
+        let max_ttl_ms = i64::from(settings.retention_days) * 86_400_000;
+        let clamp_needed = trace::Entity::find()
+            .select_only()
+            .column(trace::Column::Id)
+            .filter(trace::Column::Id.ne(QUOTA))
+            .filter(
+                Expr::col(trace::Column::ExpiresAtMs)
+                    .gt(Expr::col(trace::Column::CreatedAtMs).add(max_ttl_ms)),
+            )
+            .limit(1)
+            .into_tuple::<String>()
+            .one(&read_db)
+            .await?
+            .is_some();
+        if clamp_needed {
+            return Ok(true);
+        }
+        let expired_body = trace::Entity::find()
+            .select_only()
+            .column(trace::Column::Id)
+            .filter(trace::Column::Id.ne(QUOTA))
+            .filter(trace::Column::ExpiresAtMs.lte(now))
+            .filter(trace::Column::CapturedBytes.gt(0))
+            .limit(1)
+            .into_tuple::<String>()
+            .one(&read_db)
+            .await?
+            .is_some();
+        if expired_body {
+            return Ok(true);
+        }
+        let budget = settings
+            .storage_budget_bytes
+            .parse::<i64>()
+            .map_err(|_| invalid())?;
+        let quota_bytes = trace::Entity::find_by_id(QUOTA)
+            .select_only()
+            .column(trace::Column::CapturedBytes)
+            .into_tuple::<i64>()
+            .one(&read_db)
+            .await?
+            .unwrap_or(0);
+        if quota_bytes >= budget {
+            let cleanable_over_budget = trace::Entity::find()
+                .select_only()
+                .column(trace::Column::Id)
+                .filter(trace::Column::Id.ne(QUOTA))
+                .filter(trace::Column::RecordingState.ne("collecting"))
+                .filter(trace::Column::CapturedBytes.gt(0))
+                .limit(1)
+                .into_tuple::<String>()
+                .one(&read_db)
+                .await?
+                .is_some();
+            if cleanable_over_budget {
+                return Ok(true);
+            }
+        }
+        let orphan = trace::Entity::find()
+            .select_only()
+            .column(trace::Column::Id)
+            .filter(trace::Column::Id.ne(QUOTA))
+            .filter(
+                Condition::any()
+                    .add(
+                        trace::Column::ConversationId.not_in_subquery(
+                            agent_session::Entity::find()
+                                .select_only()
+                                .column(agent_session::Column::ConversationId)
+                                .into_query(),
+                        ),
+                    )
+                    .add(
+                        Condition::all()
+                            .add(trace::Column::RootConversationId.is_not_null())
+                            .add(
+                                trace::Column::RootConversationId.not_in_subquery(
+                                    agent_session::Entity::find()
+                                        .select_only()
+                                        .column(agent_session::Column::ConversationId)
+                                        .into_query(),
+                                ),
+                            ),
+                    ),
+            )
+            .limit(1)
+            .into_tuple::<String>()
+            .one(&read_db)
+            .await?
+            .is_some();
+        if orphan {
+            return Ok(true);
+        }
+        let retired = trace::Entity::find()
+            .select_only()
+            .column(trace::Column::Id)
+            .filter(trace::Column::Id.ne(QUOTA))
+            .filter(trace::Column::CapturedBytes.eq(0))
+            .filter(trace::Column::ExpiresAtMs.lte(now))
+            .filter(
+                trace::Column::Id.not_in_subquery(
+                    review::Entity::find()
+                        .select_only()
+                        .column(review::Column::CandidateId)
+                        .into_query(),
+                ),
+            )
+            .limit(1)
+            .into_tuple::<String>()
+            .one(&read_db)
+            .await?
+            .is_some();
+        Ok(retired)
+    }
+
     pub async fn cleanup(&self) -> Result<(), DbErr> {
         let settings = load_settings(&self.db).await?;
-        let txn = self.db.begin().await?;
-        self.quota(&txn).await?;
         let now = jiff::Timestamp::now().as_millisecond();
+        if !self.has_cleanup_work(&settings, now).await? {
+            return Ok(());
+        }
+        let txn = crate::db::begin_write(&self.db, trace::Entity).await?;
+        self.quota(&txn).await?;
         trace::Entity::update_many()
             .col_expr(
                 trace::Column::ExpiresAtMs,
@@ -922,6 +1058,7 @@ impl Store {
     pub async fn run_maintenance(self) {
         let mut reviews_after = 0i64;
         let mut events_after = 0i64;
+        tokio::time::sleep(std::time::Duration::from_secs(10)).await;
         loop {
             // Replaying committed source metadata is safe on every node: the metric
             // store owns shared deduplication and atomic contribution replacement.
@@ -938,12 +1075,13 @@ impl Store {
         events_after: &mut i64,
     ) -> Result<(), DbErr> {
         let now = jiff::Timestamp::now().as_millisecond();
+        let read_db = self.db.read();
         let rows = review::Entity::find()
             .filter(review::Column::Id.gt(*reviews_after))
             .filter(review::Column::StatisticsJson.is_not_null())
             .order_by_asc(review::Column::Id)
             .limit(200)
-            .all(&self.db)
+            .all(&read_db)
             .await?;
         *reviews_after = rows.last().map_or(0, |v| v.id);
         for row in rows {
@@ -969,7 +1107,7 @@ impl Store {
             .filter(agent_run_event::Column::ApprovalStatisticsJson.is_not_null())
             .order_by_asc(agent_run_event::Column::Id)
             .limit(200)
-            .all(&self.db)
+            .all(&read_db)
             .await?;
         *events_after = rows.last().map_or(0, |v| v.id);
         for row in rows {

@@ -24,6 +24,20 @@ pub(crate) struct PreparedModelData {
     policy: AgentDataPolicy,
 }
 
+impl PreparedModelData {
+    /// Reuse the decoded session only when the re-selected row is byte-identical.
+    pub(crate) fn reuse_session(
+        &self,
+        fresh: &agent_session::Model,
+    ) -> Option<&PersistedAgentSession> {
+        (fresh.id == self.row.id
+            && fresh.version == self.row.version
+            && fresh.lease_token == self.row.lease_token
+            && fresh.state_json == self.row.state_json)
+            .then_some(self.session.as_ref())
+    }
+}
+
 /// Hold the actual config snapshot and SQLite writer fence through dispatch.
 /// The final read below is separate: one transaction is not one read snapshot.
 pub(crate) async fn prepare_on(
@@ -133,7 +147,10 @@ pub(crate) fn authorize_on<'a>(
         {
             return Err(AgentStoreError::Inaccessible);
         }
-        let (audit, inputs, input_snapshot) = crate::model_egress_store::receipt_inputs(&native)?;
+        let decoded = Box::new(crate::model_egress_store::DecodedReceipt::decode(&native)?);
+        let audit = &decoded.audit;
+        let inputs = &decoded.inputs;
+        let input_snapshot = &decoded.input_snapshot;
         desk_diagnose_core::future::boxed(|| {
             desk_agent_data_store::issue_events::supplements::verify_model_material_on(
                 db,
@@ -163,7 +180,7 @@ pub(crate) fn authorize_on<'a>(
             deadline = deadline.min(until);
         }
         if let Some(until) = desk_diagnose_core::future::boxed(|| {
-            super::prior_outputs::validate_on(db, &prepared.session, &input_snapshot, now)
+            super::prior_outputs::validate_on(db, &prepared.session, input_snapshot, now)
         })
         .await?
         {
@@ -176,7 +193,7 @@ pub(crate) fn authorize_on<'a>(
                 .ok_or(AgentStoreError::Inaccessible)?;
             source
                 .proof
-                .validate_direct_selection(&prepared.session, request, &inputs)
+                .validate_direct_selection(&prepared.session, request, inputs)
                 .map_err(AgentStoreError::Invalid)?;
             if source.proof.kind
                 == desk_diagnose_core::ai_agent::read_projection::ReadProjectionKind::Tool
@@ -250,7 +267,13 @@ pub(crate) fn authorize_on<'a>(
         )
         .map_err(AgentStoreError::Invalid)?;
         desk_diagnose_core::future::boxed(|| {
-            super::native_export::record_sealed_call_on(db, &set, &grants, &prepared.policy)
+            super::native_export::record_sealed_call_reusing_on(
+                db,
+                &set,
+                &grants,
+                &prepared.policy,
+                Some(&decoded),
+            )
         })
         .await?;
         if deadline <= jiff::Timestamp::now().as_millisecond() as u64 {

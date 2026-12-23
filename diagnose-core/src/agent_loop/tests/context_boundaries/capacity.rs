@@ -618,7 +618,160 @@ async fn ui_fifty_observations(maximum: usize, folded: bool) {
 }
 
 #[tokio::test]
+async fn changed_queries_compare_tree_and_request_bytes_per_model_call() {
+    use crate::agent_loop::{
+        assemble_context_request,
+        pressure::{sync_projection, try_fit},
+    };
+    use crate::conversation_history::conversation_history_tool_registry;
+    use crate::model_context::ui_latest::tests::batch;
+
+    // Synthetic trace with 25 inspections across 22 model calls on one window.
+    // Compare the same delivered prefix with and without a history lookup quota.
+    let maximum = 128000;
+    let policy = capacity_model(maximum)
+        .context_policy(crate::model_capability::ModelRequirements::TEXT_ONLY)
+        .await
+        .unwrap()
+        .with_request_overhead_bytes(4096)
+        .unwrap();
+    let mut session = crate::file_handles::tests::session();
+    let store = MemSession::default();
+    let tools = RecordingTools {
+        calls: Rc::new(RefCell::new(vec![])),
+        reply: String::new(),
+    };
+    let reg = conversation_history_tool_registry();
+    let clock = || "2026-06-20T00:00:01Z".to_string();
+    let mut totals = [[0usize; 2]; 2];
+    let mut raw = 0;
+    for step in 1..=22 {
+        // The preparation loop guard belongs to one model call.
+        let model = capacity_model(maximum);
+        let dependencies = deps(&store, &model, &tools, &reg, &clock);
+        let start = session.conversation.len();
+        let count = if matches!(step, 4 | 9 | 22) { 2 } else { 1 };
+        for item in 0..count {
+            let id = format!("receipt-capacity-query-{step}-{item}");
+            let mut messages = batch(&policy, &id, "main", json!({"query":id}), true);
+            raw += messages[1].text.len();
+            if item > 0 {
+                session.conversation[start]
+                    .tool_calls
+                    .append(&mut messages.remove(0).tool_calls);
+            }
+            session.conversation.extend(messages);
+        }
+        session.observe_references().unwrap();
+        let mut template = ModelRequest::text_only(
+            vec![ChatMessage::public_system("sys", "test")],
+            ResponseFormatSpec::None,
+        );
+        template.ui_references = Some(session.ui_references.clone());
+        template.result_locators = crate::result_model_ids::locators(&session.conversation);
+        let ContextBuildPlan::Ready(initial) = crate::model_context::replay_plan(
+            &session.conversation,
+            &session.model_context_state,
+            &policy,
+            1,
+            Default::default(),
+        )
+        .unwrap() else {
+            panic!()
+        };
+        session.model_context_state = initial.next_state;
+        let active = &mut session.model_context_state.entries[0].tools.active;
+        for m in session.conversation[..start]
+            .iter()
+            .filter(|m| m.role == ChatRole::Tool)
+        {
+            active.insert(m.message_id.clone(), Default::default());
+        }
+        let measure = |quota| {
+            let Some(ContextBuildPlan::Ready(ready)) = try_fit(
+                &dependencies,
+                &session,
+                &session.model_context_state,
+                &policy,
+                &template,
+                &session.context_protection_set(),
+                &Default::default(),
+                Some(quota),
+            )
+            .unwrap() else {
+                panic!()
+            };
+            let mut request = assemble_context_request(
+                &template,
+                &ready.view,
+                &session,
+                None,
+                &session.ui_references,
+                &Default::default(),
+                0,
+                policy.history_context_bytes(),
+            )
+            .unwrap()
+            .request;
+            sync_projection(&mut request, &reg, &ready.view, true);
+            let prepared = model.prepare_request(&request).unwrap().unwrap();
+            prepared.require_fit().unwrap();
+            let size = prepared.context_bytes;
+            request.preparation = Some(Box::new(prepared));
+            ModelRequestPreparation::verify_send(&model.body(&request), &request, maximum).unwrap();
+            let projected = project_request(&request);
+            let results = projected
+                .messages
+                .iter()
+                .filter(|m| m.role == ChatRole::Tool)
+                .collect::<Vec<_>>();
+            let visible = results
+                .iter()
+                .filter(|m| m.text.contains("Button "))
+                .count();
+            let usage = [results.iter().map(|m| m.text.len()).sum::<usize>(), size];
+            assert!(
+                results
+                    .iter()
+                    .rev()
+                    .take(count)
+                    .all(|m| m.text.contains(&format!("Button {}", m.message_id)))
+            );
+            if quota == 0 {
+                assert_eq!(visible, results.len());
+            } else if step == 22 {
+                assert_eq!((results.len(), visible), (25, 2));
+                assert!(
+                    results[..23]
+                        .iter()
+                        .all(|m| m.text.contains("root_requeried"))
+                );
+            }
+            usage
+        };
+        let pair = [measure(0), measure(1)];
+        eprintln!("UI batch {step}: [tool text, request] bytes full vs root {pair:?}");
+        assert!(pair[1][1] <= pair[0][1]);
+        for (total, usage) in totals.iter_mut().zip(pair) {
+            total[0] += usage[0];
+            total[1] += usage[1];
+        }
+        for m in &mut session.conversation[start + 1..] {
+            m.sent_model_output = Some(crate::chat::SentModelOutput::Identical);
+        }
+    }
+    eprintln!("UI raw={raw} cumulative [tool text, request] full vs root {totals:?}");
+    assert!(totals[1][0] < totals[0][0] && totals[1][1] < totals[0][1]);
+}
+
+#[tokio::test]
 async fn overview_receipt_must_pay_for_enabling_recall_on_the_wire() {
+    for truncated in [true, false] {
+        check_ui_recall_cost(truncated).await;
+    }
+}
+
+async fn check_ui_recall_cost(truncated: bool) {
     use crate::conversation_history::conversation_history_tool_registry;
     use crate::model_context::{tool_history::Replay, ui_latest::tests::batch};
     let maximum = 256000;
@@ -644,7 +797,7 @@ async fn overview_receipt_must_pay_for_enabling_recall_on_the_wire() {
         let id = format!("receipt-capacity-overview-{step}");
         session
             .conversation
-            .extend(batch(&policy, &id, "main", json!({}), false));
+            .extend(batch(&policy, &id, "main", json!({}), truncated));
         session.conversation.last_mut().unwrap().sent_model_output =
             Some(crate::chat::SentModelOutput::Identical);
     }
@@ -694,10 +847,13 @@ async fn overview_receipt_must_pay_for_enabling_recall_on_the_wire() {
             panic!("expected a prepared view")
         };
         let mode = &ready.view.tools.active[old].replay;
-        assert_eq!(
-            matches!(mode, Replay::UiReceipt(_)),
-            already_exposed,
-            "{mode:?}"
-        );
+        use crate::model_context::tool_history::UiReceiptReason;
+        let expected = match (already_exposed, truncated) {
+            (true, true) => Replay::UiReceipt(UiReceiptReason::RootRequeried),
+            (true, false) => Replay::UiReceipt(UiReceiptReason::Superseded),
+            (false, true) => Replay::Full,
+            (false, false) => Replay::Observation,
+        };
+        assert_eq!(mode, &expected);
     }
 }

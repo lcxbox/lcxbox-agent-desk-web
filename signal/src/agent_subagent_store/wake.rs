@@ -155,7 +155,7 @@ impl SubAgentStore {
         actor: &str,
         device: &str,
     ) -> Result<Box<PersistedAgentSession>, DbErr> {
-        parent_on(&self.db, root, actor, device).await
+        parent_on(&self.db.read(), root, actor, device).await
     }
 
     #[cfg(test)]

@@ -2225,7 +2225,7 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                     &session.conversation,
                 );
                 let sent_tool_outputs =
-                    (!sent_tool_outputs.is_empty()).then(|| Box::new(sent_tool_outputs));
+                    (!sent_tool_outputs.0.is_empty()).then(|| Box::new(sent_tool_outputs));
                 let authorized_shown_pending_ids = if work_state_message_id
                     .as_deref()
                     .is_some_and(|id| request_message_ids.contains(id))
@@ -2917,7 +2917,11 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                             )?;
                         }
                         let projected_tool_events = sent_tool_outputs
-                            .map(|items| apply_sent_tool_outputs(&mut staged.conversation, *items))
+                            .map(|items| {
+                                let (outputs, visible) = *items;
+                                staged.ui_references.commit_visible_ui(&visible);
+                                apply_sent_tool_outputs(&mut staged.conversation, outputs)
+                            })
                             .unwrap_or_default();
                         crate::conversation_attachment::model_read::mark_consumed(
                             &mut staged.conversation,

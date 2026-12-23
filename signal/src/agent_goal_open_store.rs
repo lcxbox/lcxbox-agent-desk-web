@@ -661,7 +661,7 @@ pub async fn expire_due(
         .filter(request_row::Column::ExpiresAt.lte(as_i64(now_ms)?))
         .order_by_asc(request_row::Column::ExpiresAt)
         .limit(limit)
-        .all(db)
+        .all(&db.read())
         .await?;
     for row in rows {
         if let Err(error) = decide_for_subject(

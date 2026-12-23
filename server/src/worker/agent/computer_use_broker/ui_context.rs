@@ -39,9 +39,6 @@ pub(super) struct ObservationContext<'a> {
 impl ObservationContext<'_> {
     fn fits(&self, output: &UiInspectOutput) -> bool {
         inspect_output_serialized_len(output).is_ok_and(|n| n <= self.byte_limit)
-            && serde_json::to_vec(output).is_ok_and(|v| {
-                v.len() <= desk_diagnose_core::conversation_attachment::MAX_JSON_BYTES
-            })
     }
 
     fn slots(&self, output: &UiInspectOutput) -> usize {
@@ -112,6 +109,8 @@ impl ComputerUseBroker {
             is_protected: node.is_protected,
             enabled: node.enabled,
             toggle_state: node.toggle_state,
+            range: node.range,
+            expansion: node.expansion,
             focused: node.focused,
             selected: node.selected,
             text_selection: node.text_selection,
@@ -453,6 +452,8 @@ mod tests {
             is_protected: false,
             enabled: UiEnabledState::Enabled,
             toggle_state: None,
+            range: None,
+            expansion: None,
             focused: focused.then_some(true),
             selected: None,
             text_selection: focused.then_some(UiTextSelection::Range),

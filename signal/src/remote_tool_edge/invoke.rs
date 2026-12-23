@@ -195,6 +195,7 @@ impl SignalAiAgentTools {
             call,
             &mut input,
             limits,
+            desk_diagnose_core::provider_preflight::read::limits::UI_REMOTE_ENVELOPE_BYTES,
         )?;
         let candidates = match &input {
             OperationInput::ReadContext(ReadContextInput {
@@ -428,7 +429,18 @@ impl SignalAiAgentTools {
                     directory_registration: false,
                     authorization: None,
                     format: desk_diagnose_core::seam::ToolOutputFormat::operation(&value),
-                    content: serde_json::to_string(&value).unwrap_or_else(|_| "{}".into()),
+                    content: serde_json::to_string(&value).map_err(|_| {
+                        ProviderInvokeError::known(
+                            error(
+                                AgentErrorKind::Internal,
+                                "operation result serialization failed",
+                                false,
+                                true,
+                            ),
+                            CapabilityDispatchOutcome::Succeeded,
+                            result_digest_sha256.clone(),
+                        )
+                    })?,
                     image_data_url: output.image.map(|image| image.data_url),
                     document_preview: output.document_preview,
                 };
@@ -445,19 +457,6 @@ impl SignalAiAgentTools {
                         result_digest_sha256.clone(),
                     )
                 })?;
-                output.content =
-                    desk_diagnose_core::ui_model_output::serialize(&value).map_err(|_| {
-                        ProviderInvokeError::known(
-                            error(
-                                AgentErrorKind::Internal,
-                                "UI output serialization failed",
-                                false,
-                                true,
-                            ),
-                            CapabilityDispatchOutcome::Succeeded,
-                            result_digest_sha256.clone(),
-                        )
-                    })?;
                 if let Some(candidates) = candidates {
                     desk_diagnose_core::ui_retirement::extract(&mut output, &candidates).map_err(
                         |error| {
@@ -483,6 +482,62 @@ impl SignalAiAgentTools {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn ui_read_reserves_only_the_remote_result_envelope_from_the_grant() {
+        use desk_diagnose_core::provider_preflight::read::limits::{
+            UI_REMOTE_ENVELOPE_BYTES, bind,
+        };
+        let registry = desk_diagnose_core::ai_agent::ai_agent_provider_registry();
+        let limits = CapabilityGrantLimits {
+            max_bytes_per_call: 65_536,
+            max_items_per_call: 128,
+            max_calls: 1,
+        };
+        let output = RemoteToolOutput {
+            outcome: AgentOutcome::Ok(
+                serde_json::from_value(serde_json::json!({
+                    "ReadContext": {"DesktopUiInspect":{
+                        "snapshot_id":"sample","adapter":{"kind":"windows_uia","version":"1"},
+                        "nodes":[],"truncated":false
+                    }}
+                }))
+                .unwrap(),
+            ),
+            image: None,
+            document_preview: None,
+            document_preview_page: None,
+        };
+        let AgentOutcome::Ok(typed) = &output.outcome else {
+            unreachable!()
+        };
+        let overhead =
+            serde_json::to_vec(&output).unwrap().len() - serde_json::to_vec(typed).unwrap().len();
+        for requested in [32_768_usize, 65_536, 262_144] {
+            let call = ToolCall {
+                name: "inspect_desktop_ui".into(),
+                id: "read".into(),
+                arguments_json: serde_json::json!({"query":"Save", "max_bytes":requested})
+                    .to_string(),
+            };
+            let (_, mut input) = build_read_operation(&call).unwrap();
+            bind(
+                &registry,
+                &call,
+                &mut input,
+                &limits,
+                UI_REMOTE_ENVELOPE_BYTES,
+            )
+            .unwrap();
+            let OperationInput::ReadContext(ReadContextInput {
+                kind: ContextKind::DesktopUiInspect(params),
+            }) = input
+            else {
+                panic!("expected UI read")
+            };
+            assert_eq!(params.max_bytes as usize, requested.min(65_536 - overhead));
+        }
+    }
+
     #[test]
     fn dropping_wait_registration_detaches_the_old_response() {
         let store = SignalRemoteToolPendingStore::default();

@@ -525,7 +525,7 @@ impl SignalCapabilityGrantStore {
                 .order_by_desc(agent_action_item::Column::Id)
                 .limit(1)
                 .into_tuple::<i64>()
-                .one(&self.db)
+                .one(&self.db.read())
                 .await
         })
         .await?
@@ -548,7 +548,7 @@ impl SignalCapabilityGrantStore {
                     )
                     .order_by_asc(agent_action_item::Column::Id)
                     .limit(128)
-                    .all(&self.db)
+                    .all(&self.db.read())
                     .await
             })
             .await?;
@@ -661,13 +661,13 @@ impl SignalCapabilityGrantStore {
                     .is_in([DISPATCH_OUTBOX_SENDING, DISPATCH_OUTBOX_OUTCOME_UNKNOWN]),
             )
             .order_by_asc(agent_capability_dispatch_outbox::Column::Id)
-            .all(&self.db)
+            .all(&self.db.read())
             .await?;
         for outbox in outboxes {
             let result = async {
-                let txn = self.db.begin().await?;
+                let txn = self.db.read().begin().await?;
                 let original = original_on(&txn, &outbox.dispatch_id).await;
-                txn.rollback().await?;
+                let _ = txn.rollback().await;
                 let computer_original = original?;
                 let (outbox, work, payload) = computer_original.as_ref();
                 let binding = bound(outbox, work, payload)?;

@@ -17,6 +17,72 @@ fn tree(nodes: Value) -> String {
 }
 
 #[test]
+fn tree_limit_counts_utf8_and_the_whole_last_row() {
+    let mut value = json!({"ReadContext":{"DesktopUiInspect":{"nodes":[
+        {"role":"button","name":"标题","element_id":"e1"},
+        {"role":"button","name":"目标","element_id":"e2","parent_index":0}
+    ],"truncated":false}}});
+    let remaining = MAX_TREE_BYTES - render(&value, None).unwrap().len();
+    value["ReadContext"]["DesktopUiInspect"]["nodes"][1]["name"] =
+        format!("目标{}", "x".repeat(remaining)).into();
+    for extra in [0, 1] {
+        let output = bounded(&mut value.clone(), None, MAX_TREE_BYTES + extra).unwrap();
+        assert_eq!(output.len(), MAX_TREE_BYTES);
+        assert!(!display_truncated(&output));
+        assert!(output.contains("e2 button"));
+    }
+    let output = bounded(&mut value, None, MAX_TREE_BYTES - 1).unwrap();
+    assert!(display_truncated(&output));
+    assert!(output.contains("e1 button") && !output.contains("目标"));
+    assert!(output.contains("n=1 cut=0"));
+}
+
+#[test]
+fn hidden_alias_is_unusable_until_a_later_visible_inspection() {
+    let mut req = ui_latest();
+    let m = req.messages.last_mut().unwrap();
+    let mut raw: Value = serde_json::from_str(&m.text).unwrap();
+    let nodes = raw["ReadContext"]["DesktopUiInspect"]["nodes"]
+        .as_array_mut()
+        .unwrap();
+    let mut hidden = nodes[0].clone();
+    hidden["name"] = "假名 e3".repeat(5000).into();
+    hidden["element_id"] = "third".into();
+    hidden["object_ref"]["token"] = "third".into();
+    hidden["is_protected"] = false.into();
+    hidden["supported_actions"] = json!(["invoke"]);
+    nodes[0]["name"] = "e3".into();
+    nodes.push(hidden);
+    m.replace_identifiers(raw.to_string());
+    let sent = std::collections::HashSet::from([m.message_id.clone()]);
+    let mut refs = UiReferenceState::default();
+    refs.observe(&req.messages).unwrap();
+    refs.register_message_ids(["receipt-prior", "receipt-current"])
+        .unwrap();
+    req.ui_references = Some(refs.clone());
+    let (outputs, shown) =
+        crate::ui_model_ids::extract_first_sent_tool_outputs(&req, &sent, &req.messages);
+    let text = outputs[0].1.projected_text().unwrap();
+    assert!(display_truncated(text) && text.len() <= MAX_TREE_BYTES);
+    assert!(text.contains("e2 button") && !text.contains("假名"));
+    refs.commit_visible_ui(&shown);
+    let can_query = |refs: &UiReferenceState, id: &str| {
+        refs.expand_arguments(INSPECT_DESKTOP_UI, &mut json!({"root_id":id}), &mut vec![])
+            .is_ok()
+    };
+    assert!(can_query(&refs, "e2"));
+    assert!(!can_query(&refs, "e3"));
+    let mut restored: UiReferenceState =
+        serde_json::from_str(&serde_json::to_string(&refs).unwrap()).unwrap();
+    assert!(!can_query(&restored, "e3"));
+    restored.commit_visible_ui(&std::collections::BTreeMap::from([(
+        "receipt-current".into(),
+        std::collections::BTreeSet::from(["e2".into(), "e3".into()]),
+    )]));
+    assert!(can_query(&restored, "e3"));
+}
+
+#[test]
 fn repeated_labels_preserve_every_id_value_and_real_parent() {
     let mut nodes = vec![
         json!({"element_id":"e1","role":"AXGroup","name":"A"}),
@@ -56,6 +122,20 @@ fn repeated_labels_preserve_every_id_value_and_real_parent() {
             split.contains("e4 StaticText") && !split.contains("e4="),
             "{split}"
         );
+    }
+}
+
+#[test]
+fn range_and_expansion_preserve_display_values_without_leaking_protected_states() {
+    let mut node = json!({"element_id":"e1","role":"slider","enabled":"enabled","is_protected":false,"value":"level 2","range":{"minimum":-10,"maximum":100,"value":37.5,"read_only":false,"small_change":0.5},"expansion":"partially_expanded","supported_actions":["set_expanded","set_range_value"]});
+    let rendered = tree(json!([node]));
+    assert!(rendered.contains("range=37.5[-10,100] small=0.5 expansion=partially_expanded"));
+    assert!(rendered.contains("+nx"));
+    assert!(rendered.contains("level 2"));
+    node["is_protected"] = json!(true);
+    let hidden = tree(json!([node]));
+    for content in ["range=", "expansion=", "37.5", "level 2", "+nx"] {
+        assert!(!hidden.contains(content));
     }
 }
 
@@ -143,12 +223,13 @@ fn enabled_evidence_gates_tree_exact_and_compression_on_the_same_observation() {
                     if usage == ModelUseCase::Agent {
                         exact_nodes(&mut projected, req.ui_references.as_ref());
                     }
-                    let mut value: Value = serde_json::from_str(&projected.text).unwrap();
+                    let value: Value = serde_json::from_str(&projected.text).unwrap();
                     if usage == ModelUseCase::ContextCompression {
                         let compact = &value["ReadContext"]["DesktopUiInspect"]["nodes"][0];
                         assert_eq!(compact.get("supported_actions").is_some(), eligible);
-                        assert_eq!(compact.get("enabled").is_none(), state == "enabled");
-                        crate::ui_model_output::expand_references(&mut value);
+                        if !eligible {
+                            continue;
+                        }
                     }
                     let result = &value["ReadContext"]["DesktopUiInspect"]["nodes"][0];
                     assert_eq!(
@@ -180,7 +261,7 @@ fn incomplete_empty_catalog_and_folded_results_remain_distinct() {
             && !output.contains("No matching")
     );
     assert!(output.contains(r#"window w5 "A\nB""#) && output.contains(r#""visited_nodes":3"#));
-    let app = json!({"ReadContext":{"DesktopUiInspect":{"nodes":[{"object_ref":{"id":"a3"},"role":"AXApplication","application_state":"background","collapsed_children":8,"location":{"status":"outside_visible_area"}}],"truncated":false,"window_discovery_hint":"hint"}}});
+    let app = json!({"ReadContext":{"DesktopUiInspect":{"nodes":[{"object_ref":{"id":"a3","kind":"application"},"role":"AXApplication","application_state":"background","collapsed_children":8,"location":{"status":"outside_visible_area"}}],"truncated":false}}});
     let output = render(&app, None).unwrap();
     assert!(
         output.contains("Applications only")
@@ -242,7 +323,7 @@ fn preview_missing_aliases_redaction_and_non_agent_egress() {
 }
 
 #[test]
-fn oversized_originals_fail_even_when_the_compact_json_would_fit() {
+fn ui_source_and_display_have_independent_limits() {
     let request = ui_latest();
     let mut raw: Value = serde_json::from_str(&request.messages.last().unwrap().text).unwrap();
     let ui = &mut raw["ReadContext"]["DesktopUiInspect"];
@@ -260,16 +341,19 @@ fn oversized_originals_fail_even_when_the_compact_json_would_fit() {
                 })
                 .collect(),
         );
-        let output = crate::ui_model_output::deserialize(
-            &json!({"ReadContext":{"DesktopUiInspect":ui}}).to_string(),
-        )
-        .unwrap();
-        let compact = crate::ui_model_output::serialize(&output).unwrap();
-        assert!(compact.len() < 32768);
-        assert_eq!(
-            crate::ui_model_output::deserialize(&compact).unwrap(),
-            output
-        );
+        let wrap = |ui: &Value| {
+            serde_json::from_value::<desk_agent_protocol::OperationOutput>(
+                json!({"ReadContext":{"DesktopUiInspect":ui}}),
+            )
+            .unwrap()
+        };
+        let output = wrap(ui);
+        assert!(serde_json::to_vec(&output).unwrap().len() > MAX_TREE_BYTES);
+        crate::conversation_attachment::source::validate_output(&output).unwrap();
+        let mut projected = json!({"ReadContext":{"DesktopUiInspect":ui}});
+        assert!(bounded(&mut projected, None, MAX_TREE_BYTES).unwrap().len() < MAX_TREE_BYTES);
+        ui["nodes"][0]["name"] = "x".repeat(256 * 1024).into();
+        let output = wrap(ui);
         let err = crate::conversation_attachment::source::validate_output(&output).unwrap_err();
         assert_eq!(
             err.kind,
@@ -295,7 +379,7 @@ fn invalid_shape_and_wrong_source_do_not_expose_references() {
     );
     assert!(format(&mut m, refs));
     assert!(m.text.contains("unavailable") && !m.text.contains("private"));
-    let mut ui = json!({"nodes":[{"object_ref":{"id":"e1","kind":"ui_element"},"value":"from-another-observation"},{"element_id":"e2"}],"window_defaults":{"id":"raw-window","kind":"window"},"owner_selectable_windows":[{"object_ref":{"id":"raw-window"}}]});
+    let mut ui = json!({"nodes":[{"object_ref":{"id":"e1","kind":"ui_element"},"value":"from-another-observation"},{"element_id":"e2","location":{"window":{"id":"raw-window","kind":"window"}}}],"owner_selectable_windows":[{"object_ref":{"id":"raw-window"}}]});
     sanitize(&mut ui, refs, &m.message_id, View::Exact).unwrap();
     assert_eq!(ui["nodes"][1]["element_id"], "e2");
     for omitted in ["raw-window", "from-another-observation", "e1"] {
@@ -304,7 +388,7 @@ fn invalid_shape_and_wrong_source_do_not_expose_references() {
 }
 
 #[test]
-fn precise_history_restores_window_and_node_defaults() {
+fn precise_history_retains_explicit_window_and_node_fields() {
     let mut req = ui_latest();
     let m = req.messages.last_mut().unwrap();
     let mut raw: Value = serde_json::from_str(&m.text).unwrap();
@@ -404,10 +488,11 @@ fn focus_and_scope_round_trip_and_project_without_promoting_an_extra_match() {
                 .unwrap()
                 .push(json!({"child":{"node":0},"parent":{"ancestor":0}}));
         }
-        let typed = crate::ui_model_output::deserialize(&raw.to_string()).unwrap();
-        let serialized = crate::ui_model_output::serialize(&typed).unwrap();
+        let typed =
+            serde_json::from_str::<desk_agent_protocol::OperationOutput>(&raw.to_string()).unwrap();
+        let serialized = serde_json::to_string(&typed).unwrap();
         assert_eq!(
-            crate::ui_model_output::deserialize(&serialized).unwrap(),
+            serde_json::from_str::<desk_agent_protocol::OperationOutput>(&serialized).unwrap(),
             typed
         );
         current.replace_identifiers(serialized);
@@ -533,14 +618,13 @@ fn display_edges_preserve_match_order_and_only_group_within_the_same_branch() {
 
 #[test]
 fn separate_windows_do_not_share_a_window_default_or_a_focus_parent() {
-    let mut observation = json!({"ReadContext":{"DesktopUiInspect":{
+    let observation = json!({"ReadContext":{"DesktopUiInspect":{
         "truncated":false,"application_state":"foreground","nodes":[
         {"element_id":"e1","role":"AXButton","location":{"window":{"id":"w1"}}},
         {"element_id":"e2","role":"AXButton","location":{"window":{"id":"w1"}}}],
         "focus_node":{"element_id":"e3","role":"AXTextField","focused":true,"location":{"window":{"id":"w2"}}},
         "context_ancestors":[{"object_ref":{"id":"e4"},"role":"AXPopover"}],
         "context_edges":[{"child":"focus","parent":{"ancestor":0}}]}}});
-    crate::ui_model_output::compact_model_windows(&mut observation);
     let text = render(&observation, None).unwrap();
     assert_eq!(
         text.lines().next(),

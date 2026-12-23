@@ -26,15 +26,7 @@ pub(super) fn collect(
     selection: Option<&str>,
     matcher: super::UiMatcher,
     tuning: desk_ipc_protocol::message::UiAncestorTuning,
-) -> Result<
-    (
-        CollectedUiTree,
-        ComputerUseAdapterKind,
-        &'static str,
-        &'static str,
-    ),
-    AgentError,
-> {
+) -> Result<(CollectedUiTree, ComputerUseAdapterKind, &'static str), AgentError> {
     let (kind, version) = adapter();
     let mut tree = implementation::collect(application, params, selection, matcher, tuning)?;
     // The broker may fold a collection whose focused child was visited here.
@@ -59,5 +51,5 @@ pub(super) fn collect(
             tree.focus_node = Some(Box::new(node.clone()));
         }
     }
-    Ok((tree, kind, version, version))
+    Ok((tree, kind, version))
 }

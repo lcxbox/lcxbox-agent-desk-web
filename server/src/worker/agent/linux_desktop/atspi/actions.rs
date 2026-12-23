@@ -96,7 +96,10 @@ async fn validate(bus: &Bus, object: &Object, action: &UiSemanticAction) -> Resu
         UiSemanticAction::SetValue { value } if value.len() <= 65536 && !value.contains('\0') => {
             UiSemanticActionKind::SetValue
         }
-        UiSemanticAction::SetValue { .. } | UiSemanticAction::Scroll { .. } => {
+        UiSemanticAction::SetValue { .. }
+        | UiSemanticAction::SetRangeValue { .. }
+        | UiSemanticAction::SetExpanded { .. }
+        | UiSemanticAction::Scroll { .. } => {
             return Err(error("AT-SPI action is unsupported or exceeds its bound"));
         }
     };
@@ -298,8 +301,8 @@ pub(crate) fn apply_action(
                         .await
                         .map_err(error)
                 }
-                UiSemanticAction::Scroll { .. } => {
-                    return Err(error("AT-SPI scroll is unsupported"));
+                UiSemanticAction::SetRangeValue { .. } | UiSemanticAction::SetExpanded { .. } | UiSemanticAction::Scroll { .. } => {
+                    return Err(error("AT-SPI does not support this action"));
                 }
             };
             if !matches!(call, Ok(true)) {

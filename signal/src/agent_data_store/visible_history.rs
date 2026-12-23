@@ -239,7 +239,15 @@ pub(crate) async fn prepare_on<'a>(
     db: &DatabaseTransaction,
     expected: &'a PersistedAgentSession,
 ) -> Result<Box<PreparedVisibleHistory<'a>>, AgentStoreError> {
-    let (original, persisted, policy) = fence::prepare_on(db, expected).await?;
+    prepare_reusing_on(db, expected, None).await
+}
+
+pub(crate) async fn prepare_reusing_on<'a>(
+    db: &DatabaseTransaction,
+    expected: &'a PersistedAgentSession,
+    known: Option<(Box<agent_session::Model>, Box<PersistedAgentSession>)>,
+) -> Result<Box<PreparedVisibleHistory<'a>>, AgentStoreError> {
+    let (original, persisted, policy) = fence::prepare_on(db, expected, known).await?;
     let instance = expected
         .agent_data
         .as_ref()

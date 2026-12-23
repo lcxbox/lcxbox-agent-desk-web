@@ -26,6 +26,8 @@ pub fn requires_ui_check(action: &UiSemanticAction) -> bool {
     matches!(
         action,
         UiSemanticAction::SetValue { .. }
+            | UiSemanticAction::SetRangeValue { .. }
+            | UiSemanticAction::SetExpanded { .. }
             | UiSemanticAction::Toggle { .. }
             | UiSemanticAction::Focus
             | UiSemanticAction::Select
@@ -213,7 +215,12 @@ pub fn completion_for_actions(
             return Err(invalid_receipt());
         }
         match check.state {
-            UiCheckState::AlreadySatisfied if matches!(action, UiSemanticAction::Toggle { .. }) => {
+            UiCheckState::AlreadySatisfied
+                if matches!(
+                    action,
+                    UiSemanticAction::Toggle { .. } | UiSemanticAction::SetExpanded { .. }
+                ) =>
+            {
                 observed.no_write_mask |= 1 << i
             }
             UiCheckState::AlreadySatisfied => return Err(invalid_receipt()),
@@ -272,6 +279,24 @@ mod tests {
             output: None,
         }
     }
+    #[test]
+    fn numeric_changes_require_readback_and_expansion_may_already_match() {
+        let actions = steps(vec![
+            UiSemanticAction::SetRangeValue { value: -5.5 },
+            UiSemanticAction::SetExpanded { desired: false },
+        ]);
+        let mut body = json!({"status":"completed","execution_status":"dispatch_completed","verification_status":"unverified","completed_steps":2,"checks":[{"step":1,"state":"matched"},{"step":2,"state":"already_satisfied"}]});
+        let checked =
+            |body| completion_for_actions(&native(body, Class::ChangedButUnverified), &actions);
+        let observed = checked(body.clone()).unwrap().observation.unwrap();
+        assert_eq!((observed.matched_mask, observed.no_write_mask), (1, 2));
+        body["checks"][0]["state"] = json!("already_satisfied");
+        assert!(checked(body.clone()).is_err());
+        body["checks"][0]["state"] = json!("matched");
+        body["checks"].as_array_mut().unwrap().pop();
+        assert!(checked(body).is_err());
+    }
+
     #[test]
     fn ui_checks_must_cover_the_sealed_actions_exactly() {
         use UiSemanticAction::*;

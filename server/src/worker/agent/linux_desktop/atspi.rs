@@ -580,6 +580,8 @@ pub(in crate::worker::agent) fn collect(
                         is_protected: protected,
                         enabled: enabled_state(&states),
                         toggle_state,
+                        range: None,
+                        expansion: None,
                         focused: focused.filter(|_| !protected),
                         selected: item_selected.filter(|_| !protected),
                         text_selection,

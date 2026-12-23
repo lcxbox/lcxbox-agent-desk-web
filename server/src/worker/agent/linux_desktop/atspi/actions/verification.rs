@@ -46,7 +46,10 @@ pub(super) async fn read_back(
         UiSemanticAction::Focus => Ok((states.len() >= 2).then(|| state(&states, FOCUSED))),
         UiSemanticAction::Select => Ok((states.len() >= 2).then(|| state(&states, SELECTED))),
         UiSemanticAction::SetValue { value } => read_text(bus, object, value).await,
-        UiSemanticAction::Invoke | UiSemanticAction::Scroll { .. } => unreachable!(),
+        UiSemanticAction::Invoke
+        | UiSemanticAction::SetRangeValue { .. }
+        | UiSemanticAction::SetExpanded { .. }
+        | UiSemanticAction::Scroll { .. } => unreachable!(),
     }
 }
 

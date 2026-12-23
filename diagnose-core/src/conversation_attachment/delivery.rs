@@ -152,11 +152,19 @@ fn prepare(
             template = Some(value);
         }
         ToolOutputFormat::Operation => {
-            let output = crate::ui_model_output::deserialize(text)
+            let output = serde_json::from_str::<OperationOutput>(text)
                 .map_err(|_| invalid("Invalid typed operation result"))?;
             match source_format(&output) {
+                SourceFormat::Json
+                    if matches!(
+                        &output,
+                        OperationOutput::ReadContext(ReadContextOutput::DesktopUiInspect(_))
+                    ) =>
+                {
+                    // UI observations stay in the message. Only the final tree uses the model budget.
+                    validate_json_size(&output, text.len())?;
+                }
                 SourceFormat::Json => {
-                    prepare_text(ContentKind::Json, text.into())?;
                     parts.push(OutputPart {
                         name: "result".into(),
                         content: PartContent::Json(text.into()),
@@ -340,25 +348,14 @@ fn preview_observed_references(
     Ok(refs)
 }
 
-/// Validate that projected JSON stays valid and within `MAX_JSON_BYTES`.
+/// Validate the projected size only for tools that deliver JSON to the model.
 /// With `INLINE_JSON_BYTES == MAX_JSON_BYTES`, valid JSON no longer splits into
 /// attachment storage, while projections that add fields must still respect the limit.
 #[inline(never)]
 fn validate_projected_json_budget(
     session: &PersistedAgentSession,
     message: &ChatMessage,
-    format: ToolOutputFormat,
 ) -> Result<(), AgentError> {
-    let checks_projected_json = match format {
-        ToolOutputFormat::Json => true,
-        ToolOutputFormat::Operation => crate::ui_model_output::deserialize(&message.text)
-            .ok()
-            .is_some_and(|output| source_format(&output) == SourceFormat::Json),
-        _ => false,
-    };
-    if !checks_projected_json {
-        return Ok(());
-    }
     let preview_refs = preview_observed_references(session, message)?;
     let mut projected = message.clone();
     crate::ui_model_ids::project_result_view(&mut projected, Some(&preview_refs), None);
@@ -413,8 +410,18 @@ pub async fn externalize_with(
         ));
     }
     let identity = identity(session, &message)?;
-    validate_projected_json_budget(session, &message, format)?;
     let prepared = prepare(&identity, &message.text, format, 0)?;
+    if prepared.delivery.parts.iter().any(|part| {
+        matches!(
+            part.content,
+            DeliveredContent::Inline {
+                kind: ContentKind::Json,
+                ..
+            }
+        )
+    }) {
+        validate_projected_json_budget(session, &message)?;
+    }
     if prepared.delivery.attachments.is_empty() {
         if !extra.is_empty() {
             store.store_attachment_batch(session, extra).await?;
@@ -1237,7 +1244,7 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn desktop_ui_tree_uses_real_turn_alias_preview_for_inline_vs_attachment_delivery() {
+    async fn desktop_ui_typed_results_stay_inline_up_to_the_full_observation_limit() {
         use desk_agent_protocol::computer_use::{
             ComputerUseAdapterKind, ComputerUseAdapterRef, ObjectKind, ObjectRef, UiInspectOutput,
             UiLocationStatus, UiNodeLocation, UiNodeProjection,
@@ -1289,10 +1296,12 @@ pub(crate) mod tests {
                     text_selection: None,
                     editable: None,
                     toggle_state: None,
+                    range: None,
+                    expansion: None,
                     supported_actions: vec![],
                 })
                 .collect();
-            crate::ui_model_output::serialize(&OperationOutput::ReadContext(
+            serde_json::to_string(&OperationOutput::ReadContext(
                 ReadContextOutput::DesktopUiInspect(UiInspectOutput {
                     retirements: vec![],
                     application_token: None,
@@ -1314,13 +1323,8 @@ pub(crate) mod tests {
             .unwrap()
         };
 
-        // Up to 32 KiB raw stays inline directly when projection fits 32 KiB.
         let fit_raw = make_ui(120, 4);
-        assert!(
-            fit_raw.len() <= INLINE_JSON_BYTES && fit_raw.len() <= MAX_JSON_BYTES,
-            "fit_raw len={}",
-            fit_raw.len()
-        );
+        assert!(fit_raw.len() > MAX_JSON_BYTES && fit_raw.len() < MAX_UI_JSON_BYTES);
         let fit_msg = ChatMessage::tool_result("msg-fit", "call-1", &fit_raw);
         let refs_before = sess.ui_references.clone();
         assert!(!super::stores_body(&sess, &fit_msg, ToolOutputFormat::Operation).unwrap());
@@ -1338,27 +1342,34 @@ pub(crate) mod tests {
         assert!(store.0.borrow().is_empty());
         assert_eq!(delivered.text, fit_raw);
 
-        // Even near 32 KiB raw JSON stays inline when projected JSON also fits 32 KiB.
-        let huge_raw = make_ui(100, 140);
-        assert!(
-            huge_raw.len() <= MAX_JSON_BYTES,
-            "huge_raw len={}",
-            huge_raw.len()
-        );
-        let huge_msg = ChatMessage::tool_result("msg-huge", "call-1", &huge_raw);
-        assert!(!super::stores_body(&sess, &huge_msg, ToolOutputFormat::Operation).unwrap());
-        let delivered_huge = externalize(
-            &store,
-            &sess,
-            huge_msg,
-            ToolOutputFormat::Operation,
-            None,
-            Ok(1),
-        )
-        .await
-        .unwrap();
+        // The same bytes without a typed operation contract have the ordinary JSON limit.
+        let generic = ChatMessage::tool_result("generic", "call-1", &fit_raw);
+        assert!(stores_body(&sess, &generic, ToolOutputFormat::Json).is_err());
+        for bytes in [
+            MAX_UI_JSON_BYTES - 1,
+            MAX_UI_JSON_BYTES,
+            MAX_UI_JSON_BYTES + 1,
+        ] {
+            let raw = make_ui(1, bytes - make_ui(1, 0).len());
+            assert_eq!(raw.len(), bytes);
+            let output: OperationOutput = serde_json::from_str(&raw).unwrap();
+            let expected = bytes <= MAX_UI_JSON_BYTES;
+            assert_eq!(validate_output(&output).is_ok(), expected);
+            let msg = ChatMessage::tool_result("msg-huge", "call-1", &raw);
+            let delivered =
+                externalize(&store, &sess, msg, ToolOutputFormat::Operation, None, Ok(1)).await;
+            if expected {
+                let delivered = delivered.unwrap();
+                assert_eq!(delivered.text, raw);
+                assert!(delivered.raw_result.is_none());
+            } else {
+                assert_eq!(
+                    delivered.unwrap_err().kind,
+                    desk_agent_protocol::AgentErrorKind::OutputLimitExceeded
+                );
+            }
+        }
         assert!(store.0.borrow().is_empty());
-        assert!(delivered_huge.raw_result.is_none());
     }
 
     #[tokio::test]
@@ -1384,7 +1395,7 @@ pub(crate) mod tests {
                 stderr_truncated: false,
             },
         };
-        let raw_text = crate::ui_model_output::serialize(&OperationOutput::Exec(exec)).unwrap();
+        let raw_text = serde_json::to_string(&OperationOutput::Exec(exec)).unwrap();
         let msg = ChatMessage::tool_result("msg-exec-mix", "call-exec-mix", &raw_text);
         let delivered = externalize(&store, &sess, msg, ToolOutputFormat::Operation, None, Ok(1))
             .await
@@ -1421,7 +1432,7 @@ pub(crate) mod tests {
                 stderr_truncated: false,
             },
         };
-        let raw_text = crate::ui_model_output::serialize(&OperationOutput::Exec(exec)).unwrap();
+        let raw_text = serde_json::to_string(&OperationOutput::Exec(exec)).unwrap();
         let msg = ChatMessage::tool_result("msg-exec-esc", "call-exec-esc", &raw_text);
         let delivered = externalize(&store, &sess, msg, ToolOutputFormat::Operation, None, Ok(1))
             .await
@@ -1458,8 +1469,7 @@ pub(crate) mod tests {
                 stderr_truncated: false,
             },
         };
-        let meta_text =
-            crate::ui_model_output::serialize(&OperationOutput::Exec(huge_meta)).unwrap();
+        let meta_text = serde_json::to_string(&OperationOutput::Exec(huge_meta)).unwrap();
         let meta_msg = ChatMessage::tool_result("msg-exec-meta", "call-exec-meta", &meta_text);
         let err = externalize(
             &store,
@@ -1525,7 +1535,7 @@ pub(crate) mod tests {
                 delete_with_run: true,
             },
         }));
-        let err = validate_projected_json_budget(&sess, &exact_msg, ToolOutputFormat::Json);
+        let err = validate_projected_json_budget(&sess, &exact_msg);
         assert_eq!(err.unwrap_err().kind, AgentErrorKind::OutputLimitExceeded);
     }
 }

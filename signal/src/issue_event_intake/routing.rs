@@ -18,7 +18,7 @@ pub async fn scan_routing_once(
     if !gate.is_enabled() {
         return Ok(0);
     }
-    let rows = routing::candidates_on(db, after, BATCH_SIZE)
+    let rows = routing::candidates_on(&db.read(), after, BATCH_SIZE)
         .await
         .map_err(store)?;
     let next = if rows.len() == BATCH_SIZE as usize {

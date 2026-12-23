@@ -24,7 +24,11 @@ Native UI requests have a bounded wait. Batches stop at the first error and dist
 
 A timeout after execution starts does not prove cancellation or absence of effects: inspect the current UI and run result before choosing another operation, and do not replay the original operation automatically. New native UI requests are temporarily rejected while the original call is still running. Cancellation, an expired writer lease, or a local policy change prevents further UI mutations that have not yet been dispatched.
 
-Set value, toggle, focus and select actions report [the state of the target control](#ui-checks). Clicks, scrolling and background input still need a separate observation to confirm their effects.
+On Windows, the agent can set a slider or numeric field within its allowed range if the control supports it. Check what the number means and which units it uses. For an expandable control, ask the agent to open or close the list. After opening it, the agent can inspect and select an option. Setting a number and expanding or collapsing a control each require the corresponding permission for the app.
+
+For example, moving to the next month in a calendar only changes the month in view. Before saving an event, check the date and start and end times selected in the form.
+
+Setting text or numbers, expanding or collapsing controls, toggling switches, focusing and selecting items all report [the state of the target control](#ui-checks). Clicks, scrolling and background input still need a separate observation to confirm their effects.
 
 The observation card shows focus, item selection and text selection separately when the app reports them. For example, a list item may still be selected while the title field has focus. Before deleting, check whether the action will remove the item or the selected text. Unavailable states are omitted.
 
@@ -64,7 +68,7 @@ Failed or unresolved actions show the original request reason associated with th
 
 The agent can inspect a single known control within a specific app, window or parent control. If the control has expired or falls outside that scope, the agent needs to locate it again. Retrieving an earlier screenshot does not refresh a control or grant permission to interact with it.
 
-After a complete observation of the same scope, the agent can keep a reference to the previous observation and retrieve it when needed. Screenshots taken alongside it remain separately available. A folded or truncated overview cannot replace a complete observation.
+The agent keeps the results of control queries it requests together. A later successful query under the same app, window or control can replace older results in the model’s context with references, even if the search terms differ or the new results are incomplete. The agent can retrieve those earlier observations. Screenshots taken alongside them remain available separately. Ask the agent to check the control again for its current state.
 
 After switching windows, verify that the app and control are still the intended targets. Inspect the interface again if the control disappears or the window is recreated.
 

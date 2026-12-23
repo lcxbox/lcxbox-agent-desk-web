@@ -6,6 +6,8 @@ use desk_agent_protocol::computer_use::{ComputerActionKind, UiEnabledState, UiSe
 pub(super) struct Desktop {
     next: u64,
     positions: BTreeMap<String, u64>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub(super) withheld: BTreeSet<String>,
     facts: BTreeMap<String, Fact>,
     identities: BTreeMap<String, String>,
 }
@@ -129,8 +131,40 @@ impl UiReferenceState {
         changed
     }
 
+    /// Only an accepted delivery can expose a newly registered object. The original
+    /// observation remains intact for history and for a later, narrower inspection.
+    pub(crate) fn commit_visible_ui(&mut self, shown: &BTreeMap<String, BTreeSet<String>>) {
+        if shown.is_empty() {
+            return;
+        }
+        for (id, entry) in &self.entries {
+            if !matches!(entry.prefix.as_str(), "a" | "w" | "e") {
+                continue;
+            }
+            let mut previously_known = false;
+            let mut visible = false;
+            for source in &entry.sources {
+                if let ReferenceSource::Message(msg) = source
+                    && let Some(ids) = shown.get(msg)
+                {
+                    visible |= ids.contains(id);
+                } else {
+                    previously_known = true;
+                }
+            }
+            if visible {
+                self.desktop.withheld.remove(id);
+            } else if !previously_known {
+                self.desktop.withheld.insert(id.clone());
+            }
+        }
+    }
+
     pub(super) fn prune_desktop(&mut self, sources: &BTreeSet<String>) -> bool {
         let before = self.desktop.positions.len() + self.desktop.facts.len();
+        self.desktop
+            .withheld
+            .retain(|alias| self.entries.contains_key(alias));
         self.desktop
             .positions
             .retain(|message, _| sources.contains(message));
@@ -189,7 +223,7 @@ impl UiReferenceState {
             return;
         };
         for node in crate::ui_model_output::observed_nodes_mut(ui) {
-            if ["value", "text_selection", "editable"]
+            if ["value", "text_selection", "editable", "range", "expansion"]
                 .iter()
                 .all(|key| node.get(key).is_none())
             {
@@ -204,6 +238,8 @@ impl UiReferenceState {
             {
                 fields.remove("value");
                 fields.remove("editable");
+                fields.remove("range");
+                fields.remove("expansion");
                 fields.remove("text_selection");
             }
         }
@@ -334,6 +370,8 @@ impl UiReferenceState {
                 Action::Toggle { .. } => UiSemanticActionKind::Toggle,
                 Action::Focus => UiSemanticActionKind::Focus,
                 Action::SetValue { .. } => UiSemanticActionKind::SetValue,
+                Action::SetRangeValue { .. } => UiSemanticActionKind::SetRangeValue,
+                Action::SetExpanded { .. } => UiSemanticActionKind::SetExpanded,
                 Action::Scroll { .. } => UiSemanticActionKind::Scroll,
             };
             if !node.actions.contains(&kind) {
@@ -371,7 +409,8 @@ mod tests {
     fn batch(kind: &str) -> ToolCall {
         let action = match kind {
             "scroll" => json!({"kind":kind,"params":{"horizontal":0,"vertical":1}}),
-            "toggle" => json!({"kind":kind,"params":{"desired":true}}),
+            "toggle" | "set_expanded" => json!({"kind":kind,"params":{"desired":true}}),
+            "set_range_value" => json!({"kind":kind,"params":{"value":37.5}}),
             "set_value" => json!({"kind":kind,"params":{"value":"private-draft"}}),
             _ => json!({"kind":kind}),
         };
@@ -437,6 +476,8 @@ mod tests {
         let item = &mut raw["ReadContext"]["DesktopUiInspect"]["nodes"][1];
         item["focused"] = true.into();
         item["text_selection"] = "range".into();
+        item["range"] = json!({"value":12});
+        item["expansion"] = "collapsed".into();
         item["editable"] = false.into();
         let mut refs = UiReferenceState::default();
         for (len, allowed) in [(0, false), (2, true), (3, false)] {
@@ -445,6 +486,8 @@ mod tests {
             refs.restrict_observation_values(&mut projected);
             let item = &projected["ReadContext"]["DesktopUiInspect"]["nodes"][1];
             assert_eq!(item.get("text_selection").is_some(), allowed);
+            assert_eq!(item.get("range").is_some(), allowed);
+            assert_eq!(item.get("expansion").is_some(), allowed);
             assert_eq!(item.get("editable").is_some(), allowed);
         }
     }
@@ -485,7 +528,16 @@ mod tests {
     fn action_names_and_eligibility_follow_the_concrete_control() {
         let mut history = history();
         history.pop();
-        for kind in ["invoke", "toggle", "select", "set_value", "scroll", "focus"] {
+        for kind in [
+            "invoke",
+            "toggle",
+            "select",
+            "set_value",
+            "set_range_value",
+            "set_expanded",
+            "scroll",
+            "focus",
+        ] {
             for allowed in [false, true] {
                 let supported = if allowed { json!([kind]) } else { json!([]) };
                 history[1] = message("z", json!("enabled"), false, supported);

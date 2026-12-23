@@ -120,15 +120,27 @@ fn parent_on<'a, C: ConnectionTrait + crate::config::ConfigConnection + 'a>(
 ) -> std::pin::Pin<
     Box<impl std::future::Future<Output = Result<Box<PersistedAgentSession>, DbErr>> + 'a>,
 > {
-    Box::pin(parent_on_inner(db, root, actor, device))
+    Box::pin(async move { Ok(parent_row_on_inner(db, root, actor, device).await?.1) })
 }
 
-async fn parent_on_inner<C: ConnectionTrait + crate::config::ConfigConnection>(
+type ParentSessionRow = (Box<session_row::Model>, Box<PersistedAgentSession>);
+
+#[inline(never)]
+fn parent_row_on<'a, C: ConnectionTrait + crate::config::ConfigConnection + 'a>(
+    db: &'a C,
+    root: &'a str,
+    actor: &'a str,
+    device: &'a str,
+) -> std::pin::Pin<Box<impl std::future::Future<Output = Result<ParentSessionRow, DbErr>> + 'a>> {
+    Box::pin(parent_row_on_inner(db, root, actor, device))
+}
+
+async fn parent_row_on_inner<C: ConnectionTrait + crate::config::ConfigConnection>(
     db: &C,
     root: &str,
     actor: &str,
     device: &str,
-) -> Result<Box<PersistedAgentSession>, DbErr> {
+) -> Result<ParentSessionRow, DbErr> {
     let row = session_row::Entity::find()
         .filter(session_row::Column::ConversationId.eq(root))
         .filter(session_row::Column::ActorId.eq(actor))
@@ -147,7 +159,7 @@ async fn parent_on_inner<C: ConnectionTrait + crate::config::ConfigConnection>(
     {
         return Err(invalid());
     }
-    Ok(session)
+    Ok((Box::new(row), session))
 }
 
 impl SubAgentStore {

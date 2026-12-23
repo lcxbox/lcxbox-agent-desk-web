@@ -59,8 +59,9 @@ impl ComputerUseBroker {
             owner_selectable_windows: Vec::new(),
             truncated: false,
         };
-        let effective_max_bytes = (params.max_bytes as usize)
-            .min(desk_diagnose_core::conversation_attachment::MAX_JSON_BYTES);
+        let effective_max_bytes = ui_result_limit(params);
+        let mut remaining =
+            effective_max_bytes.saturating_sub(inspect_output_serialized_len(&output)?);
         for (application, metadata) in applications {
             if !ceiling.application_allowed(&application.image_path) {
                 continue;
@@ -118,7 +119,7 @@ impl ComputerUseBroker {
                     process_started_at: application.process_started_at,
                 },
             )?;
-            output.nodes.push(UiNodeProjection {
+            let projection = UiNodeProjection {
                 location: Default::default(),
                 application_state,
                 element_id: None,
@@ -132,32 +133,28 @@ impl ComputerUseBroker {
                 value: None,
                 is_protected: false,
                 toggle_state: None,
+                range: None,
+                expansion: None,
                 focused: None,
                 selected: None,
                 text_selection: None,
                 editable: None,
                 enabled: desk_agent_protocol::computer_use::UiEnabledState::Unknown,
                 supported_actions: Vec::new(),
-            });
-            if inspect_output_serialized_len(&output)? > effective_max_bytes {
-                output.nodes.pop();
+            };
+            if !push_observed_node(&mut output, &mut remaining, projection, None)? {
                 output.truncated = true;
                 break;
             }
         }
-        loop {
-            if inspect_output_serialized_len(&output)? <= effective_max_bytes {
-                return Ok(output);
-            }
-            if output.nodes.pop().is_none() {
-                return Err(error(
-                    AgentErrorKind::OutputLimitExceeded,
-                    "application catalog byte budget is too small",
-                    false,
-                ));
-            }
-            output.truncated = true;
+        if inspect_output_serialized_len(&output)? > effective_max_bytes {
+            return Err(error(
+                AgentErrorKind::OutputLimitExceeded,
+                "application catalog byte budget is too small",
+                false,
+            ));
         }
+        Ok(output)
     }
 }
 

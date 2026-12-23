@@ -24,6 +24,8 @@ pub enum ApplicationActionKind {
     Focus,
     Toggle,
     SetValue,
+    SetRangeValue,
+    SetExpanded,
     Click,
     DoubleClick,
     Scroll,

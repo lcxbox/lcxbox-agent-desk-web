@@ -24,7 +24,7 @@ fn unavailable() -> AgentError {
 /// Read only the original native task and dispatch facts. Current parent input,
 /// grants, model binding and task terminal state cannot relabel this execution.
 async fn candidate(db: &DatabaseConnection, id: i64) -> Result<Option<Candidate>, AgentError> {
-    let txn = db.begin().await.map_err(|_| unavailable())?;
+    let txn = db.read().begin().await.map_err(|_| unavailable())?;
     let row = task::Entity::find_by_id(id)
         .one(&txn)
         .await
@@ -33,6 +33,7 @@ async fn candidate(db: &DatabaseConnection, id: i64) -> Result<Option<Candidate>
         row.cancel_requested_at.is_some()
             && matches!(row.status.as_str(), "dispatching" | "running" | "unknown")
     }) else {
+        let _ = txn.rollback().await;
         return Ok(None);
     };
     let computer_original = crate::capability_grant_store::computer_binding::original_on(
@@ -78,7 +79,7 @@ async fn candidate(db: &DatabaseConnection, id: i64) -> Result<Option<Candidate>
         requested_at: row.cancel_requested_at.ok_or_else(unavailable)?,
         background,
     };
-    txn.commit().await.map_err(|_| unavailable())?;
+    let _ = txn.rollback().await;
     Ok(Some(selected))
 }
 
@@ -104,7 +105,7 @@ impl SignalCommandCancelDispatcher {
             .filter(task::Column::Status.is_in(["dispatching", "running", "unknown"]))
             .order_by_asc(task::Column::Id)
             .limit(33)
-            .all(&self.db)
+            .all(&self.db.read())
             .await
             .map_err(|_| unavailable())?;
         let next = (rows.len() > 32).then(|| rows[31].id);

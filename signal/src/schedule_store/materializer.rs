@@ -6,10 +6,10 @@ use std::time::Duration;
 
 #[async_trait::async_trait]
 impl desk_agent_data_store::schedule::ScheduleScanOps for ScheduleStore {
-    type Conn = crate::config::connection::DatabaseConnection;
+    type Conn = sea_orm::DatabaseConnection;
 
     fn connection(&self) -> &Self::Conn {
-        &self.db
+        self.db.read_pool()
     }
 
     async fn propagate_task_cancellation(

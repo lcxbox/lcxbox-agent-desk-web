@@ -183,7 +183,7 @@ async fn call_claimed_permission_review_inner(
     // outcome may be unknown. Each correction owns a new, independently fenced attempt.
     sink.event("configuration");
     let config = match desk_diagnose_core::future::boxed(|| async {
-        crate::approval_model_provider::load(db).await
+        crate::approval_model_provider::load(&db.read()).await
     })
     .await
     {
@@ -194,7 +194,7 @@ async fn call_claimed_permission_review_inner(
             })
             .await;
             desk_diagnose_core::future::boxed(|| async {
-                crate::approval_model_provider::load(db).await
+                crate::approval_model_provider::load(&db.read()).await
             })
             .await
             .map_err(|_| reviewer_unavailable())?

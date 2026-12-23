@@ -266,18 +266,23 @@ async fn check_dialog_preview(fail: bool) {
             crate::model_profile::ModelUseCase::Agent,
         );
         crate::ui_model_tree::exact_nodes(&mut exact, request.ui_references.as_ref());
-        for body in [&compression, &exact.text] {
-            let data: serde_json::Value = serde_json::from_str(body).unwrap();
-            assert_eq!(
-                data["ReadContext"]["DesktopUiInspect"]["nodes"]
-                    .as_array()
-                    .unwrap()
-                    .len(),
-                13
+        let data: serde_json::Value = serde_json::from_str(&exact.text).unwrap();
+        assert_eq!(
+            data["ReadContext"]["DesktopUiInspect"]["nodes"]
+                .as_array()
+                .unwrap()
+                .len(),
+            13
+        );
+        assert!(!exact.text.contains("native-dialog"));
+        for body in [&normal, &compression] {
+            assert!(
+                body.contains("n=13 cut=0") && body.contains("e13 button"),
+                "{body}"
             );
-            assert!(!body.contains("native-dialog"));
+            assert!(!body.contains("native-dialog") && !body.contains("DesktopUiInspect"));
+            assert!(body.len() < exact.text.len());
         }
-        assert!(normal.contains("e13 button") && normal.len() < compression.len());
         eprintln!(
             "synthetic UI result bytes, preview {}, normal {}, compression {}, exact {}",
             preview.len(),

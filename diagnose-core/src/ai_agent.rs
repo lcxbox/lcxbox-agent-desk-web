@@ -1131,7 +1131,7 @@ fn preview_tool() -> RegisteredTool {
     RegisteredTool {
         spec: ToolSpec {
             name: PREVIEW_COMPUTER_ACTION_TOOL.into(),
-            description: "Create a typed UI preview that never executes. For application UI use actions[].target_id from an observed control and action.adapter=ui_in_application; action.action contains the observed application_id and a semantic action (invoke, toggle, select, set_value, scroll or focus). Obtain control and application IDs with inspect_desktop_ui. Never invent application or target identities.".into(),
+            description: "Create a typed UI preview that never executes. For application UI use actions[].target_id from an observed control and action.adapter=ui_in_application; action.action contains the observed application_id and a semantic action (invoke, toggle, select, set_value, set_range_value, set_expanded, scroll or focus). Obtain control and application IDs with inspect_desktop_ui. Never invent application or target identities.".into(),
             parameters_schema: json!({
                 "type": "object",
                 "properties": {
@@ -1209,7 +1209,7 @@ fn execute_ui_actions_tool() -> RegisteredTool {
     RegisteredTool {
         spec: ToolSpec {
             name: EXECUTE_CONFIRMED_UI_ACTION_TOOL.into(),
-            description: "Execute ordered semantic UI steps in one application using application_id and steps with observed element_id/action pairs. Prefer semantic UI over background input. The device compares only each approved set_value, toggle, focus or select target locally, even without separate inspect permission. Checks contain no values. Stop on failure or unconfirmed prerequisites. Never replay. Split asynchronous changes into separate batches.".into(),
+            description: "Execute ordered semantic UI steps in one application using application_id and steps with observed element_id/action pairs. Prefer semantic UI over background input. The device compares only each approved set_value, set_range_value, set_expanded, toggle, focus or select target locally, even without separate inspect permission. Checks contain no values. Stop on failure or unconfirmed prerequisites. Never replay. Split asynchronous changes into separate batches.".into(),
             parameters_schema: json!({
                 "type": "object",
                 "properties": {
@@ -1253,6 +1253,24 @@ fn execute_ui_actions_tool() -> RegisteredTool {
                                 },
                                 "required": ["kind", "params"],
                                 "additionalProperties": false
+                            },
+                            {
+                                "type": "object",
+                                "properties": {
+                                    "kind": {"type":"string","const":"set_range_value"},
+                                    "params": {"type":"object","properties":{"value":{"type":"number","minimum":-desk_agent_protocol::computer_use::UiSemanticAction::MAX_SAFE_NUMBER,"maximum":desk_agent_protocol::computer_use::UiSemanticAction::MAX_SAFE_NUMBER}},"required":["value"],"additionalProperties":false}
+                                },
+                                "required":["kind","params"],
+                                "additionalProperties":false
+                            },
+                            {
+                                "type": "object",
+                                "properties": {
+                                    "kind": {"type":"string","const":"set_expanded"},
+                                    "params": {"type":"object","properties":{"desired":{"type":"boolean"}},"required":["desired"],"additionalProperties":false}
+                                },
+                                "required":["kind","params"],
+                                "additionalProperties":false
                             },
                             {
                                 "type": "object",
@@ -3766,7 +3784,7 @@ const PROMPT_FRAGMENTS: &[(Option<&[&str]>, &str)] = &[
     ),
     (
         Some(&["execute_ui_actions"]),
-        "\n\nUse invoke/select/focus/toggle/set_value/scroll; semantic scroll needs an observed scrollable element and discrete amounts. type_text/key_press/click/double_click and pixel scroll belong only to send_background_input; never mix them. Verify the intended field on the intended object. For set_value, toggle, focus and select, matched confirms that control at that step. already_satisfied means no toggle was sent. Skip redundant reads for these checks unless the state may have changed or a consequential action needs a fresh check. For mismatched or unavailable, review the submitted step before acting. Recheck only what is needed using a valid element_id and element_only=true with permission. Refresh expired IDs. Verify invoke, scroll and business results separately. Never infer save state or replay a batch.",
+        "\n\nUse invoke/select/focus/toggle/set_value/set_range_value/set_expanded/scroll; semantic scroll needs an observed scrollable element and discrete amounts. type_text/key_press/click/double_click and pixel scroll belong only to send_background_input; never mix them. Verify the intended field on the intended object. For set_value, set_range_value, set_expanded, toggle, focus and select, matched confirms that control at that step. already_satisfied means no toggle or expand/collapse was sent. Skip redundant reads for these checks unless the state may have changed or a consequential action needs a fresh check. For mismatched or unavailable, review the submitted step before acting. Recheck only what is needed using a valid element_id and element_only=true with permission. Refresh expired IDs. Verify invoke, scroll and business results separately. Never infer save state or replay a batch.",
     ),
     (
         Some(UI_RAW),
@@ -4366,7 +4384,16 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(
             kinds,
-            ["invoke", "select", "focus", "toggle", "set_value", "scroll"]
+            [
+                "invoke",
+                "select",
+                "focus",
+                "toggle",
+                "set_range_value",
+                "set_expanded",
+                "set_value",
+                "scroll"
+            ]
         );
         let reads = crate::read_tools::ai_agent_read_tool_registry();
         let read = reads
@@ -4805,13 +4832,18 @@ mod tests {
             ),
             ("inspect_desktop_ui", "max_depth at least 12"),
             ("inspect_desktop_ui", "^label$ or ^(one|two)$"),
+            ("inspect_desktop_ui", "shown_cut=1: display shortened"),
             (
                 "inspect_desktop_ui",
-                "An oversized result fails without nodes",
+                "same root_id successfully can hide earlier trees",
             ),
             (
                 "inspect_desktop_ui",
-                "i invoke, t toggle, s select, v set_value, r scroll, f focus",
+                "load_conversation_history result_message_id=msgN field=nodes",
+            ),
+            (
+                "inspect_desktop_ui",
+                "i invoke, t toggle, s select, v set_value, r scroll, f focus, n set_range_value, x set_expanded",
             ),
             ("inspect_desktop_ui", "query=窗口|window"),
             (
@@ -4830,7 +4862,7 @@ mod tests {
             ("execute_ui_actions", "secure/password fields"),
             (
                 "execute_ui_actions",
-                "i invoke, t toggle, s select, v set_value, r scroll, f focus",
+                "i invoke, t toggle, s select, v set_value, r scroll, f focus, n set_range_value, x set_expanded",
             ),
             ("execute_ui_actions", "+itf"),
             ("execute_ui_actions", "select requires s"),

@@ -1,7 +1,7 @@
 //! Producer-side format and size checks, before transport or attachment writes.
 use desk_agent_protocol::{AgentError, AgentErrorKind, OperationOutput, ReadContextOutput};
 
-use super::MAX_JSON_BYTES;
+use super::{MAX_JSON_BYTES, MAX_UI_JSON_BYTES};
 
 /// Borrow metadata without serializing or copying the owner-only PNG payload.
 fn preview_metadata(
@@ -71,7 +71,26 @@ pub fn source_format(output: &OperationOutput) -> SourceFormat {
     }
 }
 
-/// Count the final compact encoded result, including escaping and wrapper keys.
+pub(super) fn validate_json_size(output: &OperationOutput, bytes: usize) -> Result<(), AgentError> {
+    let limit = match output {
+        OperationOutput::ReadContext(ReadContextOutput::DesktopUiInspect(_)) => MAX_UI_JSON_BYTES,
+        _ => MAX_JSON_BYTES,
+    };
+    if bytes > limit {
+        return Err(AgentError {
+            kind: AgentErrorKind::OutputLimitExceeded,
+            message: format!(
+                "JSON result exceeds {limit} UTF-8 bytes. No partial JSON was returned. Narrow the source tool's supported search, root, range or count parameters. Do not repeat a side-effecting action to obtain a smaller result."
+            ),
+            retryable: false,
+            safe_for_model: true,
+            error_code: None,
+        });
+    }
+    Ok(())
+}
+
+/// Count the full typed result, including escaping and wrapper keys.
 /// Source capture and authorization ceilings remain independently enforced.
 pub fn validate_output(output: &OperationOutput) -> Result<(), AgentError> {
     match source_format(output) {
@@ -89,16 +108,7 @@ pub fn validate_output(output: &OperationOutput) -> Result<(), AgentError> {
                 safe_for_model: false,
                 error_code: None,
             })?;
-            if bytes.len() > MAX_JSON_BYTES {
-                return Err(AgentError {
-                    kind: AgentErrorKind::OutputLimitExceeded,
-                    message: "JSON result exceeds 32768 UTF-8 bytes. No partial JSON was returned. Narrow the source tool's supported search, root, range or count parameters. Do not repeat a side-effecting action to obtain a smaller result.".into(),
-                    retryable: false,
-                    safe_for_model: true,
-                    error_code: None,
-                });
-            }
-            Ok(())
+            validate_json_size(output, bytes.len())
         }
         SourceFormat::FileText
         | SourceFormat::TerminalText

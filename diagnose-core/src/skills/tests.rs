@@ -235,9 +235,9 @@ fn structurally_corrupt_saved_content_is_disabled_and_never_becomes_an_instructi
 #[test]
 fn a_package_captured_with_windows_line_endings_remains_loadable_on_another_node() {
     let mut package = SkillSnapshot::bundled(NAME, "windows-load").unwrap();
-    package.source = package.source.replace('\n', "\r\n");
+    package.source = package.source.replace("\r\n", "\n").replace('\n', "\r\n");
     for resource in &mut package.resources {
-        resource.text = resource.text.replace('\n', "\r\n");
+        resource.text = resource.text.replace("\r\n", "\n").replace('\n', "\r\n");
     }
     package.fingerprint = digest(&package.source, &package.resources);
     package.body_loaded = true;

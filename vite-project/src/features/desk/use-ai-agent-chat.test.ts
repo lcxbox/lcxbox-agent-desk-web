@@ -4048,7 +4048,7 @@ it('promotes tool model output preview to final, blocks late preview, and clears
     }
 });
 
-it('suppresses stale terminalError across sending, queued, and activated awaiting claim, and clears on failed receipt', async () => {
+it.each(['failed receipt', 'new turn'] as const)('suppresses stale terminalError across overlapping snapshots until %s', async (outcome) => {
     localStorage.setItem('ai-agent-conversation:desk-p2a', 'conv-p2a');
     let snapshotBody: Record<string, unknown> = {
         ...snapshotFields,
@@ -4106,7 +4106,10 @@ it('suppresses stale terminalError across sending, queued, and activated awaitin
                 acceptedAtMs: 2,
             }],
         };
-        await act(async () => { await result.current.refreshSnapshot(); });
+        // Both reads start at the same queue version. Only the first may consume the receipt.
+        await act(async () => {
+            await Promise.all([result.current.refreshSnapshot(), result.current.refreshSnapshot()]);
+        });
         expect(result.current.error).toBeNull();
 
         // Stage 3: activated awaiting claim (even after inputRevision advances) stays suppressed.
@@ -4126,10 +4129,28 @@ it('suppresses stale terminalError across sending, queued, and activated awaitin
         await act(async () => { await result.current.refreshSnapshot(); });
         expect(result.current.error).toBeNull();
 
+        // A newer snapshot without a queue section still owns the previous terminal error.
+        snapshotBody = { ...snapshotBody, seq: 4, mainRequests: undefined };
+        await act(async () => { await result.current.refreshSnapshot(); });
+        expect(result.current.error).toBeNull();
+        expect(result.current.status).not.toBe('error');
+
+        if (outcome === 'new turn') {
+            const terminalError = snapshotBody.terminalError;
+            snapshotBody = { ...snapshotBody, seq: 5, active: true, requestId: 'mr-2', terminalError: undefined };
+            await act(async () => { await result.current.refreshSnapshot(); });
+            expect(result.current.status).toBe('modeling');
+            expect(result.current.error).toBeNull();
+            snapshotBody = { ...snapshotBody, seq: 6, active: false, handledInputSeq: 2, terminalError };
+            await act(async () => { await result.current.refreshSnapshot(); });
+            expect(result.current.status).toBe('error');
+            expect(result.current.error).not.toBeNull();
+            return;
+        }
         // Stage 4: unclaimed failure clears suppression and re-surfaces the real error.
         snapshotBody = {
             ...snapshotBody,
-            seq: 4,
+            seq: 5,
             mainRequests: [{
                 requestId: 'mr-2',
                 clientMessageId: payload.client_message_id,

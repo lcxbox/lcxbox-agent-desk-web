@@ -176,13 +176,12 @@ fn resolve_id(
         return Ok(reference.clone());
     }
     let mut selected = None;
-    for (call, mut value) in crate::result_model_ids::verified_results(history, now) {
+    for (call, value) in crate::result_model_ids::verified_results(history, now) {
         if !(call.name.starts_with("inspect_")
             || call.name == crate::tool_names::READ_CURRENT_SCREEN)
         {
             continue;
         }
-        crate::ui_model_output::expand_value(&mut value);
         let mut observed = Vec::new();
         references(&value, &mut observed);
         for reference in observed.into_iter().filter(|reference| {
@@ -216,8 +215,7 @@ fn observed_adapter(
     now: u64,
 ) -> Result<desk_agent_protocol::computer_use::ComputerUseAdapterRef, AgentError> {
     let mut selected = None;
-    for (_, mut value) in crate::result_model_ids::verified_results(history, now) {
-        crate::ui_model_output::expand_value(&mut value);
+    for (_, value) in crate::result_model_ids::verified_results(history, now) {
         for kind in [
             "DesktopUiInspect",
             "SpreadsheetCopyInspect",

@@ -216,10 +216,12 @@ fn interleaved_scopes_leave_one_tree_and_precise_history() {
     let result: Value = serde_json::from_str(&page.content).unwrap();
     assert_eq!(result["source_truncated"], false);
     assert_eq!(result["has_more"], false);
-    let selected: Value = serde_json::from_str(result["text_fragment"].as_str().unwrap()).unwrap();
-    assert_eq!(selected[0]["supported_actions"], json!([]));
-    assert_eq!(selected[0]["enabled"], "enabled");
-    assert_eq!(selected[0]["is_protected"], true);
+    let selected = result["text_fragment"].as_str().unwrap();
+    assert!(
+        selected.contains("n=1") && selected.contains(" protected"),
+        "{selected}"
+    );
+    assert!(!selected.contains(" +") && !selected.contains("disabled"));
     let mut full = call;
     full.arguments_json = json!({"result_message_id":"first"}).to_string();
     let page = exact::load(&full, &h.messages, None, None, &ctx, history, "session").unwrap();
@@ -234,7 +236,10 @@ fn lifecycle_closes_every_scope_retains_other_windows_and_preserves_first_reason
     h.add("main", "main", json!({"query":"Save"}), false);
     h.add("dialog", "dialog", json!({"query":"Exit"}), false);
     h.add("partial", "dialog", json!({}), true);
-    h.accept();
+    let initial = h.accept();
+    let partial = result_text(&initial, "partial");
+    assert!(partial.starts_with("UI n=8 cut=1"));
+    assert_eq!(partial.matches("Button partial ").count(), 8);
     h.add("later", "main", json!({"query":"Preferences"}), false);
     h.messages
         .last_mut()
@@ -247,7 +252,7 @@ fn lifecycle_closes_every_scope_retains_other_windows_and_preserves_first_reason
     let first = h.accept();
     assert!(first.messages.iter().all(|m| m.ui_retirements.is_empty()));
     assert_eq!(h.messages.last().unwrap().ui_retirements.len(), 1);
-    check_full(&first, "main");
+    assert_eq!(result(&first, "main")["reason"], "root_requeried");
     let old = result(&first, "dialog");
     assert_eq!(old["reason"], "window_closed");
     assert_eq!(result(&first, "partial")["truncated"], true);
@@ -267,11 +272,14 @@ fn lifecycle_closes_every_scope_retains_other_windows_and_preserves_first_reason
     h.messages.truncate(6);
     let restored = h.accept();
     check_full(&restored, "main");
-    check_full(&restored, "dialog");
+    assert_eq!(result(&restored, "dialog")["reason"], "root_requeried");
+    assert_eq!(result_text(&restored, "partial"), partial);
+    h.messages.truncate(4);
+    check_full(&h.accept(), "dialog");
 }
 
 #[test]
-fn only_completed_same_scope_replaces_and_parallel_siblings_do_not_hide_first_delivery() {
+fn later_root_query_retires_both_siblings_only_after_their_first_delivery() {
     let mut h = History::default();
     h.add("first", "a", json!({"query":"Save"}), false);
     h.add("second", "a", json!({"query":"Save"}), false);
@@ -289,16 +297,199 @@ fn only_completed_same_scope_replaces_and_parallel_siblings_do_not_hide_first_de
         false,
     );
     let next = h.accept();
-    check_full(&next, "first");
-    check_full(&next, "second");
+    for id in ["first", "second"] {
+        assert_eq!(result(&next, id)["reason"], "root_requeried");
+    }
     check_full(&next, "different");
     h.add("latest", "a", json!({"query":"Save"}), false);
     let last = h.accept();
-    for id in ["first", "second"] {
-        assert_eq!(result(&last, id)["reason"], "superseded");
-    }
     check_full(&last, "latest");
-    check_full(&last, "different");
+    for id in ["first", "second", "clipped", "overview", "different"] {
+        assert_eq!(result(&last, id)["reason"], "root_requeried", "{id}");
+    }
+}
+
+#[test]
+fn same_host_turn_retires_only_the_explicit_root_and_can_restore_it_after_an_edit() {
+    let mut h = History::default();
+    h.add("first", "win", json!({"query":"Title"}), true);
+    h.messages[0].turn_id = Some("host".into());
+    h.accept();
+    h.add("later", "win", json!({"query":"Save"}), false);
+    h.messages[2].turn_id = Some("host".into());
+    let mut body: Value = serde_json::from_str(&h.messages[3].text).unwrap();
+    let ui = &mut body["ReadContext"]["DesktopUiInspect"];
+    ui["nodes"] = json!([]);
+    ui.as_object_mut().unwrap().remove("application_token");
+    h.messages[3].text = body.to_string();
+    let before = project_request(&h.plan(&Default::default(), false).1);
+    assert!(result_text(&before, "first").contains("Button first"));
+    let shown = h.accept();
+    let receipt = result(&shown, "first");
+    assert_eq!(receipt["reason"], "root_requeried");
+    assert_eq!(receipt["truncated"], true);
+    assert_eq!(receipt["historical_only"], true);
+    assert!(receipt["result_message_id"].is_string());
+    assert!(result_text(&shown, "later").contains("n=0"));
+    assert!(h.messages[1].text.contains("Button first"));
+    h.messages.truncate(2);
+    assert!(result_text(&h.accept(), "first").contains("Button first"));
+}
+
+#[test]
+fn explicit_alias_groups_the_query_only_when_it_is_the_root() {
+    let mut h = History::default();
+    h.add("window", "win", json!({"query":"Container"}), false);
+    let first = h.accept();
+    assert!(result_text(&first, "window").contains("e1 "));
+    for (id, query) in [("one", "Title"), ("two", "Save")] {
+        let mut messages = batch(&policy(), id, "win", json!({}), true);
+        messages[0].tool_calls[0].arguments_json = json!({
+            "root_id":"e1","query":query
+        })
+        .to_string();
+        h.messages.extend(messages);
+        h.refs.observe(&h.messages).unwrap();
+        let shown = h.accept();
+        check_full(&shown, "window");
+        assert!(result_text(&shown, id).contains("Button"));
+        if id == "two" {
+            assert_eq!(result(&shown, "one")["reason"], "root_requeried");
+        }
+    }
+}
+
+#[test]
+fn failed_wait_implicit_root_and_unrelated_queries_keep_prior_results() {
+    for case in [
+        "failed",
+        "timeout",
+        "indeterminate",
+        "implicit",
+        "generation",
+        "kind",
+        "device",
+        "other",
+    ] {
+        let mut h = History::default();
+        h.add("first", "win", json!({"query":"Title"}), false);
+        h.accept();
+        h.add("later", "win", json!({"query":"Save"}), true);
+        let mut args: Value =
+            serde_json::from_str(&h.messages[2].tool_calls[0].arguments_json).unwrap();
+        match case {
+            "failed" => h.messages[3].tool_ok = Some(false),
+            "timeout" | "indeterminate" => {
+                let mut body: Value = serde_json::from_str(&h.messages[3].text).unwrap();
+                let ui = &mut body["ReadContext"]["DesktopUiInspect"];
+                ui["nodes"] = json!([]);
+                let status = if case == "timeout" {
+                    "timed_out"
+                } else {
+                    "indeterminate"
+                };
+                ui["wait"] =
+                    json!({"status":status,"samples":1,"visited_nodes":8,"read_bytes":256});
+                args["wait"] = json!({"condition":"appeared"});
+                h.messages[3].text = body.to_string();
+            }
+            "implicit" => {
+                args.as_object_mut().unwrap().remove("root");
+            }
+            "generation" => args["root"]["snapshot_id"] = json!("other-desktop"),
+            "kind" => args["root"]["object_kind"] = json!("application"),
+            "device" => {
+                h.messages[3]
+                    .data_envelope
+                    .as_mut()
+                    .unwrap()
+                    .provenance
+                    .source_object_id = Some("other-device:later".into())
+            }
+            "other" => args["root"]["token"] = json!("another-window"),
+            _ => unreachable!(),
+        }
+        h.messages[2].tool_calls[0].arguments_json = args.to_string();
+        let shown = h.accept();
+        assert!(
+            result_text(&shown, "first").contains("Button first"),
+            "{case}"
+        );
+    }
+}
+
+#[test]
+fn root_requery_in_a_mixed_batch_preserves_the_other_results() {
+    let mut h = History::default();
+    h.add("old", "win", json!({"query":"Title"}), true);
+    add_companion(&mut h.messages, "desktop", true, false);
+    add_companion(&mut h.messages, "capture", false, true);
+    h.refs.observe(&h.messages).unwrap();
+    let before = h.accept();
+    h.add("fresh", "win", json!({"query":"Time"}), true);
+    let shown = h.accept();
+    assert_eq!(result(&shown, "old")["reason"], "root_requeried");
+    assert!(result_text(&shown, "fresh").contains("Button fresh"));
+    for id in ["desktop", "capture"] {
+        assert_eq!(result_text(&shown, id), result_text(&before, id));
+    }
+}
+
+#[test]
+fn recalled_nodes_filter_the_original_observation_before_paging_the_tree() {
+    let mut h = History::default();
+    let mut first = folded_batch(&policy(), "first", 12, 200, 90);
+    let mut source: Value = serde_json::from_str(&first[1].text).unwrap();
+    let nodes = source["ReadContext"]["DesktopUiInspect"]["nodes"]
+        .as_array_mut()
+        .unwrap();
+    for (i, node) in nodes.iter_mut().enumerate() {
+        node["name"] = json!(format!("row{i}-{}", "宽".repeat(190)));
+    }
+    first[1].text = source.to_string();
+    h.messages.extend(first);
+    h.refs.observe(&h.messages).unwrap();
+    let sent = h.accept();
+    let tree = result_text(&sent, "first");
+    assert!(crate::ui_model_tree::display_truncated(tree));
+    assert!(!tree.contains("row89-"));
+    h.add("next", "win", json!({"query":"Save"}), true);
+    assert_eq!(result(&h.accept(), "first")["reason"], "root_requeried");
+    let loc = locators(&h.messages);
+    let rules = crate::redaction::custom::installed();
+    let secrets = crate::redaction::KnownSecrets::default();
+    let ctx = HistoryLoadContext {
+        ui_references: Some(&h.refs),
+        result_locators: &loc,
+        custom_redaction: Some(&rules),
+        known_secrets: Some(&secrets),
+        ..Default::default()
+    };
+    let history = h.state.tools(&policy().key()).unwrap();
+    let mut args =
+        json!({"result_message_id":"first","field":"nodes","query":"^row89-","max_bytes":300});
+    let mut text = String::new();
+    let mut pages = 0;
+    loop {
+        let call = ToolCall {
+            id: "recall".into(),
+            name: "load_conversation_history".into(),
+            arguments_json: args.to_string(),
+        };
+        let page = exact::load(&call, &h.messages, None, None, &ctx, history, "session").unwrap();
+        let page: Value = serde_json::from_str(&page.content).unwrap();
+        pages += 1;
+        text.push_str(page["text_fragment"].as_str().unwrap());
+        if page["has_more"] != true {
+            break;
+        }
+        args["cursor"] = page["cursor"].clone();
+        assert!(pages < 8);
+    }
+    assert!(pages > 1);
+    assert!(text.contains("n=1") && text.contains("row89-"), "{text}");
+    assert!(!text.contains("row88-") && !text.contains("native-opaque-"));
+    assert!(!text.contains("protected-field"));
 }
 
 #[test]
@@ -351,7 +542,7 @@ fn conflicting_or_other_device_facts_cannot_retire_a_visible_window() {
         .unwrap()
         .ui_retirements
         .push(closed.clone());
-    check_full(&h.accept(), "first");
+    assert_eq!(result(&h.accept(), "first")["reason"], "root_requeried");
     h.add("gone", "other", json!({"query":"Apply"}), false);
     let end = h.messages.last_mut().unwrap();
     end.text = end.text.replace("owner", "new-instance");
@@ -531,10 +722,11 @@ fn window_overview_requires_a_complete_known_adapter_and_exact_selection() {
         crate::ai_agent::MACOS_ACCESSIBILITY_ADAPTER_VERSION,
         "unknown",
     );
-    check_full(&h.accept(), "first");
+    let request = h.accept();
+    assert_eq!(result(&request, "first")["reason"], "root_requeried");
     h.add("complete", "win", json!({}), false);
     let shown = h.accept();
-    assert_eq!(result(&shown, "first")["reason"], "superseded");
+    assert_eq!(result(&shown, "first")["reason"], "root_requeried");
     check_full(&shown, "complete");
 }
 
@@ -739,12 +931,16 @@ fn bounds_are_irrelevant_only_to_complete_window_content() {
                 json!({"max_depth":depth,"max_nodes":limit}),
                 new_cut,
             );
-            let result = h.accept();
+            let request = h.accept();
             assert_eq!(
-                result_text(&result, "old").contains("superseded"),
-                !old_cut && !new_cut
+                result(&request, "old")["reason"],
+                if !old_cut && !new_cut {
+                    "superseded"
+                } else {
+                    "root_requeried"
+                }
             );
-            assert!(result_text(&result, "next").contains("Button next"));
+            assert!(result_text(&request, "next").contains("Button next"));
         }
     }
     for args in [
@@ -760,13 +956,13 @@ fn bounds_are_irrelevant_only_to_complete_window_content() {
         let mut next = args;
         next["max_depth"] = json!(8);
         h.add("next", "win", next, false);
-        check_full(&h.accept(), "old");
+        assert_eq!(result(&h.accept(), "old")["reason"], "root_requeried");
     }
     let mut h = History::default();
     h.add("old", "win", json!({}), false);
     h.accept();
     h.add("different", "win", json!({"max_bytes":16384}), false);
-    check_full(&h.accept(), "old");
+    assert_eq!(result(&h.accept(), "old")["reason"], "root_requeried");
     h.add(
         "explicit",
         "win",
@@ -774,8 +970,8 @@ fn bounds_are_irrelevant_only_to_complete_window_content() {
         false,
     );
     let request = h.accept();
-    assert_eq!(result(&request, "old")["reason"], "superseded");
-    check_full(&request, "different");
+    assert_eq!(result(&request, "old")["reason"], "root_requeried");
+    assert_eq!(result(&request, "different")["reason"], "root_requeried");
 }
 
 #[test]
@@ -818,8 +1014,9 @@ fn ambiguous_window_or_fold_does_not_cover_a_complete_overview() {
         h.messages.extend(next);
         h.refs.observe(&h.messages).unwrap();
         let request = h.accept();
-        assert!(
-            result_text(&request, "old").contains("Button old"),
+        assert_eq!(
+            result(&request, "old")["reason"],
+            "root_requeried",
             "{issue}"
         );
     }

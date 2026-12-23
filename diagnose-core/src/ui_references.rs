@@ -687,12 +687,9 @@ impl UiReferenceState {
             if !native && !browser && accepted.is_none() && data_tool.is_none() {
                 continue;
             }
-            let Ok(mut value) = crate::image_input::structured_tool_result(&source.text) else {
+            let Ok(value) = crate::image_input::structured_tool_result(&source.text) else {
                 continue;
             };
-            if native || accepted.is_some() {
-                crate::ui_model_output::expand_references(&mut value);
-            }
             let mut error = None;
             visit_references(&value, &mut |reference| {
                 if error.is_none()
@@ -1035,13 +1032,12 @@ impl UiReferenceState {
         if envelope.validate().is_err() || part.metadata.storage_truncated {
             return Ok(false);
         }
-        let Ok(mut value) = crate::image_input::structured_tool_result(
+        let Ok(value) = crate::image_input::structured_tool_result(
             std::str::from_utf8(&part.content)
                 .map_err(|_| invalid("Invalid attachment encoding"))?,
         ) else {
             return Ok(false);
         };
-        crate::ui_model_output::expand_value(&mut value);
         let before = self.entries.clone();
         let source = ReferenceSource::Attachment {
             id: part.metadata.attachment_id.clone(),
@@ -2165,7 +2161,6 @@ impl UiReferenceState {
                 message.replace_identifiers(value.to_string());
                 return;
             }
-            crate::ui_model_output::expand_reference_ids(&mut value);
             if crate::agent_data_model::tool(message).is_some() {
                 self.project_records(&mut value, &source);
                 self.project_conversations(&mut value, &source);
@@ -2174,7 +2169,6 @@ impl UiReferenceState {
             if let Some(envelope) = &message.data_envelope {
                 self.project_cursors(&envelope.provenance.source_tool_name, &mut value);
             }
-            crate::ui_model_output::compact_model_windows(&mut value);
             let omitted = message
                 .text
                 .trim_end()
@@ -2277,7 +2271,7 @@ impl UiReferenceState {
             .as_str()
             .ok_or_else(|| invalid("Use an observed short UI ID"))?;
         let entry = self.entries.get(id).ok_or_else(|| invalid("Object ID is unavailable in this conversation: it has not been observed or its source was removed. Read the matching object inspection tool and copy an ID from that result; no action was executed."))?;
-        if entry.sources.is_empty() {
+        if entry.sources.is_empty() || self.desktop.withheld.contains(id) {
             return Err(invalid(
                 "Object source is unavailable. Obtain a fresh ID from the matching object inspection tool; no action was executed.",
             ));

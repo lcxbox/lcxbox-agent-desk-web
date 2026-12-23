@@ -247,7 +247,7 @@ pub async fn reconcile_usage(
         .order_by_asc(attempt_row::Column::UsageReconcileAtMs)
         .order_by_asc(attempt_row::Column::Id)
         .limit(limit)
-        .all(db)
+        .all(&db.read())
         .await?;
     let mut reconciled = 0;
     for row in rows {

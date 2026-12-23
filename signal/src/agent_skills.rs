@@ -217,16 +217,20 @@ pub async fn conversation_proposals(
     actor_id: &str,
     conversation_id: &str,
 ) -> Result<Vec<desk_agent_protocol::ai_agent::skill::SkillProposalView>, sea_orm::DbErr> {
-    let mut views =
-        desk_agent_data_store::skill_store::proposals::list_on(db, actor_id, Some(conversation_id))
-            .await
-            .map_err(proposal_db_error)?;
+    let read_db = db.read();
+    let mut views = desk_agent_data_store::skill_store::proposals::list_on(
+        &read_db,
+        actor_id,
+        Some(conversation_id),
+    )
+    .await
+    .map_err(proposal_db_error)?;
     // Decided proposals show their outcome on the proposing tool call; the
     // conversation lists only the proposals still awaiting a decision.
     views.retain(|view| {
         view.status == desk_agent_protocol::ai_agent::skill::SkillProposalStatus::Pending
     });
-    crate::decision_resume::mark_skill_views_on(db, &mut views).await?;
+    crate::decision_resume::mark_skill_views_on_conn(&read_db, &mut views).await?;
     Ok(views)
 }
 

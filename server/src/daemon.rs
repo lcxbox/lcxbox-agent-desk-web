@@ -216,7 +216,7 @@ pub async fn run_service_daemon_inner(
         crate::telemetry::init_telemetry(shared_settings.clone(), &args.startup_mode).await?;
 
     info!("ServiceDaemon starting");
-    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    let _ = rustls::crypto::ring::default_provider().install_default();
 
     // Initialize the signal database (same SQLite used by the Default/Signaling modes).
     // Required because open_signaling_handle calls get_or_create_device_code() which

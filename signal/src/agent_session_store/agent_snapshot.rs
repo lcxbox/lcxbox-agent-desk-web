@@ -41,7 +41,7 @@ impl SignalAgentSessionStore {
         let row = agent_session::Entity::find()
             .filter(agent_session::Column::ConversationId.eq(run))
             .filter(agent_session::Column::ActorId.eq(actor))
-            .one(&self.db)
+            .one(&self.db.read())
             .await
             .map_err(|_| internal("recovery lookup failed"))?;
         let Some(row) = row else { return Ok(None) };
@@ -68,7 +68,7 @@ impl SignalAgentSessionStore {
         actor: &str,
         device: &str,
     ) -> Result<Option<AgentSnapshot>, AgentError> {
-        let txn = self.db.begin().await.map_err(|error| {
+        let txn = self.db.read().begin().await.map_err(|error| {
             log::warn!("[agent-snapshot] storage failed: phase=begin_read, error={error}");
             internal("begin Agent snapshot failed")
         })?;

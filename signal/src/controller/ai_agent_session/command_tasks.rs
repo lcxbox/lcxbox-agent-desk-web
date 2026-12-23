@@ -10,6 +10,7 @@ pub(super) async fn list(
     run: &str,
 ) -> Result<Vec<CommandTaskDto>, DeskSignalError> {
     use crate::entity::agent_capability_dispatch_outbox as outbox;
+    let db = db.read();
     let mut tasks = Vec::new();
     // Keep active tasks visible even when the conversation has extensive history.
     for active in [true, false] {
@@ -23,7 +24,7 @@ pub(super) async fn list(
             .order_by_desc(task::Column::UpdatedAt)
             .order_by_desc(task::Column::Id)
             .limit(if active { 128 } else { 50 })
-            .all(db)
+            .all(&db)
             .await?;
         tasks.extend(rows);
     }
@@ -33,7 +34,7 @@ pub(super) async fn list(
             outbox::Column::DispatchId
                 .is_in(tasks.iter().map(|row| row.execution_generation.clone())),
         )
-        .all(db)
+        .all(&db)
         .await?
         .into_iter()
         .filter_map(|row| {

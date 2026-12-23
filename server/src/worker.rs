@@ -31,7 +31,7 @@ pub fn run_session_worker(args: Args, pipe_name: &str) -> Result<(), Box<dyn std
     // handshake silently fails after ICE connects, leaving the peer connection
     // stuck at dtlsState=connecting. The Default/DeskServer/Signaling and
     // ServiceDaemon entry points already do this; SessionWorker must too.
-    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    let _ = rustls::crypto::ring::default_provider().install_default();
 
     // Use actix-rt's System (the same runtime flavour used by every other
     // startup mode). It installs a `tokio::task::LocalSet`, which is required

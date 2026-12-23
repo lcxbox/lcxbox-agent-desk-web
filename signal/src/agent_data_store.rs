@@ -84,6 +84,7 @@ pub(crate) use source_lifecycle::delete_retained_root_on;
 pub(crate) use source_lifecycle::mark_manual_delete_on;
 pub(crate) use visible_history::citations::load_on as load_citations_on;
 pub(crate) use visible_history::prepare_on as prepare_visible_history_on;
+pub(crate) use visible_history::prepare_reusing_on as prepare_visible_history_reusing_on;
 
 pub(crate) use current_memory::prepare as prepare_current_memory;
 pub use desk_agent_data_store::AgentStoreError;

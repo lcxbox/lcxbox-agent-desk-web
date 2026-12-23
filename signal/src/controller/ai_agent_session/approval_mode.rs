@@ -64,7 +64,7 @@ async fn response(
         Err(DbErr::RecordNotFound(_)) => return Ok(not_accessible()),
         Err(error) => return Err(error.into()),
     };
-    let configured = crate::approval_model_provider::load(crate::db::get_db()).await?;
+    let configured = crate::approval_model_provider::load(&crate::db::get_db().read()).await?;
     Ok(HttpResponse::Ok()
         .insert_header(("Cache-Control", "no-store"))
         .json(RestResponse::succeed_with_data(

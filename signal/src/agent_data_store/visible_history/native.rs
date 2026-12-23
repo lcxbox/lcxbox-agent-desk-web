@@ -43,22 +43,32 @@ pub(crate) fn resolve_policy_on<'a>(
                 );
             }
         }
-        for (source, leaf) in sources.into_iter().zip(&registration.leaves) {
-            if let Some(read) = read_inputs.get(&source.envelope_id) {
-                if *read != source {
-                    return Err(AgentStoreError::Inaccessible);
-                }
-                continue;
+        for source in &sources {
+            if let Some(read) = read_inputs.get(&source.envelope_id)
+                && read != source
+            {
+                return Err(AgentStoreError::Inaccessible);
             }
-            if is_native_output_policy_source(source) {
+        }
+        {
+            let native_sources: Vec<_> = sources
+                .iter()
+                .zip(&registration.leaves)
+                .filter_map(|(source, _)| {
+                    (!read_inputs.contains_key(&source.envelope_id)
+                        && is_native_output_policy_source(source))
+                    .then_some(*source)
+                })
+                .collect();
+            let heads = desk_agent_data_store::output_store::find_heads_by_envelopes_on(
+                db,
+                &root.source_set.consumer_conversation_id,
+                &native_sources,
+            )
+            .await?;
+            for head in heads {
                 // A parent's retention was decided when it was accepted and stays final.
-                let head = desk_agent_data_store::output_store::find_head_on(
-                    db,
-                    &root.source_set.consumer_conversation_id,
-                    source,
-                )
-                .await?
-                .ok_or(AgentStoreError::Inaccessible)?;
+                let head = head.ok_or(AgentStoreError::Inaccessible)?;
                 if head.actor_id != root.source_set.actor_id {
                     return Err(AgentStoreError::Inaccessible);
                 }
@@ -66,17 +76,16 @@ pub(crate) fn resolve_policy_on<'a>(
                 let Some(policy) = summary.retained_policy else {
                     return Ok(None);
                 };
-                let retained = RetainedSources {
-                    policy,
-                    read_roots: summary.retained_roots,
-                };
-                policies.insert(retained.policy);
-                for source in &retained.read_roots {
-                    roots.insert(
-                        (source.source_id.clone(), source.source_revision),
-                        source.clone(),
-                    );
+                policies.insert(policy);
+                for source in summary.retained_roots {
+                    roots.insert((source.source_id.clone(), source.source_revision), source);
                 }
+            }
+        }
+        for (source, leaf) in sources.into_iter().zip(&registration.leaves) {
+            if read_inputs.contains_key(&source.envelope_id)
+                || is_native_output_policy_source(source)
+            {
                 continue;
             }
             let Some(leaf) = leaf else {
@@ -202,26 +211,30 @@ pub(crate) fn citation_roots_on<'a, C: sea_orm::ConnectionTrait>(
                 );
             }
         }
-        for source in output.sources.input_snapshot.policy_sources() {
-            if is_native_output_policy_source(source) {
-                if let Some(parent) = super::super::output_archive::find_on(
-                    db,
-                    &output.source_set.consumer_conversation_id,
-                    source,
-                )
-                .await?
-                {
-                    if parent.proof.source_set.actor_id != output.source_set.actor_id {
-                        return Err(AgentStoreError::Inaccessible);
-                    }
-                    for source in &parent.proof.retained_roots {
-                        roots.insert(
-                            (source.source_id.clone(), source.source_revision),
-                            source.clone(),
-                        );
-                    }
+        let policy_sources = output.sources.input_snapshot.policy_sources();
+        {
+            let native_sources: Vec<_> = policy_sources
+                .iter()
+                .copied()
+                .filter(|source| is_native_output_policy_source(source))
+                .collect();
+            let heads = desk_agent_data_store::output_store::find_heads_by_envelopes_on(
+                db,
+                &output.source_set.consumer_conversation_id,
+                &native_sources,
+            )
+            .await?;
+            for head in heads.into_iter().flatten() {
+                if head.actor_id != output.source_set.actor_id {
+                    return Err(AgentStoreError::Inaccessible);
                 }
-            } else if source.provenance.source_provider_id == "agent-conversation-snapshot" {
+                for source in head.summary()?.retained_roots {
+                    roots.insert((source.source_id.clone(), source.source_revision), source);
+                }
+            }
+        }
+        for source in policy_sources {
+            if source.provenance.source_provider_id == "agent-conversation-snapshot" {
                 match super::super::projection::load_conversation_snapshot_on(
                     db,
                     &output.source_set.actor_id,

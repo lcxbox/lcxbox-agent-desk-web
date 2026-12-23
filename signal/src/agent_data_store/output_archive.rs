@@ -39,13 +39,20 @@ pub(crate) async fn input_policy_graph_on<C: ConnectionTrait>(
     )
     .map_err(AgentStoreError::Invalid)?;
     let mut seen = std::collections::BTreeSet::new();
-    for source in snapshot.policy_sources() {
-        if !is_native_output_policy_source(source) || !seen.insert(&source.envelope_id) {
-            continue;
-        }
-        let Some(parent) =
-            output_store::find_head_on(db, &set.consumer_conversation_id, source).await?
-        else {
+    let native_sources: Vec<_> = snapshot
+        .policy_sources()
+        .into_iter()
+        .filter(|source| is_native_output_policy_source(source) && seen.insert(&source.envelope_id))
+        .collect();
+    let heads = output_store::find_heads_by_envelopes_on(
+        db,
+        &set.consumer_conversation_id,
+        &native_sources,
+    )
+    .await?;
+    let mut verify_items = Vec::with_capacity(heads.len());
+    for (source, parent) in native_sources.iter().zip(heads.iter()) {
+        let Some(parent) = parent else {
             continue;
         };
         if parent.actor_id != set.actor_id
@@ -54,10 +61,11 @@ pub(crate) async fn input_policy_graph_on<C: ConnectionTrait>(
         {
             return Err(AgentStoreError::Inaccessible);
         }
-        crate::model_egress_store::SignalModelEgressStore::verify_output_head_on(
-            db, &parent, source,
-        )
+        verify_items.push((parent, *source));
+    }
+    crate::model_egress_store::SignalModelEgressStore::verify_output_heads_on(db, &verify_items)
         .await?;
+    for (parent, _) in verify_items {
         graph
             .include(parent.reference()?)
             .map_err(AgentStoreError::Invalid)?;
@@ -112,6 +120,7 @@ pub(crate) async fn prepare_on<'a>(
     db: &'a DatabaseTransaction,
     proof: &ArchivedAgentOutput,
     policy: &AgentDataPolicy,
+    cached_native: Option<&crate::model_egress_store::DecodedReceipt<'_>>,
 ) -> Result<Box<PendingOutputArchive<'a>>, AgentStoreError> {
     proof.validate().map_err(AgentStoreError::Invalid)?;
     policy.validate().map_err(AgentStoreError::Invalid)?;
@@ -134,7 +143,7 @@ pub(crate) async fn prepare_on<'a>(
         .validate_grants(&grants)
         .map_err(AgentStoreError::Invalid)?;
     db.mark_phase("grants_validated");
-    verify_native_on(db, proof).await?;
+    verify_native_on(db, proof, cached_native).await?;
     db.mark_phase("native_verified");
     if let Some(row) = archived::Entity::find()
         .filter(archived::Column::PhysicalCallId.eq(&proof.source_set.physical_call_id))
@@ -316,15 +325,23 @@ async fn verify_parents_on<C: ConnectionTrait>(
         .input_policy_graph
         .validate_native_closure(&proof.sources.input_snapshot)
         .map_err(AgentStoreError::Invalid)?;
+    let call_ids: Vec<&str> = proof
+        .input_policy_graph
+        .parents
+        .iter()
+        .map(|reference| reference.physical_call_id.as_str())
+        .collect();
+    let by_call = output_store::find_heads_by_calls_on(
+        db,
+        &proof.source_set.actor_id,
+        &proof.source_set.consumer_conversation_id,
+        &call_ids,
+    )
+    .await?;
     for reference in &proof.input_policy_graph.parents {
-        let parent = output_store::find_head_by_call_on(
-            db,
-            &proof.source_set.actor_id,
-            &proof.source_set.consumer_conversation_id,
-            &reference.physical_call_id,
-        )
-        .await?
-        .ok_or(AgentStoreError::Inaccessible)?;
+        let parent = by_call
+            .get(&reference.physical_call_id)
+            .ok_or(AgentStoreError::Inaccessible)?;
         if parent.device_ref != proof.source_set.source_device_ref
             || parent.reference()? != *reference
         {
@@ -337,6 +354,7 @@ async fn verify_parents_on<C: ConnectionTrait>(
 async fn verify_native_on<C: ConnectionTrait>(
     db: &C,
     proof: &ArchivedAgentOutput,
+    cached_native: Option<&crate::model_egress_store::DecodedReceipt<'_>>,
 ) -> Result<(), AgentStoreError> {
     use crate::entity::model_egress_receipt as native;
     let row = native::Entity::find_by_id(&proof.source_set.physical_call_id)
@@ -358,29 +376,34 @@ async fn verify_native_on<C: ConnectionTrait>(
     {
         return Err(AgentStoreError::Inaccessible);
     }
-    let (audit, inputs, input_snapshot) = crate::model_egress_store::receipt_inputs(&row)?;
     if proof.sources.evidence.completed_at_unix_ms > jiff::Timestamp::now().as_millisecond() as u64
     {
         return Err(AgentStoreError::Inaccessible);
     }
+    let decoded_fresh;
+    let decoded = match cached_native {
+        Some(cached) if cached.matches_raw(&row) => cached,
+        _ => {
+            decoded_fresh = Box::new(crate::model_egress_store::DecodedReceipt::decode(&row)?);
+            decoded_fresh.as_ref()
+        }
+    };
     let evidence = desk_diagnose_core::model_egress::NativeModelOutputEvidence::from_receipt(
         &row.receipt_id,
         &proof.source_set.consumer_conversation_id,
         &row.export_authorization_id,
         unsigned(row.authorized_at.timestamp_millis())?,
         proof.sources.evidence.completed_at_unix_ms,
-        &audit,
-        &inputs,
-        &input_snapshot,
+        &decoded.audit,
+        &decoded.inputs,
+        &decoded.input_snapshot,
         &proof.output,
     )
     .map_err(AgentStoreError::Invalid)?;
-    let sources = desk_diagnose_core::model_egress::NativeModelOutputSources {
-        evidence,
-        inputs,
-        input_snapshot,
-    };
-    if sources != proof.sources {
+    if evidence != proof.sources.evidence
+        || decoded.inputs != proof.sources.inputs
+        || decoded.input_snapshot != proof.sources.input_snapshot
+    {
         return Err(AgentStoreError::Inaccessible);
     }
     Ok(())

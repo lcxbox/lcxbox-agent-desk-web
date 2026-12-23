@@ -195,15 +195,7 @@ fn host_of(input: &str) -> Option<String> {
 /// `scheme_is_tls` is fixed per client so the plaintext-vs-TLS decision needs no
 /// second lookup — hence one client per scheme rather than one shared client.
 fn build_probe_client(scheme_is_tls: bool, require_secure_signaling: bool) -> awc::Client {
-    let mut root_store = rustls::RootCertStore::empty();
-    // `certs` carries the successfully-loaded roots even when some platform certs
-    // failed to parse; ignoring partial `errors` is fine for a probe client.
-    for cert in rustls_native_certs::load_native_certs().certs {
-        let _ = root_store.add(cert);
-    }
-    let tls_config = rustls::ClientConfig::builder()
-        .with_root_certificates(Arc::new(root_store))
-        .with_no_client_auth();
+    let tls_config = crate::transport_guard::build_ring_tls_config();
 
     let guard = crate::transport_guard::TransportGuardResolver::system(
         crate::transport_guard::TransportPolicy {
@@ -722,7 +714,7 @@ mod tests {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         // The probe clients build rustls configs; production installs the
         // process default provider at startup, so mirror that here (idempotent).
-        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        let _ = rustls::crypto::ring::default_provider().install_default();
         // A plaintext HTTP server answering every request with a redirect, like
         // the manager root does.
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1104,7 +1096,7 @@ mod tests {
         use actix_web::{App, cookie::Key, test};
         // The probe client builds a rustls config; production installs the process
         // default provider at startup, so mirror that here (idempotent).
-        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        let _ = rustls::crypto::ring::default_provider().install_default();
         let (bootstrap, client_ip, limiter) = verify_auth_data();
         let app = test::init_service(
             App::new()
@@ -1187,7 +1179,7 @@ mod tests {
     async fn verify_uninitialized_allows_private_target() {
         use actix_session::{SessionMiddleware, storage::CookieSessionStore};
         use actix_web::{App, cookie::Key, test};
-        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        let _ = rustls::crypto::ring::default_provider().install_default();
         let (bootstrap, client_ip, limiter) = verify_auth_data();
         let app = test::init_service(
             App::new()

@@ -442,7 +442,7 @@ async fn finalize_committed_snapshot(
 pub(crate) async fn get_model_provider_on(
     db: &crate::config::connection::DatabaseConnection,
 ) -> Result<ModelGatewaySnapshotPublic, DeskSignalError> {
-    let (active, profiles) = model_provider::load_snapshot(db).await?;
+    let (active, profiles) = model_provider::load_snapshot(&db.read()).await?;
     Ok(ModelGatewaySnapshotPublic {
         active: active.public_view(),
         profiles: profiles.public_view(),

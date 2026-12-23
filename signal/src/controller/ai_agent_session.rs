@@ -122,7 +122,7 @@ async fn read_action_permission_reasons(
     let rows = reservation::Entity::find()
         .filter(reservation::Column::RunId.eq(run))
         .filter(reservation::Column::GrantId.is_not_null())
-        .all(db)
+        .all(&db.read())
         .await?;
     Ok(rows
         .into_iter()
@@ -437,7 +437,7 @@ pub async fn get_ai_agent_session(
     // Read queue receipts before the session: a request committed in between
     // then appears in the session messages instead of in neither view.
     let main_requests = desk_agent_data_store::main_request::receipts(
-        crate::db::get_db(),
+        &crate::db::get_db().read(),
         &actor_id,
         &session_id,
         None,
@@ -489,7 +489,7 @@ pub async fn get_ai_agent_session(
                     "approval delegation snapshot unavailable",
                 )
             })?;
-            let approval_reason = crate::approval_model_provider::load(crate::db::get_db())
+            let approval_reason = crate::approval_model_provider::load(&crate::db::get_db().read())
                 .await?
                 .unavailable_reason()
                 .map(str::to_owned);
@@ -530,7 +530,7 @@ pub async fn get_ai_agent_session(
                 })?;
             let handed_off_permissions =
                 crate::agent_approval_store::handed_off_permission_request_ids_on(
-                    crate::db::get_db(),
+                    &crate::db::get_db().read(),
                     &session_id,
                     &actor_id,
                     &target_audience,
@@ -628,7 +628,7 @@ pub async fn get_ai_agent_session(
                 })
                 .collect::<Vec<_>>();
             let citations = match crate::agent_data_store::load_citations_on(
-                crate::db::get_db(),
+                &crate::db::get_db().read(),
                 &actor_id,
                 &session_id,
                 &answers,

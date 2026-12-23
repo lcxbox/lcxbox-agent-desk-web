@@ -449,7 +449,7 @@ async fn completion_keeps_read_snapshots_but_rejects_changed_current_session_jso
                 .unwrap();
         }
         assert_eq!(
-            model_gate::output::validate_on(&txn, Some(&prepared), &row)
+            model_gate::output::validate_on(&txn, Some(&prepared), &row, None)
                 .await
                 .is_err(),
             field != 0

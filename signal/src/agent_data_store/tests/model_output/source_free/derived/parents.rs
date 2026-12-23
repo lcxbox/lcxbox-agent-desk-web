@@ -576,3 +576,146 @@ async fn transaction_archive_reuse_rechecks_the_complete_original_row() {
         known.row
     );
 }
+
+#[tokio::test]
+async fn accumulated_150_parents_keep_constant_sql_count_and_low_latency() {
+    use desk_agent_data_store::output_store::ParentSummary;
+    use desk_diagnose_core::model_egress::{NativeModelInputSnapshot, model_output_label_sha256};
+
+    fn statements_in(summary: &str) -> u64 {
+        summary
+            .split_whitespace()
+            .find_map(|part| part.strip_prefix("statements="))
+            .unwrap()
+            .parse()
+            .unwrap()
+    }
+
+    let (store, session, _, parent, _) = admitted_plain("perf-150-parents").await;
+    SignalModelEgressStore::new(store.db.clone())
+        .mark_succeeded("plain-native", &parent)
+        .await
+        .unwrap();
+    let template = output_archive::find_on(&store.db, "root", &parent)
+        .await
+        .unwrap()
+        .unwrap();
+
+    let now = desk_agent_data_store::datetime::utc_now();
+    let now_ms = now.timestamp_millis();
+    let mut parent_envelopes = Vec::with_capacity(150);
+    for idx in 0..150 {
+        let mut env = parent.clone();
+        env.envelope_id = format!("parent-150-{idx:03}");
+        if let desk_agent_protocol::data_lineage::ContentRef::ImmutableBlob {
+            blob_id,
+            sha256,
+            ..
+        } = &mut env.content
+        {
+            *blob_id = format!("blob-150-{idx:03}");
+            *sha256 = format!("{:064x}", idx + 1000);
+        }
+        let digest = env.content_sha256().unwrap_or_default().to_owned();
+        let label = model_output_label_sha256(&env).unwrap();
+        let call_id = format!("call-150-{idx:03}");
+        let summary = serde_json::to_string(&ParentSummary {
+            source_contract_revision: template.proof.source_set.context.source_contract_revision,
+            policy_revision: template.proof.source_set.context.policy_revision,
+            retained_policy: None,
+            retained_roots: Vec::new(),
+        })
+        .unwrap();
+        native::ActiveModel {
+            receipt_id: Set(call_id.clone()),
+            export_authorization_id: Set("exp".into()),
+            model_call_ordinal: Set(1),
+            state: Set(crate::model_egress_store::STATE_SUCCEEDED.into()),
+            destination_json: Set("{}".into()),
+            envelope_ids_json: Set("[]".into()),
+            input_lineage_json: Set("[]".into()),
+            input_snapshot_json: Set("{}".into()),
+            total_bytes: Set(0),
+            context_conversation_id: Set(Some("root".into())),
+            model_output_envelope_id: Set(Some(env.envelope_id.clone())),
+            model_output_digest_sha256: Set(Some(digest.clone())),
+            model_output_label_sha256: Set(Some(label.clone())),
+            authorized_at: Set(now),
+            completed_at: Set(Some(now)),
+            context_isolated: Set(false),
+            ..Default::default()
+        }
+        .insert(&store.db)
+        .await
+        .unwrap();
+        archived::ActiveModel {
+            actor_id: Set("1".into()),
+            conversation_id: Set("root".into()),
+            device_ref: Set(template.row.device_ref.clone()),
+            physical_call_id: Set(call_id),
+            output_envelope_id: Set(env.envelope_id.clone()),
+            output_digest_sha256: Set(digest),
+            output_label_sha256: Set(label),
+            actor_input_seq: Set(1),
+            input_revision: Set(1),
+            input_recorded_at_ms: Set(now_ms),
+            statement_timezone: Set("UTC".into()),
+            completed_at_ms: Set(now_ms),
+            // Intentionally invalid proof_json so citation_roots_on proves it never loads items/proof bodies.
+            proof_json: Set("not-loaded-for-head-reads".into()),
+            parent_summary_json: Set(summary),
+            ..Default::default()
+        }
+        .insert(&store.db)
+        .await
+        .unwrap();
+        parent_envelopes.push(env);
+    }
+
+    let snapshot = NativeModelInputSnapshot {
+        destination: parent.allowed_destinations[0].clone(),
+        envelopes: parent_envelopes.clone(),
+        exports: Vec::new(),
+        stored_roots: Vec::new(),
+        total_bytes: 0,
+    };
+
+    let started = std::time::Instant::now();
+    let txn = store.db.begin().await.unwrap();
+    let _ = super::super::super::super::prior_outputs::validate_on(
+        &txn,
+        &session,
+        &snapshot,
+        now_ms as u64,
+    )
+    .await
+    .unwrap();
+    let prior_sql = statements_in(&txn.hold_summary());
+    txn.rollback().await.unwrap();
+    let prior_ms = started.elapsed().as_millis();
+
+    let mut proof = template.proof.as_ref().clone();
+    proof.sources.input_snapshot = snapshot;
+    let started = std::time::Instant::now();
+    let txn = store.db.begin().await.unwrap();
+    let _ = super::super::super::super::visible_history::native::citation_roots_on(&txn, &proof)
+        .await
+        .unwrap();
+    let cite_sql = statements_in(&txn.hold_summary());
+    txn.rollback().await.unwrap();
+    let cite_ms = started.elapsed().as_millis();
+
+    println!(
+        "150-parent benchmark: prior_outputs sql={prior_sql} elapsed_ms={prior_ms}; citation_roots sql={cite_sql} elapsed_ms={cite_ms}"
+    );
+    assert!(
+        prior_sql <= 10,
+        "expected O(1) SQL for prior_outputs, got {prior_sql}"
+    );
+    assert!(
+        cite_sql <= 10,
+        "expected O(1) SQL for citation_roots, got {cite_sql}"
+    );
+    assert!(prior_ms < 1000, "prior_outputs took {prior_ms} ms");
+    assert!(cite_ms < 1000, "citation_roots took {cite_ms} ms");
+}

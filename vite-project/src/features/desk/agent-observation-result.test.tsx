@@ -32,16 +32,16 @@ describe('observation summaries', () => {
     it('only shows actions with an eligible state and adapter even with compact defaults', () => {
         const observation = (kind: string, state: unknown, protectedControl = false) =>
             <AgentObservationResult data={{ ReadContext: { DesktopUiInspect: {
-                adapter: { kind }, node_defaults: { enabled: 'enabled', is_protected: false },
-                nodes: [{ role: 'list', name: '列表', enabled: state, is_protected: protectedControl || undefined, supported_actions: ['scroll'] }],
+                adapter: { kind },
+                nodes: [{ role: 'list', name: '列表', enabled: state, is_protected: protectedControl, supported_actions: ['scroll'] }],
             } } }} />;
-        const { rerender } = render(observation('linux_atspi', undefined));
+        const { rerender } = render(observation('linux_atspi', 'enabled'));
         const action = () => screen.queryByText('支持操作：滚动内容');
         expect(action()).toBeTruthy();
         for (const kind of ['macos_accessibility', 'windows_uia', 'linux_atspi']) {
             rerender(observation(kind, 'unsupported'));
             expect(Boolean(action())).toBe(kind !== 'linux_atspi');
-            for (const state of ['disabled', 'unknown', true, null]) {
+            for (const state of ['disabled', 'unknown', true, null, undefined]) {
                 rerender(observation(kind, state));
                 expect(action()).toBeNull();
                 if (state === 'unknown') expect(screen.getByText('启用状态未知')).toBeTruthy();
@@ -49,6 +49,20 @@ describe('observation summaries', () => {
             rerender(observation(kind, 'enabled', true));
             expect(action()).toBeNull();
         }
+    });
+    it('displays numeric and expansion facts only on unprotected controls', () => {
+        const node = { name: '数量', role: 'spinner', enabled: 'enabled', expansion: 'collapsed',
+            range: { value: 4.5, minimum: 0, maximum: 10 }, supported_actions: ['set_range_value', 'set_expanded'] };
+        const view = (protectedControl: boolean) => <AgentObservationResult data={{ ReadContext: { DesktopUiInspect: {
+            nodes: [{ ...node, is_protected: protectedControl }],
+        } } }} />;
+        const { rerender } = render(view(false));
+        expect(screen.getByText('数值 4.5（范围 0–10）')).toBeVisible();
+        expect(screen.getByText('已收起')).toBeVisible();
+        expect(screen.getByText('支持操作：设置数值 / 展开或收起')).toBeVisible();
+        rerender(view(true));
+        expect(screen.queryByText('已收起')).toBeNull();
+        expect(screen.queryByText('数值 4.5（范围 0–10）')).toBeNull();
     });
     it('shows desktop facts with native references confined to collapsed details', () => {
         const { container } = render(<AgentObservationResult data={{ ReadContext: { DesktopSessionInspect: { os: 'macos', active_application_name: 'Calculator', session: { token: 'internal-token' } } } }} />);
@@ -84,9 +98,9 @@ describe('observation summaries', () => {
 describe('UI observation branches', () => {
     it('keeps the focused path open on first display and respects collapses until the next snapshot', () => {
         const view = (snapshot_id: string) => <AgentObservationResult data={{ ReadContext: { DesktopUiInspect: {
-            snapshot_id, application_state: 'foreground', node_defaults: { is_protected: false, enabled: 'enabled' },
+            snapshot_id, application_state: 'foreground',
             nodes: [{ name: '弹层', role: 'AXPopover' }, { name: '表单', parent_index: 0 },
-                { name: '日期', parent_index: 1, focused: true, value: '10:00' },
+                { name: '日期', parent_index: 1, is_protected: false, enabled: 'enabled', focused: true, value: '10:00' },
                 { name: '未加载', collapsed_children: 25, parent_index: 0 }],
         } } }} />;
         const { rerender } = render(view('one'));

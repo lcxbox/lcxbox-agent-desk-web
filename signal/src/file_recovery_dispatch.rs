@@ -44,17 +44,32 @@ pub async fn run(
                     .flatten()
             })
             .collect();
+        if targets.is_empty() {
+            continue;
+        }
+        let now = jiff::Timestamp::now().as_millisecond();
+        let device_ids: Vec<String> = targets.iter().map(|(_, device)| device.clone()).collect();
+        let due_snapshots = desk_agent_data_store::snapshot_input::reports::due_devices(
+            &db.read(),
+            &device_ids,
+            now,
+        )
+        .await
+        .unwrap_or_else(|error| {
+            log::warn!("snapshot due check deferred: {error}");
+            std::collections::HashSet::new()
+        });
         for (connection, device) in targets {
-            let now = jiff::Timestamp::now().as_millisecond();
-            if let Err(error) = collect_snapshot(
-                &db,
-                &connections,
-                &connection,
-                &device,
-                SINGLE_ACCOUNT_USER_ID,
-                None,
-            )
-            .await
+            if due_snapshots.contains(&device)
+                && let Err(error) = collect_snapshot(
+                    &db,
+                    &connections,
+                    &connection,
+                    &device,
+                    SINGLE_ACCOUNT_USER_ID,
+                    None,
+                )
+                .await
             {
                 log::warn!("snapshot settlement deferred: {error}");
             }

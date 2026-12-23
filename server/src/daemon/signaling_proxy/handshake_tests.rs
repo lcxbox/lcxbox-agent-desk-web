@@ -12,7 +12,7 @@ struct Upgrade {
 
 #[actix_web::test]
 async fn each_host_link_answers_its_own_socket_and_queues_manager_support_during_upgrade() {
-    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    let _ = rustls::crypto::ring::default_provider().install_default();
     let upgrade = web::Data::new(Upgrade::default());
     let (observed, mut frames) = mpsc::unbounded_channel::<SignalingModel>();
     let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
@@ -146,7 +146,7 @@ async fn seed_settings_for_proxy(ctx: &RouterContext) {
 
 #[actix_web::test]
 async fn peer_server_api_version_header_enforced_and_incompatible_rejected() {
-    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    let _ = rustls::crypto::ring::default_provider().install_default();
     let mode = Arc::new(std::sync::Mutex::new(Some("0".to_string())));
     let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let address = listener.local_addr().unwrap();
@@ -229,7 +229,7 @@ async fn peer_server_api_version_header_enforced_and_incompatible_rejected() {
 
 #[actix_web::test]
 async fn manager_heartbeat_127_stops_cleans_pty_and_sessions_while_wrong_request_id_ignored() {
-    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    let _ = rustls::crypto::ring::default_provider().install_default();
     let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let address = listener.local_addr().unwrap();
     let server = HttpServer::new(move || {
@@ -367,7 +367,7 @@ async fn manager_heartbeat_127_stops_cleans_pty_and_sessions_while_wrong_request
 
 #[actix_web::test]
 async fn oss_remote_signaling_126_stops_cleans_pty_and_sessions_without_touching_manager() {
-    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    let _ = rustls::crypto::ring::default_provider().install_default();
     let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let address = listener.local_addr().unwrap();
     let server = HttpServer::new(move || {
@@ -496,7 +496,7 @@ async fn oss_remote_signaling_126_stops_cleans_pty_and_sessions_without_touching
 
 #[actix_web::test]
 async fn normal_close_and_metadata_reconnect_preserve_120s_lease_and_active_sessions() {
-    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    let _ = rustls::crypto::ring::default_provider().install_default();
     let keep_open = web::Data::new(Notify::new());
     let proof_acked = web::Data::new(Notify::new());
     let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();

@@ -745,7 +745,7 @@ fn desktop_ui_inspect_final_result_view_keeps_hints_negative_facts_and_short_ids
             owner_selectable_windows: vec![],
             truncated: true,
         }));
-    let empty_serialized = crate::ui_model_output::serialize(&empty_truncated).unwrap();
+    let empty_serialized = serde_json::to_string(&empty_truncated).unwrap();
     let mut empty_msgs = history(
         "inspect_desktop_ui",
         serde_json::from_str(&empty_serialized).unwrap(),
@@ -756,17 +756,10 @@ fn desktop_ui_inspect_final_result_view_keeps_hints_negative_facts_and_short_ids
     project_result_view(&mut empty_view_msg, Some(&empty_refs), None);
     let empty_view: Value = serde_json::from_str(&empty_view_msg.text).unwrap();
     let empty_body = &empty_view["ReadContext"]["DesktopUiInspect"];
-    let search_hint = empty_body["search_hint"].as_str().unwrap();
-    let truncation_hint = empty_body["truncation_hint"].as_str().unwrap();
-    assert!(search_hint.contains("running application names only"));
-    assert!(search_hint.contains("truncated=false"));
-    assert!(search_hint.contains("does not prove absence"));
-    assert!(truncation_hint.contains("do not infer absence or unsupported capability"));
-    assert!(!search_hint.contains("wait"));
-    assert!(!truncation_hint.contains("wait"));
-    // Strictly smaller than legacy static hint lengths (793 + 662 bytes).
-    assert!(empty_view_msg.text.len() < empty_serialized.len() + 64);
-    assert!(search_hint.len() + truncation_hint.len() < 750);
+    assert!(empty_body["nodes"].as_array().unwrap().is_empty());
+    assert_eq!(empty_body["truncated"], true);
+    assert!(!empty_view_msg.text.contains("search_hint"));
+    assert!(!empty_view_msg.text.contains("truncation_hint"));
 
     let catalog =
         OperationOutput::ReadContext(ReadContextOutput::DesktopUiInspect(UiInspectOutput {
@@ -801,6 +794,8 @@ fn desktop_ui_inspect_final_result_view_keeps_hints_negative_facts_and_short_ids
                 text_selection: None,
                 editable: None,
                 toggle_state: None,
+                range: None,
+                expansion: None,
                 enabled: desk_agent_protocol::computer_use::UiEnabledState::Enabled,
                 supported_actions: vec![],
             }],
@@ -811,7 +806,7 @@ fn desktop_ui_inspect_final_result_view_keeps_hints_negative_facts_and_short_ids
             owner_selectable_windows: vec![],
             truncated: false,
         }));
-    let cat_serialized = crate::ui_model_output::serialize(&catalog).unwrap();
+    let cat_serialized = serde_json::to_string(&catalog).unwrap();
     let mut cat_msgs = history(
         "inspect_desktop_ui",
         serde_json::from_str(&cat_serialized).unwrap(),
@@ -822,11 +817,7 @@ fn desktop_ui_inspect_final_result_view_keeps_hints_negative_facts_and_short_ids
     project_result_view(&mut cat_view_msg, Some(&cat_refs), None);
     let cat_view: Value = serde_json::from_str(&cat_view_msg.text).unwrap();
     let cat_body = &cat_view["ReadContext"]["DesktopUiInspect"];
-    let window_hint = cat_body["window_discovery_hint"].as_str().unwrap();
-    assert!(window_hint.contains("windows have not been queried"));
-    assert!(window_hint.contains("not the application ID"));
-    assert!(!window_hint.contains("wait"));
-    assert!(window_hint.len() < 280);
+    assert!(cat_body.get("window_discovery_hint").is_none());
     assert!(
         !cat_view_msg
             .text
@@ -956,7 +947,7 @@ fn sent_model_output_freezes_first_send_skips_attachments_and_respects_mutators(
         .collect();
     let request = ModelRequest::text_only(conversation.clone(), ResponseFormatSpec::None);
 
-    let extracted = extract_first_sent_tool_outputs(&request, &sent_ids, &conversation);
+    let (extracted, _) = extract_first_sent_tool_outputs(&request, &sent_ids, &conversation);
     assert_eq!(extracted.len(), 2);
     assert!(
         !extracted.iter().any(|(id, _)| id == "attach-result"),
@@ -981,7 +972,7 @@ fn sent_model_output_freezes_first_send_skips_attachments_and_respects_mutators(
 
     // Already-frozen messages are not extracted a second time.
     conversation[2].sent_model_output = Some(projected.clone());
-    let second = extract_first_sent_tool_outputs(&request, &sent_ids, &conversation);
+    let (second, _) = extract_first_sent_tool_outputs(&request, &sent_ids, &conversation);
     assert!(!second.iter().any(|(id, _)| id == &result_id));
 
     // Model egress strips sent_model_output so wire payloads stay unchanged.

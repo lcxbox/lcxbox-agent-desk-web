@@ -460,8 +460,31 @@ pub enum UiTextSelection {
 }
 
 #[derive(
-    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
+    Debug, Clone, Copy, PartialEq, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
 )]
+pub struct UiRangeValue {
+    pub value: f64,
+    pub minimum: f64,
+    pub maximum: f64,
+    pub read_only: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub small_change: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub large_change: Option<f64>,
+}
+
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum UiExpansionState {
+    Collapsed,
+    Expanded,
+    PartiallyExpanded,
+    Leaf,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema)]
 pub struct UiNodeProjection {
     pub location: UiNodeLocation,
     /// Present on application catalog nodes when native state is available.
@@ -489,6 +512,10 @@ pub struct UiNodeProjection {
     pub enabled: UiEnabledState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub toggle_state: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub range: Option<UiRangeValue>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expansion: Option<UiExpansionState>,
     /// Native control focus in this observation, independent of the foreground application.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub focused: Option<bool>,
@@ -557,9 +584,7 @@ pub struct UiContextEdge {
     pub parent: UiContextItem,
 }
 
-#[derive(
-    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
-)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema)]
 pub struct UiInspectOutput {
     /// Confirmed subset of the request's lifecycle checks.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1381,6 +1406,8 @@ pub enum UiSemanticActionKind {
     Toggle,
     Select,
     SetValue,
+    SetRangeValue,
+    SetExpanded,
     Scroll,
     Focus,
 }
@@ -1392,8 +1419,18 @@ pub enum UiSemanticAction {
     Toggle { desired: bool },
     Select,
     SetValue { value: String },
+    SetRangeValue { value: f64 },
+    SetExpanded { desired: bool },
     Scroll { horizontal: i32, vertical: i32 },
     Focus,
+}
+
+impl UiSemanticAction {
+    /// Largest whole number preserved through every JSON model and approval client.
+    pub const MAX_SAFE_NUMBER: i64 = 9_007_199_254_740_991;
+    pub fn valid_range_target(value: f64) -> bool {
+        value.abs() <= Self::MAX_SAFE_NUMBER as f64
+    }
 }
 
 /// Owner-reviewed application boundary for reusable native UI operations.
@@ -2392,6 +2429,23 @@ fn validate_actions(
         });
         if !adapter_matches {
             return Err(ComputerUseValidationError::IncompatibleActionAdapter);
+        }
+        if let Some((action, _)) = step.action.semantic_ui() {
+            match action {
+                UiSemanticAction::SetRangeValue { .. } | UiSemanticAction::SetExpanded { .. }
+                    if adapter.kind != ComputerUseAdapterKind::WindowsUia =>
+                {
+                    return Err(ComputerUseValidationError::IncompatibleActionAdapter);
+                }
+                UiSemanticAction::SetRangeValue { value }
+                    if !UiSemanticAction::valid_range_target(*value) =>
+                {
+                    return Err(ComputerUseValidationError::InvalidContextReference(
+                        "invalid numeric UI target",
+                    ));
+                }
+                _ => {}
+            }
         }
         if let ComputerActionKind::LaunchApplication(binding) = &step.action
             && (actions.len() != 1
@@ -3552,6 +3606,80 @@ mod tests {
     }
 
     #[test]
+    fn preview_and_dispatch_require_supported_adapter_and_safe_number() {
+        let mut sealed = plan();
+        for (action, valid) in [
+            (UiSemanticAction::SetExpanded { desired: true }, true),
+            (UiSemanticAction::SetRangeValue { value: 37.5 }, true),
+            (
+                UiSemanticAction::SetRangeValue {
+                    value: f64::INFINITY,
+                },
+                false,
+            ),
+            (UiSemanticAction::SetRangeValue { value: f64::NAN }, false),
+            (
+                UiSemanticAction::SetRangeValue {
+                    value: 9_007_199_254_740_992.0,
+                },
+                false,
+            ),
+        ] {
+            let ComputerActionKind::UiInApplication { action: slot, .. } =
+                &mut sealed.actions[0].action
+            else {
+                unreachable!()
+            };
+            *slot = action;
+            for kind in [
+                ComputerUseAdapterKind::WindowsUia,
+                ComputerUseAdapterKind::LinuxAtspi,
+                ComputerUseAdapterKind::MacosAccessibility,
+            ] {
+                sealed.adapter.kind = kind;
+                assert_eq!(
+                    sealed.validate().is_ok(),
+                    valid && kind == ComputerUseAdapterKind::WindowsUia
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn numeric_and_expansion_actions_round_trip_serde_and_wincode() {
+        let cfg = wincode::config::Configuration::default();
+        for action in [
+            UiSemanticAction::SetRangeValue { value: -37.5 },
+            UiSemanticAction::SetExpanded { desired: true },
+            UiSemanticAction::SetExpanded { desired: false },
+        ] {
+            let encoded = serde_json::to_string(&action).unwrap();
+            assert_eq!(
+                serde_json::from_str::<UiSemanticAction>(&encoded).unwrap(),
+                action
+            );
+            let bytes = wincode::config::serialize(&action, cfg).unwrap();
+            let decoded: UiSemanticAction = wincode::config::deserialize(&bytes, cfg).unwrap();
+            assert_eq!(decoded, action);
+        }
+        let values = (
+            UiRangeValue {
+                value: 0.5,
+                minimum: -1.,
+                maximum: 1.,
+                read_only: false,
+                small_change: None,
+                large_change: Some(0.5),
+            },
+            UiExpansionState::PartiallyExpanded,
+        );
+        let data = wincode::config::serialize(&values, cfg).unwrap();
+        let decoded: (UiRangeValue, UiExpansionState) =
+            wincode::config::deserialize(&data, cfg).unwrap();
+        assert_eq!(decoded, values);
+    }
+
+    #[test]
     fn document_conversion_seals_only_with_its_exact_directory_and_valid_action() {
         use crate::document_conversion::{
             DOCUMENT_CONVERSION_ADAPTER_VERSION, DocumentConversionKind, DocumentConversionOptions,
@@ -4616,6 +4744,8 @@ mod required_ui_search_tests {
             is_protected: false,
             enabled: UiEnabledState::Enabled,
             toggle_state: None,
+            range: None,
+            expansion: None,
             focused: None,
             selected: None,
             text_selection: None,

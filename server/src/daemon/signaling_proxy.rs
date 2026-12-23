@@ -31,8 +31,6 @@ use desk_signal_facade::model::{
 use desk_utils::error::DeskErrorCode;
 use futures_util::{SinkExt, StreamExt};
 use log::{debug, error, info, warn};
-use rustls::{ClientConfig, RootCertStore};
-use rustls_native_certs::load_native_certs;
 use std::{sync::Arc, time::Duration};
 use tokio::sync::{broadcast, watch};
 

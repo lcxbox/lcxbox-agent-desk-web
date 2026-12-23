@@ -128,11 +128,11 @@ describe('shared permission review', () => {
         fireEvent.click(submit());
         expect(onDecide.mock.calls[0][1][0]).toMatchObject({ decision: 'approve', operation_scope: [operation] });
     });
-    it('shows the observed application and allows narrowing reusable actions and uses', () => {
+    it.each(['set_value', 'set_range_value', 'set_expanded'] as const)('shows the observed application and allows narrowing approval to %s', (action) => {
         const onDecide = vi.fn().mockResolvedValue(true);
         const value = request([item({ itemId: 'app', toolName: 'execute_ui_actions', expectedEffect: 'mutate_application',
-            resourceScope: ['ui_application:sha256:opaque'], operationScope: ['ui:invoke', 'ui:set_value'], suggestedMaxUses: 8,
-            applicationScope: { application: { token: 'app', snapshot_id: 'apps', object_kind: 'application', expires_at: '2026-09-11T03:10:00Z' }, application_name: 'Calendar', actions: ['invoke', 'set_value'] },
+            resourceScope: ['ui_application:sha256:opaque'], operationScope: ['ui:invoke', `ui:${action}`], suggestedMaxUses: 8,
+            applicationScope: { application: { token: 'app', snapshot_id: 'apps', object_kind: 'application', expires_at: '2026-09-11T03:10:00Z' }, application_name: 'Calendar', actions: ['invoke', action] },
         })]);
         render(<AgentPermissionRequest request={value} canDecide onDecide={onDecide} />);
         expect(screen.getByTestId('application-ui-scope')).toBeInTheDocument();
@@ -140,7 +140,7 @@ describe('shared permission review', () => {
         expect(screen.getByRole('checkbox', { name: 'Calendar' })).toBeChecked();
         fireEvent.click(screen.getByRole('checkbox', { name: 'ui:invoke' }));
         fireEvent.click(submit());
-        expect(onDecide.mock.calls[0][1][0]).toMatchObject({ decision: 'approve', resource_scope: ['ui_application:sha256:opaque'], operation_scope: ['ui:set_value'], max_uses: 8 });
+        expect(onDecide.mock.calls[0][1][0]).toMatchObject({ decision: 'approve', resource_scope: ['ui_application:sha256:opaque'], operation_scope: [`ui:${action}`], max_uses: 8 });
     });
     it('shows background input scope and narrows actions independently of semantic UI', () => {
         const onDecide = vi.fn().mockResolvedValue(true);

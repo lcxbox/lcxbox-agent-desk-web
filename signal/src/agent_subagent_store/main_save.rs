@@ -25,8 +25,8 @@ pub(crate) async fn save_main_delegation_session_with_event(
         crate::db::begin_write(db, session_row::Entity).await
     })
     .await?;
-    let current = desk_diagnose_core::future::boxed(|| async {
-        parent_on(&txn, &held.conversation_id, &held.actor_id, &held.device_id).await
+    let (parent_row, current) = desk_diagnose_core::future::boxed(|| async {
+        parent_row_on(&txn, &held.conversation_id, &held.actor_id, &held.device_id).await
     })
     .await?;
     txn.mark_phase("parent_read");
@@ -49,10 +49,19 @@ pub(crate) async fn save_main_delegation_session_with_event(
         && held.agent_data.is_some()
     {
         desk_diagnose_core::future::send_phase(|| {
-            save_main_history_on(&txn, held, now, seen, task_status_event)
+            save_main_history_on(
+                &txn,
+                held,
+                now,
+                seen,
+                task_status_event,
+                Some((parent_row, current)),
+            )
         })
         .await?
     } else {
+        drop(parent_row);
+        drop(current);
         let version = desk_diagnose_core::future::boxed(|| async {
             super::session::write_child_session_on(&txn, held, now).await
         })
@@ -94,12 +103,13 @@ async fn save_main_history_on(
     now: sea_orm::prelude::DateTimeUtc,
     seen: &[SeenTask],
     task_status_event: Option<&desk_diagnose_core::dynamic_run::TaskStatusUpdatedEvent>,
+    known_parent: Option<(Box<session_row::Model>, Box<PersistedAgentSession>)>,
 ) -> Result<i64, DbErr> {
     use super::super::{agent_data_store, agent_session_store::history_save};
     use desk_agent_protocol::ai_agent::history::HistoryAdmission;
 
     let mut prepared = desk_diagnose_core::future::send_phase(|| {
-        agent_data_store::prepare_visible_history_on(txn, held)
+        agent_data_store::prepare_visible_history_reusing_on(txn, held, known_parent)
     })
     .await
     .map_err(history_error)?;

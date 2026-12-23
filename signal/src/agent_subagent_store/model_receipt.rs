@@ -350,7 +350,7 @@ impl SubAgentStore {
             ]))
             .order_by_asc(reservation_row::Column::Id)
             .limit(u64::from(limit))
-            .all(&self.db)
+            .all(&self.db.read())
             .await?;
         let next_cursor = if rows.len() < limit as usize {
             0

@@ -54,11 +54,22 @@ pub(crate) async fn record_call_on<C: ConnectionTrait>(
     record_sealed_call_on(db, &set, grants, policy).await
 }
 
+#[cfg(test)]
 pub(crate) async fn record_sealed_call_on<C: ConnectionTrait>(
     db: &C,
     set: &AgentNativeSourceSet,
     grants: &[AgentDataExportAuthorization],
     policy: &AgentDataPolicy,
+) -> Result<Vec<StoredAuthorization>, AgentStoreError> {
+    record_sealed_call_reusing_on(db, set, grants, policy, None).await
+}
+
+pub(crate) async fn record_sealed_call_reusing_on<C: ConnectionTrait>(
+    db: &C,
+    set: &AgentNativeSourceSet,
+    grants: &[AgentDataExportAuthorization],
+    policy: &AgentDataPolicy,
+    cached_native: Option<&crate::model_egress_store::DecodedReceipt<'_>>,
 ) -> Result<Vec<StoredAuthorization>, AgentStoreError> {
     policy.validate().map_err(AgentStoreError::Invalid)?;
     set.validate_grants(grants)
@@ -69,8 +80,10 @@ pub(crate) async fn record_sealed_call_on<C: ConnectionTrait>(
     let mut prepared = Vec::with_capacity(grants.len());
     let mut charge = 0_i64;
     for grant in grants {
-        let item =
-            desk_diagnose_core::future::boxed(|| prepare_grant_on(db, grant, policy)).await?;
+        let item = desk_diagnose_core::future::boxed(|| {
+            prepare_grant_on(db, grant, policy, cached_native)
+        })
+        .await?;
         if let PreparedAuthorization::New(item) = &item {
             charge = charge
                 .checked_add(item.charge)
@@ -89,7 +102,7 @@ pub(crate) async fn record_sealed_call_on<C: ConnectionTrait>(
     {
         return Err(AgentStoreError::Inaccessible);
     }
-    let native_charge = prepare_call_set_on(db, grants, set, replay).await?;
+    let native_charge = prepare_call_set_on(db, grants, set, replay, cached_native).await?;
     charge = charge
         .checked_add(native_charge)
         .ok_or(AgentStoreError::Capacity)?;
@@ -139,12 +152,13 @@ async fn prepare_grant_on<C: ConnectionTrait>(
     db: &C,
     grant: &AgentDataExportAuthorization,
     policy: &AgentDataPolicy,
+    cached_native: Option<&crate::model_egress_store::DecodedReceipt<'_>>,
 ) -> Result<PreparedAuthorization, AgentStoreError> {
     grant.validate().map_err(AgentStoreError::Invalid)?;
     if grant.policy_revision != policy.revision {
         return Err(AgentStoreError::Inaccessible);
     }
-    verify_native_on(db, grant).await?;
+    verify_native_on(db, grant, cached_native).await?;
     let source = load_projection_on(db, &grant.actor_id, &grant.projection_id)
         .await?
         .ok_or(AgentStoreError::Inaccessible)?;
@@ -261,8 +275,9 @@ async fn prepare_call_set_on<C: ConnectionTrait>(
     grants: &[AgentDataExportAuthorization],
     set: &AgentNativeSourceSet,
     replay: bool,
+    cached_native: Option<&crate::model_egress_store::DecodedReceipt<'_>>,
 ) -> Result<i64, AgentStoreError> {
-    verify_native_set_on(db, set).await?;
+    verify_native_set_on(db, set, cached_native).await?;
     let encoded = serde_json::to_string(set)
         .map_err(|_| AgentStoreError::Invalid("invalid native source-set encoding"))?;
     use crate::entity::model_egress_receipt as native;
@@ -748,6 +763,7 @@ fn memory_purpose(value: MemoryUsePurpose) -> &'static str {
 async fn verify_native_set_on<C: ConnectionTrait>(
     db: &C,
     set: &AgentNativeSourceSet,
+    cached_native: Option<&crate::model_egress_store::DecodedReceipt<'_>>,
 ) -> Result<(), AgentStoreError> {
     use crate::entity::model_egress_receipt as native;
     let row = native::Entity::find_by_id(&set.physical_call_id)
@@ -761,19 +777,27 @@ async fn verify_native_set_on<C: ConnectionTrait>(
     {
         return Err(AgentStoreError::Inaccessible);
     }
-    let (audit, inputs, _) = crate::model_egress_store::receipt_inputs(&row)?;
+    let decoded_fresh;
+    let decoded = match cached_native {
+        Some(cached) if cached.matches_raw(&row) => cached,
+        _ => {
+            decoded_fresh = Box::new(crate::model_egress_store::DecodedReceipt::decode(&row)?);
+            decoded_fresh.as_ref()
+        }
+    };
     if row.export_authorization_id != set.model_export_authorization_id
-        || audit.destination != set.destination
+        || decoded.audit.destination != set.destination
     {
         return Err(AgentStoreError::Inaccessible);
     }
-    set.validate_input_lineage(&inputs)
+    set.validate_input_lineage(&decoded.inputs)
         .map_err(AgentStoreError::Invalid)
 }
 
 async fn verify_native_on<C: ConnectionTrait>(
     db: &C,
     grant: &AgentDataExportAuthorization,
+    cached_native: Option<&crate::model_egress_store::DecodedReceipt<'_>>,
 ) -> Result<(), AgentStoreError> {
     use crate::entity::model_egress_receipt as native;
     let row = native::Entity::find_by_id(&grant.native_call.physical_call_id)
@@ -787,9 +811,16 @@ async fn verify_native_on<C: ConnectionTrait>(
     {
         return Err(AgentStoreError::Inaccessible);
     }
-    let (audit, _, _) = crate::model_egress_store::receipt_inputs(&row)?;
+    let decoded_fresh;
+    let decoded = match cached_native {
+        Some(cached) if cached.matches_raw(&row) => cached,
+        _ => {
+            decoded_fresh = Box::new(crate::model_egress_store::DecodedReceipt::decode(&row)?);
+            decoded_fresh.as_ref()
+        }
+    };
     if row.export_authorization_id != grant.native_call.model_export_authorization_id
-        || audit.destination != grant.native_call.destination
+        || decoded.audit.destination != grant.native_call.destination
     {
         return Err(AgentStoreError::Inaccessible);
     }

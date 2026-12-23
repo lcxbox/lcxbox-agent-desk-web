@@ -63,7 +63,7 @@ impl SignalRemoteAccessControl {
 
     async fn is_client_locked(&self, client_id: &str) -> Result<bool, sea_orm::DbErr> {
         Ok(host_remote_access_state::Entity::find_by_id(client_id)
-            .one(&self.db)
+            .one(&self.db.read())
             .await?
             .is_some_and(|state| state.locked))
     }

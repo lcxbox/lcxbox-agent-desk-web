@@ -28,6 +28,7 @@ pub enum Replay {
 #[serde(rename_all = "snake_case")]
 pub enum UiReceiptReason {
     Superseded,
+    RootRequeried,
     WindowClosed,
     ProcessExited,
 }
@@ -424,11 +425,7 @@ fn facts(m: &ChatMessage, refs: &UiReferenceState, replay: &Replay) -> Option<Va
     if !eligible(m) || m.tool_status != Some(ToolStatus::Completed) {
         return None;
     }
-    let output = if name(m) == Some("inspect_desktop_ui") {
-        crate::ui_model_output::deserialize(&m.text).ok()?
-    } else {
-        serde_json::from_str::<OperationOutput>(&m.text).ok()?
-    };
+    let output = serde_json::from_str::<OperationOutput>(&m.text).ok()?;
     let mut value = match output {
         OperationOutput::ReadContext(ReadContextOutput::DesktopUiInspect(r)) => {
             let Replay::UiReceipt(reason) = replay else {

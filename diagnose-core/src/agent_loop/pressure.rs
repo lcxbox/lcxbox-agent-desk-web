@@ -6,7 +6,7 @@ use crate::conversation_history::{
 };
 use crate::model_context::{
     self, ContextBuildPlan, ContextProtectionSet, ModelContextState, PinnedContextPolicy,
-    tool_history::{Candidates, reserve},
+    tool_history::{Candidates, Replay, UiReceiptReason, reserve},
 };
 
 pub(super) fn sync_projection(
@@ -94,7 +94,7 @@ pub(super) fn try_fit(
     ) else {
         return Ok(None);
     };
-    let replacements = if has_ui {
+    let mut replacements = if has_ui {
         model_context::ui_latest::select(
             &mut ready.view,
             template,
@@ -128,25 +128,6 @@ pub(super) fn try_fit(
         Ok(request)
     };
     let mut request = build(&ready.view)?;
-    let mut restored = false;
-    for change in &replacements {
-        if !request
-            .messages
-            .iter()
-            .any(|m| m.message_id == change.successor)
-            || !request.result_locators.iter().any(|l| {
-                l.message_id == change.successor
-                    && l.replay == model_context::tool_history::Replay::Observation
-            })
-        {
-            ready.view.tools.active.get_mut(&change.old).unwrap().replay =
-                model_context::tool_history::Replay::Observation;
-            restored = true;
-        }
-    }
-    if restored {
-        request = build(&ready.view)?;
-    }
     if !can_shorten
         && !has_ui
         && !request.result_locators.iter().any(|l| {
@@ -166,8 +147,47 @@ pub(super) fn try_fit(
     let Some(mut measured) = measure(&request)? else {
         return Ok(None);
     };
-    // A first receipt also adds the history tool. Compare actual wire forms
-    // before adopting a new overview or mixed-batch substitution.
+    // Prove that a usable tree reached this projection, not just a locator.
+    if !replacements.is_empty() {
+        let projected = crate::ui_model_ids::project_request(&request);
+        let mut restored = false;
+        for change in &mut replacements {
+            let shown = projected
+                .messages
+                .iter()
+                .find(|m| m.message_id == change.successor);
+            let current = &mut ready.view.tools.active.get_mut(&change.old).unwrap().replay;
+            if let Some(message) = shown
+                && measured.source_message_ids.contains(&change.successor)
+                && projected.result_locators.iter().any(|l| {
+                    l.message_id == change.successor
+                        && matches!(l.replay, Replay::Full | Replay::Observation)
+                })
+                && message.text.lines().last() != Some(crate::ui_model_tree::UNAVAILABLE)
+            {
+                if change.reason == UiReceiptReason::Superseded
+                    && crate::ui_model_tree::display_truncated(&message.text)
+                {
+                    // A shorter rendering proves a new query, not complete coverage.
+                    change.reason = UiReceiptReason::RootRequeried;
+                    change.expanded = true;
+                    *current = Replay::UiReceipt(change.reason);
+                    restored = true;
+                }
+            } else {
+                *current = change.original.clone();
+                restored = true;
+            }
+        }
+        if restored {
+            request = build(&ready.view)?;
+            let Some(next) = measure(&request)? else {
+                return Ok(None);
+            };
+            measured = next;
+        }
+    }
+    // Compare actual wire forms including the cost of enabling history access.
     let expanded = replacements
         .iter()
         .filter(|change| {
@@ -179,9 +199,8 @@ pub(super) fn try_fit(
         })
         .collect::<Vec<_>>();
     if !expanded.is_empty() {
-        use model_context::tool_history::{Replay, UiReceiptReason};
         for change in &expanded {
-            ready.view.tools.active.get_mut(&change.old).unwrap().replay = Replay::Observation;
+            ready.view.tools.active.get_mut(&change.old).unwrap().replay = change.original.clone();
         }
         let baseline = build(&ready.view)?;
         let Some(full) = measure(&baseline)? else {
@@ -193,7 +212,7 @@ pub(super) fn try_fit(
         } else {
             for change in expanded {
                 ready.view.tools.active.get_mut(&change.old).unwrap().replay =
-                    Replay::UiReceipt(UiReceiptReason::Superseded);
+                    Replay::UiReceipt(change.reason);
             }
         }
     }

@@ -206,7 +206,7 @@ impl SignalCapabilityGrantStore {
         &self,
         work_id: i64,
     ) -> Result<Option<CancelCandidate>, DbErr> {
-        let txn = self.db.begin().await?;
+        let txn = self.db.read().begin().await?;
         let outbox = agent_capability_dispatch_outbox::Entity::find()
             .filter(agent_capability_dispatch_outbox::Column::WorkId.eq(work_id))
             .one(&txn)
@@ -216,9 +216,12 @@ impl SignalCapabilityGrantStore {
         let (outbox, work, payload) = computer_original.as_ref();
         let now = u64::try_from(jiff::Timestamp::now().as_millisecond()).map_err(|_| invalid())?;
         if outbox.computer_background_json.is_none() {
-            return foreground::candidate(outbox, work, payload);
+            let result = foreground::candidate(outbox, work, payload);
+            let _ = txn.rollback().await;
+            return result;
         }
         if task_on(&txn, work, now).await?.is_none() {
+            let _ = txn.rollback().await;
             return Ok(None);
         }
         let promotion: Promotion = serde_json::from_str(
@@ -238,9 +241,11 @@ impl SignalCapabilityGrantStore {
             )
             || super::computer_completion::terminal_result(outbox, work.clone(), payload)?.is_some()
         {
+            let _ = txn.rollback().await;
             return Ok(None);
         }
         let binding = bound(outbox, work, payload)?;
+        let _ = txn.rollback().await;
         Ok(Some(CancelCandidate {
             work_id,
             connection_id: binding.connection_id,
@@ -267,7 +272,7 @@ impl SignalCapabilityGrantStore {
             )
             .order_by_asc(agent_action_item::Column::Id)
             .limit(32)
-            .all(&self.db)
+            .all(&self.db.read())
             .await?;
         let next = (rows.len() == 32).then(|| rows.last().unwrap().id);
         Ok((rows.into_iter().map(|row| row.id).collect(), next))

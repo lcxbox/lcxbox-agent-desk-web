@@ -192,8 +192,18 @@ impl MeteredModel {
         })
         .await?
         .ok_or_else(denied)?;
-        let held =
-            PersistedAgentSession::decode_boxed_json(&row.state_json).map_err(|_| denied())?;
+        let decoded_fresh;
+        let held = match agent_data
+            .as_deref()
+            .and_then(|prepared| prepared.reuse_session(&row))
+        {
+            Some(reused) => reused,
+            None => {
+                decoded_fresh = PersistedAgentSession::decode_boxed_json(&row.state_json)
+                    .map_err(|_| denied())?;
+                decoded_fresh.as_ref()
+            }
+        };
         if held.lease_token != task.session_token
             || self.export_authorization_id
                 != model_export_id(
@@ -240,7 +250,7 @@ impl MeteredModel {
                 timing.step("scheduled_receipt");
                 ScheduleStore::reserve_fresh_model_dispatch_on(
                     &txn,
-                    &held,
+                    held,
                     &TaskBudgetRequest {
                         owner: SINGLE_ACCOUNT_USER_ID,
                         device: &task.device_id,

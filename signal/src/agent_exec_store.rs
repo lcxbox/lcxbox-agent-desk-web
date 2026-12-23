@@ -543,7 +543,7 @@ impl SignalAgentExecStore {
             ]))
             .order_by_asc(agent_exec_task::Column::Id)
             .limit(limit)
-            .all(&self.db)
+            .all(&self.db.read())
             .await
             .map_err(|e| internal(format!("load unsettled agent executions: {e}")))
     }
@@ -747,7 +747,7 @@ impl SignalAgentExecStore {
         let sessions = SignalAgentSessionStore::new(self.db.clone());
         let Some(ceiling) = Self::pending_deliveries()
             .order_by_desc(agent_exec_task::Column::Id)
-            .one(&self.db)
+            .one(&self.db.read())
             .await
             .map_err(|e| internal(format!("load pending agent execution deliveries: {e}")))?
             .map(|task| task.id)
@@ -761,7 +761,7 @@ impl SignalAgentExecStore {
                 .filter(agent_exec_task::Column::Id.lte(ceiling))
                 .order_by_asc(agent_exec_task::Column::Id)
                 .limit(PUBLISH_PAGE)
-                .all(&self.db)
+                .all(&self.db.read())
                 .await
                 .map_err(|e| internal(format!("load pending agent execution deliveries: {e}")))?;
             let Some(last) = page.last().map(|task| task.id) else {

@@ -1211,7 +1211,10 @@ fn apply_action_inner_with_effect(
                             let actual = copy_attribute(element.0, "AXValue")?;
                             native_value_matches(expected.as_ref()?.0, actual.0)
                         }
-                        UiSemanticAction::Invoke | UiSemanticAction::Scroll { .. } => {
+                        UiSemanticAction::Invoke
+                        | UiSemanticAction::SetRangeValue { .. }
+                        | UiSemanticAction::SetExpanded { .. }
+                        | UiSemanticAction::Scroll { .. } => {
                             unreachable!()
                         }
                     })?;
@@ -1290,7 +1293,9 @@ fn apply_action_inner_with_effect(
             set_attribute(element.0, "AXValue", value_ref.0).map_err(|err| (err, true))?;
             submitted(Some(value_ref))
         }
-        UiSemanticAction::Scroll { .. } => Err((
+        UiSemanticAction::SetRangeValue { .. }
+        | UiSemanticAction::SetExpanded { .. }
+        | UiSemanticAction::Scroll { .. } => Err((
             failure(
                 AgentErrorKind::UnsupportedCapability,
                 "this Accessibility semantic action is not enabled by the macOS adapter",
@@ -1461,7 +1466,9 @@ fn validate_action_target(
             action_names(element).iter().any(|name| name == "AXPress")
                 && guarded_control_read(element, || attribute_toggle_state(element))?.is_some()
         }
-        UiSemanticAction::Scroll { .. } => false,
+        UiSemanticAction::SetRangeValue { .. }
+        | UiSemanticAction::SetExpanded { .. }
+        | UiSemanticAction::Scroll { .. } => false,
     };
     if supported {
         Ok(invoke)
@@ -1723,6 +1730,8 @@ fn read_node_stage2(
             is_protected: stage1.is_protected,
             enabled,
             toggle_state,
+            range: None,
+            expansion: None,
             focused: None,
             selected: None,
             text_selection: None,
@@ -3729,6 +3738,8 @@ mod tests {
             is_protected: true,
             enabled: UiEnabledState::Enabled,
             toggle_state: None,
+            range: None,
+            expansion: None,
             focused: None,
             selected: None,
             text_selection: None,

@@ -262,7 +262,7 @@ async fn finalize_committed_snapshot(
 pub(crate) async fn get_approval_model_provider_on(
     db: &crate::config::connection::DatabaseConnection,
 ) -> Result<ApprovalGatewaySnapshotPublic, DeskSignalError> {
-    let (active, profiles) = approval_model_provider::load_snapshot(db).await?;
+    let (active, profiles) = approval_model_provider::load_snapshot(&db.read()).await?;
     Ok(ApprovalGatewaySnapshotPublic {
         active: active.public_view(),
         profiles: profiles.public_view(),

@@ -2043,15 +2043,23 @@ fn build_compression_input_for_range(
                 &locators,
                 crate::model_profile::ModelUseCase::ContextCompression,
             );
+            let layout = crate::file_handles::search_view::Layout::capture(message);
+            let ui =
+                super::tool_history::name(message) == Some(crate::tool_names::INSPECT_DESKTOP_UI);
             if let Some(request) = template
-                && let Some(layout) = crate::file_handles::search_view::Layout::capture(message)
+                && (layout.is_some() || ui)
             {
                 crate::conversation_history::redact_message_full(
                     message,
                     &request.custom_redaction,
                     &request.known_secrets,
                 );
+            }
+            if let Some(layout) = layout {
                 layout.format(message, &locators);
+            }
+            if ui {
+                crate::ui_model_tree::format(message, Some(references));
             }
         }
     }
@@ -3806,8 +3814,10 @@ mod tests {
         let ui_result = serde_json::json!({
             "ReadContext": {
                 "DesktopUiInspect": {
-                    "application": app_ref,
+                    "truncated": false,
                     "nodes": [{
+                        "object_ref": app_ref, "role": "application", "name": "Office"
+                    }, {
                         "object_ref": win_ref,
                         "role": "window",
                         "name": "Spreadsheet",
@@ -3816,7 +3826,15 @@ mod tests {
                 }
             }
         });
-        let mut tool_msg = ChatMessage::tool_result("m-ui", "call-ui", ui_result.to_string());
+        let mut tool_msg = crate::result_model_ids::test_fixtures::evidence(
+            crate::tool_names::INSPECT_DESKTOP_UI,
+            "call-ui",
+            serde_json::json!({}),
+            ui_result,
+        )
+        .pop()
+        .unwrap();
+        tool_msg.message_id = "m-ui".into();
         tool_msg.tool_ok = Some(true);
         let conversation = vec![
             user("root", 500),
@@ -3849,8 +3867,15 @@ mod tests {
             .iter()
             .find(|m| m.message_id == "m-ui")
             .unwrap();
-        assert!(compressed_ui_msg.text.contains(r#""id":"w1""#));
-        assert!(compressed_ui_msg.text.contains(r#""id":"a1""#));
+        assert!(
+            compressed_ui_msg.text.starts_with("UI "),
+            "{}",
+            compressed_ui_msg.text
+        );
+        assert!(compressed_ui_msg.text.contains("w1"));
+        assert!(compressed_ui_msg.text.contains("a1"));
+        assert!(compressed_ui_msg.text.contains("Spreadsheet"));
+        assert!(!compressed_ui_msg.text.contains("DesktopUiInspect"));
         assert!(!compressed_ui_msg.text.contains("snap-1"));
     }
 }

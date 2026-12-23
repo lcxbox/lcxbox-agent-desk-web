@@ -45,6 +45,7 @@ pub struct DatabaseTransaction {
 struct HoldTimer {
     began: std::time::Instant,
     caller: Option<&'static std::panic::Location<'static>>,
+    read_only: bool,
     statements: AtomicU64,
     statement_micros: AtomicU64,
     phases: Mutex<Vec<(&'static str, u64)>>,
@@ -54,10 +55,11 @@ const NOTABLE_HOLD: std::time::Duration = std::time::Duration::from_millis(200);
 const SLOW_HOLD: std::time::Duration = std::time::Duration::from_secs(1);
 
 impl HoldTimer {
-    fn new() -> Self {
+    fn new(read_only: bool) -> Self {
         Self {
             began: std::time::Instant::now(),
             caller: None,
+            read_only,
             statements: AtomicU64::new(0),
             statement_micros: AtomicU64::new(0),
             phases: Mutex::new(Vec::new()),
@@ -116,6 +118,7 @@ impl Drop for HoldTimer {
             log::Level::Info
         };
         let summary = self.summary();
+        let kind = if self.read_only { "read " } else { "" };
         match self.caller {
             Some(caller) => log::log!(
                 level,
@@ -124,7 +127,7 @@ impl Drop for HoldTimer {
             ),
             None => log::log!(
                 level,
-                "[db] transaction held the connection for {} ms: {summary}",
+                "[db] {kind}transaction held the connection for {} ms: {summary}",
                 held.as_millis()
             ),
         }
@@ -161,6 +164,11 @@ impl DatabaseConnection {
             inner: self.read_inner.as_ref().unwrap_or(&self.inner),
             configuration: &self.configuration,
         }
+    }
+
+    /// Raw SeaORM handle backed by the WAL read-only pool when available.
+    pub(crate) fn read_pool(&self) -> &sea_orm::DatabaseConnection {
+        self.read_inner.as_ref().unwrap_or(&self.inner)
     }
 
     #[cfg(test)]
@@ -285,7 +293,7 @@ impl ConnectionTrait for DatabaseTransaction {
 }
 
 macro_rules! transactions {
-    ($kind:ty, $snapshot:expr) => {
+    ($kind:ty, $snapshot:expr, $read_only:expr) => {
         #[async_trait]
         impl TransactionTrait for $kind {
             type Transaction = DatabaseTransaction;
@@ -314,7 +322,7 @@ macro_rules! transactions {
                     inner,
                     configuration: self.configuration.clone(),
                     snapshot,
-                    hold: HoldTimer::new(),
+                    hold: HoldTimer::new($read_only),
                 })
             }
             async fn transaction<F, T, E>(&self, callback: F) -> Result<T, TransactionError<E>>
@@ -362,9 +370,9 @@ macro_rules! transactions {
         }
     };
 }
-transactions!(DatabaseConnection, ConfigConnection::config_read);
-transactions!(ReadConnection<'_>, ConfigConnection::config_read);
-transactions!(DatabaseTransaction, ConfigConnection::config_read);
+transactions!(DatabaseConnection, ConfigConnection::config_read, false);
+transactions!(ReadConnection<'_>, ConfigConnection::config_read, true);
+transactions!(DatabaseTransaction, ConfigConnection::config_read, false);
 
 #[async_trait]
 impl TransactionSession for DatabaseTransaction {

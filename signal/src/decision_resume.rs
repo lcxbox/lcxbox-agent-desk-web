@@ -70,16 +70,17 @@ pub async fn pause_view_on(
     actor_id: &str,
     pause: &desk_diagnose_core::proposal_review::DecisionPause,
 ) -> Result<desk_signal_facade::controller::ai_agent_session::DecisionPauseDto, DbErr> {
+    let read_db = db.read();
     let row = agent_session::Entity::find()
         .filter(agent_session::Column::ConversationId.eq(conversation_id))
         .filter(agent_session::Column::ActorId.eq(actor_id))
-        .one(db)
+        .one(&read_db)
         .await?
         .ok_or_else(|| DbErr::RecordNotFound("paused conversation".into()))?;
     let session = PersistedAgentSession::decode_json(&row.state_json)
         .map_err(|error| DbErr::Custom(error.to_string()))?;
     let awaiting = awaiting_owner_on(
-        db,
+        &read_db,
         &session,
         pause.kind,
         &pause.id,
@@ -102,6 +103,15 @@ pub async fn pause_view_on(
 /// Fills `awaiting_owner` of the pending proposals among `views`.
 pub async fn mark_skill_views_on(
     db: &DatabaseConnection,
+    views: &mut [SkillProposalView],
+) -> Result<(), DbErr> {
+    mark_skill_views_on_conn(&db.read(), views).await
+}
+
+pub(crate) async fn mark_skill_views_on_conn<
+    C: sea_orm::ConnectionTrait + crate::config::ConfigConnection,
+>(
+    db: &C,
     views: &mut [SkillProposalView],
 ) -> Result<(), DbErr> {
     use desk_agent_protocol::ai_agent::skill::SkillProposalStatus;
@@ -209,7 +219,7 @@ impl DecisionResumeExecutor {
     ) -> Result<Option<i64>, DbErr> {
         let now = jiff::Timestamp::now().as_millisecond();
         let waits = desk_agent_data_store::owner_question::due_after_on(
-            &self.db,
+            &self.db.read(),
             now,
             BATCH_SIZE,
             question_cursor.as_ref(),
@@ -234,7 +244,7 @@ impl DecisionResumeExecutor {
                 log::warn!("Owner question expiry deferred: {error}");
             }
         }
-        let records = decision_resume::pending_on(&self.db, after_id, BATCH_SIZE)
+        let records = decision_resume::pending_on(&self.db.read(), after_id, BATCH_SIZE)
             .await
             .map_err(store_error)?;
         let next = (records.len() == BATCH_SIZE as usize)
@@ -267,7 +277,7 @@ impl DecisionResumeExecutor {
             .filter(agent_session::Column::ConversationId.eq(&record.conversation_id))
             .filter(agent_session::Column::ActorId.eq(&record.actor_id))
             .filter(agent_session::Column::DeviceId.eq(&record.device_id))
-            .one(&self.db)
+            .one(&self.db.read())
             .await?
         else {
             return self.finish(&record, decision_resume::SUPERSEDED).await;
@@ -345,14 +355,14 @@ impl DecisionResumeExecutor {
     /// A started record is done once its resumed turn is no longer running.
     async fn settle_started(&self) -> Result<(), DbErr> {
         let now = desk_agent_data_store::datetime::utc_now();
-        for record in decision_resume::started_on(&self.db, BATCH_SIZE)
+        for record in decision_resume::started_on(&self.db.read(), BATCH_SIZE)
             .await
             .map_err(store_error)?
         {
             let row = agent_session::Entity::find()
                 .filter(agent_session::Column::ConversationId.eq(&record.conversation_id))
                 .filter(agent_session::Column::ActorId.eq(&record.actor_id))
-                .one(&self.db)
+                .one(&self.db.read())
                 .await?;
             let running = row.as_ref().is_some_and(|row| {
                 PersistedAgentSession::decode_json(&row.state_json)

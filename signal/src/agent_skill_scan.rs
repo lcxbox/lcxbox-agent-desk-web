@@ -54,8 +54,9 @@ pub fn files(parsed: &ParsedPackage) -> Vec<ScanFile> {
 
 /// Whether an upload can be scanned now; the same checks as [`scan`].
 pub async fn available(db: &DatabaseConnection) -> bool {
+    let read_db = db.read();
     crate::ai_agent_gate::global_ai_agent_gate().is_enabled()
-        && boxed(|| crate::approval_model_provider::load(db))
+        && boxed(|| crate::approval_model_provider::load(&read_db))
             .await
             .is_ok_and(|config| config.destination_identity().is_ok())
 }
@@ -66,7 +67,8 @@ pub async fn scan(db: &DatabaseConnection, files: &[ScanFile]) -> SkillScanResul
     if !crate::ai_agent_gate::global_ai_agent_gate().is_enabled() {
         return skill_scan::unavailable();
     }
-    let Ok(config) = boxed(|| crate::approval_model_provider::load(db)).await else {
+    let read_db = db.read();
+    let Ok(config) = boxed(|| crate::approval_model_provider::load(&read_db)).await else {
         return skill_scan::unavailable();
     };
     let Ok(destination) = config.destination_identity() else {

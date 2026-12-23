@@ -3253,6 +3253,8 @@ export const applicationActionKindEnum = {
     focus: "focus",
     toggle: "toggle",
     set_value: "set_value",
+    set_range_value: "set_range_value",
+    set_expanded: "set_expanded",
     click: "click",
     double_click: "double_click",
     scroll: "scroll",

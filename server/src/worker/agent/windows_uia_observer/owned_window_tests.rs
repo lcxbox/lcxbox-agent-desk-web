@@ -22,6 +22,10 @@ impl Fixture {
     }
 
     fn with_controls(password: bool, scroll: bool) -> Self {
+        Self::start_controls(password, scroll, false)
+    }
+
+    fn start_controls(password: bool, scroll: bool, compound: bool) -> Self {
         let (stop, stopped) = mpsc::channel();
         let (ready, started) = mpsc::sync_channel(1);
         let thread = std::thread::spawn(move || {
@@ -47,6 +51,9 @@ impl Fixture {
                     )
                 }
                 .expect("create fixture window");
+                if compound && index == 0 {
+                    add_numeric_and_expansion_controls(hwnd);
+                }
                 if scroll && index == 0 {
                     unsafe {
                         let list = CreateWindowExW(
@@ -168,6 +175,180 @@ impl Fixture {
             thread: Some(thread),
         }
     }
+}
+
+fn add_numeric_and_expansion_controls(parent: windows::Win32::Foundation::HWND) {
+    #[link(name = "comctl32")]
+    unsafe extern "system" {
+        fn InitCommonControls();
+    }
+    unsafe {
+        InitCommonControls();
+        CreateWindowExW(
+            Default::default(),
+            w!("msctls_trackbar32"),
+            w!("Fixture range"),
+            WS_CHILD | WS_VISIBLE,
+            8,
+            8,
+            180,
+            34,
+            Some(parent),
+            Some(HMENU(4241 as _)),
+            None,
+            None,
+        )
+        .expect("create numeric fixture");
+        let combo = CreateWindowExW(
+            Default::default(),
+            w!("COMBOBOX"),
+            w!("Fixture combo"),
+            WS_CHILD | WS_VISIBLE | WINDOW_STYLE(CBS_DROPDOWNLIST as u32),
+            8,
+            52,
+            180,
+            90,
+            Some(parent),
+            Some(HMENU(4242 as _)),
+            None,
+            None,
+        )
+        .expect("create expandable fixture");
+        for label in [w!("Today"), w!("Tomorrow")] {
+            SendMessageW(
+                combo,
+                CB_ADDSTRING,
+                None,
+                Some(windows::Win32::Foundation::LPARAM(label.as_ptr() as isize)),
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "creates and manipulates only disposable trackbar and combo box controls"]
+fn owned_numeric_and_expansion_controls_verify_native_state() {
+    use desk_agent_protocol::computer_use::{UiExpansionState, UiInspectParams};
+    let _fixture = Fixture::start_controls(false, false, true);
+    let native = application_by_process(std::process::id()).unwrap();
+    let selected = super::super::computer_use_broker::ObservedApplication {
+        window_handle: native.window_handle,
+        scoped_window_id: None,
+        window_title: None,
+        process_id: native.process_id,
+        image_path: native.image_path.clone(),
+        process_started_at: Some(native.process_started_at),
+    };
+    let observe = || {
+        collect_application_selection(
+            &selected,
+            &UiInspectParams {
+                retirement_candidates: vec![],
+                wait: None,
+                root: None,
+                scope: UiInspectScope::All,
+                allow_unfiltered: true,
+                query: None,
+                overview: false,
+                focused_only: false,
+                element_only: false,
+                max_depth: 16,
+                max_nodes: 300,
+                max_bytes: 262144,
+            },
+            None,
+            None,
+            Default::default(),
+        )
+        .unwrap()
+    };
+    let tree = observe();
+    // The title bar's system menu can also advertise ExpandCollapse.
+    let find = |id: &str, kind| {
+        tree.nodes
+            .iter()
+            .find(|n| n.native_id.as_deref() == Some(id) && n.supported_actions.contains(&kind))
+            .unwrap_or_else(|| panic!("missing {kind:?} on fixture {id}"))
+    };
+    let slider = find("4241", UiSemanticActionKind::SetRangeValue);
+    let combo = find("4242", UiSemanticActionKind::SetExpanded);
+    assert!(
+        !slider
+            .supported_actions
+            .contains(&UiSemanticActionKind::SetValue)
+    );
+    let initial = slider.range.unwrap();
+    assert_eq!(combo.expansion, Some(UiExpansionState::Collapsed));
+    let apply = |node: &CollectedUiNode, action| {
+        apply_action(
+            native.process_id,
+            &native.image_path,
+            &node.fingerprint,
+            &action,
+            &mut ReadbackBudget::fixture(),
+        )
+    };
+    for invalid in [
+        UiSemanticAction::SetRangeValue {
+            value: initial.maximum + 1.0,
+        },
+        UiSemanticAction::SetValue { value: "12".into() },
+    ] {
+        assert!(matches!(apply(slider, invalid), Err((_, false))));
+    }
+    assert_eq!(
+        observe()
+            .nodes
+            .iter()
+            .find(|n| n.fingerprint == slider.fingerprint)
+            .unwrap()
+            .range,
+        Some(initial)
+    );
+    let target = if initial.value == initial.minimum {
+        initial.maximum
+    } else {
+        initial.minimum
+    };
+    assert_eq!(
+        apply(slider, UiSemanticAction::SetRangeValue { value: target })
+            .unwrap()
+            .check,
+        Some(UiCheckState::Matched)
+    );
+    assert_eq!(
+        observe()
+            .nodes
+            .iter()
+            .find(|n| n.fingerprint == slider.fingerprint)
+            .unwrap()
+            .range
+            .unwrap()
+            .value,
+        target
+    );
+    for (desired, check) in [
+        (true, UiCheckState::Matched),
+        (true, UiCheckState::AlreadySatisfied),
+        (false, UiCheckState::Matched),
+        (false, UiCheckState::AlreadySatisfied),
+    ] {
+        assert_eq!(
+            apply(combo, UiSemanticAction::SetExpanded { desired })
+                .unwrap()
+                .check,
+            Some(check)
+        );
+    }
+    assert_eq!(
+        observe()
+            .nodes
+            .iter()
+            .find(|n| n.fingerprint == combo.fingerprint)
+            .unwrap()
+            .expansion,
+        Some(UiExpansionState::Collapsed)
+    );
 }
 
 #[test]
@@ -598,4 +779,103 @@ fn exercise_owned_windows(capture: bool) {
     }
     assert!(closed());
     assert!(application_for_element(native.process_id, &native.image_path, &beta_id).is_err());
+}
+
+#[test]
+#[ignore = "inspects only disposable controls through the production UIA adapter"]
+fn owned_window_exact_inspection_proves_the_selected_subtree_without_visiting_siblings() {
+    use desk_agent_protocol::computer_use::{UiInspectParams, UiInspectQuery};
+    let fixture = Fixture::with_controls(false, true);
+    let native = application_by_process(std::process::id()).unwrap();
+    let mut app = super::super::computer_use_broker::ObservedApplication {
+        window_handle: 0,
+        scoped_window_id: None,
+        window_title: None,
+        process_id: native.process_id,
+        image_path: native.image_path,
+        process_started_at: Some(native.process_started_at),
+    };
+    let mut params = UiInspectParams {
+        retirement_candidates: vec![],
+        wait: None,
+        root: None,
+        scope: UiInspectScope::Content,
+        allow_unfiltered: true,
+        query: None,
+        overview: false,
+        focused_only: false,
+        element_only: false,
+        max_depth: 16,
+        max_nodes: 300,
+        max_bytes: 262144,
+    };
+    let tree =
+        collect_application_selection(&app, &params, None, None, Default::default()).unwrap();
+    let named = |name: &str| {
+        tree.nodes
+            .iter()
+            .find(|n| n.name.as_deref() == Some(name))
+            .unwrap()
+            .fingerprint
+            .clone()
+    };
+    let first = named("Parity fixture alpha");
+    let second = named("Parity fixture beta");
+    let row = named("Fixture row 01");
+    let sibling = named("Fixture row 02");
+    params.element_only = true;
+    params.max_nodes = 1;
+    params.query = Some(UiInspectQuery {
+        element_id: Some(row.clone()),
+        query: None,
+        regex: true,
+        case_sensitive: false,
+        roles: vec![],
+    });
+    let inspect = |app: &_, params: &_, selection: Option<&str>| {
+        collect_application_selection(app, params, selection, None, Default::default())
+    };
+    let exact = inspect(&app, &params, None).unwrap();
+    assert_eq!(exact.visited, 1);
+    assert_eq!(exact.nodes.len(), 1);
+    assert_eq!(exact.nodes[0].fingerprint, row);
+    app.window_handle = fixture.windows[0];
+    let exact = inspect(&app, &params, Some(&first)).unwrap();
+    assert_eq!(exact.visited, 1);
+    assert_eq!(exact.nodes.len(), 1);
+    assert_eq!(exact.nodes[0].fingerprint, row);
+    assert!(!exact.truncated);
+    assert!(inspect(&app, &params, Some(&sibling)).is_err());
+    params.element_only = false;
+    let filtered = inspect(&app, &params, Some(&first)).unwrap();
+    assert_eq!(filtered.visited, 1);
+    assert_eq!(filtered.nodes[0].fingerprint, row);
+    assert!(inspect(&app, &params, Some(&sibling)).is_err());
+    params.element_only = true;
+    params.max_depth = 1;
+    assert!(inspect(&app, &params, Some(&first)).is_err());
+    params.max_depth = 16;
+    params.scope = UiInspectScope::Menus;
+    assert!(
+        inspect(&app, &params, Some(&first))
+            .unwrap()
+            .nodes
+            .is_empty()
+    );
+    params.scope = UiInspectScope::Content;
+    params
+        .query
+        .as_mut()
+        .unwrap()
+        .roles
+        .push("missing-role".into());
+    assert!(
+        inspect(&app, &params, Some(&first))
+            .unwrap()
+            .nodes
+            .is_empty()
+    );
+    params.query.as_mut().unwrap().roles.clear();
+    app.window_handle = fixture.windows[1];
+    assert!(inspect(&app, &params, Some(&second)).is_err());
 }

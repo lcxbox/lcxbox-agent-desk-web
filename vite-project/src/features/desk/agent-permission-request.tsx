@@ -260,7 +260,7 @@ export function AgentPermissionRequest({ request, canDecide, disabled = false, b
                                     {item.selectedReadDeviceRef && <> · {t('pages.aiAgent.permissionReadTarget', { target: item.selectedReadDeviceRef })}</>}
                                 </p>
                                 {item.toolName === 'execute_ui_actions' && operationScope.some((operation) =>
-                                    ['ui:set_value', 'ui:toggle', 'ui:focus', 'ui:select'].includes(operation)) && (
+                                    ['ui:set_value', 'ui:set_range_value', 'ui:set_expanded', 'ui:toggle', 'ui:focus', 'ui:select'].includes(operation)) && (
                                     <p className="mt-1 text-xs text-muted-foreground">{t('pages.aiAgent.localUiCheck')}</p>
                                 )}
                                 {item.applicationScope && (

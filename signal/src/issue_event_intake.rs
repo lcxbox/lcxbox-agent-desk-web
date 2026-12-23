@@ -36,7 +36,7 @@ pub async fn scan_once(
         return Ok(0);
     }
     let now = jiff::Timestamp::now().as_millisecond();
-    let rows = issue_events::candidates_on(db, after, now, BATCH_SIZE)
+    let rows = issue_events::candidates_on(&db.read(), after, now, BATCH_SIZE)
         .await
         .map_err(store)?;
     let next = if rows.len() == BATCH_SIZE as usize {

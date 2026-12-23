@@ -171,23 +171,12 @@ fn append_within_limits(
     params: &UiInspectParams,
     targets: Vec<UiRetirementTarget>,
 ) {
-    let max_bytes = (params.max_bytes as usize)
-        .min(desk_diagnose_core::conversation_attachment::MAX_JSON_BYTES);
-    // Both encodings carry the exact same extra JSON field. The attachment
-    // guard checks the typed result before the host compacts window references.
     let slots = (params.max_nodes as usize).saturating_sub(output.nodes.len());
-    let Ok(compact) = inspect_output_serialized_len(output) else {
+    let Ok(used) = inspect_output_serialized_len(output) else {
         return;
     };
-    let wrapped = OperationOutput::ReadContext(ReadContextOutput::DesktopUiInspect(output.clone()));
-    let Ok(typed) = serde_json::to_vec(&wrapped) else {
-        return;
-    };
-    let mut remaining = max_bytes
-        .saturating_sub(compact)
-        .min(
-            desk_diagnose_core::conversation_attachment::MAX_JSON_BYTES.saturating_sub(typed.len()),
-        )
+    let mut remaining = ui_result_limit(params)
+        .saturating_sub(used)
         .saturating_sub(r#","retirements":[]"#.len());
     for target in targets.into_iter().take(slots) {
         let Ok(encoded) = serde_json::to_vec(&target) else {
@@ -384,10 +373,10 @@ mod tests {
     }
 
     #[test]
-    fn typed_json_budget_holds_even_when_compact_results_fit() {
+    fn retirements_share_the_full_typed_ui_budget() {
         let mut sample = output();
         let mut limits = params();
-        limits.max_bytes = desk_diagnose_core::conversation_attachment::MAX_JSON_BYTES as u32;
+        limits.max_bytes = desk_diagnose_core::conversation_attachment::MAX_UI_JSON_BYTES as u32;
         let object_ref = ObjectRef {
             token: "app".into(),
             snapshot_id: "desk".into(),
@@ -409,6 +398,8 @@ mod tests {
             is_protected: false,
             enabled: desk_agent_protocol::computer_use::UiEnabledState::Enabled,
             toggle_state: None,
+            range: None,
+            expansion: None,
             focused: None,
             selected: None,
             text_selection: None,
@@ -433,7 +424,7 @@ mod tests {
         let mut over = sample.clone();
         over.retirements = targets.clone();
         assert!(!fits(&over));
-        assert!(inspect_output_serialized_len(&over).unwrap() < limits.max_bytes as usize);
+        assert!(inspect_output_serialized_len(&over).unwrap() > limits.max_bytes as usize);
         let mut result = sample.clone();
         append_within_limits(&mut result, &limits, targets);
         assert!(fits(&result));

@@ -105,6 +105,7 @@ fn production(path: &std::path::Path, text: &str) -> Option<String> {
     {
         return None;
     }
+    let text = text.replace("\r\n", "\n");
     let end = [
         "\n#[cfg(test)]\nmod tests",
         "\n#[cfg(test)]\npub(crate) mod tests",

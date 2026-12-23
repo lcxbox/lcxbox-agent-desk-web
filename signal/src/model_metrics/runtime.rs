@@ -127,8 +127,8 @@ async fn open_current_store(
     options
         .max_connections(1)
         .min_connections(0)
-        .connect_timeout(Duration::from_secs(2))
-        .acquire_timeout(Duration::from_secs(2))
+        .connect_timeout(Duration::from_secs(5))
+        .acquire_timeout(Duration::from_secs(5))
         .sqlx_logging(false);
     options.map_sqlx_sqlite_opts(|options| {
         options
@@ -161,8 +161,8 @@ async fn open_current_store(
     read_options
         .max_connections(2)
         .min_connections(0)
-        .connect_timeout(Duration::from_secs(2))
-        .acquire_timeout(Duration::from_secs(2))
+        .connect_timeout(Duration::from_secs(5))
+        .acquire_timeout(Duration::from_secs(5))
         .sqlx_logging(false);
     read_options.map_sqlx_sqlite_opts(|options| {
         options

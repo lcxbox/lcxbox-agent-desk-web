@@ -5,6 +5,7 @@
 //! typed UIA actions compare current properties on the same retained element.
 
 mod application;
+mod controls;
 mod protection;
 mod scroll;
 mod window_capture;
@@ -40,9 +41,10 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::Accessibility::{
     CUIAutomation, CUIAutomation8, IUIAutomation, IUIAutomation2, IUIAutomationElement,
-    IUIAutomationInvokePattern, IUIAutomationSelectionItemPattern, IUIAutomationTogglePattern,
-    IUIAutomationTreeWalker, IUIAutomationValuePattern, ToggleState, ToggleState_Off,
-    ToggleState_On, UIA_DataGridControlTypeId, UIA_InvokePatternId, UIA_ListControlTypeId,
+    IUIAutomationExpandCollapsePattern, IUIAutomationInvokePattern, IUIAutomationRangeValuePattern,
+    IUIAutomationSelectionItemPattern, IUIAutomationTogglePattern, IUIAutomationTreeWalker,
+    IUIAutomationValuePattern, ToggleState, ToggleState_Off, ToggleState_On,
+    UIA_DataGridControlTypeId, UIA_InvokePatternId, UIA_ListControlTypeId,
     UIA_SelectionItemPatternId, UIA_TableControlTypeId, UIA_TogglePatternId, UIA_TreeControlTypeId,
     UIA_ValuePatternId, UIA_WindowControlTypeId,
 };
@@ -239,7 +241,35 @@ fn collect_foreground_selection_inner(
     let automation = observation_client()?;
     let walker = unsafe { automation.ControlViewWalker() }
         .map_err(|_| failure("cannot create a UI Automation tree walker", true))?;
-    let (windows, enumeration_truncated) = if foreground.window_handle == 0 && selection.is_none() {
+    let sampling = super::native_ui_identity::sample_deadline().is_some();
+    // A retained exact target is already scoped to one window. Sampling continues
+    // to charge the original traversal under its cumulative wait budget.
+    let exact = if !sampling
+        && let Some(id) = query.and_then(|q| q.element_id.as_deref())
+        && (!element_only || selection != Some(id))
+    {
+        let target = application::resolve_element_window(
+            &automation,
+            expected_process_id,
+            expected_image_path,
+            id,
+        )?;
+        if target.application.process_started_at != foreground.process_started_at
+            || (foreground.window_handle != 0
+                && target.application.window_handle != foreground.window_handle)
+        {
+            return Err(failure(
+                "the target is outside the selected UI window",
+                false,
+            ));
+        }
+        Some(target)
+    } else {
+        None
+    };
+    let (windows, enumeration_truncated) = if let Some(target) = &exact {
+        (vec![target.application.clone()], false)
+    } else if foreground.window_handle == 0 && selection.is_none() {
         let (windows, truncated) = running_applications()?;
         (
             windows
@@ -272,7 +302,6 @@ fn collect_foreground_selection_inner(
         ..Default::default()
     };
     let mut nodes = Vec::new();
-    let sampling = super::native_ui_identity::sample_deadline().is_some();
     let max_nodes = max_nodes as usize;
     let max_bytes = max_bytes as usize;
     for window in windows {
@@ -300,6 +329,9 @@ fn collect_foreground_selection_inner(
                 ));
             }
             (retained.element, retained.root_id, retained.runtime_id)
+        } else if let Some(target) = &exact {
+            let root_id = target.selected.root_id.clone();
+            (target.native_root.clone(), root_id.clone(), root_id)
         } else {
             let root = unsafe {
                 automation.ElementFromHandle(windows::Win32::Foundation::HWND(
@@ -358,6 +390,10 @@ fn collect_foreground_selection_inner(
             max_bytes,
             deadline,
         };
+        if let Some(target) = &exact {
+            observe_exact(&target.selected, &root, &config, &mut state, &mut nodes)?;
+            break;
+        }
         if focused_only {
             if let Some(target) = focused {
                 observe_focus(target, &config, &mut state, &mut nodes)?;
@@ -405,6 +441,51 @@ fn observe_focus(
     if config.scope != UiInspectScope::All && (config.scope == UiInspectScope::Menus) != menu {
         return Ok(());
     }
+    observe_single(target, key, parents, config, state, nodes)
+}
+
+fn observe_exact(
+    target: &RetainedUiaElement,
+    root: &IUIAutomationElement,
+    config: &WalkConfig<'_>,
+    state: &mut WalkState,
+    nodes: &mut Vec<CollectedUiNode>,
+) -> Result<(), AgentError> {
+    if target.root_id != config.root_id {
+        return Err(failure("the selected UI root changed", false));
+    }
+    let mut parents = scoped_chain(
+        &target.element, config, config.boundary, config.max_depth, u32::from(config.max_depth),
+    ).ok_or_else(|| failure("the control is outside the selected subtree or max_depth; inspect its nearest known parent", false))?;
+    state.found_target = true;
+    state.visited += 1;
+    // A menu item can be nested below a menu control with a different role.
+    let menu = std::iter::once(&target.element)
+        .chain(&parents)
+        .chain(std::iter::once(root))
+        .any(|element| unsafe { element.CurrentControlType() }.is_ok_and(is_menu_control));
+    if config.scope != UiInspectScope::All && (config.scope == UiInspectScope::Menus) != menu {
+        return Ok(());
+    }
+    parents.truncate(config.path.tuning.max_ancestor_depth as usize);
+    observe_single(
+        &target.element,
+        &target.runtime_id,
+        parents,
+        config,
+        state,
+        nodes,
+    )
+}
+
+fn observe_single(
+    target: &IUIAutomationElement,
+    key: &[u8],
+    parents: Vec<IUIAutomationElement>,
+    config: &WalkConfig<'_>,
+    state: &mut WalkState,
+    nodes: &mut Vec<CollectedUiNode>,
+) -> Result<(), AgentError> {
     let identity = element_identity(target, key.to_vec(), config)?;
     let (ancestors, containers) =
         parent_path(parents, config).project(config.path.tuning, |id| Some(id.clone()));
@@ -616,6 +697,31 @@ fn apply_action_inner(
                     .map(|value| value.as_bool())
             })
         }
+        PreparedAction::SetRangeValue(pattern, expected) => {
+            unsafe { pattern.SetValue(expected) }.map_err(|_| {
+                after(action_failure(
+                    "the UI Automation numeric value was rejected by the target",
+                ))
+            })?;
+            submitted(&mut || {
+                controls::range_matches(unsafe { pattern.CurrentValue() }.ok()?, expected)
+            })
+        }
+        PreparedAction::SetExpanded(pattern, desired) => {
+            unsafe {
+                if desired {
+                    pattern.Expand()
+                } else {
+                    pattern.Collapse()
+                }
+            }
+            .map_err(|_| {
+                after(action_failure(
+                    "the UI Automation expansion change was rejected by the target",
+                ))
+            })?;
+            submitted(&mut || controls::expansion_matches(controls::expansion(&pattern)?, desired))
+        }
         PreparedAction::SetValue(pattern, expected) => {
             unsafe { pattern.SetValue(&expected) }.map_err(|_| {
                 after(action_failure(
@@ -805,6 +911,8 @@ enum PreparedAction {
     AlreadySatisfied,
     Select(IUIAutomationSelectionItemPattern),
     SetValue(IUIAutomationValuePattern, BSTR),
+    SetRangeValue(IUIAutomationRangeValuePattern, f64),
+    SetExpanded(IUIAutomationExpandCollapsePattern, bool),
     Focus,
     Scroll(scroll::PreparedScroll),
 }
@@ -842,7 +950,14 @@ fn prepare_action(
             })
         }
         UiSemanticAction::Select => selection_pattern(element).map(PreparedAction::Select),
+        UiSemanticAction::SetRangeValue { value } => controls::prepare_range(target, *value),
+        UiSemanticAction::SetExpanded { desired } => controls::prepare_expansion(target, *desired),
         UiSemanticAction::SetValue { value } => {
+            if controls::range_pattern(element).is_some() {
+                return Err(unsupported(
+                    "Use set_range_value for a numeric control, even when it also displays text",
+                ));
+            }
             if value.len() > MAX_STRING_BYTES {
                 return Err(failure_with_kind(
                     AgentErrorKind::OutputLimitExceeded,
@@ -1015,9 +1130,25 @@ fn scoped_parents(
     config: &WalkConfig<'_>,
     boundary: &[u8],
 ) -> Option<Vec<IUIAutomationElement>> {
+    scoped_chain(
+        target,
+        config,
+        boundary,
+        64,
+        config.path.tuning.max_ancestor_depth,
+    )
+}
+
+fn scoped_chain(
+    target: &IUIAutomationElement,
+    config: &WalkConfig<'_>,
+    boundary: &[u8],
+    max_depth: u16,
+    retain_depth: u32,
+) -> Option<Vec<IUIAutomationElement>> {
     let mut current = target.clone();
     let mut parents = Vec::new();
-    for distance in 0..=64 {
+    for distance in 0..=max_depth {
         if Instant::now() >= config.deadline || !in_window(&current, config.window.window_handle) {
             return None;
         }
@@ -1025,10 +1156,10 @@ fn scoped_parents(
         if key.as_deref() == Some(boundary) {
             return Some(parents);
         }
-        if key.as_deref() == Some(config.root_id) {
+        if key.as_deref() == Some(config.root_id) || distance == max_depth {
             return None;
         }
-        if distance > 0 && distance <= config.path.tuning.max_ancestor_depth {
+        if distance > 0 && u32::from(distance) <= retain_depth {
             parents.push(current.clone());
         }
         current = unsafe { config.walker.GetParentElement(&current) }.ok()?;
@@ -1470,9 +1601,11 @@ fn read_node(
             .filter(|_| !is_protected)
             .and_then(|pattern| pattern.CurrentIsReadOnly().ok())
             .map(|value| value.as_bool());
-        if read_only == Some(false) {
-            supported_actions.push(UiSemanticActionKind::SetValue);
-        }
+        let (range, expansion) = if is_protected {
+            (None, None)
+        } else {
+            controls::observe(element, read_only == Some(false), &mut supported_actions)
+        };
         if !is_protected
             && element
                 .CurrentIsKeyboardFocusable()
@@ -1527,6 +1660,8 @@ fn read_node(
                 is_protected,
                 enabled,
                 toggle_state: toggle,
+                range,
+                expansion,
                 focused: None,
                 selected: None,
                 text_selection: None,

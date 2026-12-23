@@ -52,7 +52,7 @@ impl FileRecoveryCleanupStore {
         query
             .order_by_asc(cleanup::Column::ConversationId)
             .limit(101)
-            .all(&self.db)
+            .all(&self.db.read())
             .await
     }
 
@@ -109,8 +109,11 @@ impl FileRecoveryCleanupStore {
         let candidates = candidates
             .order_by_asc(cleanup::Column::NextAttemptAtUnixMs)
             .limit(16)
-            .all(&self.db)
+            .all(&self.db.read())
             .await?;
+        if candidates.is_empty() {
+            return Ok(None);
+        }
         for candidate in candidates {
             let lease = uuid::Uuid::new_v4().to_string();
             let changed = cleanup::Entity::update_many()

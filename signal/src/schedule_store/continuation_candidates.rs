@@ -9,7 +9,7 @@ impl ScheduleStore {
         after_id: i64,
         limit: u64,
     ) -> Result<Vec<run::Model>, ScheduleStoreError> {
-        shared::expired_continuation_candidates(&self.db, after_id, limit).await
+        shared::expired_continuation_candidates(&self.db.read(), after_id, limit).await
     }
 
     pub async fn fresh_task_candidates(
@@ -17,7 +17,7 @@ impl ScheduleStore {
         after_id: i64,
         limit: u64,
     ) -> Result<Vec<run::Model>, ScheduleStoreError> {
-        shared::fresh_task_candidates(&self.db, after_id, limit).await
+        shared::fresh_task_candidates(&self.db.read(), after_id, limit).await
     }
 
     pub async fn continuation_candidates(
@@ -25,7 +25,7 @@ impl ScheduleStore {
         after_id: i64,
         limit: u64,
     ) -> Result<Vec<run::Model>, ScheduleStoreError> {
-        shared::continuation_candidates(&self.db, after_id, limit).await
+        shared::continuation_candidates(&self.db.read(), after_id, limit).await
     }
 }
 

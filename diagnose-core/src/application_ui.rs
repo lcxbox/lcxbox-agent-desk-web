@@ -15,7 +15,7 @@ pub struct PermissionInput {
 }
 
 pub fn invalid() -> AgentError {
-    AgentError { kind: AgentErrorKind::InvalidInput, message: "Application scope requires an observed application and unique actions. UI allows 1–6 actions: invoke/select/focus/toggle/set_value/scroll. Background input allows 1–5: click/double_click/scroll/type_text/key_press. Scroll authority belongs only to the approved tool. Do not mix tool action sets. No permission or action was created.".into(), retryable: false, safe_for_model: true, error_code: None }
+    AgentError { kind: AgentErrorKind::InvalidInput, message: "Application scope requires an observed application and unique actions. UI allows 1–8 actions: invoke/select/focus/toggle/set_value/set_range_value/set_expanded/scroll. Background input allows 1–5: click/double_click/scroll/type_text/key_press. Scroll authority belongs only to the approved tool. Do not mix tool action sets. No permission or action was created.".into(), retryable: false, safe_for_model: true, error_code: None }
 }
 
 pub fn validate(scope: &UiApplicationScope) -> Result<(), AgentError> {
@@ -24,7 +24,7 @@ pub fn validate(scope: &UiApplicationScope) -> Result<(), AgentError> {
         || app.token.is_empty()
         || app.snapshot_id.is_empty()
         || scope.actions.is_empty()
-        || scope.actions.len() > 6
+        || scope.actions.len() > 8
         || scope
             .actions
             .iter()
@@ -82,6 +82,8 @@ pub fn action_kind(action: &UiSemanticAction) -> ApplicationActionKind {
         UiSemanticAction::Focus => ApplicationActionKind::Focus,
         UiSemanticAction::Toggle { .. } => ApplicationActionKind::Toggle,
         UiSemanticAction::SetValue { .. } => ApplicationActionKind::SetValue,
+        UiSemanticAction::SetRangeValue { .. } => ApplicationActionKind::SetRangeValue,
+        UiSemanticAction::SetExpanded { .. } => ApplicationActionKind::SetExpanded,
         UiSemanticAction::Scroll { .. } => ApplicationActionKind::Scroll,
     }
 }
@@ -135,9 +137,10 @@ pub(crate) fn bind_observed_request(
                 .rev()
                 .filter(|m| m.role == crate::chat::ChatRole::Tool)
                 .find_map(|message| {
-                    let output =
-                        crate::ui_model_output::deserialize(&message.trusted_tool_result().text)
-                            .ok()?;
+                    let output = serde_json::from_str::<desk_agent_protocol::OperationOutput>(
+                        &message.trusted_tool_result().text,
+                    )
+                    .ok()?;
                     match output {
                         desk_agent_protocol::OperationOutput::ReadContext(
                             desk_agent_protocol::ReadContextOutput::DesktopUiInspect(ui),
@@ -206,6 +209,25 @@ mod tests {
         let mut duplicated = scope.clone();
         duplicated.actions.push(duplicated.actions[0]);
         assert!(validate(&duplicated).is_err());
+        duplicated.actions = serde_json::from_value(json!([
+            "invoke",
+            "select",
+            "focus",
+            "toggle",
+            "set_value",
+            "scroll",
+            "set_range_value",
+            "set_expanded"
+        ]))
+        .unwrap();
+        assert!(validate_for_tool("execute_ui_actions", &duplicated).is_ok());
+        for kind in [
+            ApplicationActionKind::SetRangeValue,
+            ApplicationActionKind::SetExpanded,
+        ] {
+            duplicated.actions = vec![kind];
+            assert!(validate_for_tool("send_background_input", &duplicated).is_err());
+        }
         duplicated.actions = vec![ApplicationActionKind::Scroll];
         assert!(validate_for_tool("execute_ui_actions", &duplicated).is_ok());
         assert!(validate_for_tool("send_background_input", &duplicated).is_ok());

@@ -530,7 +530,7 @@ impl SignalBackgroundTaskStore {
             .filter(agent_action_item::Column::Kind.eq(BACKGROUND_ACTION_KIND))
             .filter(agent_action_item::Column::Status.eq(BACKGROUND_STATUS_CANCEL_REQUESTED))
             .order_by_asc(agent_action_item::Column::Id)
-            .all(&self.db)
+            .all(&self.db.read())
             .await?;
         let mut pending = Vec::new();
         for row in rows {
@@ -697,7 +697,7 @@ impl SignalBackgroundTaskStore {
                 agent_action_item::Column::CompletionDeliveryState.is_in(["pending", "published"]),
             )
             .order_by_asc(agent_action_item::Column::Id)
-            .all(&self.db)
+            .all(&self.db.read())
             .await
     }
 

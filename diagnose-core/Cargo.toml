@@ -19,7 +19,7 @@ jiff.workspace = true
 desk-agent-protocol = { workspace = true }
 desk-utils = { workspace = true }
 serde = { workspace = true }
-serde_json = { workspace = true }
+serde_json = { workspace = true, features = ["float_roundtrip"] }
 jiff-tzdb = "1.0"
 base64 = { workspace = true }
 sha2 = { workspace = true }

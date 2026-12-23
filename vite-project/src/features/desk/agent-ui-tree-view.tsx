@@ -14,7 +14,7 @@ const roles: Record<string, string> = {
     group: 'group', list: 'list', row: 'row', table: 'table', tab: 'tab', slider: 'slider',
     popover: 'popover', dialog: 'dialog', sheet: 'sheet', grid: 'grid', tree: 'tree', outline: 'tree',
 };
-const knownActions = ['invoke', 'select', 'focus', 'toggle', 'set_value', 'scroll'];
+const knownActions = ['invoke', 'select', 'focus', 'toggle', 'set_value', 'set_range_value', 'set_expanded', 'scroll'];
 
 function applicationState(value: unknown) {
     if (value === 'foreground') return 'stateForeground';
@@ -27,12 +27,11 @@ function Branch({ item, depth, ui }: { item: UiBranch; depth: number; ui: UiReco
     const [expanded, setExpanded] = useState(depth === 0 || item.hasFocus);
     const { node, children, kind } = item;
     const scope = kind === 'scope';
-    const defaults = record(ui.node_defaults);
     const adapter = record(ui.adapter).kind;
     const supportsMissingEnabled = adapter === 'macos_accessibility' || adapter === 'windows_uia';
     const role = typeof node.role === 'string' ? node.role.toLowerCase().replace(/^ax/, '').replace(/[_\s-]/g, '') : '';
-    const enabled = node.enabled === undefined ? defaults.enabled : node.enabled;
-    const protectedControl = (node.is_protected === undefined ? defaults.is_protected : node.is_protected) !== false;
+    const enabled = node.enabled;
+    const protectedControl = node.is_protected !== false;
     const eligible = !scope && !protectedControl && (enabled === 'enabled' || (enabled === 'unsupported' && supportsMissingEnabled));
     const actions = eligible && Array.isArray(node.supported_actions) ? node.supported_actions.filter((action): action is string => typeof action === 'string' && knownActions.includes(action)) : [];
     const states: string[] = [];
@@ -42,6 +41,16 @@ function Branch({ item, depth, ui }: { item: UiBranch; depth: number; ui: UiReco
     if (!scope && typeof node.focused === 'boolean') states.push(label(node.focused ? 'focused' : 'notFocused'));
     if (!scope && typeof node.selected === 'boolean') states.push(label(node.selected ? 'selected' : 'notSelected'));
     if (!scope && typeof node.toggle_state === 'boolean') states.push(label(node.toggle_state ? 'on' : 'off'));
+    if (!scope && !protectedControl) {
+        const range = record(node.range);
+        if ([range.value, range.minimum, range.maximum].every(Number.isFinite)) {
+            states.push(label('numericValue', { value: range.value, min: range.minimum, max: range.maximum }));
+            if (range.read_only === true) states.push(label('readOnly'));
+        }
+        if (typeof node.expansion === 'string' && ['collapsed', 'expanded', 'partially_expanded', 'leaf'].includes(node.expansion)) {
+            states.push(label(`expansion.${node.expansion}`));
+        }
+    }
     if (focused && !protectedControl) {
         if (typeof node.editable === 'boolean') states.push(label(node.editable ? 'editable' : 'readOnly'));
         if (node.text_selection === 'caret' || node.text_selection === 'range') states.push(label(node.text_selection));

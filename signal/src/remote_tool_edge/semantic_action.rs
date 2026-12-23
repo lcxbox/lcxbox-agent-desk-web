@@ -662,6 +662,9 @@ impl SignalAiAgentTools {
                             UiSemanticAction::Select => "select",
                             UiSemanticAction::Focus => "focus",
                             UiSemanticAction::SetValue { .. } => "set value",
+                            UiSemanticAction::SetRangeValue { .. } => "set range value",
+                            UiSemanticAction::SetExpanded { desired: true } => "expand",
+                            UiSemanticAction::SetExpanded { desired: false } => "collapse",
                             UiSemanticAction::Toggle { .. } => "toggle",
                             UiSemanticAction::Scroll { .. } => "scroll",
                         };

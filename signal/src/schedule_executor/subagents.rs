@@ -70,7 +70,8 @@ impl SignalScheduleExecutor {
         let mut cursor = wake::WakeCursor::default();
         loop {
             if self.gate.is_enabled() {
-                match phase(|| cursor.next_page(&self.db, BATCH_SIZE)).await {
+                let read_db = self.db.read();
+                match phase(|| cursor.next_page(&read_db, BATCH_SIZE)).await {
                     Ok(candidates) => {
                         let mut wakes = stream::iter(
                             candidates

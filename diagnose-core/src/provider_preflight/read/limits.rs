@@ -128,12 +128,16 @@ fn effective(
     })
 }
 
+/// UTF-8 overhead of a successful RemoteToolOutput without image or document parts.
+pub const UI_REMOTE_ENVELOPE_BYTES: u32 = br#"{"outcome":{"status":"Ok","data":}}"#.len() as u32;
+
 /// Apply after binding original references. Never drop selected roots silently.
 pub fn bind(
     registry: &ProviderRegistry,
     call: &ToolCall,
     input: &mut OperationInput,
     grant: &CapabilityGrantLimits,
+    ui_envelope_bytes: u32,
 ) -> Result<(), AgentError> {
     let limits = effective(registry, call, grant)?;
     let bytes = limits.max_bytes_per_call.min(u32::MAX as u64) as u32;
@@ -143,7 +147,13 @@ pub fn bind(
     };
     let roots = match &mut input.kind {
         ContextKind::DesktopUiInspect(p) => {
-            p.max_bytes = p.max_bytes.min(bytes);
+            // The device counts OperationOutput. The host also charges the success
+            // envelope against the grant, but never against a smaller caller limit.
+            let available = bytes
+                .checked_sub(ui_envelope_bytes)
+                .filter(|n| *n > 0)
+                .ok_or_else(unavailable)?;
+            p.max_bytes = p.max_bytes.min(available);
             p.max_nodes = p.max_nodes.min(items);
             p.retirement_candidates
                 .truncate(items.saturating_sub(1) as usize);
@@ -238,7 +248,7 @@ pub fn validate_output(
         return Err(unavailable());
     }
     let typed: OperationOutput =
-        crate::ui_model_output::deserialize(&output.content).map_err(|_| unavailable())?;
+        serde_json::from_str(&output.content).map_err(|_| unavailable())?;
     let OperationOutput::ReadContext(read) = &typed else {
         return Err(unavailable());
     };
@@ -258,6 +268,7 @@ pub fn validate_output(
                 || p.nodes.iter().any(|node| {
                     (node.text_selection.is_some() || node.editable.is_some())
                         && (node.is_protected || node.focused != Some(true))
+                        || node.is_protected && (node.range.is_some() || node.expansion.is_some())
                 })
                 || p.wait.is_some() != params.wait.is_some()
                 || p.wait.as_ref().is_some_and(|report| {
@@ -275,15 +286,7 @@ pub fn validate_output(
             }
             if p.retirements.len() > desk_agent_protocol::computer_use::MAX_UI_RETIREMENT_CANDIDATES
                 || (!p.retirements.is_empty() && params.wait.is_some())
-                || ((!p.retirements.is_empty()
-                    || p.focus_node.is_some()
-                    || p.application_state.is_some()
-                    || !p.context_ancestors.is_empty()
-                    || !p.context_edges.is_empty())
-                    && crate::ui_model_output::serialize(&typed)
-                        .map_err(|_| unavailable())?
-                        .len()
-                        > params.max_bytes as usize)
+                || bytes > params.max_bytes as usize
             {
                 return Err(unavailable());
             }
@@ -293,6 +296,7 @@ pub fn validate_output(
             ContextKind::DesktopUiInspect(params),
             ReadContextOutput::DesktopUiWaitUnmatched(report),
         ) if params.wait.is_some()
+            && bytes <= params.max_bytes as usize
             && valid_wait_report(&params, report, &limits)
             && report.status != desk_agent_protocol::computer_use::UiWaitStatus::Matched =>
         {
@@ -364,9 +368,7 @@ pub fn verified_ui_wait_status(
     if call.name != crate::tool_names::INSPECT_DESKTOP_UI || output.image_data_url.is_some() {
         return None;
     }
-    let OperationOutput::ReadContext(typed) =
-        crate::ui_model_output::deserialize(&output.content).ok()?
-    else {
+    let OperationOutput::ReadContext(typed) = serde_json::from_str(&output.content).ok()? else {
         return None;
     };
     let (_, OperationInput::ReadContext(expected)) = build_read_operation(call).ok()? else {

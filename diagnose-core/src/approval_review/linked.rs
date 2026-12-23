@@ -382,7 +382,6 @@ impl Selection<'_> {
             let Ok(mut body) = serde_json::from_str::<Value>(&result.text) else {
                 continue;
             };
-            crate::ui_model_output::expand_value(&mut body);
             refs.restrict_observation_values(&mut body);
             let ui = &body["ReadContext"]["DesktopUiInspect"];
             let mut observation =
@@ -464,7 +463,6 @@ impl Selection<'_> {
             let Ok(mut body) = serde_json::from_str::<Value>(&result.text) else {
                 break;
             };
-            crate::ui_model_output::expand_value(&mut body);
             refs.restrict_observation_values(&mut body);
             let ui = &body["ReadContext"]["DesktopUiInspect"];
             if ui["application_token"] != app["token"] {
@@ -771,10 +769,9 @@ impl Selection<'_> {
             if crate::result_model_ids::verified_call(history, m, self.now, &registry).is_none() {
                 continue;
             }
-            let Ok(mut body) = serde_json::from_str::<Value>(&m.text) else {
+            let Ok(body) = serde_json::from_str::<Value>(&m.text) else {
                 continue;
             };
-            crate::ui_model_output::expand_value(&mut body);
             if let Some(id) = preview {
                 let p = &body["ReadContext"]["SpreadsheetMergePreview"];
                 if p["preview_id"] == id

@@ -47,8 +47,24 @@ fn read_limits_narrow_typed_bounds_without_dropping_selected_roots() {
         panic!()
     };
     params.roots = vec![reference(), reference()];
-    assert!(bind(&registry, &call, &mut input, &limit(800, 1)).is_err());
-    bind(&registry, &call, &mut input, &limit(800, 2)).unwrap();
+    assert!(
+        bind(
+            &registry,
+            &call,
+            &mut input,
+            &limit(800, 1),
+            UI_REMOTE_ENVELOPE_BYTES
+        )
+        .is_err()
+    );
+    bind(
+        &registry,
+        &call,
+        &mut input,
+        &limit(800, 2),
+        UI_REMOTE_ENVELOPE_BYTES,
+    )
+    .unwrap();
     let OperationInput::ReadContext(input) = input else {
         panic!()
     };
@@ -138,14 +154,24 @@ fn desktop_ui_limits_narrow_request_and_count_returned_nodes() {
     let mut ui_call = call("inspect_desktop_ui");
     ui_call.arguments_json = r#"{"allow_unfiltered":true}"#.into();
     let (_, mut input) = build_read_operation(&ui_call).unwrap();
-    bind(&registry, &ui_call, &mut input, &limit(512, 1)).unwrap();
+    bind(
+        &registry,
+        &ui_call,
+        &mut input,
+        &limit(512, 1),
+        UI_REMOTE_ENVELOPE_BYTES,
+    )
+    .unwrap();
     let OperationInput::ReadContext(input) = input else {
         panic!()
     };
     let ContextKind::DesktopUiInspect(params) = input.kind else {
         panic!()
     };
-    assert_eq!((params.max_bytes, params.max_nodes), (512, 1));
+    assert_eq!(
+        (params.max_bytes, params.max_nodes),
+        (512 - UI_REMOTE_ENVELOPE_BYTES, 1)
+    );
 
     let node = UiNodeProjection {
         location: Default::default(),
@@ -168,6 +194,8 @@ fn desktop_ui_limits_narrow_request_and_count_returned_nodes() {
         text_selection: None,
         editable: None,
         toggle_state: None,
+        range: None,
+        expansion: None,
         enabled: desk_agent_protocol::computer_use::UiEnabledState::Enabled,
         supported_actions: vec![],
     };
@@ -190,6 +218,21 @@ fn desktop_ui_limits_narrow_request_and_count_returned_nodes() {
     }));
     assert!(validate_output(&registry, &ui_call, &ui_output, &limit(4096, 1)).is_err());
     validate_output(&registry, &ui_call, &ui_output, &limit(4096, 2)).unwrap();
+    let mut request = ui_call.clone();
+    request.arguments_json = r#"{"allow_unfiltered":true,"max_bytes":2048}"#.into();
+    let mut observed = ui_output.clone();
+    let mut payload: serde_json::Value = serde_json::from_str(&ui_output.content).unwrap();
+    for bytes in [2047, 2048, 2049] {
+        payload["ReadContext"]["DesktopUiInspect"]["nodes"][0]["name"] = "".into();
+        let padding = bytes - payload.to_string().len();
+        payload["ReadContext"]["DesktopUiInspect"]["nodes"][0]["name"] = "n".repeat(padding).into();
+        observed.content = payload.to_string();
+        assert_eq!(observed.content.len(), bytes);
+        assert_eq!(
+            validate_output(&registry, &request, &observed, &limit(4096, 2)).is_ok(),
+            bytes <= 2048
+        );
+    }
 
     for (focused, protected, accepted) in [
         (true, false, true),
@@ -224,7 +267,14 @@ fn desktop_ui_limits_narrow_request_and_count_returned_nodes() {
         unreachable!()
     };
     params.retirement_candidates = vec![target.clone(); 3];
-    bind(&registry, &ui_call, &mut operation, &limit(4096, 2)).unwrap();
+    bind(
+        &registry,
+        &ui_call,
+        &mut operation,
+        &limit(4096, 2),
+        UI_REMOTE_ENVELOPE_BYTES,
+    )
+    .unwrap();
     let OperationInput::ReadContext(input) = operation else {
         unreachable!()
     };
@@ -492,6 +542,8 @@ fn exact_ui_read_checks_identity_and_distinguishes_filtered_empty() {
         text_selection: None,
         editable: None,
         toggle_state: None,
+        range: None,
+        expansion: None,
         enabled: desk_agent_protocol::computer_use::UiEnabledState::Enabled,
         supported_actions: vec![],
     };
@@ -530,6 +582,21 @@ fn exact_ui_read_checks_identity_and_distinguishes_filtered_empty() {
     tree.truncated = false;
     tree.nodes.push(node.clone());
     assert!(valid(&request, tree.clone()));
+    let mut protected = tree.clone();
+    protected.nodes[0].is_protected = true;
+    protected.nodes[0].expansion =
+        Some(desk_agent_protocol::computer_use::UiExpansionState::Expanded);
+    assert!(!valid(&request, protected.clone()));
+    protected.nodes[0].expansion = None;
+    protected.nodes[0].range = Some(desk_agent_protocol::computer_use::UiRangeValue {
+        value: 50.0,
+        minimum: 0.0,
+        maximum: 100.0,
+        read_only: true,
+        small_change: None,
+        large_change: None,
+    });
+    assert!(!valid(&request, protected));
     let mut wait_call = call("inspect_desktop_ui");
     wait_call.arguments_json=r#"{"element_id":"known","element_only":true,"wait":{"condition":"enabled","timeout_ms":500}}"#.into();
     let mut matched = tree.clone();
@@ -601,6 +668,8 @@ fn ui_context_uses_spare_grant_items_and_never_substitutes_for_an_exact_hit() {
         is_protected: false,
         enabled: UiEnabledState::Enabled,
         toggle_state: None,
+        range: None,
+        expansion: None,
         focused: Some(true),
         selected: None,
         text_selection: Some(UiTextSelection::Range),

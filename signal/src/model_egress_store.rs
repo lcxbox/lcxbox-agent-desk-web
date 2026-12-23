@@ -6,7 +6,8 @@ use desk_diagnose_core::sink_authorizer::SinkProjectionAudit;
 use sea_orm::TransactionTrait;
 use sea_orm::sea_query::Expr;
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, ConnectionTrait, DbErr, EntityTrait, QueryFilter, Set,
+    ActiveModelTrait, ColumnTrait, ConnectionTrait, DbErr, EntityTrait, QueryFilter, QuerySelect,
+    Set,
 };
 use sha2::{Digest, Sha256};
 
@@ -315,10 +316,14 @@ impl SignalModelEgressStore {
         let txn =
             crate::db::begin_write(&self.db, crate::entity::model_egress_receipt::Entity).await?;
         let source_hint = model_egress_receipt::Entity::find_by_id(receipt_id)
+            .select_only()
+            .column(model_egress_receipt::Column::State)
+            .column(model_egress_receipt::Column::AgentSourceSetJson)
+            .into_tuple::<(String, Option<String>)>()
             .one(&txn)
             .await?
-            .filter(|row| row.state == STATE_DISPATCH_INTENT)
-            .and_then(|row| row.agent_source_set_json);
+            .filter(|(state, _)| state == STATE_DISPATCH_INTENT)
+            .and_then(|(_, sources)| sources);
         let source_fence = desk_diagnose_core::future::boxed(|| {
             model_gate::output::prepare_on(&txn, source_hint.as_deref())
         })
@@ -345,11 +350,15 @@ impl SignalModelEgressStore {
             }
             return txn.commit().await.map_err(Into::into);
         }
-        let (audit, inputs, _) = receipt_inputs(&row)?;
-        desk_diagnose_core::model_egress::validate_model_output_lineage(&audit, &inputs, output)
-            .map_err(|_| invalid())?;
+        let decoded = Box::new(DecodedReceipt::decode(&row)?);
+        desk_diagnose_core::model_egress::validate_model_output_lineage(
+            &decoded.audit,
+            &decoded.inputs,
+            output,
+        )
+        .map_err(|_| invalid())?;
         let deadline = desk_diagnose_core::future::boxed(|| {
-            model_gate::output::validate_on(&txn, source_fence.as_deref(), &row)
+            model_gate::output::validate_on(&txn, source_fence.as_deref(), &row, Some(&decoded))
         })
         .await
         .map_err(model_gate::admission_error)?;
@@ -362,6 +371,7 @@ impl SignalModelEgressStore {
                 &row,
                 output,
                 completed_at.timestamp_millis() as u64,
+                Some(&decoded),
             )
         })
         .await
@@ -607,50 +617,76 @@ impl SignalModelEgressStore {
         Ok(())
     }
 
-    /// A later call's check of an accepted parent. The head's label covers the
-    /// whole output; a missing short-lived receipt grants no I/O and contradictory
-    /// live columns fail. Complete proofs are verified where they are read.
-    pub(crate) async fn verify_output_head_on<C: sea_orm::ConnectionTrait>(
+    /// Batch check of accepted parent receipts in chunks of 256. Missing
+    /// short-lived receipts are skipped; any contradictory live column fails.
+    pub(crate) async fn verify_output_heads_on<C: sea_orm::ConnectionTrait>(
         db: &C,
-        head: &desk_agent_data_store::output_store::ArchiveHead,
-        _output: &desk_agent_protocol::data_lineage::DataEnvelope,
+        items: &[(
+            &desk_agent_data_store::output_store::ArchiveHead,
+            &desk_agent_protocol::data_lineage::DataEnvelope,
+        )],
     ) -> Result<(), DbErr> {
-        use sea_orm::QuerySelect;
-        #[derive(sea_orm::FromQueryResult)]
-        struct ReceiptHead {
-            state: String,
-            context_conversation_id: Option<String>,
-            model_output_envelope_id: Option<String>,
-            model_output_digest_sha256: Option<String>,
-            model_output_label_sha256: Option<String>,
-            completed_at: Option<sea_orm::prelude::DateTimeUtc>,
-        }
-        let Some(row) = model_egress_receipt::Entity::find_by_id(&head.physical_call_id)
-            .select_only()
-            .column(model_egress_receipt::Column::State)
-            .column(model_egress_receipt::Column::ContextConversationId)
-            .column(model_egress_receipt::Column::ModelOutputEnvelopeId)
-            .column(model_egress_receipt::Column::ModelOutputDigestSha256)
-            .column(model_egress_receipt::Column::ModelOutputLabelSha256)
-            .column(model_egress_receipt::Column::CompletedAt)
-            .into_model::<ReceiptHead>()
-            .one(db)
-            .await?
-        else {
+        if items.is_empty() {
             return Ok(());
-        };
-        if row.state != STATE_SUCCEEDED
-            || row.context_conversation_id.as_ref() != Some(&head.conversation_id)
-            || row.model_output_envelope_id.as_ref() != Some(&head.output_envelope_id)
-            || row.model_output_digest_sha256.as_ref() != Some(&head.output_digest_sha256)
-            || row.model_output_label_sha256.as_ref() != Some(&head.output_label_sha256)
-            || row.completed_at.map(|at| at.timestamp_millis()) != Some(head.completed_at_ms)
-        {
-            return Err(DbErr::Custom(
-                "retained native output provenance changed".into(),
-            ));
         }
-        Ok(())
+        desk_diagnose_core::future::boxed(|| async move {
+            use sea_orm::QuerySelect;
+            #[derive(sea_orm::FromQueryResult)]
+            struct ReceiptHead {
+                receipt_id: String,
+                state: String,
+                context_conversation_id: Option<String>,
+                model_output_envelope_id: Option<String>,
+                model_output_digest_sha256: Option<String>,
+                model_output_label_sha256: Option<String>,
+                completed_at: Option<sea_orm::prelude::DateTimeUtc>,
+            }
+            let unique_ids: Vec<String> = items
+                .iter()
+                .map(|(head, _)| head.physical_call_id.as_str())
+                .collect::<std::collections::BTreeSet<_>>()
+                .into_iter()
+                .map(str::to_owned)
+                .collect();
+            let mut by_id = std::collections::BTreeMap::new();
+            for chunk in unique_ids.chunks(256) {
+                let rows = model_egress_receipt::Entity::find()
+                    .select_only()
+                    .column(model_egress_receipt::Column::ReceiptId)
+                    .column(model_egress_receipt::Column::State)
+                    .column(model_egress_receipt::Column::ContextConversationId)
+                    .column(model_egress_receipt::Column::ModelOutputEnvelopeId)
+                    .column(model_egress_receipt::Column::ModelOutputDigestSha256)
+                    .column(model_egress_receipt::Column::ModelOutputLabelSha256)
+                    .column(model_egress_receipt::Column::CompletedAt)
+                    .filter(model_egress_receipt::Column::ReceiptId.is_in(chunk.to_vec()))
+                    .into_model::<ReceiptHead>()
+                    .all(db)
+                    .await?;
+                for row in rows {
+                    by_id.insert(row.receipt_id.clone(), row);
+                }
+            }
+            for (head, _) in items {
+                let Some(row) = by_id.get(&head.physical_call_id) else {
+                    continue;
+                };
+                if row.state != STATE_SUCCEEDED
+                    || row.context_conversation_id.as_ref() != Some(&head.conversation_id)
+                    || row.model_output_envelope_id.as_ref() != Some(&head.output_envelope_id)
+                    || row.model_output_digest_sha256.as_ref() != Some(&head.output_digest_sha256)
+                    || row.model_output_label_sha256.as_ref() != Some(&head.output_label_sha256)
+                    || row.completed_at.map(|at| at.timestamp_millis())
+                        != Some(head.completed_at_ms)
+                {
+                    return Err(DbErr::Custom(
+                        "retained native output provenance changed".into(),
+                    ));
+                }
+            }
+            Ok(())
+        })
+        .await
     }
 
     /// The export identity and ordinal must come from the owner-bound frozen
@@ -841,6 +877,36 @@ fn completed_output_parts(
     desk_diagnose_core::model_egress::validate_model_output_lineage(&audit, &inputs, output)
         .map_err(|_| invalid())?;
     Ok((audit, inputs, input_snapshot))
+}
+
+pub(crate) struct DecodedReceipt<'a> {
+    pub(crate) row: &'a model_egress_receipt::Model,
+    pub(crate) audit: SinkProjectionAudit,
+    pub(crate) inputs: Vec<desk_diagnose_core::model_egress::ModelInputLineage>,
+    pub(crate) input_snapshot: desk_diagnose_core::model_egress::NativeModelInputSnapshot,
+}
+
+impl<'a> DecodedReceipt<'a> {
+    pub(crate) fn decode(row: &'a model_egress_receipt::Model) -> Result<Self, DbErr> {
+        let (audit, inputs, input_snapshot) = receipt_inputs(row)?;
+        Ok(Self {
+            row,
+            audit,
+            inputs,
+            input_snapshot,
+        })
+    }
+
+    pub(crate) fn matches_raw(&self, fresh: &model_egress_receipt::Model) -> bool {
+        fresh.receipt_id == self.row.receipt_id
+            && fresh.export_authorization_id == self.row.export_authorization_id
+            && fresh.authorized_at == self.row.authorized_at
+            && fresh.destination_json == self.row.destination_json
+            && fresh.envelope_ids_json == self.row.envelope_ids_json
+            && fresh.input_lineage_json == self.row.input_lineage_json
+            && fresh.input_snapshot_json == self.row.input_snapshot_json
+            && fresh.total_bytes == self.row.total_bytes
+    }
 }
 
 pub(crate) fn receipt_inputs(
@@ -1551,5 +1617,159 @@ mod tests {
                 .await
                 .is_err()
         );
+    }
+
+    #[tokio::test]
+    async fn verify_output_heads_batches_chunks_skips_missing_and_rejects_mismatch() {
+        use desk_agent_data_store::output_store::ArchiveHead;
+        use sea_orm::{ActiveModelTrait, Set};
+
+        let db = crate::config::test_support::Database::connect("sqlite::memory:")
+            .await
+            .unwrap();
+        crate::db::initialize_schema(&db).await.unwrap();
+        SignalModelEgressStore::verify_output_heads_on(&db, &[])
+            .await
+            .unwrap();
+
+        let now = desk_agent_data_store::datetime::utc_now();
+        let now_ms = now.timestamp_millis();
+        let mut heads = Vec::with_capacity(261);
+        let mut envs = Vec::with_capacity(261);
+        for i in 0..260 {
+            let env = output(&format!("env-{i:03}"));
+            let label = desk_diagnose_core::model_egress::model_output_label_sha256(&env).unwrap();
+            let call_id = format!("call-{i:03}");
+            model_egress_receipt::ActiveModel {
+                receipt_id: Set(call_id.clone()),
+                export_authorization_id: Set("exp".into()),
+                model_call_ordinal: Set(i + 1),
+                state: Set(STATE_SUCCEEDED.into()),
+                destination_json: Set("{}".into()),
+                envelope_ids_json: Set("[]".into()),
+                input_lineage_json: Set("[]".into()),
+                input_snapshot_json: Set("{}".into()),
+                total_bytes: Set(0),
+                context_conversation_id: Set(Some("conv".into())),
+                model_output_envelope_id: Set(Some(env.envelope_id.clone())),
+                model_output_digest_sha256: Set(env.content_sha256().map(str::to_owned)),
+                model_output_label_sha256: Set(Some(label.clone())),
+                authorized_at: Set(now),
+                completed_at: Set(Some(now)),
+                context_isolated: Set(false),
+                ..Default::default()
+            }
+            .insert(&db)
+            .await
+            .unwrap();
+            heads.push(ArchiveHead {
+                actor_id: "1".into(),
+                conversation_id: "conv".into(),
+                device_ref: "dev".into(),
+                physical_call_id: call_id,
+                output_envelope_id: env.envelope_id.clone(),
+                output_digest_sha256: env.content_sha256().unwrap_or_default().into(),
+                output_label_sha256: label,
+                actor_input_seq: 1,
+                input_revision: 1,
+                completed_at_ms: now_ms,
+                parent_summary_json: "{}".into(),
+            });
+            envs.push(env);
+        }
+        // Missing short-lived receipt must be skipped cleanly.
+        let missing_env = output("env-missing");
+        heads.push(ArchiveHead {
+            actor_id: "1".into(),
+            conversation_id: "conv".into(),
+            device_ref: "dev".into(),
+            physical_call_id: "call-missing".into(),
+            output_envelope_id: missing_env.envelope_id.clone(),
+            output_digest_sha256: missing_env.content_sha256().unwrap_or_default().into(),
+            output_label_sha256: "0".repeat(64),
+            actor_input_seq: 1,
+            input_revision: 1,
+            completed_at_ms: now_ms,
+            parent_summary_json: "{}".into(),
+        });
+        envs.push(missing_env);
+
+        let refs: Vec<_> = heads.iter().zip(envs.iter()).collect();
+        SignalModelEgressStore::verify_output_heads_on(&db, &refs)
+            .await
+            .unwrap();
+
+        // Tampering label hash, state, or completed_at must fail closed.
+        let mut bad_label = heads[259].clone();
+        bad_label.output_label_sha256 = "f".repeat(64);
+        assert!(
+            SignalModelEgressStore::verify_output_heads_on(&db, &[(&bad_label, &envs[259])])
+                .await
+                .is_err()
+        );
+        let mut bad_time = heads[0].clone();
+        bad_time.completed_at_ms += 1;
+        assert!(
+            SignalModelEgressStore::verify_output_heads_on(&db, &[(&bad_time, &envs[0])])
+                .await
+                .is_err()
+        );
+        model_egress_receipt::Entity::update_many()
+            .col_expr(
+                model_egress_receipt::Column::State,
+                Expr::value(STATE_FAILED),
+            )
+            .filter(model_egress_receipt::Column::ReceiptId.eq("call-000"))
+            .exec(&db)
+            .await
+            .unwrap();
+        assert!(
+            SignalModelEgressStore::verify_output_heads_on(&db, &[(&heads[0], &envs[0])])
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn decoded_receipt_matches_raw_rejects_any_changed_column() {
+        let db = crate::config::test_support::Database::connect("sqlite::memory:")
+            .await
+            .unwrap();
+        crate::db::initialize_schema(&db).await.unwrap();
+        let store = SignalModelEgressStore::new(db.clone());
+        let a = audit();
+        let row = store
+            .record_dispatch_intent("raw-match".into(), "export".into(), 1, &a, &test_inputs(&a))
+            .await
+            .unwrap();
+        let decoded = DecodedReceipt::decode(&row).unwrap();
+        assert!(decoded.matches_raw(&row));
+
+        let mut changed = row.clone();
+        changed.receipt_id = "other".into();
+        assert!(!decoded.matches_raw(&changed));
+        let mut changed = row.clone();
+        changed.export_authorization_id = "other".into();
+        assert!(!decoded.matches_raw(&changed));
+        let mut changed = row.clone();
+        changed.authorized_at += desk_agent_data_store::datetime::database_interval(
+            jiff::SignedDuration::from_millis(1),
+        );
+        assert!(!decoded.matches_raw(&changed));
+        let mut changed = row.clone();
+        changed.destination_json = "{}".into();
+        assert!(!decoded.matches_raw(&changed));
+        let mut changed = row.clone();
+        changed.envelope_ids_json = "[]".into();
+        assert!(!decoded.matches_raw(&changed));
+        let mut changed = row.clone();
+        changed.input_lineage_json = "[]".into();
+        assert!(!decoded.matches_raw(&changed));
+        let mut changed = row.clone();
+        changed.input_snapshot_json = "{}".into();
+        assert!(!decoded.matches_raw(&changed));
+        let mut changed = row.clone();
+        changed.total_bytes += 1;
+        assert!(!decoded.matches_raw(&changed));
     }
 }

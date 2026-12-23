@@ -1630,6 +1630,8 @@ fn concrete_ui_nodes() -> Vec<UiNodeProjection> {
             text_selection: None,
             editable: None,
             toggle_state: None,
+            range: None,
+            expansion: None,
             enabled: desk_agent_protocol::computer_use::UiEnabledState::Enabled,
             supported_actions: vec![UiSemanticActionKind::Select],
             ancestor_path: vec![],

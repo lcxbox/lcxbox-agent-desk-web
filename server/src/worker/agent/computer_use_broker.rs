@@ -3223,7 +3223,7 @@ impl ComputerUseBroker {
             native_params.max_nodes -= report.visited_nodes;
             native_params.max_bytes -= report.read_bytes;
         }
-        let (mut collected, adapter_kind, adapter_version, adapter_name) = ui_platform::collect(
+        let (mut collected, adapter_kind, adapter_version) = ui_platform::collect(
             &application,
             &native_params,
             selected_window.as_deref(),
@@ -3264,15 +3264,38 @@ impl ComputerUseBroker {
             observed.session_id,
             self.current_incarnation_nonce()
         );
-        let mut nodes = Vec::with_capacity(collected.nodes.len());
-        let mut owner_selectable_windows = Vec::new();
-        let effective_max_bytes = (params.max_bytes as usize)
-            .min(desk_diagnose_core::conversation_attachment::MAX_JSON_BYTES);
-        // Reserve envelope budget for compact serialization headers
-        // (reference_defaults, node_defaults, window_defaults, truncation_hint);
-        // the exact compact serialized length is enforced before returning.
-        let mut budget = CompactUiBudgetEstimator::new(effective_max_bytes);
-        let mut truncated = collected.truncated;
+        let application_ref = self.issue_ref(
+            &snapshot_id,
+            &incarnation,
+            ObjectKind::Application,
+            ResolvedObject::Application {
+                window_handle: application.window_handle,
+                scoped_window_id: application.scoped_window_id,
+                process_id: application.process_id,
+                image_path: application.image_path.clone(),
+                process_started_at: application.process_started_at,
+            },
+        )?;
+        let mut output = UiInspectOutput {
+            retirements: vec![],
+            application_token: Some(application_ref.token),
+            wait: report,
+            snapshot_id: snapshot_id.clone(),
+            adapter: ComputerUseAdapterRef {
+                kind: adapter_kind,
+                version: adapter_version.into(),
+            },
+            nodes: Vec::with_capacity(collected.nodes.len()),
+            application_state: None,
+            focus_node: None,
+            context_ancestors: Vec::new(),
+            context_edges: Vec::new(),
+            owner_selectable_windows: Vec::new(),
+            truncated: collected.truncated,
+        };
+        let effective_max_bytes = ui_result_limit(params);
+        let mut remaining =
+            effective_max_bytes.saturating_sub(inspect_output_serialized_len(&output)?);
         let mut paths = Vec::with_capacity(collected.nodes.len());
         for mut node in collected.nodes {
             let window_projection = if ui_platform::is_window(&node) {
@@ -3300,91 +3323,49 @@ impl ComputerUseBroker {
             paths.push(ui_context::NodePath::take(&mut node, params.wait.is_none()));
             let projection =
                 self.project_control(node, &application, &snapshot_id, &incarnation)?;
-            if !budget.try_push(
-                &projection,
-                window_projection.as_ref(),
-                nodes.len(),
-                owner_selectable_windows.len(),
-                adapter_name,
-            )? {
-                truncated = true;
+            if !push_observed_node(&mut output, &mut remaining, projection, window_projection)? {
+                output.truncated = true;
                 break;
             }
-            nodes.push(projection);
-            if let Some(window) = window_projection {
-                owner_selectable_windows.push(window);
-            }
         }
-        let application_ref = self.issue_ref(
-            &snapshot_id,
-            &incarnation,
-            ObjectKind::Application,
-            ResolvedObject::Application {
-                window_handle: application.window_handle,
-                scoped_window_id: application.scoped_window_id,
-                process_id: application.process_id,
-                image_path: application.image_path.clone(),
-                process_started_at: application.process_started_at,
-            },
-        )?;
-        let mut output = UiInspectOutput {
-            retirements: vec![],
-            application_token: Some(application_ref.token),
-            wait: report,
-            snapshot_id,
-            adapter: ComputerUseAdapterRef {
-                kind: adapter_kind,
-                version: adapter_version.into(),
-            },
-            nodes,
-            application_state: None,
-            focus_node: None,
-            context_ancestors: Vec::new(),
-            context_edges: Vec::new(),
-            owner_selectable_windows,
-            truncated,
-        };
-        loop {
-            let encoded_len = inspect_output_serialized_len(&output)?;
-            if let Some(mut wait) = output.wait.clone()
-                && (output.truncated
-                    || encoded_len > effective_max_bytes
-                    || output.nodes.is_empty())
-            {
-                wait.status = UiWaitStatus::Indeterminate;
-                return Ok(ReadContextOutput::DesktopUiWaitUnmatched(wait));
-            }
-            if encoded_len <= effective_max_bytes {
-                finish(&mut output);
-                if params.wait.is_none() {
-                    let context = ui_context::ObservationContext {
-                        params: &native_params,
-                        application: &application,
-                        incarnation: &incarnation,
-                        byte_limit: effective_max_bytes,
-                        tuning,
-                        root: selected_window.as_deref(),
-                    };
-                    paths.truncate(output.nodes.len());
-                    self.attach_ui_context(
-                        &mut output,
-                        paths,
-                        collected.focus_node,
-                        collected.application_state,
-                        context,
-                    );
-                }
-                return Ok(ReadContextOutput::DesktopUiInspect(output));
-            }
-            if output.nodes.pop().is_none() && output.owner_selectable_windows.pop().is_none() {
-                return Err(error(
-                    AgentErrorKind::OutputLimitExceeded,
-                    "the desktop UI inspection byte budget is too small for its response envelope",
-                    false,
-                ));
-            }
-            output.truncated = true;
+        let oversized = inspect_output_serialized_len(&output)? > effective_max_bytes;
+        if let Some(mut wait) = output.wait.clone()
+            && (output.truncated || oversized || output.nodes.is_empty())
+        {
+            wait.status = UiWaitStatus::Indeterminate;
+            return Ok(ReadContextOutput::DesktopUiWaitUnmatched(wait));
         }
+        if oversized
+            || ((params.element_only || stable_target.is_some())
+                && output.truncated
+                && output.nodes.is_empty())
+        {
+            return Err(error(
+                AgentErrorKind::OutputLimitExceeded,
+                "the desktop UI budget is too small for the observation or selected control; increase max_bytes within the authorized limit",
+                false,
+            ));
+        }
+        finish(&mut output);
+        if params.wait.is_none() {
+            let context = ui_context::ObservationContext {
+                params: &native_params,
+                application: &application,
+                incarnation: &incarnation,
+                byte_limit: effective_max_bytes,
+                tuning,
+                root: selected_window.as_deref(),
+            };
+            paths.truncate(output.nodes.len());
+            self.attach_ui_context(
+                &mut output,
+                paths,
+                collected.focus_node,
+                collected.application_state,
+                context,
+            );
+        }
+        Ok(ReadContextOutput::DesktopUiInspect(output))
     }
 
     /// Browser or local-human input preempts writers and invalidates snapshots before
@@ -4550,10 +4531,13 @@ struct BatchPreflightCache {
     cg_windows: Option<Vec<super::macos_accessibility_observer::OnscreenWindowInfo>>,
 }
 
-pub(super) fn inspect_output_serialized_len(output: &UiInspectOutput) -> Result<usize, AgentError> {
-    let wrapped = OperationOutput::ReadContext(ReadContextOutput::DesktopUiInspect(output.clone()));
-    desk_diagnose_core::ui_model_output::serialize(&wrapped)
-        .map(|encoded| encoded.len())
+fn ui_result_limit(params: &UiInspectParams) -> usize {
+    (params.max_bytes as usize).min(desk_diagnose_core::conversation_attachment::MAX_UI_JSON_BYTES)
+}
+
+fn encoded_ui_len(value: &impl serde::Serialize) -> Result<usize, AgentError> {
+    serde_json::to_vec(value)
+        .map(|bytes| bytes.len())
         .map_err(|_| {
             error(
                 AgentErrorKind::Internal,
@@ -4563,238 +4547,33 @@ pub(super) fn inspect_output_serialized_len(output: &UiInspectOutput) -> Result<
         })
 }
 
-/// Estimates compact model-facing UI inspection size matching `ui_model_output::serialize`
-/// so node collection uses the compacted budget instead of raw uncompacted projection lengths.
-pub(super) struct CompactUiBudgetEstimator {
-    max_bytes: usize,
-    encoded_bytes: usize,
-    ref_defaults: Option<(String, ObjectKind, String)>,
-    shared_window: Option<ObjectRef>,
-    uniform_window: bool,
-    skipped_window_bytes: usize,
+fn inspect_output_serialized_len(output: &UiInspectOutput) -> Result<usize, AgentError> {
+    encoded_ui_len(&OperationOutput::ReadContext(
+        ReadContextOutput::DesktopUiInspect(output.clone()),
+    ))
 }
 
-impl CompactUiBudgetEstimator {
-    pub(super) fn new(max_bytes: usize) -> Self {
-        Self {
-            max_bytes,
-            // Reserve outer wrapper, reference_defaults, node_defaults, and truncation_hint overhead.
-            encoded_bytes: 768,
-            ref_defaults: None,
-            shared_window: None,
-            uniform_window: true,
-            skipped_window_bytes: 0,
-        }
+/// Both arrays are present even when empty. Charge only new entries and separators, and
+/// append a window selector together with its corresponding node or neither of them.
+fn push_observed_node(
+    output: &mut UiInspectOutput,
+    remaining: &mut usize,
+    node: UiNodeProjection,
+    window: Option<UiWindowProjection>,
+) -> Result<bool, AgentError> {
+    let mut added = encoded_ui_len(&node)? + usize::from(!output.nodes.is_empty());
+    if let Some(window) = &window {
+        added += encoded_ui_len(window)? + usize::from(!output.owner_selectable_windows.is_empty());
     }
-
-    pub(super) fn try_push(
-        &mut self,
-        projection: &UiNodeProjection,
-        window_projection: Option<&UiWindowProjection>,
-        existing_nodes: usize,
-        existing_windows: usize,
-        adapter_name: &str,
-    ) -> Result<bool, AgentError> {
-        let mut extra_headers = 0usize;
-        if self.ref_defaults.is_none() {
-            #[derive(serde::Serialize)]
-            struct RefDefaults<'a> {
-                snapshot_id: &'a str,
-                object_kind: ObjectKind,
-                expires_at: &'a str,
-            }
-            let defaults = RefDefaults {
-                snapshot_id: &projection.object_ref.snapshot_id,
-                object_kind: projection.object_ref.object_kind,
-                expires_at: &projection.object_ref.expires_at,
-            };
-            extra_headers += serde_json::to_vec(&defaults).map_or(128, |bytes| bytes.len() + 32);
-            self.ref_defaults = Some((
-                projection.object_ref.snapshot_id.clone(),
-                projection.object_ref.object_kind,
-                projection.object_ref.expires_at.clone(),
-            ));
-        }
-
-        let (include_window, window_unlift_refund) = if existing_nodes == 0 {
-            self.shared_window = projection.location.window.clone();
-            self.uniform_window = self.shared_window.is_some();
-            (self.shared_window.is_some(), 0usize)
-        } else if self.uniform_window {
-            if projection.location.window.as_ref() == self.shared_window.as_ref() {
-                (false, 0usize)
-            } else {
-                // Lifting location.window into window_defaults requires every node (2+) to match;
-                // once a mismatch occurs, restore skipped bytes from prior nodes 1..n-1.
-                self.uniform_window = false;
-                (
-                    projection.location.window.is_some(),
-                    std::mem::take(&mut self.skipped_window_bytes),
-                )
-            }
-        } else {
-            (projection.location.window.is_some(), 0usize)
-        };
-
-        let compact_bytes = self.compact_node_len(projection, include_window, adapter_name)?;
-        if existing_nodes > 0 && self.uniform_window {
-            let with_window_bytes = self.compact_node_len(projection, true, adapter_name)?;
-            self.skipped_window_bytes += with_window_bytes.saturating_sub(compact_bytes);
-        }
-
-        let window_bytes = window_projection
-            .map(serde_json::to_vec)
-            .transpose()
-            .map_err(|_| {
-                error(
-                    AgentErrorKind::Internal,
-                    &format!("cannot encode a {adapter_name} window projection"),
-                    true,
-                )
-            })?
-            .map_or(0, |bytes| bytes.len() + usize::from(existing_windows > 0));
-
-        let additional = compact_bytes
-            + usize::from(existing_nodes > 0)
-            + window_bytes
-            + extra_headers
-            + window_unlift_refund;
-        if self.encoded_bytes.saturating_add(additional) > self.max_bytes {
-            return Ok(false);
-        }
-        self.encoded_bytes += additional;
-        Ok(true)
+    if added > *remaining {
+        return Ok(false);
     }
-
-    fn compact_node_len(
-        &self,
-        projection: &UiNodeProjection,
-        include_window: bool,
-        adapter_name: &str,
-    ) -> Result<usize, AgentError> {
-        #[derive(serde::Serialize)]
-        struct CompactLocation<'a> {
-            status: &'a desk_agent_protocol::computer_use::UiLocationStatus,
-            #[serde(skip_serializing_if = "Option::is_none")]
-            window: Option<&'a ObjectRef>,
-            #[serde(skip_serializing_if = "Option::is_none")]
-            bounds: Option<&'a desk_agent_protocol::computer_use::UiNodeBounds>,
-        }
-        #[derive(serde::Serialize)]
-        struct CompactObjectRef<'a> {
-            #[serde(skip_serializing_if = "Option::is_none")]
-            token: Option<&'a str>,
-            #[serde(skip_serializing_if = "Option::is_none")]
-            snapshot_id: Option<&'a str>,
-            #[serde(skip_serializing_if = "Option::is_none")]
-            object_kind: Option<ObjectKind>,
-            #[serde(skip_serializing_if = "Option::is_none")]
-            expires_at: Option<&'a str>,
-        }
-        #[derive(serde::Serialize)]
-        struct CompactNode<'a> {
-            location: CompactLocation<'a>,
-            #[serde(skip_serializing_if = "Option::is_none")]
-            application_state: Option<&'a desk_agent_protocol::computer_use::ApplicationState>,
-            #[serde(skip_serializing_if = "Option::is_none")]
-            element_id: Option<&'a str>,
-            #[serde(skip_serializing_if = "is_zero_u32")]
-            collapsed_children: u32,
-            #[serde(skip_serializing_if = "Vec::is_empty")]
-            ancestor_path: &'a Vec<String>,
-            #[serde(skip_serializing_if = "Option::is_none")]
-            native_id: Option<&'a str>,
-            object_ref: CompactObjectRef<'a>,
-            #[serde(skip_serializing_if = "Option::is_none")]
-            parent_index: Option<u32>,
-            role: &'a str,
-            #[serde(skip_serializing_if = "Option::is_none")]
-            name: Option<&'a str>,
-            #[serde(skip_serializing_if = "Option::is_none")]
-            value: Option<&'a str>,
-            #[serde(skip_serializing_if = "Option::is_none")]
-            is_protected: Option<bool>,
-            #[serde(skip_serializing_if = "Option::is_none")]
-            enabled: Option<desk_agent_protocol::computer_use::UiEnabledState>,
-            #[serde(skip_serializing_if = "Option::is_none")]
-            toggle_state: Option<bool>,
-            #[serde(skip_serializing_if = "Option::is_none")]
-            focused: Option<bool>,
-            #[serde(skip_serializing_if = "Option::is_none")]
-            selected: Option<bool>,
-            #[serde(skip_serializing_if = "Option::is_none")]
-            text_selection: Option<desk_agent_protocol::computer_use::UiTextSelection>,
-            #[serde(skip_serializing_if = "Option::is_none")]
-            editable: Option<bool>,
-            #[serde(skip_serializing_if = "Vec::is_empty")]
-            supported_actions: &'a Vec<desk_agent_protocol::computer_use::UiSemanticActionKind>,
-        }
-        fn is_zero_u32(v: &u32) -> bool {
-            *v == 0
-        }
-
-        let defaults = self.ref_defaults.as_ref();
-        let token = (projection.element_id.as_deref()
-            != Some(projection.object_ref.token.as_str()))
-        .then_some(projection.object_ref.token.as_str());
-        let snapshot_id = defaults
-            .is_none_or(|d| d.0 != projection.object_ref.snapshot_id)
-            .then_some(projection.object_ref.snapshot_id.as_str());
-        let object_kind = defaults
-            .is_none_or(|d| d.1 != projection.object_ref.object_kind)
-            .then_some(projection.object_ref.object_kind);
-        let expires_at = defaults
-            .is_none_or(|d| d.2 != projection.object_ref.expires_at)
-            .then_some(projection.object_ref.expires_at.as_str());
-
-        let node = CompactNode {
-            location: CompactLocation {
-                status: &projection.location.status,
-                window: include_window
-                    .then_some(projection.location.window.as_ref())
-                    .flatten(),
-                bounds: projection.location.bounds.as_ref(),
-            },
-            application_state: projection.application_state.as_ref(),
-            element_id: projection.element_id.as_deref(),
-            collapsed_children: projection.collapsed_children,
-            ancestor_path: &projection.ancestor_path,
-            native_id: projection.native_id.as_deref(),
-            object_ref: CompactObjectRef {
-                token,
-                snapshot_id,
-                object_kind,
-                expires_at,
-            },
-            parent_index: projection.parent_index,
-            role: &projection.role,
-            name: projection.name.as_deref(),
-            value: projection.value.as_deref(),
-            is_protected: projection.is_protected.then_some(true),
-            enabled: if projection.enabled
-                == desk_agent_protocol::computer_use::UiEnabledState::Enabled
-            {
-                None
-            } else {
-                Some(projection.enabled)
-            },
-            toggle_state: projection.toggle_state,
-            focused: projection.focused,
-            selected: projection.selected,
-            text_selection: projection.text_selection,
-            editable: projection.editable,
-            supported_actions: &projection.supported_actions,
-        };
-        serde_json::to_vec(&node)
-            .map(|bytes| bytes.len())
-            .map_err(|_| {
-                error(
-                    AgentErrorKind::Internal,
-                    &format!("cannot encode a {adapter_name} projection"),
-                    true,
-                )
-            })
+    *remaining -= added;
+    output.nodes.push(node);
+    if let Some(window) = window {
+        output.owner_selectable_windows.push(window);
     }
+    Ok(true)
 }
 
 pub(super) struct ObservedApplication {
@@ -4827,6 +4606,10 @@ pub(super) struct CollectedUiNode {
     pub(super) is_protected: bool,
     pub(super) enabled: desk_agent_protocol::computer_use::UiEnabledState,
     pub(super) toggle_state: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) range: Option<desk_agent_protocol::computer_use::UiRangeValue>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) expansion: Option<desk_agent_protocol::computer_use::UiExpansionState>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) focused: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -5198,6 +4981,8 @@ mod tests {
             value: None,
             is_protected: false,
             toggle_state: None,
+            range: None,
+            expansion: None,
             focused: None,
             selected: None,
             text_selection: None,
@@ -5323,6 +5108,8 @@ mod tests {
             value: None,
             is_protected: false,
             toggle_state: None,
+            range: None,
+            expansion: None,
             focused: None,
             selected: None,
             text_selection: None,
@@ -5379,6 +5166,8 @@ mod tests {
             value: Some("16".into()),
             is_protected: false,
             toggle_state: None,
+            range: None,
+            expansion: None,
             focused: None,
             selected: None,
             text_selection: None,
@@ -7647,6 +7436,8 @@ mod tests {
             value: None,
             is_protected: false,
             toggle_state: None,
+            range: None,
+            expansion: None,
             focused: None,
             selected: None,
             text_selection: None,
@@ -7776,6 +7567,8 @@ mod tests {
                     value: None,
                     is_protected: false,
                     toggle_state: None,
+                    range: None,
+                    expansion: None,
                     focused: None,
                     selected: None,
                     text_selection: None,
@@ -7798,6 +7591,8 @@ mod tests {
                     value: None,
                     is_protected: false,
                     toggle_state: None,
+                    range: None,
+                    expansion: None,
                     focused: None,
                     selected: None,
                     text_selection: None,
@@ -7820,6 +7615,8 @@ mod tests {
                     value: None,
                     is_protected: false,
                     toggle_state: None,
+                    range: None,
+                    expansion: None,
                     focused: None,
                     selected: None,
                     text_selection: None,
@@ -7844,20 +7641,34 @@ mod tests {
     }
 
     #[test]
-    fn compact_ui_budget_fits_over_eighty_nodes_within_32k_and_bounds_wire_output() {
+    fn ui_budget_charges_the_typed_envelope_and_whole_nodes_with_window_selectors() {
         let shared_window = ObjectRef {
             token: "window-token-long-opaque-identifier-0123456789abcdef".into(),
             snapshot_id: "snapshot-long-identifier-0123456789abcdef".into(),
             object_kind: ObjectKind::Window,
             expires_at: "2026-12-31T00:00:00Z".into(),
         };
-        let effective_max_bytes = 32 * 1024;
-        let mut budget = CompactUiBudgetEstimator::new(effective_max_bytes);
-        let mut nodes = Vec::new();
-        let mut raw_total = 0usize;
-        let mut truncated = false;
-
-        for idx in 0..200u32 {
+        let mut output = UiInspectOutput {
+            retirements: vec![],
+            application_token: Some("app-token".into()),
+            wait: None,
+            snapshot_id: "snapshot-long-identifier-0123456789abcdef".into(),
+            adapter: ComputerUseAdapterRef {
+                kind: ComputerUseAdapterKind::MacosAccessibility,
+                version: "1".into(),
+            },
+            nodes: Vec::new(),
+            application_state: None,
+            focus_node: None,
+            context_ancestors: Vec::new(),
+            context_edges: Vec::new(),
+            owner_selectable_windows: Vec::new(),
+            truncated: false,
+        };
+        let maximum = desk_diagnose_core::conversation_attachment::MAX_UI_JSON_BYTES;
+        let mut remaining = maximum - inspect_output_serialized_len(&output).unwrap();
+        let mut omitted = None;
+        for idx in 0..500u32 {
             let elem_token = format!("element-token-long-opaque-{idx:04}-0123456789abcdef");
             let projection = UiNodeProjection {
                 location: desk_agent_protocol::computer_use::UiNodeLocation {
@@ -7881,9 +7692,9 @@ mod tests {
                     object_kind: ObjectKind::UiElement,
                     expires_at: "2026-12-31T00:00:00Z".into(),
                 },
-                parent_index: Some(0),
+                parent_index: (idx > 0).then_some(0),
                 role: "AXButton".into(),
-                name: Some(format!("Action {idx}")),
+                name: Some(format!("保存 \"Action {idx}\"\n")),
                 value: None,
                 is_protected: false,
                 enabled: {
@@ -7891,71 +7702,62 @@ mod tests {
                     [Enabled, Disabled, Unsupported, Unknown][idx as usize % 4]
                 },
                 toggle_state: None,
+                range: None,
+                expansion: None,
                 focused: None,
                 selected: None,
                 text_selection: None,
                 editable: None,
                 supported_actions: Vec::new(),
             };
-            raw_total += serde_json::to_vec(&projection).unwrap().len();
-            if !budget
-                .try_push(&projection, None, nodes.len(), 0, "macos")
-                .unwrap()
+            let window = idx.is_multiple_of(5).then(|| UiWindowProjection {
+                object_ref: shared_window.clone(),
+                title: projection.name.clone(),
+            });
+            if !push_observed_node(
+                &mut output,
+                &mut remaining,
+                projection.clone(),
+                window.clone(),
+            )
+            .unwrap()
             {
-                truncated = true;
+                omitted = Some((projection, window));
                 break;
             }
-            nodes.push(projection);
         }
-
-        // Uncompacted serialization would have exceeded 32 KiB far earlier (~45 nodes),
-        // while compact estimation retains well over 80 nodes inside the same 32 KiB budget.
-        assert!(raw_total > effective_max_bytes);
-        assert!(truncated);
-        assert!(nodes.len() > 80, "kept only {} nodes", nodes.len());
-
-        let mut output = UiInspectOutput {
-            retirements: vec![],
-            application_token: Some("app-token".into()),
-            wait: None,
-            snapshot_id: "snapshot-long-identifier-0123456789abcdef".into(),
-            adapter: ComputerUseAdapterRef {
-                kind: ComputerUseAdapterKind::MacosAccessibility,
-                version: "1".into(),
-            },
-            nodes,
-            application_state: None,
-            focus_node: None,
-            context_ancestors: Vec::new(),
-            context_edges: Vec::new(),
-            owner_selectable_windows: Vec::new(),
-            truncated,
-        };
+        let (last, window) = omitted.unwrap();
+        assert!(output.nodes.len() > 80);
+        assert_eq!(
+            output.owner_selectable_windows.len(),
+            output.nodes.len().div_ceil(5)
+        );
         let plain = inspect_output_serialized_len(&output).unwrap();
-        let estimate =
-            |node: &UiNodeProjection| budget.compact_node_len(node, false, "macos").unwrap();
-        let before = estimate(&output.nodes[0]);
-        let node = &mut output.nodes[0];
-        node.focused = Some(true);
-        node.selected = Some(false);
-        node.editable = Some(false);
-        node.text_selection = Some(desk_agent_protocol::computer_use::UiTextSelection::Range);
-        let delta = estimate(node) - before;
-        assert!(delta > 0);
+        assert_eq!(plain + remaining, maximum);
+        assert!(plain > 32 * 1024);
+        let typed =
+            OperationOutput::ReadContext(ReadContextOutput::DesktopUiInspect(output.clone()));
+        desk_diagnose_core::conversation_attachment::source::validate_output(&typed).unwrap();
+        let mut needed = encoded_ui_len(&last).unwrap() + 1;
+        if let Some(window) = &window {
+            needed += encoded_ui_len(window).unwrap() + 1;
+        }
+        assert!(needed > remaining);
+        let mut short = needed - 1;
+        assert!(
+            !push_observed_node(&mut output, &mut short, last.clone(), window.clone()).unwrap()
+        );
+        assert_eq!(inspect_output_serialized_len(&output).unwrap(), plain);
+        let mut exact = needed;
+        assert!(push_observed_node(&mut output, &mut exact, last, window).unwrap());
+        assert_eq!(exact, 0);
         assert_eq!(
             inspect_output_serialized_len(&output).unwrap(),
-            plain + delta
+            plain + needed
         );
-
-        while inspect_output_serialized_len(&output).unwrap() > effective_max_bytes {
-            output.nodes.pop().unwrap();
-            output.truncated = true;
-        }
+        let typed = OperationOutput::ReadContext(ReadContextOutput::DesktopUiInspect(output));
         assert!(
-            output.nodes.len() > 80,
-            "final kept {} nodes",
-            output.nodes.len()
+            desk_diagnose_core::conversation_attachment::source::validate_output(&typed).is_err()
         );
-        assert!(inspect_output_serialized_len(&output).unwrap() <= effective_max_bytes);
     }
 }

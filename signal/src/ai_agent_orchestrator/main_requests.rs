@@ -106,7 +106,7 @@ impl SignalMainRequestExecutor {
 
     pub(crate) async fn run_adjustments(&self) {
         main_request::steering::scan::run(
-            &self.db,
+            self.db.read_pool(),
             || self.gate.is_enabled(),
             |row| self.process(row),
         )
@@ -131,7 +131,7 @@ impl SignalMainRequestExecutor {
         if !self.gate.is_enabled() {
             return Ok(0);
         }
-        let rows = main_request::recovery_heads(&self.db, cursor, BATCH_SIZE)
+        let rows = main_request::recovery_heads(&self.db.read(), cursor, BATCH_SIZE)
             .await
             .map_err(|error| error.into_agent_error())?;
         let next = if rows.len() == BATCH_SIZE as usize {
@@ -427,7 +427,7 @@ impl SignalMainRequestExecutor {
         if references.is_empty() {
             return Ok(true);
         }
-        if agent_run_event_store::eligible_request_device_ids(&self.db, &references)
+        if agent_run_event_store::eligible_request_device_ids(&self.db.read(), &references)
             .await?
             .len()
             != references.len()
@@ -435,7 +435,7 @@ impl SignalMainRequestExecutor {
             return Ok(false);
         }
         input
-            .roster_matches(&self.db, &row.actor_id, &row.conversation_id)
+            .roster_matches(&self.db.read(), &row.actor_id, &row.conversation_id)
             .await
             .map_err(|error| error.into_agent_error())
     }
@@ -444,7 +444,7 @@ impl SignalMainRequestExecutor {
         let snapshot = agent_session::Entity::find()
             .filter(agent_session::Column::ConversationId.eq(&row.conversation_id))
             .filter(agent_session::Column::ActorId.eq(&row.actor_id))
-            .one(&self.db)
+            .one(&self.db.read())
             .await
             .map_err(|_| transport_error("queued conversation unavailable"))?;
         let Some(mut snapshot) = snapshot else {
@@ -463,7 +463,8 @@ impl SignalMainRequestExecutor {
                 return Ok(None);
             }
             if let Some(active) =
-                agent_run_event_store::main_requests::active_work_on(&self.db, &session).await?
+                agent_run_event_store::main_requests::active_work_on(&self.db.read(), &session)
+                    .await?
             {
                 if active.lease_deadline.is_none_or(|deadline| deadline < now) {
                     let store = SignalAgentSessionStore::new(self.db.clone());
@@ -477,7 +478,7 @@ impl SignalMainRequestExecutor {
             snapshot = agent_session::Entity::find()
                 .filter(agent_session::Column::ConversationId.eq(execution))
                 .filter(agent_session::Column::ActorId.eq(&row.actor_id))
-                .one(&self.db)
+                .one(&self.db.read())
                 .await
                 .map_err(|_| transport_error("queued conversation unavailable"))?
                 .ok_or_else(|| transport_error("queued conversation state unavailable"))?;
@@ -523,12 +524,12 @@ impl SignalMainRequestExecutor {
         }
         let txn = self
             .db
+            .read()
             .begin()
             .await
             .map_err(|_| transport_error("queued conversation unavailable"))?;
-        Ok(
-            (!agent_run_event_store::main_requests::slot_held(&txn, &session).await?)
-                .then_some(execution),
-        )
+        let held = agent_run_event_store::main_requests::slot_held(&txn, &session).await?;
+        let _ = txn.rollback().await;
+        Ok((!held).then_some(execution))
     }
 }

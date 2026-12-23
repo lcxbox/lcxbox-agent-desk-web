@@ -79,6 +79,22 @@ pub struct TransportPolicy {
     pub enforce_public_tls: bool,
 }
 
+/// Build a rustls client config pinned to the `ring` provider with native root
+/// certificates, skipping individual platform entries that fail to parse.
+pub(crate) fn build_ring_tls_config() -> rustls::ClientConfig {
+    let mut root_store = rustls::RootCertStore::empty();
+    for cert in rustls_native_certs::load_native_certs().certs {
+        let _ = root_store.add(cert);
+    }
+    rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .expect("ring supports default TLS protocol versions")
+    .with_root_certificates(std::sync::Arc::new(root_store))
+    .with_no_client_auth()
+}
+
 /// An actix `Resolve` that drops every resolved candidate the transport policy
 /// forbids, just before the connector uses them.
 #[derive(Clone)]
@@ -460,6 +476,23 @@ mod tests {
         assert!(
             request.contains(&format!("host: signal.example:{}", addr.port())),
             "{request}"
+        );
+    }
+
+    #[test]
+    fn ring_tls_config_builds_without_aws_lc_rs() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let config = build_ring_tls_config();
+        assert!(
+            config
+                .crypto_provider()
+                .key_provider
+                .load_private_key(rustls::pki_types::PrivateKeyDer::Pkcs8(vec![0u8].into()))
+                .is_err()
+        );
+        assert!(
+            std::any::type_name_of_val(&config.crypto_provider().cipher_suites)
+                .contains("SupportedCipherSuite")
         );
     }
 }

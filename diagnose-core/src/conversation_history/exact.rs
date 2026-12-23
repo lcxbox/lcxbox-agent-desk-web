@@ -36,7 +36,12 @@ fn find<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
 }
 
 impl Exact {
-    fn select(&self, tool: &str, projected: &str) -> Result<String, AgentError> {
+    fn select(
+        &self,
+        tool: &str,
+        projected: &str,
+        refs: Option<&crate::ui_references::UiReferenceState>,
+    ) -> Result<String, AgentError> {
         let range = self.start_line.is_some() || self.max_lines.is_some();
         if (self.query.is_none()
             && (self.regex.is_some()
@@ -142,6 +147,10 @@ impl Exact {
                     if !available {
                         return Err(unavailable());
                     }
+                }
+                if field == "nodes" {
+                    return crate::ui_model_tree::render_selected(&value, selected, refs)
+                        .ok_or_else(unavailable);
                 }
                 return Ok(Value::Array(selected).to_string());
             }
@@ -412,7 +421,7 @@ pub(crate) fn load(
         Some("nodes") => crate::ui_model_tree::exact_nodes(message, ctx.ui_references),
         _ => {}
     }
-    let text = input.select(&a.source_tool_name, &message.text)?;
+    let text = input.select(&a.source_tool_name, &message.text, ctx.ui_references)?;
     // Numbered output can include either end of a split line. Only whole
     // source lines seen in one page count towards the next checkpoint.
     let mut complete = Vec::new();
@@ -469,13 +478,20 @@ mod tests {
             query: Some("^save-field$".into()),
             ..Default::default()
         };
-        let source = json!({"ReadContext":{"DesktopUiInspect":{"nodes":[{"native_id":"save-field","role":"AXButton","location":{"window":{"id":"w3"}}},{"native_id":"save-field-copy"},{"element_id":"save-field"}]}}});
+        let source = json!({"ReadContext":{"DesktopUiInspect":{"truncated":false,"nodes":[
+            {"native_id":"save-field","name":"Match","role":"AXButton","location":{"status":"hidden","window":{"id":"w3"}}},
+            {"native_id":"save-field-copy","name":"Partial","role":"AXButton"},
+            {"element_id":"save-field","name":"Wrong","role":"AXButton"}
+        ]}}});
         let result = select
-            .select("inspect_desktop_ui", &source.to_string())
+            .select("inspect_desktop_ui", &source.to_string(), None)
             .unwrap();
-        let selected: Value = serde_json::from_str(&result).unwrap();
-        assert_eq!(selected.as_array().unwrap().len(), 1);
-        assert_eq!(selected[0]["location"]["window"]["id"], "w3");
+        assert!(
+            result.contains("n=1") && result.contains("Match"),
+            "{result}"
+        );
+        assert!(result.contains("w3"), "{result}");
+        assert!(!result.contains("Partial") && !result.contains("Wrong"));
     }
 
     #[test]
@@ -537,7 +553,7 @@ mod tests {
             max_bytes: Some(18),
             ..Default::default()
         };
-        let text = window.select("read_text_file", &raw).unwrap();
+        let text = window.select("read_text_file", &raw, None).unwrap();
         assert_eq!(text, "3:start\n4:body\n9:last\n10:cut\n");
         let complete = [
             TextLineRange {
@@ -566,6 +582,6 @@ mod tests {
         assert!(second.get("shown_lines").is_none());
         window.start_line = Some(5);
         window.max_lines = Some(4);
-        assert!(window.select("read_text_file", &raw).is_err());
+        assert!(window.select("read_text_file", &raw, None).is_err());
     }
 }

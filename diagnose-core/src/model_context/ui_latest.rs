@@ -1,10 +1,8 @@
-//! Select a self-contained view per scope. Only later, independent tool batches
-//! can supersede an already delivered observation.
+//! Retire delivered UI trees by root across independent model calls. A new
+//! query can replace the replay body without proving complete coverage.
 use super::{
     ContextProtectionSet, ModelContextView, PinnedContextPolicy, group_messages_for_policy,
-    tool_history::{
-        ACTIVE_LIMIT, Delivery, Replay, UiReceiptReason, eligible, name, replaceable_batch,
-    },
+    tool_history::{ACTIVE_LIMIT, Delivery, Replay, UiReceiptReason, eligible, name},
 };
 use crate::{
     chat::{ChatMessage, ChatRole},
@@ -17,7 +15,7 @@ use desk_agent_protocol::{
     agent_event::ToolStatus,
     computer_use::{
         ComputerUseAdapterKind, ObjectKind, UiInspectOutput, UiInspectParams, UiInspectScope,
-        UiRetirementTarget,
+        UiRetirementTarget, UiWaitStatus,
     },
 };
 use serde_json::Value;
@@ -86,10 +84,15 @@ fn scope(
     serde_json::to_vec(&(device, desktop, &ui.adapter, application, selection)).ok()
 }
 
+// The snapshot on the requested root is its desktop generation. The result
+// snapshot, selector and node list can all change between calls.
+type Root<'a> = (&'a str, ObjectKind, String, String);
+
 #[derive(Default)]
 struct Later<'a> {
     // A retired successor can sustain a committed reason, but cannot justify
     // a new omission without a complete observation still in the request.
+    roots: HashMap<Root<'a>, &'a str>,
     scopes: HashMap<Vec<u8>, Option<&'a str>>,
     // Reverse traversal keeps the latest evidence. Observing an instance
     // in or after the reporting batch makes a conflicting end inconclusive.
@@ -192,6 +195,8 @@ pub(crate) struct Replacement {
     pub old: String,
     pub successor: String,
     pub expanded: bool,
+    pub original: Replay,
+    pub reason: UiReceiptReason,
 }
 
 pub(crate) fn select(
@@ -234,12 +239,17 @@ pub(crate) fn select(
             None
         };
         let active = &mut view.tools.active;
-        let replace = allowed
-            && replaceable_batch(batch)
-            && batch.iter().filter(|m| m.role == ChatRole::Tool).all(|m| {
-                active.contains_key(&m.message_id)
-                    && m.sent_model_output.as_ref().is_some_and(|s| s.is_frozen())
+        let delivered = allowed
+            && batch[1..].iter().all(|m| {
+                m.tool_status == Some(ToolStatus::Completed)
+                    && m.tool_ok != Some(false)
+                    && m.sent_model_output.as_ref().is_some_and(|o| o.is_frozen())
             });
+        let replace = delivered
+            && batch[1..]
+                .iter()
+                .all(|m| eligible(m) && active.contains_key(&m.message_id));
+        let mut roots = Vec::new();
         let mut keys = Vec::new();
         let mut facts = Vec::new();
         for m in batch
@@ -265,23 +275,40 @@ pub(crate) fn select(
                 facts.push((device, &m.ui_retirements));
             }
             let Ok(OperationOutput::ReadContext(ReadContextOutput::DesktopUiInspect(ui))) =
-                crate::ui_model_output::deserialize(&m.text)
+                serde_json::from_str(&m.text)
             else {
                 continue;
             };
-            if (ui.nodes.is_empty() && ui.focus_node.is_none())
-                || ui.application_token.as_deref().is_none_or(str::is_empty)
-            {
-                continue;
+            let mut selection = params(call, refs);
+            let root = selection.as_ref().and_then(|p| {
+                let r = p.root.as_ref()?;
+                Some((
+                    device,
+                    r.object_kind,
+                    r.snapshot_id.clone(),
+                    r.token.clone(),
+                ))
+            });
+            let matched = ui
+                .wait
+                .as_ref()
+                .is_none_or(|w| w.status == UiWaitStatus::Matched);
+            let identified = (!ui.nodes.is_empty() || ui.focus_node.is_some())
+                && ui
+                    .application_token
+                    .as_deref()
+                    .is_some_and(|a| !a.is_empty());
+            if !identified {
+                // Catalogs and empty observations can still have a known root.
+                selection = None;
             }
-            let selection = params(call, refs);
             let previous = active.get(&m.message_id).map(|d| &d.replay);
             let overview = selection.as_ref().is_some_and(|p| p.overview);
             let content = overview
                 && selection
                     .as_ref()
                     .is_some_and(|p| p.scope == UiInspectScope::Content);
-            let targets = if has_facts || content {
+            let targets = if identified && (has_facts || content) {
                 observed_targets(&ui, selection.as_ref())
             } else {
                 Vec::new()
@@ -292,24 +319,57 @@ pub(crate) fn select(
                 Some(Companion::DesktopSession) => content && key.is_some(),
                 None => false,
             };
-            let replay = if let Some(reason) =
-                later.reason(device, targets, key.as_deref(), previous, replace, mixed)
-            {
-                Replay::UiReceipt(reason)
-            } else if key.is_some() {
+            let original = if key.is_some() {
                 Replay::Observation
             } else {
                 Replay::Full
             };
-            if replay == Replay::UiReceipt(UiReceiptReason::Superseded)
+            let same_root = root.as_ref().and_then(|r| later.roots.get(r)).copied();
+            let reason = later.reason(device, targets, key.as_deref(), previous, replace, mixed);
+            // Keep an existing receipt stable when a later query also happens
+            // to cover the old selection. Closure evidence takes precedence.
+            let requery = delivered && previous.is_some() && same_root.is_some();
+            let reason = match reason {
+                None if requery => Some(UiReceiptReason::RootRequeried),
+                Some(UiReceiptReason::Superseded)
+                    if requery
+                        && previous == Some(&Replay::UiReceipt(UiReceiptReason::RootRequeried)) =>
+                {
+                    Some(UiReceiptReason::RootRequeried)
+                }
+                other => other,
+            };
+            let replay = reason
+                .map(Replay::UiReceipt)
+                .unwrap_or_else(|| original.clone());
+            if let Some(reason @ (UiReceiptReason::RootRequeried | UiReceiptReason::Superseded)) =
+                reason
                 && previous != Some(&replay)
-                && let Some(Some(successor)) = key.as_ref().and_then(|k| later.scopes.get(k))
             {
-                changes.push(Replacement {
-                    old: m.message_id.clone(),
-                    successor: (*successor).to_owned(),
-                    expanded: mixed || overview,
-                });
+                let successor = if reason == UiReceiptReason::RootRequeried {
+                    same_root
+                } else {
+                    key.as_ref()
+                        .and_then(|k| later.scopes.get(k))
+                        .copied()
+                        .flatten()
+                };
+                if let Some(successor) = successor {
+                    changes.push(Replacement {
+                        old: m.message_id.clone(),
+                        successor: successor.to_owned(),
+                        expanded: mixed || overview || reason == UiReceiptReason::RootRequeried,
+                        original,
+                        reason,
+                    });
+                }
+            }
+            if matched
+                && matches!(replay, Replay::Observation | Replay::Full)
+                && (previous.is_some() || active.len() < ACTIVE_LIMIT)
+                && let Some(root) = root
+            {
+                roots.push((root, m.message_id.as_str()));
             }
             if previous != Some(&replay)
                 && (previous.is_some()
@@ -331,6 +391,9 @@ pub(crate) fn select(
             }
         }
         // Parallel results have no reliable order within this group.
+        for (root, visible) in roots {
+            later.roots.entry(root).or_insert(visible);
+        }
         for (key, visible) in keys {
             let value = later.scopes.entry(key).or_default();
             if value.is_none() {

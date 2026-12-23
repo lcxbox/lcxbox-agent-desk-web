@@ -20,6 +20,8 @@ pub const INLINE_TEXT_BYTES: usize = 32 * 1024;
 /// needs no extra attachment read.
 pub const INLINE_JSON_BYTES: usize = 32 * 1024;
 pub const MAX_JSON_BYTES: usize = 32 * 1024;
+/// Full typed desktop UI observations stay inline and are rendered separately for the model.
+pub const MAX_UI_JSON_BYTES: usize = 256 * 1024;
 pub const MAX_TEXT_BYTES: usize = 400_000;
 pub const MAX_UPLOAD_BYTES: usize = 2 * 1024 * 1024;
 pub const MAX_PAGE_BYTES: usize = 32 * 1024;

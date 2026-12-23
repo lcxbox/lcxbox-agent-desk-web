@@ -1364,7 +1364,7 @@ pub async fn expire_review_leases(
         .order_by_asc(review_row::Column::LeaseDeadline)
         .order_by_asc(review_row::Column::Id)
         .limit(limit.min(64))
-        .all(db)
+        .all(&db.read())
         .await?;
     let mut settled = 0;
     for snapshot in rows {

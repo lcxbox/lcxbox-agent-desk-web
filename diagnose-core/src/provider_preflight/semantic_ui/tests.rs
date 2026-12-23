@@ -20,6 +20,9 @@ fn both_orchestrators_derive_application_ui_authority_for_the_same_bounded_actio
         UiSemanticAction::Select,
         UiSemanticAction::Focus,
         UiSemanticAction::Toggle { desired: true },
+        UiSemanticAction::SetExpanded { desired: true },
+        UiSemanticAction::SetExpanded { desired: false },
+        UiSemanticAction::SetRangeValue { value: -37.5 },
         UiSemanticAction::SetValue {
             value: "test value".into(),
         },
@@ -95,6 +98,50 @@ fn ui_decoder_rejects_non_ui_targets_extra_authority_and_unbounded_actions() {
         }
         call.arguments_json = value.to_string();
         assert!(ui_action_from_call(&call).is_err(), "case {case}");
+    }
+}
+
+#[test]
+fn numeric_and_expansion_actions_keep_their_exact_type_and_target() {
+    let num = UiSemanticAction::SetRangeValue {
+        value: 37.5_f64.next_up(),
+    };
+    let expand = UiSemanticAction::SetExpanded { desired: true };
+    assert_eq!(crate::application_ui::operation(&num), "ui:set_range_value");
+    assert_eq!(crate::application_ui::operation(&expand), "ui:set_expanded");
+    assert_eq!(ui_action_from_call(&call(num.clone())).unwrap().1, num);
+    let registry = ai_agent_provider_registry();
+    let digest = |a| {
+        UiCallPreflight::build(
+            &registry,
+            ProductSurface::ManagerPersonalOwner,
+            &call(a),
+            now(),
+        )
+        .unwrap()
+        .canonical_input_digest_sha256
+    };
+    assert_ne!(
+        digest(num),
+        digest(UiSemanticAction::SetRangeValue { value: 37.5 })
+    );
+    assert_ne!(
+        digest(expand),
+        digest(UiSemanticAction::SetExpanded { desired: false })
+    );
+    for action in [
+        json!({"kind":"set_range_value","params":{"value":"37.5"}}),
+        json!({"kind":"set_range_value","params":{"value":9007199254740993_u64}}),
+        json!({"kind":"set_range_value","params":{"value":-9007199254740993_i64}}),
+        json!({"kind":"set_range_value","params":{"value":null}}),
+        json!({"kind":"set_expanded","params":{"desired":1}}),
+        json!({"kind":"set_expanded","params":{"value":true}}),
+    ] {
+        let mut c = call(UiSemanticAction::Invoke);
+        let mut v: serde_json::Value = serde_json::from_str(&c.arguments_json).unwrap();
+        v["action"] = action;
+        c.arguments_json = v.to_string();
+        assert!(ui_action_from_call(&c).is_err(), "{c:?}");
     }
 }
 

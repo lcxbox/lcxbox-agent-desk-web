@@ -1134,6 +1134,189 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn wal_read_pool_keeps_snapshots_configs_scanners_and_cleanup_unblocked() {
+        use sea_orm::{ActiveModelTrait, Set};
+
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("wal_concurrency.db");
+        let db_url = path_to_sqlite_url(&db_path);
+        let db = crate::config::test_support::Database::connect(&db_url)
+            .await
+            .unwrap();
+        assert!(db.has_dedicated_read_pool());
+        verify_sqlite_durability(&db).await.unwrap();
+        initialize_schema(&db).await.unwrap();
+
+        let now = desk_agent_data_store::datetime::utc_now();
+        let now_ms = now.timestamp_millis();
+        let mut session = desk_diagnose_core::session::PersistedAgentSession::new(
+            "wal-conv",
+            "1",
+            "dev-1",
+            1,
+            desk_agent_protocol::AgentScope {
+                granted: vec![],
+                expires_at: None,
+                policy_name: None,
+            },
+            &now.to_rfc3339(),
+        );
+        session.surface = desk_diagnose_core::session::AgentSessionSurface::AiAgent;
+        crate::entity::agent_session::ActiveModel {
+            conversation_id: Set("wal-conv".into()),
+            actor_id: Set("1".into()),
+            device_id: Set("dev-1".into()),
+            state_json: Set(session.encode_json_for_storage().unwrap()),
+            version: Set(session.version),
+            lease_token: Set(0),
+            created_at: Set(now),
+            updated_at: Set(now),
+            ..Default::default()
+        }
+        .insert(&db)
+        .await
+        .unwrap();
+
+        let trace_store = crate::approval_trace::Store::new(db.clone());
+        let sessions = crate::agent_session_store::SignalAgentSessionStore::new(db.clone());
+        // Seed a valid snapshot fingerprint first so read_agent_snapshot_for_subject stays read-only.
+        let initial = sessions
+            .read_agent_snapshot_for_subject("wal-conv", "1", "dev-1")
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(initial.session.seq >= 1);
+
+        // Hold the sole WAL writer lock open across every read-only check below.
+        let write_txn = begin_write(&db, agent_run_event::Entity).await.unwrap();
+        let within = Duration::from_secs(2);
+
+        tokio::time::timeout(within, async {
+            assert_eq!(
+                sessions.recovery_device("wal-conv", "1").await.unwrap(),
+                Some("dev-1".into())
+            );
+            let snap = sessions
+                .read_agent_snapshot_for_subject("wal-conv", "1", "dev-1")
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(snap.session.seq, initial.session.seq);
+            let _ = sessions
+                .permission_decision_events_for_snapshot(
+                    crate::agent_session_store::PermissionDecisionSubject {
+                        conversation_id: "wal-conv",
+                        actor_id: "1",
+                        device_id: "dev-1",
+                    },
+                    snap.session.last_event_seq,
+                    snap.session.input_revision,
+                    &[],
+                )
+                .await
+                .unwrap();
+            let _ = crate::controller::model_provider::get_model_provider_on(&db)
+                .await
+                .unwrap();
+            let _ = crate::controller::approval_model_provider::get_approval_model_provider_on(&db)
+                .await
+                .unwrap();
+            let _ = crate::schedule_store::ScheduleStore::new(db.clone())
+                .continuation_candidates(0, 8)
+                .await
+                .unwrap();
+            let _ = crate::schedule_store::ScheduleStore::new(db.clone())
+                .fresh_task_candidates(0, 8)
+                .await
+                .unwrap();
+            let _ = crate::agent_exec_store::SignalAgentExecStore::new(db.clone())
+                .unsettled(0, 8)
+                .await
+                .unwrap();
+            crate::agent_exec_store::SignalAgentExecStore::new(db.clone())
+                .publish_once()
+                .await
+                .unwrap();
+            let cleanup_store =
+                crate::file_recovery_cleanup_store::FileRecoveryCleanupStore::new(db.clone());
+            assert!(
+                cleanup_store
+                    .pending_for_actor("1", None)
+                    .await
+                    .unwrap()
+                    .is_empty()
+            );
+            assert!(
+                cleanup_store
+                    .claim_for_device("dev-1", "1", now_ms)
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+            let _ = crate::agent_goal_store::continuation_candidates(&db, now_ms as u64, 8, None)
+                .await
+                .unwrap();
+            let _ = crate::agent_goal_store::waiting_device_candidates(&db, now_ms as u64, 8)
+                .await
+                .unwrap();
+            // Empty approval_trace table must short-circuit without acquiring the writer.
+            trace_store.cleanup().await.unwrap();
+        })
+        .await
+        .expect("read-pool paths must not block behind the active WAL write lock");
+        write_txn.rollback().await.unwrap();
+
+        // Insert a live collecting trace whose bytes exceed a tiny budget: cleanup must still skip writing.
+        crate::entity::agent_approval_trace::ActiveModel {
+            id: Set("__approval_trace_quota".into()),
+            owner_id: Set("system".into()),
+            conversation_id: Set("system".into()),
+            device_id: Set(String::new()),
+            session_kind: Set("unknown".into()),
+            source_kind: Set(String::new()),
+            source_id: Set(String::new()),
+            lease_epoch: Set(0),
+            model_revision: Set(0),
+            recording_state: Set("quota".into()),
+            captured_bytes: Set(1024 * 1024 * 1024),
+            created_at_ms: Set(now_ms),
+            expires_at_ms: Set(i64::MAX),
+            ..Default::default()
+        }
+        .insert(&db)
+        .await
+        .unwrap();
+        crate::entity::agent_approval_trace::ActiveModel {
+            id: Set("trace-collecting".into()),
+            owner_id: Set("1".into()),
+            conversation_id: Set("wal-conv".into()),
+            device_id: Set("dev-1".into()),
+            session_kind: Set("main".into()),
+            source_kind: Set("permission_item".into()),
+            source_id: Set("p1".into()),
+            lease_epoch: Set(1),
+            model_revision: Set(1),
+            recording_state: Set("collecting".into()),
+            captured_bytes: Set(128),
+            created_at_ms: Set(now_ms),
+            expires_at_ms: Set(now_ms + 86_400_000),
+            ..Default::default()
+        }
+        .insert(&db)
+        .await
+        .unwrap();
+
+        let write_txn = begin_write(&db, agent_run_event::Entity).await.unwrap();
+        tokio::time::timeout(within, trace_store.cleanup())
+            .await
+            .expect("collecting-only over-budget approval_trace cleanup must not take the writer")
+            .unwrap();
+        write_txn.rollback().await.unwrap();
+
+        db.close().await.unwrap();
+    }
+
+    #[tokio::test]
     async fn current_schema_accepts_the_old_lock_but_rejects_unknown_tables() {
         let db = crate::config::test_support::Database::connect("sqlite::memory:")
             .await

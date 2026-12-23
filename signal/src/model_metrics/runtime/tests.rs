@@ -8,7 +8,11 @@ async fn fresh_file_and_same_version_reopen_preserve_the_original_capture_bounda
     let path = directory.path().join("model-metrics.sqlite");
     let business = crate::config::test_support::Database::connect(format!(
         "sqlite://{}?mode=rwc",
-        directory.path().join("signal.sqlite").display()
+        directory
+            .path()
+            .join("signal.sqlite")
+            .to_string_lossy()
+            .replace('\\', "/")
     ))
     .await
     .unwrap();
@@ -82,7 +86,7 @@ async fn existing_missing_schema_corrupt_file_and_unusable_directory_are_not_reb
     let missing = directory.path().join("existing.sqlite");
     let db = crate::config::test_support::Database::connect(format!(
         "sqlite://{}?mode=rwc",
-        missing.display()
+        missing.to_string_lossy().replace('\\', "/")
     ))
     .await
     .unwrap();
@@ -132,7 +136,7 @@ async fn existing_missing_schema_corrupt_file_and_unusable_directory_are_not_reb
     for path in [&corrupt, &unavailable] {
         assert!(
             tokio::time::timeout(
-                Duration::from_secs(4),
+                Duration::from_secs(8),
                 open_current_store(
                     path,
                     &AtomicBool::new(false),
@@ -303,7 +307,7 @@ async fn a_real_sqlite_write_lock_or_page_limit_is_a_bounded_observation_failure
     .unwrap();
     let locking = crate::config::test_support::Database::connect(format!(
         "sqlite://{}?mode=rw",
-        path.display()
+        path.to_string_lossy().replace('\\', "/")
     ))
     .await
     .unwrap();
@@ -329,8 +333,10 @@ async fn a_real_sqlite_write_lock_or_page_limit_is_a_bounded_observation_failure
     store.aggregate(now).await.unwrap();
 
     let full_path = directory.path().join("limited.sqlite");
-    let mut full_options =
-        ConnectOptions::new(format!("sqlite://{}?mode=rwc", full_path.display()));
+    let mut full_options = ConnectOptions::new(format!(
+        "sqlite://{}?mode=rwc",
+        full_path.to_string_lossy().replace('\\', "/")
+    ));
     full_options.max_connections(1).min_connections(1);
     let full_db = crate::config::test_support::Database::connect(full_options)
         .await

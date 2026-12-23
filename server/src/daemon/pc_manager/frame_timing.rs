@@ -462,7 +462,7 @@ mod tests {
     /// was written with that echo.
     #[tokio::test]
     async fn records_pair_with_the_received_frame_of_the_same_write() {
-        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        let _ = rustls::crypto::ring::default_provider().install_default();
         let settings = Settings::default();
         let (sink, mut records) = FrameStatsSink::new();
         let host = build_peer_connection(vec![], &settings, Arc::clone(&sink))

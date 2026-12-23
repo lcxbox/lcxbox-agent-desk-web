@@ -14,18 +14,21 @@ pub(crate) fn validate_on<'a, C: ConnectionTrait + crate::config::ConfigConnecti
     Box<dyn std::future::Future<Output = Result<Option<u64>, AgentStoreError>> + Send + 'a>,
 > {
     desk_diagnose_core::future::send_phase(|| async move {
+        let native_sources: Vec<_> = snapshot
+            .policy_sources()
+            .into_iter()
+            .filter(|source| is_native_output_policy_source(source))
+            .collect();
+        let heads = desk_agent_data_store::output_store::find_heads_by_envelopes_on(
+            db,
+            &session.conversation_id,
+            &native_sources,
+        )
+        .await?;
         let mut deadline: Option<u64> = None;
-        for source in snapshot.policy_sources() {
-            if !is_native_output_policy_source(source) {
-                continue;
-            }
-            let head = desk_agent_data_store::output_store::find_head_on(
-                db,
-                &session.conversation_id,
-                source,
-            )
-            .await?
-            .ok_or(AgentStoreError::Inaccessible)?;
+        let mut verify_items = Vec::with_capacity(heads.len());
+        for (source, head) in native_sources.iter().zip(heads.iter()) {
+            let head = head.as_ref().ok_or(AgentStoreError::Inaccessible)?;
             if head.actor_id != session.actor_id {
                 return Err(AgentStoreError::Inaccessible);
             }
@@ -39,11 +42,13 @@ pub(crate) fn validate_on<'a, C: ConnectionTrait + crate::config::ConfigConnecti
                 }
                 deadline = Some(deadline.map_or(until, |old| old.min(until)));
             }
-            crate::model_egress_store::SignalModelEgressStore::verify_output_head_on(
-                db, &head, source,
-            )
-            .await?;
+            verify_items.push((head, *source));
         }
+        crate::model_egress_store::SignalModelEgressStore::verify_output_heads_on(
+            db,
+            &verify_items,
+        )
+        .await?;
         Ok(deadline)
     })
 }

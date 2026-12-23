@@ -7,6 +7,7 @@ use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 pub(super) async fn prepare_on(
     db: &DatabaseTransaction,
     expected: &PersistedAgentSession,
+    known: Option<(Box<agent_session::Model>, Box<PersistedAgentSession>)>,
 ) -> Result<
     (
         Box<agent_session::Model>,
@@ -27,10 +28,20 @@ pub(super) async fn prepare_on(
     let policy = db.config_read().await.agent_data_policy.clone();
 
     let row = read_on(db, expected).await?;
-    let persisted = Box::new(
-        PersistedAgentSession::decode_json(&row.state_json)
-            .map_err(|_| AgentStoreError::Invalid("invalid original agent save session"))?,
-    );
+    let persisted = match known {
+        Some((known_row, known_session))
+            if row.id == known_row.id
+                && row.version == known_row.version
+                && row.lease_token == known_row.lease_token
+                && row.state_json == known_row.state_json =>
+        {
+            known_session
+        }
+        _ => Box::new(
+            PersistedAgentSession::decode_json(&row.state_json)
+                .map_err(|_| AgentStoreError::Invalid("invalid original agent save session"))?,
+        ),
+    };
     let old = persisted
         .agent_data
         .as_ref()

@@ -288,7 +288,7 @@ impl SignalAgentSessionStore {
                     .is_in(unique_ids.iter().map(|id| (*id).to_owned())),
             )
             .filter(agent_run_event::Column::Kind.is_in([requested_kind, decided_kind]))
-            .all(&self.db)
+            .all(&self.db.read())
             .await
             .map_err(|_| internal("permission receipt storage is unavailable"))?;
 

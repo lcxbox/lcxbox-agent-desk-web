@@ -674,6 +674,7 @@ export function useAiAgentChat({
         streamId: string | null;
         baselineInputRevision: number;
         baselineHandledInputSeq: number;
+        acknowledged: boolean;
         baselineSnapshotSeq: number;
         baselineRequestId: string | null;
     } | null>(null);
@@ -713,9 +714,11 @@ export function useAiAgentChat({
         clearDeliveryRetry();
         pendingDelivery.current = null;
         deliveryFailure.current = null;
-        // Keep `suppressedTerminalErrorRef` alive past delivery ack so the stale
-        // terminal error stays suppressed across queued -> activated awaiting claim;
-        // snapshot reconciliation clears it on claim, terminal receipt, or mismatch.
+        // A parallel snapshot may lose the queue read race after this acknowledgement.
+        const baseline = suppressedTerminalErrorRef.current;
+        if (baseline?.clientMessageId === pending.id && baseline.conversationId === pending.conversation) {
+            baseline.acknowledged = true;
+        }
         setDeliveryState(null);
     }, [clearDeliveryRetry, conversationStorageScope, patchSentInput]);
     useEffect(() => {
@@ -976,6 +979,11 @@ export function useAiAgentChat({
             && queue.items.some(item => item.clientMessageId === pending.id)
             && pending.payload.intent.kind === 'queue') {
             acknowledgeDelivery();
+        }
+        const baseline = suppressedTerminalErrorRef.current;
+        if (baseline?.conversationId === conversation && queue.items.some(item =>
+            item.clientMessageId === baseline.clientMessageId && ['failed', 'cancelled', 'superseded'].includes(item.state))) {
+            suppressedTerminalErrorRef.current = null;
         }
         const failed = new Set(queue.items.filter(item => item.state === 'failed').map(item => item.clientMessageId));
         // Server reads receipts before messages, so a snapshot requested after
@@ -1247,7 +1255,7 @@ export function useAiAgentChat({
                     || !sameErrorOwner;
                 if (shouldClear) {
                     suppressedTerminalErrorRef.current = null;
-                } else if (sendingBaseline || receiptWaiting) {
+                } else if (sendingBaseline || receiptWaiting || baseline.acknowledged) {
                     pendingNewFollowup = true;
                 }
             }
@@ -2791,6 +2799,7 @@ export function useAiAgentChat({
                 streamId: requestId,
                 baselineInputRevision: typeof snap.inputRevision === 'number' ? snap.inputRevision : 0,
                 baselineHandledInputSeq: typeof snap.handledInputSeq === 'number' ? snap.handledInputSeq : 0,
+                acknowledged: false,
                 baselineSnapshotSeq: typeof snap.seq === 'number' ? snap.seq : 0,
                 baselineRequestId: typeof snap.requestId === 'string' ? snap.requestId : null,
             };

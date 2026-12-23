@@ -829,7 +829,7 @@ pub async fn run_with_hub(
     display_reset_code: Option<service::recovery::DisplayResetCode>,
 ) -> Result<ServerHandle, DeskError> {
     // Install default crypto provider
-    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    let _ = rustls::crypto::ring::default_provider().install_default();
 
     if settings.log.traceback {
         // Set RUST_BACKTRACE environment variable to 1 to enable backtraces for errors. This is useful for debugging.

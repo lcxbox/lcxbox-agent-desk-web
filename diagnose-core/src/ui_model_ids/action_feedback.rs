@@ -81,11 +81,20 @@ fn with_actions(
         return None;
     }
     use UiSemanticActionKind::*;
-    let names = [Invoke, Toggle, Select, SetValue, Scroll, Focus]
-        .into_iter()
-        .filter(|kind| actions.contains(kind))
-        .map(action_name)
-        .collect::<Vec<_>>();
+    let names = [
+        Invoke,
+        Toggle,
+        Select,
+        SetValue,
+        Scroll,
+        Focus,
+        SetRangeValue,
+        SetExpanded,
+    ]
+    .into_iter()
+    .filter(|kind| actions.contains(kind))
+    .map(action_name)
+    .collect::<Vec<_>>();
     let mut error = failure.error;
     let available = if names.is_empty() {
         "none".to_owned()
@@ -113,6 +122,8 @@ pub(crate) fn action_name(kind: UiSemanticActionKind) -> &'static str {
         Toggle => "toggle",
         Select => "select",
         SetValue => "set_value",
+        SetRangeValue => "set_range_value",
+        SetExpanded => "set_expanded",
         Scroll => "scroll",
         Focus => "focus",
     }

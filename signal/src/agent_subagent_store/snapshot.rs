@@ -8,6 +8,7 @@ use desk_agent_protocol::ai_agent::subagent::{
     AiAgentSubAgentTaskPage, MAX_SUBAGENT_TASK_PAGE_SIZE, SubAgentTaskState,
 };
 use desk_diagnose_core::subagent::tools::TaskQuery;
+use sea_orm::TransactionTrait;
 
 /// A subagent session's own subagent row, live or deleted.
 pub(crate) async fn summary_on<C: ConnectionTrait>(
@@ -102,7 +103,7 @@ impl SubAgentStore {
         cursor: Option<String>,
         limit: Option<u32>,
     ) -> Result<AiAgentSubAgentTaskPage, DbErr> {
-        let txn = crate::db::begin_write(&self.db, session_row::Entity).await?;
+        let txn = self.db.read().begin().await?;
         let row = Self::owner_subagent_on(&txn, root, actor, device, subagent_id).await?;
         let query = TaskQuery {
             subagent_id: None,
@@ -114,7 +115,7 @@ impl SubAgentStore {
             subagent_store::tasks_page_on(&txn, TaskScope::SubAgent(&row.subagent_id), &query)
                 .await
                 .map_err(store_error)?;
-        txn.commit().await?;
+        let _ = txn.rollback().await;
         Ok(page)
     }
 

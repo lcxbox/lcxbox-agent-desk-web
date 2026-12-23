@@ -83,7 +83,7 @@ fn targets(
     refs: &UiReferenceState,
 ) -> Vec<UiRetirementTarget> {
     let Ok(OperationOutput::ReadContext(ReadContextOutput::DesktopUiInspect(ui))) =
-        crate::ui_model_output::deserialize(&message.text)
+        serde_json::from_str(&message.text)
     else {
         return vec![];
     };
@@ -252,7 +252,7 @@ pub fn extract(
         safe_for_model: true,
         error_code: None,
     };
-    let mut value = crate::ui_model_output::deserialize(&output.content).map_err(|_| invalid())?;
+    let mut value = serde_json::from_str(&output.content).map_err(|_| invalid())?;
     let OperationOutput::ReadContext(ReadContextOutput::DesktopUiInspect(ui)) = &mut value else {
         return Ok(());
     };
@@ -270,7 +270,7 @@ pub fn extract(
         return Err(invalid());
     }
     let facts = std::mem::take(&mut ui.retirements);
-    output.content = crate::ui_model_output::serialize(&value).map_err(|_| invalid())?;
+    output.content = serde_json::to_string(&value).map_err(|_| invalid())?;
     output.ui_retirements = facts;
     Ok(())
 }

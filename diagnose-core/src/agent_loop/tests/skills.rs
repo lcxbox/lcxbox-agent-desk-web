@@ -183,6 +183,8 @@ async fn pure_action_preview_completes_without_a_device_executor_on_both_entries
         for message in &mut seed.conversation {
             if message.role == ChatRole::Assistant {
                 message.replay_disposition = tool_meta().replay;
+            } else if message.role == ChatRole::Tool {
+                message.tool_ok = Some(true);
             }
             if let Some(label) = message.data_envelope.as_mut() {
                 label.allowed_destinations = vec![
@@ -290,6 +292,8 @@ async fn pure_action_preview_skips_grant_disclosure_and_never_proposes_permissio
     for message in &mut seed.conversation {
         if message.role == ChatRole::Assistant {
             message.replay_disposition = tool_meta().replay;
+        } else if message.role == ChatRole::Tool {
+            message.tool_ok = Some(true);
         }
         if let Some(label) = message.data_envelope.as_mut() {
             label.allowed_destinations = vec![

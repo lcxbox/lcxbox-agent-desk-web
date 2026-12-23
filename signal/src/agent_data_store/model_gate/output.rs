@@ -62,6 +62,7 @@ pub(crate) fn validate_on<'a>(
     db: &'a DatabaseTransaction,
     prepared: Option<&'a PreparedOutput>,
     native: &'a native::Model,
+    cached_native: Option<&'a crate::model_egress_store::DecodedReceipt<'a>>,
 ) -> std::pin::Pin<
     Box<dyn std::future::Future<Output = Result<Option<u64>, AgentStoreError>> + Send + 'a>,
 > {
@@ -88,13 +89,21 @@ pub(crate) fn validate_on<'a>(
         {
             return Err(AgentStoreError::Inaccessible);
         }
-        let (audit, inputs, input_snapshot) = crate::model_egress_store::receipt_inputs(native)?;
+        let decoded_fresh;
+        let decoded = match cached_native {
+            Some(cached) if cached.matches_raw(native) => cached,
+            _ => {
+                decoded_fresh =
+                    Box::new(crate::model_egress_store::DecodedReceipt::decode(native)?);
+                decoded_fresh.as_ref()
+            }
+        };
         if set.model_export_authorization_id != native.export_authorization_id
-            || set.destination != audit.destination
+            || set.destination != decoded.audit.destination
         {
             return Err(AgentStoreError::Inaccessible);
         }
-        set.validate_input_lineage(&inputs)
+        set.validate_input_lineage(&decoded.inputs)
             .map_err(AgentStoreError::Invalid)?;
         let row = session_on(db, set).await?;
         if row.state_json != prepared.row.state_json
@@ -122,8 +131,8 @@ pub(crate) fn validate_on<'a>(
             desk_agent_data_store::issue_events::supplements::verify_model_material_on(
                 db,
                 &prepared.session,
-                &audit.destination,
-                &input_snapshot.envelopes,
+                &decoded.audit.destination,
+                &decoded.input_snapshot.envelopes,
                 now as i64,
                 true,
             )
@@ -139,27 +148,35 @@ pub(crate) async fn archive_on<'a>(
     native: &native::Model,
     output: &desk_agent_protocol::data_lineage::DataEnvelope,
     completed_at_unix_ms: u64,
+    cached_native: Option<&crate::model_egress_store::DecodedReceipt<'_>>,
 ) -> Result<Option<Box<super::super::output_archive::PendingOutputArchive<'a>>>, AgentStoreError> {
     let Some(prepared) = prepared else {
         return Ok(None);
     };
-    let (audit, inputs, input_snapshot) = crate::model_egress_store::receipt_inputs(native)?;
+    let decoded_fresh;
+    let decoded = match cached_native {
+        Some(cached) if cached.matches_raw(native) => cached,
+        _ => {
+            decoded_fresh = Box::new(crate::model_egress_store::DecodedReceipt::decode(native)?);
+            decoded_fresh.as_ref()
+        }
+    };
     let evidence = desk_diagnose_core::model_egress::NativeModelOutputEvidence::from_receipt(
         &native.receipt_id,
         &prepared.set.consumer_conversation_id,
         &native.export_authorization_id,
         unsigned(native.authorized_at.timestamp_millis())?,
         completed_at_unix_ms,
-        &audit,
-        &inputs,
-        &input_snapshot,
+        &decoded.audit,
+        &decoded.inputs,
+        &decoded.input_snapshot,
         output,
     )
     .map_err(AgentStoreError::Invalid)?;
     let sources = desk_diagnose_core::model_egress::NativeModelOutputSources {
         evidence,
-        inputs,
-        input_snapshot,
+        inputs: decoded.inputs.clone(),
+        input_snapshot: decoded.input_snapshot.clone(),
     };
     let input_policies =
         desk_diagnose_core::ai_agent::source_registry::NativeInputPolicyRegistration::capture(
@@ -169,27 +186,31 @@ pub(crate) async fn archive_on<'a>(
         )
         .map_err(AgentStoreError::Invalid)?;
     db.mark_phase("policies_captured");
-    let input_policy_graph = super::super::output_archive::input_policy_graph_on(
-        db,
-        &prepared.set,
-        &sources.input_snapshot,
-        &input_policies,
-    )
+    let input_policy_graph = desk_diagnose_core::future::boxed(|| {
+        super::super::output_archive::input_policy_graph_on(
+            db,
+            &prepared.set,
+            &sources.input_snapshot,
+            &input_policies,
+        )
+    })
     .await?;
     db.mark_phase("policy_graph_built");
-    let mut proof = desk_diagnose_core::ai_agent::output_archive::ArchivedAgentOutput {
-        source_set: prepared.set.as_ref().clone(),
-        input_revision: prepared.set.context.input_revision,
-        actor_input_seq: prepared.set.context.actor_input_seq,
-        input_recorded_at_unix_ms: prepared.set.context.input_recorded_at_unix_ms,
-        statement_timezone: prepared.set.context.statement_timezone.clone(),
-        sources,
-        input_policies,
-        input_policy_graph,
-        output: output.clone(),
-        retained_policy: None,
-        retained_roots: Vec::new(),
-    };
+    let mut proof = Box::new(
+        desk_diagnose_core::ai_agent::output_archive::ArchivedAgentOutput {
+            source_set: prepared.set.as_ref().clone(),
+            input_revision: prepared.set.context.input_revision,
+            actor_input_seq: prepared.set.context.actor_input_seq,
+            input_recorded_at_unix_ms: prepared.set.context.input_recorded_at_unix_ms,
+            statement_timezone: prepared.set.context.statement_timezone.clone(),
+            sources,
+            input_policies,
+            input_policy_graph,
+            output: output.clone(),
+            retained_policy: None,
+            retained_roots: Vec::new(),
+        },
+    );
     if let Some(retained) =
         super::super::visible_history::native::resolve_policy_on(db, &proof, completed_at_unix_ms)
             .await?
@@ -199,7 +220,10 @@ pub(crate) async fn archive_on<'a>(
     }
     db.mark_phase("policy_resolved");
     Ok(Some(
-        super::super::output_archive::prepare_on(db, &proof, &prepared.policy).await?,
+        desk_diagnose_core::future::boxed(|| {
+            super::super::output_archive::prepare_on(db, &proof, &prepared.policy, Some(decoded))
+        })
+        .await?,
     ))
 }
 

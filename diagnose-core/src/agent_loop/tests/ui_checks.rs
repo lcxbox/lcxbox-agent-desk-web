@@ -22,12 +22,12 @@ fn observed_session() -> PersistedAgentSession {
         }],
     ));
     session.conversation.push(ChatMessage::tool_result("observed","observe",json!({
-        "ReadContext":{"DesktopUiInspect":{"application_token":"app","nodes":[
-            {"object_ref":reference("application","app"),"name":"Form"},
-            {"object_ref":reference("ui_element","field"),"enabled":"enabled","is_protected":false,"supported_actions":["set_value","toggle","select","focus"]},
-            {"object_ref":reference("ui_element","button"),"enabled":"enabled","is_protected":false,"supported_actions":["invoke"]},
-            {"object_ref":reference("ui_element","date"),"enabled":"enabled","is_protected":false,"supported_actions":["set_value"]},
-            {"object_ref":reference("ui_element","alert"),"enabled":"enabled","is_protected":false,"supported_actions":["toggle"]}
+        "ReadContext":{"DesktopUiInspect":{"application_token":"app","truncated":false,"nodes":[
+            {"object_ref":reference("application","app"),"role":"application","name":"Form"},
+            {"object_ref":reference("ui_element","field"),"role":"edit","enabled":"enabled","is_protected":false,"supported_actions":["set_value","toggle","select","focus"]},
+            {"object_ref":reference("ui_element","button"),"role":"button","enabled":"enabled","is_protected":false,"supported_actions":["invoke"]},
+            {"object_ref":reference("ui_element","date"),"role":"button","enabled":"enabled","is_protected":false,"supported_actions":["set_value"]},
+            {"object_ref":reference("ui_element","alert"),"role":"button","enabled":"enabled","is_protected":false,"supported_actions":["toggle"]}
         ]}}
     }).to_string()));
     session
@@ -267,7 +267,10 @@ fn late_checks_do_not_restore_redacted_or_unrelated_results() {
     late.set_label(Some(label));
     let mut copy = late.clone();
     crate::ui_model_ids::project_call_facts(&mut copy);
-    assert!(copy.text.contains("Already satisfied without toggling"));
+    assert!(
+        copy.text
+            .contains("Already satisfied without changing the control")
+    );
     assert_eq!(late.text, output.content);
     for mismatch in [
         "unrelated",
@@ -291,7 +294,11 @@ fn late_checks_do_not_restore_redacted_or_unrelated_results() {
             _ => copy.data_envelope.as_mut().unwrap().envelope_id = "unverified-result-1".into(),
         }
         crate::ui_model_ids::project_call_facts(&mut copy);
-        assert!(!copy.text.contains("Already satisfied without toggling"));
+        assert!(
+            !copy
+                .text
+                .contains("Already satisfied without changing the control")
+        );
         assert!(copy.text.contains("Verify the outcome independently"));
     }
 }
@@ -464,7 +471,7 @@ async fn a_three_field_batch_needs_no_separate_read_or_extra_model_round() {
     assert_eq!(body["checks"], receipt["checks"]);
     let guidance = body["host_call"]["guidance"].as_str().unwrap();
     assert!(guidance.contains("1, 2"));
-    assert!(guidance.contains("Already satisfied without toggling"));
+    assert!(guidance.contains("Already satisfied without changing the control"));
     assert!(guidance.contains("saving require separate evidence"));
 }
 
@@ -492,6 +499,7 @@ async fn unsupported_second_step_runs_nothing_and_only_repeats_visible_actions()
             history[0].data_envelope = user.data_envelope.clone();
         }
         history[1].tool_status = Some(ToolStatus::Completed);
+        history[1].tool_ok = Some(true);
         let mut label = source.pop().unwrap().data_envelope.unwrap();
         label.allowed_destinations.clear();
         history[1].data_envelope = Some(label);
