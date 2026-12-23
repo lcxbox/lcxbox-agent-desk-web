@@ -239,7 +239,7 @@ pub(crate) fn create_windows_pipe(
         )?;
         let mut attributes = SECURITY_ATTRIBUTES {
             nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
-            lpSecurityDescriptor: descriptor.0 as *mut c_void,
+            lpSecurityDescriptor: descriptor.0,
             bInheritHandle: FALSE,
         };
         let result = ServerOptions::new()

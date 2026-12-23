@@ -44,21 +44,21 @@ enum GdiCursorFingerprint {
     },
 }
 
-enum GDIHDCType {
+enum GdiDeviceContextType {
     Get(Option<HWND>),
     Create,
 }
 
-struct GDIHDC {
-    dc_type: GDIHDCType,
+struct GdiDeviceContext {
+    dc_type: GdiDeviceContextType,
     hdc: HDC,
 }
 
-impl GDIHDC {
+impl GdiDeviceContext {
     fn get_hdc(hwnd: Option<HWND>) -> Self {
         let hdc = unsafe { GetDC(hwnd) };
         Self {
-            dc_type: GDIHDCType::Get(hwnd),
+            dc_type: GdiDeviceContextType::Get(hwnd),
             hdc,
         }
     }
@@ -66,37 +66,37 @@ impl GDIHDC {
     fn create_compatible_hdc(hdc: Option<HDC>) -> Self {
         let new_hdc = unsafe { CreateCompatibleDC(hdc) };
         Self {
-            dc_type: GDIHDCType::Create,
+            dc_type: GdiDeviceContextType::Create,
             hdc: new_hdc,
         }
     }
 }
 
-impl Drop for GDIHDC {
+impl Drop for GdiDeviceContext {
     fn drop(&mut self) {
         match self.dc_type {
-            GDIHDCType::Get(hwnd) => unsafe {
+            GdiDeviceContextType::Get(hwnd) => unsafe {
                 ReleaseDC(hwnd, self.hdc);
             },
-            GDIHDCType::Create => unsafe {
+            GdiDeviceContextType::Create => unsafe {
                 let result = DeleteDC(self.hdc);
                 if !result.as_bool() {
-                    log::error!("Failed to release DC when drop GDIHDC");
+                    log::error!("Failed to release DC when drop GdiDeviceContext");
                 }
             },
         }
     }
 }
 
-struct GDIHBITMAP {
+struct GdiBitmap {
     hbitmap: HBITMAP,
 }
 
-impl Drop for GDIHBITMAP {
+impl Drop for GdiBitmap {
     fn drop(&mut self) {
         let result = unsafe { DeleteObject(self.hbitmap.into()) };
         if !result.as_bool() {
-            log::error!("Failed to delete object when drop GDIHBITMAP");
+            log::error!("Failed to delete object when drop GdiBitmap");
         }
     }
 }
@@ -238,8 +238,10 @@ impl GdiImageOutputEnumerator {
 /// mid-session resolution change — same per-frame pattern WGC uses
 /// with `frame.ContentSize()`.
 fn refresh_device_rect(device_name: &str) -> Result<Option<DisplayRect>, CaptureError> {
-    let mut dev_mode = DEVMODEW::default();
-    dev_mode.dmSize = std::mem::size_of::<DEVMODEW>() as u16;
+    let mut dev_mode = DEVMODEW {
+        dmSize: std::mem::size_of::<DEVMODEW>() as u16,
+        ..Default::default()
+    };
 
     let device_name_utf16 = format!("{}\0", device_name)
         .encode_utf16()
@@ -395,8 +397,10 @@ impl GdiImageCapture {
     fn capture_cursor_update(
         &self,
     ) -> Result<Option<(GdiCursorFingerprint, CursorSyncData)>, CaptureError> {
-        let mut cursor_info = CURSORINFO::default();
-        cursor_info.cbSize = std::mem::size_of::<CURSORINFO>() as u32;
+        let mut cursor_info = CURSORINFO {
+            cbSize: std::mem::size_of::<CURSORINFO>() as u32,
+            ..Default::default()
+        };
 
         let cursor_valid = unsafe {
             GetCursorInfo(&mut cursor_info)?;
@@ -422,7 +426,7 @@ impl GdiImageCapture {
             GetIconInfo(cursor_info.hCursor.into(), &mut icon_info)?;
         }
 
-        let screen_dc = GDIHDC::get_hdc(None);
+        let screen_dc = GdiDeviceContext::get_hdc(None);
         let mut bmp = BITMAP::default();
 
         let is_color = !icon_info.hbmColor.is_invalid();
@@ -495,7 +499,7 @@ impl GdiImageCapture {
                 )
             };
 
-            for chunk in color_buffer.chunks_exact(4) {
+            for chunk in color_buffer.as_chunks::<4>().0 {
                 rgba_buffer.extend_from_slice(&[chunk[2], chunk[1], chunk[0], chunk[3]]);
             }
         } else {
@@ -703,12 +707,12 @@ impl ImageCapture for GdiImageCapture {
         let left = display_info.desktop_coordinates.left;
         let top = display_info.desktop_coordinates.top;
 
-        let screen_dc = GDIHDC::get_hdc(None);
+        let screen_dc = GdiDeviceContext::get_hdc(None);
 
-        let mem_dc = GDIHDC::create_compatible_hdc(Some(screen_dc.hdc));
+        let mem_dc = GdiDeviceContext::create_compatible_hdc(Some(screen_dc.hdc));
         // Create a compatible bitmap from the Window DC.
         let mem_hbm = unsafe { CreateCompatibleBitmap(screen_dc.hdc, width, height) };
-        let mem_hbm = GDIHBITMAP { hbitmap: mem_hbm };
+        let mem_hbm = GdiBitmap { hbitmap: mem_hbm };
         // Select the compatible bitmap into the compatible memory DC.
         unsafe {
             SelectObject(mem_dc.hdc, mem_hbm.hbitmap.into());
@@ -729,8 +733,10 @@ impl ImageCapture for GdiImageCapture {
              In the code for obtaining the cursor image, the coordinates returned by GetCursorPos are the midpoint of the cursor.
             The DrawIconEx function requires the top-left coordinate of the cursor. Therefore, GetIconInfo should be called to convert the coordinate point.
             */
-            let mut cursor_info = CURSORINFO::default();
-            cursor_info.cbSize = std::mem::size_of::<CURSORINFO>() as u32;
+            let mut cursor_info = CURSORINFO {
+                cbSize: std::mem::size_of::<CURSORINFO>() as u32,
+                ..Default::default()
+            };
 
             let cursor_valid = unsafe {
                 GetCursorInfo(&mut cursor_info)?;
@@ -1012,7 +1018,7 @@ mod tests {
         if !tmp_dir.exists() {
             std::fs::create_dir_all(&tmp_dir).unwrap();
         }
-        let bmp_path = tmp_dir.join("screenshot_gdi.bmp".to_string());
+        let bmp_path = tmp_dir.join("screenshot_gdi.bmp");
 
         let src_stride = image_info.get_width() * 4;
         let dst_stride = image_info.get_width() * 4;

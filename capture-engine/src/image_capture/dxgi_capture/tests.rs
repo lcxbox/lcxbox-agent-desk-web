@@ -374,11 +374,10 @@ fn save_screenshot_to_file(
     })?;
     let frame = capture_result.image;
     log::info!("frame_buffer.len={}", frame.get_data().len());
-    let mut rgb_data = vec![0u8; frame.get_data().len()];
-    let rgb_data_array = rgb_data.as_mut_slice();
-
-    let src_stride = frame.get_width() * 4;
+    let src_stride = frame.get_stride();
     let dst_stride = frame.get_width() * 4;
+    let mut rgb_data = vec![0u8; dst_stride as usize * frame.get_height() as usize];
+    let rgb_data_array = rgb_data.as_mut_slice();
     // convert bgra to rgba
     bgra_to_rgba(
         frame.get_data(),
@@ -498,7 +497,6 @@ fn list_desktop_by_station_handle(handle: HWINSTA) {
             desktop_name,
             output_list
         );
-        drop(enumerator);
         for output in &output_list {
             settings.video_device_name = output.device_name.clone();
             let capture_result = DxgiImageCapture::new(&settings);
@@ -515,18 +513,20 @@ fn list_desktop_by_station_handle(handle: HWINSTA) {
                 })
                 .unwrap();
 
-            let tmp_dir = PathBuf::from("sample");
+            let tmp_dir = tempfile::tempdir().unwrap();
             let sanitized_name: String = output
                 .device_name
                 .chars()
                 .map(|c| if c == '\\' || c == '.' { '_' } else { c })
                 .collect();
-            let name = tmp_dir.join(format!(
+            let name = tmp_dir.path().join(format!(
                 "screenshot_{}_{}.bmp",
                 desktop_name, sanitized_name
             ));
 
             save_screenshot_to_file(&mut capture, name.as_path()).unwrap();
+            let (width, height) = image::image_dimensions(&name).unwrap();
+            assert!(width > 0 && height > 0);
         }
     }
 }
@@ -618,7 +618,7 @@ fn test_switch_desktop() -> Result<(), CaptureError> {
                 .unwrap();
 
             let tmp_dir = PathBuf::from("sample");
-            let name = tmp_dir.join("switch_desktop_screenshot_retry.bmp".to_string());
+            let name = tmp_dir.join("switch_desktop_screenshot_retry.bmp");
 
             save_screenshot_to_file(&mut capture, name.as_path()).unwrap();
             return;
@@ -626,7 +626,7 @@ fn test_switch_desktop() -> Result<(), CaptureError> {
         screent_output_result.unwrap();
 
         let tmp_dir = PathBuf::from("sample");
-        let name = tmp_dir.join("switch_desktop_screenshot.bmp".to_string());
+        let name = tmp_dir.join("switch_desktop_screenshot.bmp");
 
         save_screenshot_to_file(&mut capture, name.as_path()).unwrap();
     });

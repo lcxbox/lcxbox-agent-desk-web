@@ -58,13 +58,14 @@ impl ScreenRecordManager {
 
     /// Set new viewport
     pub fn set_view_port(&self, width: u32, height: u32) {
-        let mut viewport = D3D11_VIEWPORT::default();
-        viewport.Width = width as f32;
-        viewport.Height = height as f32;
-        viewport.MinDepth = 0.0;
-        viewport.MaxDepth = 1.0;
-        viewport.TopLeftX = 0.0;
-        viewport.TopLeftY = 0.0;
+        let viewport = D3D11_VIEWPORT {
+            Width: width as f32,
+            Height: height as f32,
+            MinDepth: 0.0,
+            MaxDepth: 1.0,
+            TopLeftX: 0.0,
+            TopLeftY: 0.0,
+        };
         unsafe { self.device_context.RSSetViewports(Some(&[viewport])) };
     }
 
@@ -328,21 +329,25 @@ impl ScreenRecordManager {
         device_context: ID3D11DeviceContext,
         dxgi_adapter: IDXGIAdapter,
     ) -> Result<Arc<Self>, CaptureError> {
-        let mut samp_desc = D3D11_SAMPLER_DESC::default();
-        samp_desc.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
-        samp_desc.AddressU = D3D11_TEXTURE_ADDRESS_CLAMP;
-        samp_desc.AddressV = D3D11_TEXTURE_ADDRESS_CLAMP;
-        samp_desc.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
-        samp_desc.ComparisonFunc = D3D11_COMPARISON_NEVER;
-        samp_desc.MinLOD = 0.0;
-        samp_desc.MaxLOD = D3D11_FLOAT32_MAX;
+        let samp_desc = D3D11_SAMPLER_DESC {
+            Filter: D3D11_FILTER_MIN_MAG_MIP_LINEAR,
+            AddressU: D3D11_TEXTURE_ADDRESS_CLAMP,
+            AddressV: D3D11_TEXTURE_ADDRESS_CLAMP,
+            AddressW: D3D11_TEXTURE_ADDRESS_CLAMP,
+            ComparisonFunc: D3D11_COMPARISON_NEVER,
+            MinLOD: 0.0,
+            MaxLOD: D3D11_FLOAT32_MAX,
+            ..Default::default()
+        };
         let mut sampler_linear = None;
         unsafe { device.CreateSamplerState(&samp_desc, Some(&mut sampler_linear)) }?;
         let sampler_linear = [sampler_linear];
 
-        let mut blend_state_desc = D3D11_BLEND_DESC::default();
-        blend_state_desc.AlphaToCoverageEnable = false.into();
-        blend_state_desc.IndependentBlendEnable = false.into();
+        let mut blend_state_desc = D3D11_BLEND_DESC {
+            AlphaToCoverageEnable: false.into(),
+            IndependentBlendEnable: false.into(),
+            ..Default::default()
+        };
         blend_state_desc.RenderTarget[0].BlendEnable = true.into();
         blend_state_desc.RenderTarget[0].SrcBlend = D3D11_BLEND_SRC_ALPHA;
         blend_state_desc.RenderTarget[0].DestBlend = D3D11_BLEND_INV_SRC_ALPHA;

@@ -67,6 +67,7 @@ fn exec_output(outcome: &AgentOutcome) -> &ExecOutput {
     }
 }
 
+#[cfg(unix)]
 fn streams(output: &ExecOutput) -> (&str, &str, bool) {
     match &output.streams {
         ExecOutputStreams::Split {

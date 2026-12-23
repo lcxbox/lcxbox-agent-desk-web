@@ -1,4 +1,5 @@
 use super::*;
+use windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC;
 
 impl ScreenOutput {
     /// Create render target texture
@@ -16,8 +17,10 @@ impl ScreenOutput {
         render_target_texture_2d_desc.ArraySize = 1;
         //The format must be DXGI_FORMAT_B8G8R8A8_UNORM, see https://learn.microsoft.com/zh-cn/windows/win32/direct3ddxgi/desktop-dup-api#updating-the-desktop-image-data
         render_target_texture_2d_desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
-        render_target_texture_2d_desc.SampleDesc.Count = 1;
-        render_target_texture_2d_desc.SampleDesc.Quality = 0;
+        render_target_texture_2d_desc.SampleDesc = DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        };
         render_target_texture_2d_desc.Usage = D3D11_USAGE_DEFAULT;
         render_target_texture_2d_desc.BindFlags =
             D3D11_BIND_RENDER_TARGET.0 as u32 | D3D11_BIND_SHADER_RESOURCE.0 as u32;
@@ -154,12 +157,8 @@ impl ScreenOutput {
                     &mut init_buffer,
                     background_texture,
                     is_mono,
-                    ptr_width,
-                    ptr_height,
-                    ptr_left,
-                    ptr_top,
-                    given_left,
-                    given_top,
+                    (ptr_width, ptr_height),
+                    (ptr_left, ptr_top),
                 )?;
             }
             //DXGI_OUTDUPL_POINTER_SHAPE_TYPE_COLOR
@@ -172,34 +171,36 @@ impl ScreenOutput {
             }
         }
 
-        let mut desc = D3D11_TEXTURE2D_DESC::default();
-        desc.MipLevels = 1;
-        desc.ArraySize = 1;
-        desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
-        desc.SampleDesc.Count = 1;
-        desc.SampleDesc.Quality = 0;
-        desc.Usage = D3D11_USAGE_DEFAULT;
-        desc.BindFlags = D3D11_BIND_SHADER_RESOURCE.0 as u32;
-        desc.CPUAccessFlags = 0;
-        desc.MiscFlags = 0;
-        // Set texture properties
-        desc.Width = ptr_width as u32;
-        desc.Height = ptr_height as u32;
+        let desc = D3D11_TEXTURE2D_DESC {
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+            CPUAccessFlags: 0,
+            MiscFlags: 0,
+            Width: ptr_width as u32,
+            Height: ptr_height as u32,
+        };
 
         // Set up init data
-        let mut init_data = D3D11_SUBRESOURCE_DATA::default();
-        init_data.pSysMem = if self.pointer_shape_info.Type == POINTER_SHAPE_TYPE_COLOR {
-            //log::trace!("Use pointer shape buffer: {:?}", self.pointer_shape_buffer);
-            self.pointer_shape_buffer.as_ptr() as *const _
+        let (pixels, pitch) = if self.pointer_shape_info.Type == POINTER_SHAPE_TYPE_COLOR {
+            (
+                self.pointer_shape_buffer.as_ptr(),
+                self.pointer_shape_info.Pitch,
+            )
         } else {
-            init_buffer.as_ptr() as *const _
+            (init_buffer.as_ptr(), (ptr_width * BPP) as u32)
         };
-        init_data.SysMemPitch = if self.pointer_shape_info.Type == POINTER_SHAPE_TYPE_COLOR {
-            self.pointer_shape_info.Pitch
-        } else {
-            (ptr_width * BPP) as u32
+        let init_data = D3D11_SUBRESOURCE_DATA {
+            pSysMem: pixels.cast(),
+            SysMemPitch: pitch,
+            SysMemSlicePitch: 0,
         };
-        init_data.SysMemSlicePitch = 0;
 
         // Create mouseshape as texture
         let mut mouse_tex = None;
@@ -211,9 +212,11 @@ impl ScreenOutput {
         let mouse_tex = mouse_tex.unwrap();
 
         // Set shader resource properties
-        let mut s_desc = D3D11_SHADER_RESOURCE_VIEW_DESC::default();
-        s_desc.Format = desc.Format;
-        s_desc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+        let mut s_desc = D3D11_SHADER_RESOURCE_VIEW_DESC {
+            Format: desc.Format,
+            ViewDimension: D3D11_SRV_DIMENSION_TEXTURE2D,
+            ..Default::default()
+        };
         s_desc.Anonymous.Texture2D.MostDetailedMip = desc.MipLevels - 1;
         s_desc.Anonymous.Texture2D.MipLevels = desc.MipLevels;
 
@@ -244,15 +247,18 @@ impl ScreenOutput {
             )
         }?;
 
-        let mut b_desc = D3D11_BUFFER_DESC::default();
+        let b_desc = D3D11_BUFFER_DESC {
+            Usage: D3D11_USAGE_DEFAULT,
+            ByteWidth: size_of::<VERTEX>() as u32 * NUMVERTICES,
+            BindFlags: D3D11_BIND_VERTEX_BUFFER.0 as u32,
+            CPUAccessFlags: 0,
+            ..Default::default()
+        };
 
-        b_desc.Usage = D3D11_USAGE_DEFAULT;
-        b_desc.ByteWidth = size_of::<VERTEX>() as u32 * NUMVERTICES;
-        b_desc.BindFlags = D3D11_BIND_VERTEX_BUFFER.0 as u32;
-        b_desc.CPUAccessFlags = 0;
-
-        let mut init_data = D3D11_SUBRESOURCE_DATA::default();
-        init_data.pSysMem = vertices.as_ptr() as *const _;
+        let init_data = D3D11_SUBRESOURCE_DATA {
+            pSysMem: vertices.as_ptr() as *const _,
+            ..Default::default()
+        };
 
         // Create vertex buffer
         let mut vertex_buffer_mouse = None;
@@ -268,6 +274,10 @@ impl ScreenOutput {
         let stride = size_of::<VERTEX>() as u32;
         let offset = 0;
         unsafe {
+            // A full-frame copy bypasses the dirty-rect draw and leaves topology unset.
+            self.manager
+                .device_context
+                .IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
             self.manager.device_context.IASetVertexBuffers(
                 0,
                 1,
@@ -304,15 +314,11 @@ impl ScreenOutput {
 
     fn process_mono_and_masked_pointer(
         &mut self,
-        init_buffer: &mut Vec<u8>,
+        init_buffer: &mut [u8],
         background_texture: &ID3D11Texture2D,
         is_mono: bool,
-        ptr_width: i32,
-        ptr_height: i32,
-        ptr_left: i32,
-        ptr_top: i32,
-        given_left: i32,
-        given_top: i32,
+        (ptr_width, ptr_height): (i32, i32),
+        (ptr_left, ptr_top): (i32, i32),
     ) -> Result<(), CaptureError> {
         if self.pointer_shape_info.Type != POINTER_SHAPE_TYPE_MONOCHROME
             && self.pointer_shape_info.Type != POINTER_SHAPE_TYPE_MASKED_COLOR
@@ -321,18 +327,21 @@ impl ScreenOutput {
         }
 
         // Staging buffer/texture
-        let mut copy_buffer_desc = D3D11_TEXTURE2D_DESC::default();
-        copy_buffer_desc.Width = ptr_width as u32;
-        copy_buffer_desc.Height = ptr_height as u32;
-        copy_buffer_desc.MipLevels = 1;
-        copy_buffer_desc.ArraySize = 1;
-        copy_buffer_desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
-        copy_buffer_desc.SampleDesc.Count = 1;
-        copy_buffer_desc.SampleDesc.Quality = 0;
-        copy_buffer_desc.Usage = D3D11_USAGE_STAGING;
-        copy_buffer_desc.BindFlags = 0;
-        copy_buffer_desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
-        copy_buffer_desc.MiscFlags = 0;
+        let copy_buffer_desc = D3D11_TEXTURE2D_DESC {
+            Width: ptr_width as u32,
+            Height: ptr_height as u32,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            Usage: D3D11_USAGE_STAGING,
+            BindFlags: 0,
+            CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+            MiscFlags: 0,
+        };
 
         let mut copy_buffer = None;
         unsafe {
@@ -342,13 +351,14 @@ impl ScreenOutput {
         }?;
         let copy_buffer = copy_buffer.unwrap();
         // Copy needed part of desktop image
-        let mut d3d11_box = D3D11_BOX::default();
-        d3d11_box.left = ptr_left as u32;
-        d3d11_box.top = ptr_top as u32;
-        d3d11_box.right = (ptr_left + ptr_width) as u32;
-        d3d11_box.bottom = (ptr_top + ptr_height) as u32;
-        d3d11_box.front = 0;
-        d3d11_box.back = 1;
+        let d3d11_box = D3D11_BOX {
+            left: ptr_left as u32,
+            top: ptr_top as u32,
+            right: (ptr_left + ptr_width) as u32,
+            bottom: (ptr_top + ptr_height) as u32,
+            front: 0,
+            back: 1,
+        };
 
         unsafe {
             self.manager.device_context.CopySubresourceRegion(
@@ -380,6 +390,8 @@ impl ScreenOutput {
         let desktop_pitch_in_pixels = (mapped_surface.Pitch / size_of::<u32>() as i32) as u32;
 
         // What to skip (pixel offset)
+        let given_left = self.pointer_position.x;
+        let given_top = self.pointer_position.y;
         let skip_x = if given_left < 0 {
             -given_left as u32
         } else {
@@ -470,6 +482,7 @@ impl ScreenOutput {
                 }
             }
         }
+        unsafe { copy_resource.Unmap() }?;
         Ok(())
     }
 }

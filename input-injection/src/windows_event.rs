@@ -84,16 +84,20 @@ mod tests {
 
     #[test]
     fn browser_marker_is_written_to_keyboard_and_mouse_inputs() {
-        let mut keyboard = INPUT::default();
-        keyboard.r#type = INPUT_KEYBOARD;
+        let mut keyboard = INPUT {
+            r#type: INPUT_KEYBOARD,
+            ..Default::default()
+        };
         mark_browser_input(&mut keyboard);
         assert_eq!(
             unsafe { keyboard.Anonymous.ki.dwExtraInfo },
             BROWSER_INPUT_MARKER
         );
 
-        let mut mouse = INPUT::default();
-        mouse.r#type = INPUT_MOUSE;
+        let mut mouse = INPUT {
+            r#type: INPUT_MOUSE,
+            ..Default::default()
+        };
         mark_browser_input(&mut mouse);
         assert_eq!(
             unsafe { mouse.Anonymous.mi.dwExtraInfo },
@@ -103,16 +107,20 @@ mod tests {
 
     #[test]
     fn ai_marker_is_written_to_keyboard_and_mouse_inputs() {
-        let mut keyboard = INPUT::default();
-        keyboard.r#type = INPUT_KEYBOARD;
+        let mut keyboard = INPUT {
+            r#type: INPUT_KEYBOARD,
+            ..Default::default()
+        };
         mark_ai_input(&mut keyboard);
         assert_eq!(
             unsafe { keyboard.Anonymous.ki.dwExtraInfo },
             AI_INPUT_MARKER
         );
 
-        let mut mouse = INPUT::default();
-        mouse.r#type = INPUT_MOUSE;
+        let mut mouse = INPUT {
+            r#type: INPUT_MOUSE,
+            ..Default::default()
+        };
         mark_ai_input(&mut mouse);
         assert_eq!(unsafe { mouse.Anonymous.mi.dwExtraInfo }, AI_INPUT_MARKER);
     }

@@ -9,8 +9,10 @@ pub fn enum_display_resolutions(device_name: &str) -> Result<Vec<Resolution>, Ca
     let device_name_hstr = HSTRING::from(device_name);
     let mut imodenum = 0;
     loop {
-        let mut devmode = DEVMODEW::default();
-        devmode.dmSize = std::mem::size_of::<DEVMODEW>() as u16;
+        let mut devmode = DEVMODEW {
+            dmSize: std::mem::size_of::<DEVMODEW>() as u16,
+            ..Default::default()
+        };
         let enum_result = unsafe {
             EnumDisplaySettingsW(
                 &device_name_hstr,

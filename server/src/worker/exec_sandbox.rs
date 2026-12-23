@@ -326,7 +326,8 @@ pub(crate) enum ExecLaunch {
 
 pub(crate) struct LaunchDirectory {
     pub path: PathBuf,
-    pub handle: File,
+    /// Keep the selected directory open even when Windows starts the process by path.
+    pub _handle: File,
 }
 
 impl ExecLaunch {

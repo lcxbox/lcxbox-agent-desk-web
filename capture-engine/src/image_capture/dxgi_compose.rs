@@ -533,28 +533,34 @@ mod tests {
 
     #[test]
     fn cursor_display_size_monochrome_halves_height() {
-        let mut info = DXGI_OUTDUPL_POINTER_SHAPE_INFO::default();
-        info.Type = POINTER_SHAPE_TYPE_MONOCHROME;
-        info.Width = 32;
-        info.Height = 64; // AND mask + XOR mask stacked
+        let info = DXGI_OUTDUPL_POINTER_SHAPE_INFO {
+            Type: POINTER_SHAPE_TYPE_MONOCHROME,
+            Width: 32,
+            Height: 64,
+            ..Default::default()
+        }; // AND mask + XOR mask stacked
         assert_eq!(cursor_display_size(&info), (32, 32));
     }
 
     #[test]
     fn cursor_display_size_color_keeps_height() {
-        let mut info = DXGI_OUTDUPL_POINTER_SHAPE_INFO::default();
-        info.Type = POINTER_SHAPE_TYPE_COLOR;
-        info.Width = 32;
-        info.Height = 32;
+        let info = DXGI_OUTDUPL_POINTER_SHAPE_INFO {
+            Type: POINTER_SHAPE_TYPE_COLOR,
+            Width: 32,
+            Height: 32,
+            ..Default::default()
+        };
         assert_eq!(cursor_display_size(&info), (32, 32));
     }
 
     #[test]
     fn cursor_display_size_masked_color_keeps_height() {
-        let mut info = DXGI_OUTDUPL_POINTER_SHAPE_INFO::default();
-        info.Type = POINTER_SHAPE_TYPE_MASKED_COLOR;
-        info.Width = 16;
-        info.Height = 16;
+        let info = DXGI_OUTDUPL_POINTER_SHAPE_INFO {
+            Type: POINTER_SHAPE_TYPE_MASKED_COLOR,
+            Width: 16,
+            Height: 16,
+            ..Default::default()
+        };
         assert_eq!(cursor_display_size(&info), (16, 16));
     }
 
@@ -709,10 +715,12 @@ mod tests {
 
     #[test]
     fn cursor_rect_from_state_uses_display_size() {
-        let mut info = DXGI_OUTDUPL_POINTER_SHAPE_INFO::default();
-        info.Type = POINTER_SHAPE_TYPE_MONOCHROME;
-        info.Width = 16;
-        info.Height = 32; // mono → display height = 16
+        let info = DXGI_OUTDUPL_POINTER_SHAPE_INFO {
+            Type: POINTER_SHAPE_TYPE_MONOCHROME,
+            Width: 16,
+            Height: 32,
+            ..Default::default()
+        }; // mono → display height = 16
         let r = cursor_rect_from_state(100, 200, &info, 1920, 1080);
         // align_and_clamp on (100, 200, 116, 216) — all even → unchanged.
         assert_eq!(r, dirty(100, 200, 16, 16));

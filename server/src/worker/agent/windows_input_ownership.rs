@@ -250,8 +250,10 @@ mod tests {
         };
 
         fn key(up: bool, mark_browser: bool) -> INPUT {
-            let mut input = INPUT::default();
-            input.r#type = INPUT_KEYBOARD;
+            let mut input = INPUT {
+                r#type: INPUT_KEYBOARD,
+                ..Default::default()
+            };
             input.Anonymous.ki.wVk = VIRTUAL_KEY(0x87); // F24: no text side effect.
             input.Anonymous.ki.dwFlags = if up {
                 KEYEVENTF_KEYUP

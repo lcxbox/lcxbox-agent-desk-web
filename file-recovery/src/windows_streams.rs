@@ -71,8 +71,10 @@ fn parse(bytes: &[u8], limit: u64) -> io::Result<StreamInventory> {
         let wide: Vec<u16> = entry
             .get(24..end)
             .ok_or_else(invalid)?
-            .chunks_exact(2)
-            .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&pair| u16::from_le_bytes(pair))
             .collect();
         let name = String::from_utf16(&wide).map_err(|_| invalid())?;
         let component = name

@@ -107,10 +107,6 @@ lru = { workspace = true }
 prometheus = { workspace = true }
 png = { workspace = true }
 
-
-cpal = { workspace = true }
-ringbuf = { workspace = true }
-
 vpx-encode = { workspace = true }
 
 sysinfo = { workspace = true }

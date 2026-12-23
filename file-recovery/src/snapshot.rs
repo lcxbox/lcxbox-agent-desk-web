@@ -602,12 +602,12 @@ impl Run<'_> {
                 {
                     let mut reused = prev.clone();
                     if matches!(prev.content, Content::Text { .. }) {
-                        let mut attributes = stat.attributes;
+                        let attributes = stat.attributes;
                         #[cfg(unix)]
-                        {
-                            attributes.extended_acl =
-                                prev.attributes.as_ref().and_then(|a| a.extended_acl);
-                        }
+                        let attributes = SnapshotAttributes {
+                            extended_acl: prev.attributes.as_ref().and_then(|a| a.extended_acl),
+                            ..attributes
+                        };
                         reused.attributes = Some(attributes);
                     }
                     files.push(reused);

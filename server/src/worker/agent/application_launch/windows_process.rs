@@ -63,6 +63,10 @@ pub(crate) struct PreparedExecutable {
     _image: File,
 }
 
+#[expect(
+    clippy::result_large_err,
+    reason = "Keep the shared LaunchError with its full native diagnostics."
+)]
 fn token_value<T: Default>(
     token: HANDLE,
     class: TOKEN_INFORMATION_CLASS,
@@ -89,6 +93,10 @@ fn token_value<T: Default>(
     Ok(value)
 }
 
+#[expect(
+    clippy::result_large_err,
+    reason = "Keep the shared LaunchError with its full native diagnostics."
+)]
 fn token_sid(token: HANDLE) -> Result<String, LaunchError> {
     let mut size = 0;
     let sizing = unsafe { GetTokenInformation(token, TokenUser, None, 0, &mut size) };
@@ -146,6 +154,10 @@ fn token_sid(token: HANDLE) -> Result<String, LaunchError> {
     }
 }
 
+#[expect(
+    clippy::result_large_err,
+    reason = "Keep the shared LaunchError with its full native diagnostics."
+)]
 pub(crate) fn current_elevated() -> Result<bool, LaunchError> {
     catalog_session_identity()?;
     let mut raw = HANDLE::default();
@@ -161,6 +173,10 @@ pub(crate) fn current_elevated() -> Result<bool, LaunchError> {
     Ok(token_value::<TOKEN_ELEVATION>(token.0, TokenElevation)?.TokenIsElevated != 0)
 }
 
+#[expect(
+    clippy::result_large_err,
+    reason = "Keep the shared LaunchError with its full native diagnostics."
+)]
 pub(crate) fn catalog_session_identity() -> Result<String, LaunchError> {
     require_default_desktop()?;
     let mut raw = HANDLE::default();
@@ -182,6 +198,10 @@ pub(crate) fn catalog_session_identity() -> Result<String, LaunchError> {
 }
 
 /// Storage identity does not depend on the currently visible input desktop.
+#[expect(
+    clippy::result_large_err,
+    reason = "Keep the shared LaunchError with its full native diagnostics."
+)]
 pub(crate) fn storage_user_sid() -> Result<String, LaunchError> {
     let mut raw = HANDLE::default();
     unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut raw) }.map_err(|error| {
@@ -200,10 +220,18 @@ pub(crate) fn storage_user_sid() -> Result<String, LaunchError> {
     Ok(sid)
 }
 
+#[expect(
+    clippy::result_large_err,
+    reason = "Keep the shared LaunchError with its full native diagnostics."
+)]
 fn require_default_desktop() -> Result<(), LaunchError> {
     use windows::Win32::System::StationsAndDesktops::{
         CloseDesktop, DESKTOP_CONTROL_FLAGS, DESKTOP_READOBJECTS, OpenInputDesktop,
     };
+    #[expect(
+        clippy::result_large_err,
+        reason = "Keep the shared LaunchError with its full native diagnostics."
+    )]
     fn is_default(desktop: HANDLE) -> Result<(), LaunchError> {
         let mut name = [0u16; 256];
         unsafe {
@@ -256,6 +284,10 @@ fn require_default_desktop() -> Result<(), LaunchError> {
     }
 }
 
+#[expect(
+    clippy::result_large_err,
+    reason = "Keep the shared LaunchError with its full native diagnostics."
+)]
 pub(crate) fn prepare(
     request: &LaunchApplicationRequest,
     expected_user_sid: &str,
@@ -672,6 +704,10 @@ fn wide(value: &str) -> Vec<u16> {
     value.encode_utf16().chain(Some(0)).collect()
 }
 
+#[expect(
+    clippy::result_large_err,
+    reason = "Keep the shared LaunchError with its full native diagnostics."
+)]
 fn checked_command_line(target: &str, args: &[String]) -> Result<Vec<u16>, LaunchError> {
     let command = wide(
         &std::iter::once(target)
@@ -907,7 +943,7 @@ mod tests {
             .len();
         let at_limit = "a".repeat(32767 - overhead);
         assert_eq!(
-            checked_command_line(target, &[at_limit.clone()])
+            checked_command_line(target, std::slice::from_ref(&at_limit))
                 .unwrap()
                 .len(),
             32767

@@ -18,6 +18,44 @@ fn launcher_entry() {
     }
 }
 
+#[test]
+fn split_directory_keeps_the_cloned_directory_open_until_drop() {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows::Win32::Foundation::ERROR_SHARING_VIOLATION;
+    use windows::Win32::Storage::FileSystem::{
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    };
+
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("selected");
+    let renamed = root.path().join("renamed");
+    std::fs::create_dir(&path).unwrap();
+    let original = File::options()
+        .read(true)
+        .share_mode((FILE_SHARE_READ | FILE_SHARE_WRITE).0)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0)
+        .open(&path)
+        .unwrap();
+    let launch = ExecLaunch::InDirectory(
+        Box::new(ExecLaunch::Unrestricted),
+        Box::new(LaunchDirectory {
+            path: path.clone(),
+            _handle: original.try_clone().unwrap(),
+        }),
+    );
+    let (launch, directory) = launch.split_directory();
+    drop(original);
+    assert!(matches!(launch, ExecLaunch::Unrestricted));
+    let directory = directory.unwrap();
+    assert_eq!(directory.path, path);
+    assert_eq!(
+        std::fs::rename(&path, &renamed).unwrap_err().raw_os_error(),
+        Some(ERROR_SHARING_VIOLATION.0 as i32)
+    );
+    drop(directory);
+    std::fs::rename(&path, &renamed).unwrap();
+}
+
 /// Labelling is one-at-a-time per process; the tests take turns.
 static SERIAL: Mutex<()> = Mutex::new(());
 

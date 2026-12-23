@@ -113,8 +113,10 @@ pub(super) fn enumerate_directory_from(
                 ));
             }
             let name_utf16 = buffer[name_start..name_start + name_len]
-                .chunks_exact(2)
-                .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|&pair| u16::from_le_bytes(pair))
                 .collect::<Vec<_>>();
             if scanned >= MAX_DIRECTORY_SCAN_ENTRIES {
                 return Ok((rows, true, true));

@@ -258,7 +258,7 @@ impl ExecSnapshots {
                 };
                 let directory = crate::worker::exec_sandbox::LaunchDirectory {
                     path: roots[0].path.clone(),
-                    handle: roots[0].handle.try_clone().map_err(|e| SandboxError::RootUnavailable(e.to_string()))?,
+                    _handle: roots[0].handle.try_clone().map_err(|e| SandboxError::RootUnavailable(e.to_string()))?,
                 };
                 Ok((ExecLaunch::InDirectory(Box::new(launch), Box::new(directory)), Some(roots)))
             })
@@ -451,7 +451,7 @@ pub(crate) fn skipped(reason: ExecSnapshotSkipReason, started_at_ms: u64) -> Exe
     }
 }
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(target_os = "linux", all(test, unix)))]
 /// The report of a daemon-owned root PTY, which never snapshots: the
 /// worker could neither read nor restore the files of the root identity.
 pub(crate) fn root_pty_report(plan: &ExecPlan, started_at_ms: u64) -> Option<ExecFileChanges> {

@@ -5,7 +5,6 @@ use super::text_recovery_context::{
 };
 pub(crate) use super::text_recovery_context::{RecoveryContext, execute};
 use super::*;
-use desk_agent_protocol::computer_use::CreatedFileArtifactOutput;
 use desk_file_recovery::{
     ChangeState, LockedVault, RecordKind, TransactionPlan, WindowsCommitRequest,
     windows::{

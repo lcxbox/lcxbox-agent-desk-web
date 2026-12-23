@@ -516,8 +516,7 @@ mod tests {
     #[ignore = "requires an elevated process of a UAC administrator (elevation type Full)"]
     fn derived_token_starts_an_ordinary_process() {
         use windows::Win32::Security::{
-            TOKEN_ADJUST_DEFAULT, TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE, TOKEN_ELEVATION_TYPE,
-            TOKEN_QUERY, TokenElevationType, TokenElevationTypeFull,
+            TOKEN_ELEVATION_TYPE, TokenElevationType, TokenElevationTypeFull,
         };
         use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
         let mut raw = HANDLE::default();

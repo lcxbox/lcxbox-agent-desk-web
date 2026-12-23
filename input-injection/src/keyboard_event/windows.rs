@@ -18,8 +18,10 @@ impl KeyboardEventHandler for WindowsKeyboardEventHandler {
         if !crate::windows_event::follow_input_desktop() {
             return Ok(());
         }
-        let mut input = INPUT::default();
-        input.r#type = INPUT_KEYBOARD;
+        let mut input = INPUT {
+            r#type: INPUT_KEYBOARD,
+            ..Default::default()
+        };
         input.Anonymous.ki.wVk = VIRTUAL_KEY(event.key_code as u16);
         input.Anonymous.ki.dwFlags = KEYBD_EVENT_FLAGS(0);
         mark_browser_input(&mut input);
@@ -42,8 +44,10 @@ impl KeyboardEventHandler for WindowsKeyboardEventHandler {
         if !crate::windows_event::follow_input_desktop() {
             return Ok(());
         }
-        let mut input = INPUT::default();
-        input.r#type = INPUT_KEYBOARD;
+        let mut input = INPUT {
+            r#type: INPUT_KEYBOARD,
+            ..Default::default()
+        };
         // see https://learn.microsoft.com/zh-cn/windows/win32/inputdev/virtual-key-codes
         input.Anonymous.ki.wVk = VIRTUAL_KEY(event.key_code as u16);
         input.Anonymous.ki.dwFlags = KEYEVENTF_KEYUP;

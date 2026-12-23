@@ -165,8 +165,10 @@ fn build_inputs(screen: &RawInputPreflight, step: &RawInputStep) -> Result<Vec<I
                 ));
             }
             let (nx, ny) = absolute_normalized(screen.left + *x as i32, screen.top + *y as i32);
-            let mut movement = INPUT::default();
-            movement.r#type = INPUT_MOUSE;
+            let mut movement = INPUT {
+                r#type: INPUT_MOUSE,
+                ..Default::default()
+            };
             movement.Anonymous.mi.dx = nx;
             movement.Anonymous.mi.dy = ny;
             movement.Anonymous.mi.dwFlags =
@@ -177,20 +179,26 @@ fn build_inputs(screen: &RawInputPreflight, step: &RawInputStep) -> Result<Vec<I
                 RawInputMouseButton::Primary => (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP),
                 RawInputMouseButton::Secondary => (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP),
             };
-            let mut down = INPUT::default();
-            down.r#type = INPUT_MOUSE;
+            let mut down = INPUT {
+                r#type: INPUT_MOUSE,
+                ..Default::default()
+            };
             down.Anonymous.mi.dwFlags = down_flag;
             mark_ai_input(&mut down);
-            let mut up = INPUT::default();
-            up.r#type = INPUT_MOUSE;
+            let mut up = INPUT {
+                r#type: INPUT_MOUSE,
+                ..Default::default()
+            };
             up.Anonymous.mi.dwFlags = up_flag;
             mark_ai_input(&mut up);
             Ok(vec![movement, down, up])
         }
         RawInputStep::KeyPress { key } => {
             let virtual_key = raw_key(*key);
-            let mut down = INPUT::default();
-            down.r#type = INPUT_KEYBOARD;
+            let mut down = INPUT {
+                r#type: INPUT_KEYBOARD,
+                ..Default::default()
+            };
             down.Anonymous.ki.wVk = virtual_key;
             mark_ai_input(&mut down);
             let mut up = down;
@@ -201,8 +209,10 @@ fn build_inputs(screen: &RawInputPreflight, step: &RawInputStep) -> Result<Vec<I
         RawInputStep::TypeText { text } => {
             let mut inputs = Vec::with_capacity(text.encode_utf16().count() * 2);
             for unit in text.encode_utf16() {
-                let mut down = INPUT::default();
-                down.r#type = INPUT_KEYBOARD;
+                let mut down = INPUT {
+                    r#type: INPUT_KEYBOARD,
+                    ..Default::default()
+                };
                 down.Anonymous.ki.wScan = unit;
                 down.Anonymous.ki.dwFlags = KEYEVENTF_UNICODE;
                 mark_ai_input(&mut down);
@@ -219,16 +229,20 @@ fn build_inputs(screen: &RawInputPreflight, step: &RawInputStep) -> Result<Vec<I
         } => {
             let mut inputs = Vec::with_capacity(2);
             if *vertical != 0 {
-                let mut input = INPUT::default();
-                input.r#type = INPUT_MOUSE;
+                let mut input = INPUT {
+                    r#type: INPUT_MOUSE,
+                    ..Default::default()
+                };
                 input.Anonymous.mi.dwFlags = MOUSEEVENTF_WHEEL;
                 input.Anonymous.mi.mouseData = *vertical as u32;
                 mark_ai_input(&mut input);
                 inputs.push(input);
             }
             if *horizontal != 0 {
-                let mut input = INPUT::default();
-                input.r#type = INPUT_MOUSE;
+                let mut input = INPUT {
+                    r#type: INPUT_MOUSE,
+                    ..Default::default()
+                };
                 input.Anonymous.mi.dwFlags = MOUSEEVENTF_HWHEEL;
                 input.Anonymous.mi.mouseData = *horizontal as u32;
                 mark_ai_input(&mut input);
@@ -320,25 +334,106 @@ mod tests {
         );
     }
 
-    #[test]
-    fn typed_text_uses_ai_marked_unicode_pairs() {
+    fn marked_inputs(step: RawInputStep) -> Vec<INPUT> {
+        use desk_input_injection::windows_event::AI_INPUT_MARKER;
         let screen = RawInputPreflight {
             left: 0,
             top: 0,
             width: 1920,
             height: 1080,
         };
-        let inputs = build_inputs(
-            &screen,
-            &RawInputStep::TypeText {
-                text: "A中".into()
-            },
-        )
-        .expect("bounded text");
-        assert_eq!(inputs.len(), 4);
-        assert!(inputs.iter().all(|input| unsafe {
-            input.Anonymous.ki.dwExtraInfo == desk_input_injection::windows_event::AI_INPUT_MARKER
-        }));
+        let inputs = build_inputs(&screen, &step).unwrap();
+        for input in &inputs {
+            let marker = match input.r#type {
+                INPUT_MOUSE => unsafe { input.Anonymous.mi.dwExtraInfo },
+                INPUT_KEYBOARD => unsafe { input.Anonymous.ki.dwExtraInfo },
+                _ => panic!("unexpected input type"),
+            };
+            assert_eq!(marker, AI_INPUT_MARKER);
+        }
+        inputs
+    }
+
+    #[test]
+    fn clicks_move_then_press_and_release_the_selected_button() {
+        for (button, down, up) in [
+            (
+                RawInputMouseButton::Primary,
+                MOUSEEVENTF_LEFTDOWN,
+                MOUSEEVENTF_LEFTUP,
+            ),
+            (
+                RawInputMouseButton::Secondary,
+                MOUSEEVENTF_RIGHTDOWN,
+                MOUSEEVENTF_RIGHTUP,
+            ),
+        ] {
+            let inputs = marked_inputs(RawInputStep::Click {
+                x: 50,
+                y: 30,
+                button,
+            });
+            assert_eq!(inputs.len(), 3);
+            assert!(inputs.iter().all(|i| i.r#type == INPUT_MOUSE));
+            let movement = unsafe { inputs[0].Anonymous.mi };
+            assert_eq!((movement.dx, movement.dy), absolute_normalized(50, 30));
+            assert_eq!(
+                movement.dwFlags,
+                MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK
+            );
+            assert_eq!(unsafe { inputs[1].Anonymous.mi.dwFlags }, down);
+            assert_eq!(unsafe { inputs[2].Anonymous.mi.dwFlags }, up);
+        }
+    }
+
+    #[test]
+    fn key_press_releases_the_same_virtual_key() {
+        let inputs = marked_inputs(RawInputStep::KeyPress {
+            key: RawInputKey::Enter,
+        });
+        assert_eq!(inputs.len(), 2);
+        for (input, flags) in inputs.iter().zip([Default::default(), KEYEVENTF_KEYUP]) {
+            assert_eq!(input.r#type, INPUT_KEYBOARD);
+            let key = unsafe { input.Anonymous.ki };
+            assert_eq!(key.wVk, VK_RETURN);
+            assert_eq!(key.dwFlags, flags);
+        }
+    }
+
+    #[test]
+    fn typed_text_uses_ai_marked_unicode_pairs() {
+        let text = "A中😀";
+        let inputs = marked_inputs(RawInputStep::TypeText { text: text.into() });
+        assert_eq!(inputs.len(), 8);
+        for ([down, up], unit) in inputs.as_chunks::<2>().0.iter().zip(text.encode_utf16()) {
+            for (input, flags) in [
+                (down, KEYEVENTF_UNICODE),
+                (up, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP),
+            ] {
+                assert_eq!(input.r#type, INPUT_KEYBOARD);
+                let key = unsafe { input.Anonymous.ki };
+                assert_eq!(key.wScan, unit);
+                assert_eq!(key.dwFlags, flags);
+            }
+        }
+    }
+
+    #[test]
+    fn scroll_preserves_axis_order_and_signed_deltas() {
+        let inputs = marked_inputs(RawInputStep::Scroll {
+            horizontal: 120,
+            vertical: -240,
+        });
+        assert_eq!(inputs.len(), 2);
+        for (input, (axis, delta)) in inputs
+            .iter()
+            .zip([(MOUSEEVENTF_WHEEL, -240), (MOUSEEVENTF_HWHEEL, 120)])
+        {
+            assert_eq!(input.r#type, INPUT_MOUSE);
+            let mouse = unsafe { input.Anonymous.mi };
+            assert_eq!(mouse.dwFlags, axis);
+            assert_eq!(mouse.mouseData as i32, delta);
+        }
     }
 
     /// Run only from a production SessionWorker attached to the visible test

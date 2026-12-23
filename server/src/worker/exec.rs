@@ -399,7 +399,7 @@ pub(crate) async fn execute_plan_with_output(
                 #[cfg(unix)]
                 {
                     use std::os::fd::AsRawFd;
-                    let fd = directory.handle.as_raw_fd();
+                    let fd = directory._handle.as_raw_fd();
                     // The launch owns the file until spawn returns. fchdir is async-signal-safe.
                     unsafe {
                         cmd.pre_exec(move || {
@@ -1499,6 +1499,7 @@ mod tests {
         assert_no_survivor(&marker, "a background helper outlived the command").await;
     }
 
+    #[cfg(unix)]
     fn background_plan(snippet: &str) -> ExecPlan {
         let mut p = plan(snippet, 1_000, 4096);
         p.run_mode = desk_agent_protocol::exec::ExecRunMode::Background;

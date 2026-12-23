@@ -330,10 +330,11 @@ pub(super) fn create_named_pipe_with_sddl(
             return Err("Failed to convert SDDL to Security Descriptor".into());
         }
 
-        let mut sa = SECURITY_ATTRIBUTES::default();
-        sa.nLength = std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32;
-        sa.lpSecurityDescriptor = sd.0 as *mut c_void;
-        sa.bInheritHandle = windows::Win32::Foundation::FALSE;
+        let mut sa = SECURITY_ATTRIBUTES {
+            nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: sd.0,
+            bInheritHandle: windows::Win32::Foundation::FALSE,
+        };
 
         let srv_res = ServerOptions::new()
             .first_pipe_instance(true)

@@ -381,9 +381,11 @@ pub(super) fn launch_worker_as_user(
             .chain(std::iter::once(0))
             .collect();
 
-        let mut si = STARTUPINFOW::default();
-        si.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
-        si.lpDesktop = windows::core::PWSTR(desktop_wide.as_mut_ptr());
+        let si = STARTUPINFOW {
+            cb: std::mem::size_of::<STARTUPINFOW>() as u32,
+            lpDesktop: windows::core::PWSTR(desktop_wide.as_mut_ptr()),
+            ..Default::default()
+        };
         // The SYSTEM worker may not create processes. It starts detached:
         // the server is a console program, and a console host would be a
         // child process the policy refuses.

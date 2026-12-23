@@ -424,8 +424,10 @@ fn parse_entries(bytes: &[u8], entries: &mut Vec<DirectoryEntry>) -> io::Result<
         let end = header + length;
         let raw = entry.get(header..end).ok_or_else(invalid)?;
         let units: Vec<u16> = raw
-            .chunks_exact(2)
-            .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&pair| u16::from_le_bytes(pair))
             .collect();
         let name = String::from_utf16(&units).map_err(|_| invalid())?;
         let len = i64::from_le_bytes(entry[size_offset..size_offset + 8].try_into().unwrap());

@@ -44,11 +44,13 @@ impl HostControlHelper for WindowsHostControlHelper {
         &self,
         display_settings: &DisplaySettings,
     ) -> Result<(), InputError> {
-        let mut devmode = DEVMODEW::default();
-        devmode.dmSize = std::mem::size_of::<DEVMODEW>() as u16;
-        devmode.dmPelsWidth = display_settings.width.unwrap_or(1920);
-        devmode.dmPelsHeight = display_settings.height.unwrap_or(1080);
-        devmode.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT;
+        let devmode = DEVMODEW {
+            dmSize: std::mem::size_of::<DEVMODEW>() as u16,
+            dmPelsWidth: display_settings.width.unwrap_or(1920),
+            dmPelsHeight: display_settings.height.unwrap_or(1080),
+            dmFields: DM_PELSWIDTH | DM_PELSHEIGHT,
+            ..Default::default()
+        };
 
         let result = unsafe {
             ChangeDisplaySettingsExW(

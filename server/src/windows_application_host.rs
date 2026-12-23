@@ -180,6 +180,10 @@ impl PreparedHost {
     }
 }
 
+#[expect(
+    clippy::result_large_err,
+    reason = "Keep the shared LaunchError with its full native diagnostics."
+)]
 pub(crate) async fn prepare(
     request: &LaunchApplicationRequest,
 ) -> Result<PreparedHost, LaunchError> {
@@ -451,11 +455,19 @@ impl ServiceHostStarter {
             .len()
     }
 
+    #[expect(
+        clippy::result_large_err,
+        reason = "Keep the shared LaunchError with its full native diagnostics."
+    )]
     async fn start(&self, pipe_name: &str) -> Result<u32, LaunchError> {
         self.start_with_timeout(pipe_name, SERVICE_START_TIMEOUT)
             .await
     }
 
+    #[expect(
+        clippy::result_large_err,
+        reason = "Keep the shared LaunchError with its full native diagnostics."
+    )]
     async fn start_with_timeout(
         &self,
         pipe_name: &str,

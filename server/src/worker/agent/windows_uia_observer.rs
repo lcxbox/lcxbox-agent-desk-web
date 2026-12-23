@@ -54,7 +54,6 @@ const MAX_STRING_BYTES: usize = 16 * 1024;
 const OBJECT_REF_BUDGET: usize = 160;
 const ACTION_MAX_DEPTH: u16 = 16;
 const ACTION_MAX_NODES: usize = 1_024;
-const ACTION_OBSERVATION_MAX_BYTES: u32 = 1024 * 1024;
 
 use super::computer_use_broker::{CollectedUiNode, CollectedUiTree};
 
@@ -166,91 +165,6 @@ fn find_process_root(
     }
 }
 
-pub(super) fn collect_foreground(
-    expected_process_id: u32,
-    expected_image_path: &str,
-    max_depth: u16,
-    max_nodes: u32,
-    max_bytes: u32,
-) -> Result<CollectedUiTree, AgentError> {
-    collect_foreground_with_scope(
-        expected_process_id,
-        expected_image_path,
-        max_depth,
-        max_nodes,
-        max_bytes,
-        UiInspectScope::Content,
-    )
-}
-
-pub(super) fn collect_foreground_with_scope(
-    expected_process_id: u32,
-    expected_image_path: &str,
-    max_depth: u16,
-    max_nodes: u32,
-    max_bytes: u32,
-    scope: UiInspectScope,
-) -> Result<CollectedUiTree, AgentError> {
-    collect_foreground_selection(
-        expected_process_id,
-        expected_image_path,
-        max_depth,
-        max_nodes,
-        max_bytes,
-        scope,
-        None,
-        None,
-        false,
-    )
-}
-
-pub(super) fn collect_foreground_selection(
-    expected_process_id: u32,
-    expected_image_path: &str,
-    max_depth: u16,
-    max_nodes: u32,
-    max_bytes: u32,
-    scope: UiInspectScope,
-    selection: Option<&str>,
-    query: Option<&desk_agent_protocol::computer_use::UiInspectQuery>,
-    element_only: bool,
-) -> Result<CollectedUiTree, AgentError> {
-    let expected_image_path = expected_image_path.to_owned();
-    let matcher = if let Some(q) = query {
-        desk_diagnose_core::search_matcher::SearchMatcher::device(
-            q.query.as_deref(),
-            q.regex,
-            q.case_sensitive,
-            true,
-        )?
-        .map(std::sync::Arc::new)
-    } else {
-        None
-    };
-    let query = query.cloned();
-    let selection = selection.map(str::to_owned);
-    super::native_ui_identity::run(move || {
-        collect_foreground_selection_inner(
-            None,
-            expected_process_id,
-            &expected_image_path,
-            max_depth,
-            max_nodes,
-            max_bytes,
-            scope,
-            selection.as_deref(),
-            query.as_ref(),
-            element_only,
-            &matcher,
-            false,
-            PathPolicy {
-                tuning: UiAncestorTuning::default(),
-                attach_focus: false,
-            },
-        )
-    })
-}
-
 #[allow(
     clippy::too_many_arguments,
     reason = "explicit per-call inputs shared by platform backends; grouping them is a separate refactor"
@@ -357,7 +271,7 @@ fn collect_foreground_selection_inner(
     if focused_only {
         let mut state = WalkState::default();
         let mut nodes = Vec::new();
-        if let Ok(focused) = (unsafe { automation.GetFocusedElement() }) {
+        if let Ok(focused) = unsafe { automation.GetFocusedElement() } {
             let pid_ok = unsafe { focused.CurrentProcessId() }
                 .ok()
                 .is_some_and(|p| p.max(0) as u32 == expected_process_id);
@@ -1778,8 +1692,56 @@ fn failure_with_kind(kind: AgentErrorKind, message: &str, retryable: bool) -> Ag
     }
 }
 
+pub(super) fn retained_element_ids() -> Result<std::collections::HashSet<String>, AgentError> {
+    super::native_ui_identity::run(|| Ok(IDENTITIES.with(|store| store.borrow().retained_ids())))
+}
+
+fn retained_element(
+    id: &str,
+    process_id: u32,
+    started: u64,
+) -> Result<IUIAutomationElement, AgentError> {
+    IDENTITIES.with(|store| store.borrow_mut().get(id, process_id, started))
+        .map(|retained| retained.element)
+        .ok_or_else(|| failure("the native UI element was destroyed or belongs to a different process lifetime; search for a new element", false))
+}
+
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    const ACTION_OBSERVATION_MAX_BYTES: u32 = 1024 * 1024;
+
+    fn collect_foreground(
+        expected_process_id: u32,
+        expected_image_path: &str,
+        max_depth: u16,
+        max_nodes: u32,
+        max_bytes: u32,
+    ) -> Result<CollectedUiTree, AgentError> {
+        let expected_image_path = expected_image_path.to_owned();
+        super::super::native_ui_identity::run(move || {
+            collect_foreground_selection_inner(
+                None,
+                expected_process_id,
+                &expected_image_path,
+                max_depth,
+                max_nodes,
+                max_bytes,
+                UiInspectScope::Content,
+                None,
+                None,
+                false,
+                &None,
+                false,
+                PathPolicy {
+                    tuning: UiAncestorTuning::default(),
+                    attach_focus: false,
+                },
+            )
+        })
+    }
+
     #[test]
     fn ui_ancestors_use_control_types_independently_of_localized_names() {
         assert_eq!(
@@ -1825,8 +1787,6 @@ mod tests {
         );
         assert_eq!(calls, 64);
     }
-
-    use super::*;
 
     #[test]
     fn text_selection_needs_known_endpoints_to_report_a_caret() {
@@ -2016,18 +1976,4 @@ mod tests {
         .expect("Notepad focus");
         assert_eq!(result.check, Some(UiCheckState::Matched));
     }
-}
-
-pub(super) fn retained_element_ids() -> Result<std::collections::HashSet<String>, AgentError> {
-    super::native_ui_identity::run(|| Ok(IDENTITIES.with(|store| store.borrow().retained_ids())))
-}
-
-fn retained_element(
-    id: &str,
-    process_id: u32,
-    started: u64,
-) -> Result<IUIAutomationElement, AgentError> {
-    IDENTITIES.with(|store| store.borrow_mut().get(id, process_id, started))
-        .map(|retained| retained.element)
-        .ok_or_else(|| failure("the native UI element was destroyed or belongs to a different process lifetime; search for a new element", false))
 }

@@ -74,6 +74,7 @@ mod tests {
 
     #[tokio::test]
     async fn framing_round_trips_and_rejects_oversized_or_empty_frames() {
+        #[cfg(unix)]
         let dir = crate::worker::agent::browser_extension_bridge::private_test_directory();
         #[cfg(unix)]
         let endpoint = dir.path().join("bridge.sock").to_str().unwrap().to_owned();

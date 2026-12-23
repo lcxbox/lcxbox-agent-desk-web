@@ -158,9 +158,6 @@ vpx-encode = { git = "https://github.com/lcxl/vpx-encode.git", tag = "v0.8.2", f
 ] }
 opusic-c = "1.5"
 
-cpal = "0.15"
-ringbuf = "0.5.3"
-
 toml = "0.9"
 config = { version = "0.15", features = ["toml"] }
 

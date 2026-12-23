@@ -110,7 +110,7 @@ impl Enabled {
         })
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(super) fn for_test(
         data_root: PathBuf,
         protected: ProtectedRoots,

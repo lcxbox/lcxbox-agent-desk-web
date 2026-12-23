@@ -28,12 +28,8 @@ openh264-sys2 = { workspace = true }
 
 opusic-c = { workspace = true }
 
-cpal = { workspace = true }
-ringbuf = { workspace = true }
-
 vpx-encode = { workspace = true }
 
-png = { workspace = true }
 image = { workspace = true }
 prometheus = { workspace = true }
 

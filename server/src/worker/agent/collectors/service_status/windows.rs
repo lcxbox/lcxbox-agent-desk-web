@@ -114,15 +114,15 @@ fn enumerate_with(
         let more = status
             .as_ref()
             .is_err_and(|e| e.code() == ERROR_MORE_DATA.to_hresult());
-        if let Err(e) = status.as_ref() {
-            if !more {
-                out.errors.push(native(
-                    DiagnosticStage::ServiceEnumeration,
-                    "EnumServicesStatusExW",
-                    e.clone(),
-                ));
-                return;
-            }
+        if let Err(e) = status.as_ref()
+            && !more
+        {
+            out.errors.push(native(
+                DiagnosticStage::ServiceEnumeration,
+                "EnumServicesStatusExW",
+                e.clone(),
+            ));
+            return;
         }
         if count as usize > BYTES / std::mem::size_of::<ENUM_SERVICE_STATUS_PROCESSW>() {
             out.errors.push(diagnostic(
@@ -184,7 +184,7 @@ unsafe fn read_string(value: PWSTR, backing: &[u64]) -> Option<String> {
     let start = backing.as_ptr() as usize;
     let end = start.checked_add(std::mem::size_of_val(backing))?;
     let ptr = value.0 as usize;
-    if ptr < start || ptr >= end || ptr % 2 != 0 {
+    if ptr < start || ptr >= end || !ptr.is_multiple_of(2) {
         return None;
     }
     let words = unsafe { std::slice::from_raw_parts(value.0, (end - ptr) / 2) };

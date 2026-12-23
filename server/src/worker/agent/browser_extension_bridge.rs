@@ -982,6 +982,15 @@ async fn run_ipc_session(
     #[cfg(not(target_os = "linux"))]
     let os_session_id = os_session_id.to_string();
 
+    run_bound_ipc_session(broker, device_id, os_session_id, stream).await;
+}
+
+async fn run_bound_ipc_session(
+    broker: Arc<BrowserExtensionBroker>,
+    device_id: Arc<String>,
+    os_session_id: String,
+    stream: impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+) {
     let (mut reader, mut writer) = tokio::io::split(stream);
     let handshake = async {
         let frame = ipc_transport::read_frame(&mut reader).await.ok()??;
@@ -1026,51 +1035,54 @@ async fn run_ipc_session(
         return;
     }
 
-    loop {
-        tokio::select! {
-            outbound = outbound_rx.recv() => {
-                let Some(outbound) = outbound else { break };
-                if broker
-                    .state
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .connection
-                    .as_ref()
-                    .is_none_or(|connection| connection.revision != revision)
-                {
-                    break;
-                }
-                if !outbound.try_begin() {
-                    broker.reject_queued(&outbound);
-                    continue;
-                }
-                if !matches!(
-                    tokio::time::timeout(
-                        Duration::from_secs(5),
-                        ipc_transport::write_frame(&mut writer, outbound.as_bytes()),
-                    )
-                    .await,
-                    Ok(Ok(()))
-                ) {
-                    break;
-                }
-            }
-            inbound = ipc_transport::read_frame(&mut reader) => {
-                match inbound {
-                    Ok(Some(frame)) => {
-                        match serde_json::from_slice::<InboundExtensionFrame>(&frame) {
-                            Ok(InboundExtensionFrame::Response(response)) => {
-                                broker.complete_for_revision(revision, response);
-                            }
-                            Ok(InboundExtensionFrame::Keepalive(keepalive))
-                                if keepalive.schema_version == BROWSER_CONTROL_SCHEMA_VERSION
-                                    && keepalive.message_type == BrowserExtensionKeepaliveType::Keepalive => {}
-                            Ok(InboundExtensionFrame::Keepalive(_)) | Err(_) => break,
-                        }
+    'session: loop {
+        // read_exact may have consumed part of a frame when an outbound action arrives.
+        // Keep polling the same read until the entire frame has arrived.
+        let read = ipc_transport::read_frame(&mut reader);
+        tokio::pin!(read);
+        let frame = loop {
+            tokio::select! {
+                outbound = outbound_rx.recv() => {
+                    let Some(outbound) = outbound else { break 'session };
+                    if broker
+                        .state
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .connection
+                        .as_ref()
+                        .is_none_or(|connection| connection.revision != revision)
+                    {
+                        break 'session;
                     }
-                    Ok(None) | Err(_) => break,
+                    if !outbound.try_begin() {
+                        broker.reject_queued(&outbound);
+                        continue;
+                    }
+                    if !matches!(
+                        tokio::time::timeout(
+                            Duration::from_secs(5),
+                            ipc_transport::write_frame(&mut writer, outbound.as_bytes()),
+                        )
+                        .await,
+                        Ok(Ok(()))
+                    ) {
+                        break 'session;
+                    }
+                }
+                inbound = &mut read => match inbound {
+                    Ok(Some(frame)) => break frame,
+                    Ok(None) | Err(_) => break 'session,
                 }
             }
+        };
+        match serde_json::from_slice::<InboundExtensionFrame>(&frame) {
+            Ok(InboundExtensionFrame::Response(response)) => {
+                broker.complete_for_revision(revision, response);
+            }
+            Ok(InboundExtensionFrame::Keepalive(keepalive))
+                if keepalive.schema_version == BROWSER_CONTROL_SCHEMA_VERSION
+                    && keepalive.message_type == BrowserExtensionKeepaliveType::Keepalive => {}
+            Ok(InboundExtensionFrame::Keepalive(_)) | Err(_) => break,
         }
     }
 
@@ -1237,14 +1249,11 @@ impl std::fmt::Display for BrowserExtensionBridgeError {
 
 impl std::error::Error for BrowserExtensionBridgeError {}
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 fn private_test_directory() -> tempfile::TempDir {
+    use std::os::unix::fs::PermissionsExt;
     let mut builder = tempfile::Builder::new();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        builder.permissions(std::fs::Permissions::from_mode(0o700));
-    }
+    builder.permissions(std::fs::Permissions::from_mode(0o700));
     // State paths reject symlinked parents; macOS `/var` is a symlink, so use
     // the canonical temp location.
     let root = std::env::temp_dir().canonicalize().unwrap();
@@ -1730,6 +1739,7 @@ mod tests {
 
     #[tokio::test]
     async fn ipc_session_attaches_ignores_keepalive_and_round_trips_open_action() {
+        #[cfg(unix)]
         let dir = private_test_directory();
         #[cfg(unix)]
         let endpoint = dir.path().join("bridge.sock").to_str().unwrap().to_owned();
@@ -1738,6 +1748,23 @@ mod tests {
 
         let broker = Arc::new(bound_test_broker());
         let listener = ipc_transport::bind_endpoint(&endpoint).unwrap();
+        #[cfg(target_os = "linux")]
+        {
+            // The fixture has a fixed binding, independent of the current logind session.
+            let mut listener = listener;
+            let broker = Arc::clone(&broker);
+            tokio::spawn(async move {
+                let stream = listener.accept().await.unwrap();
+                run_bound_ipc_session(
+                    broker,
+                    Arc::new("device-1".into()),
+                    "session-1".into(),
+                    stream,
+                )
+                .await;
+            });
+        }
+        #[cfg(not(target_os = "linux"))]
         spawn_ipc_listener(
             Arc::clone(&broker),
             "device-1".into(),
@@ -1745,7 +1772,30 @@ mod tests {
             listener,
         );
 
-        let mut client = ipc_transport::connect_endpoint(&endpoint).await.unwrap();
+        let client = ipc_transport::connect_endpoint(&endpoint).await.unwrap();
+        round_trip_open_action(broker, client, false).await;
+    }
+
+    #[tokio::test]
+    async fn ipc_session_retains_a_partial_keepalive_across_an_outbound_action() {
+        let broker = Arc::new(bound_test_broker());
+        // Writing the fifth byte requires the reader to consume the four-byte header.
+        let (client, server) = tokio::io::duplex(4);
+        tokio::spawn(run_bound_ipc_session(
+            Arc::clone(&broker),
+            Arc::new("device-1".into()),
+            "session-1".into(),
+            server,
+        ));
+        round_trip_open_action(broker, client, true).await;
+    }
+
+    async fn round_trip_open_action(
+        broker: Arc<BrowserExtensionBroker>,
+        mut client: impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+        split_keepalive: bool,
+    ) {
+        use tokio::io::AsyncWriteExt;
         let hello = serde_json::to_vec(&extension_hello()).unwrap();
         ipc_transport::write_frame(&mut client, &hello)
             .await
@@ -1757,10 +1807,18 @@ mod tests {
         let ack: serde_json::Value = serde_json::from_slice(&ack_raw).unwrap();
         assert_eq!(ack["type"], "hello_ack");
 
-        // Keepalive frames are silently accepted and do not drop the session.
-        ipc_transport::write_frame(&mut client, br#"{"schema_version":1,"type":"keepalive"}"#)
-            .await
-            .unwrap();
+        let keepalive = br#"{"schema_version":1,"type":"keepalive"}"#;
+        if split_keepalive {
+            client
+                .write_all(&(keepalive.len() as u32).to_le_bytes())
+                .await
+                .unwrap();
+            client.write_all(&keepalive[..1]).await.unwrap();
+        } else {
+            ipc_transport::write_frame(&mut client, keepalive)
+                .await
+                .unwrap();
+        }
 
         let surface = broker.surface_ref().unwrap();
         let request = BrowserActionRequest {
@@ -1789,6 +1847,9 @@ mod tests {
             .unwrap();
         let outbound: serde_json::Value = serde_json::from_slice(&outbound_raw).unwrap();
         assert_eq!(outbound["request_id"], "call-ipc-1");
+        if split_keepalive {
+            client.write_all(&keepalive[1..]).await.unwrap();
+        }
 
         let reply = serde_json::json!({
             "schema_version": BROWSER_CONTROL_SCHEMA_VERSION,

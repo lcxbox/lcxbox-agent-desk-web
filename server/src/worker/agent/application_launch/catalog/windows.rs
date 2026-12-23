@@ -148,7 +148,7 @@ fn shortcut(path: &Path) -> windows::core::Result<ApplicationCatalogEntry> {
                 .file_stem()
                 .map(|v| vec![v.to_string_lossy().into_owned()])
                 .unwrap_or_default(),
-            target: valid_target.then(|| ApplicationTarget {
+            target: valid_target.then_some(ApplicationTarget {
                 kind: ApplicationTargetKind::Executable,
                 value: target,
             }),

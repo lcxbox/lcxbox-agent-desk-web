@@ -109,8 +109,10 @@ fn parse_names(bytes: &[u8]) -> io::Result<Vec<String>> {
         let end = header + length;
         let raw = entry.get(header..end).ok_or_else(invalid)?;
         let units: Vec<u16> = raw
-            .chunks_exact(2)
-            .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&pair| u16::from_le_bytes(pair))
             .collect();
         let name = String::from_utf16(&units).map_err(|_| invalid())?;
         if name.contains('\0') {

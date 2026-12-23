@@ -47,7 +47,7 @@ pub fn build_pipe_sddl(allowed_user_sid: Option<&str>) -> String {
 #[cfg(target_os = "windows")]
 pub fn query_session_user_sid(session_id: u32) -> std::io::Result<Option<String>> {
     use std::ffi::c_void;
-    use std::io::{Error, ErrorKind};
+    use std::io::Error;
     use std::ptr::null_mut;
     use windows::Win32::Foundation::{CloseHandle, HANDLE, HLOCAL, LocalFree};
     use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
@@ -68,8 +68,7 @@ pub fn query_session_user_sid(session_id: u32) -> std::io::Result<Option<String>
         let _ = GetTokenInformation(token, TokenUser, None, 0, &mut needed);
         if needed == 0 {
             let _ = CloseHandle(token);
-            return Err(Error::new(
-                ErrorKind::Other,
+            return Err(Error::other(
                 "GetTokenInformation(TokenUser) returned needed=0",
             ));
         }
@@ -83,12 +82,7 @@ pub fn query_session_user_sid(session_id: u32) -> std::io::Result<Option<String>
             &mut needed,
         );
         let _ = CloseHandle(token);
-        res.map_err(|e| {
-            Error::new(
-                ErrorKind::Other,
-                format!("GetTokenInformation(TokenUser) failed: {e}"),
-            )
-        })?;
+        res.map_err(|e| Error::other(format!("GetTokenInformation(TokenUser) failed: {e}")))?;
 
         // SAFETY: TOKEN_USER is `{ Sid: PSID, Attributes: u32 }`; the
         // PSID points inside `buf` so we must not let `buf` outlive the
@@ -96,20 +90,13 @@ pub fn query_session_user_sid(session_id: u32) -> std::io::Result<Option<String>
         let token_user = &*(buf.as_ptr() as *const TOKEN_USER);
 
         let mut sid_str = PWSTR(null_mut());
-        ConvertSidToStringSidW(token_user.User.Sid, &mut sid_str).map_err(|e| {
-            Error::new(
-                ErrorKind::Other,
-                format!("ConvertSidToStringSidW failed: {e}"),
-            )
-        })?;
+        ConvertSidToStringSidW(token_user.User.Sid, &mut sid_str)
+            .map_err(|e| Error::other(format!("ConvertSidToStringSidW failed: {e}")))?;
 
         // Copy out before LocalFree, then free the OS allocation.
-        let owned = sid_str.to_string().map_err(|e| {
-            Error::new(
-                ErrorKind::Other,
-                format!("invalid UTF-16 in SID string: {e}"),
-            )
-        })?;
+        let owned = sid_str
+            .to_string()
+            .map_err(|e| Error::other(format!("invalid UTF-16 in SID string: {e}")))?;
         let _ = LocalFree(Some(HLOCAL(sid_str.0 as *mut _)));
 
         Ok(Some(owned))
@@ -158,7 +145,7 @@ pub fn query_worker_pipe_user_sid(session_id: u32) -> std::io::Result<Option<Str
 #[cfg(target_os = "windows")]
 pub fn query_current_process_user_sid() -> std::io::Result<String> {
     use std::ffi::c_void;
-    use std::io::{Error, ErrorKind};
+    use std::io::Error;
     use std::ptr::null_mut;
     use windows::Win32::Foundation::{CloseHandle, HANDLE, HLOCAL, LocalFree};
     use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
@@ -176,8 +163,7 @@ pub fn query_current_process_user_sid() -> std::io::Result<String> {
             let mut needed = 0u32;
             let _ = GetTokenInformation(token, TokenUser, None, 0, &mut needed);
             if needed == 0 {
-                return Err(Error::new(
-                    ErrorKind::Other,
+                return Err(Error::other(
                     "GetTokenInformation(TokenUser) returned needed=0",
                 ));
             }

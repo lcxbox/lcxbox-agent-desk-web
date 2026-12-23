@@ -506,14 +506,14 @@ fn execute_locked(
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 thread_local! {
     /// The delivery time `delivery_now` reports on this test thread.
     static DELIVERY_NOW: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
 }
 
 /// Set the delivery time `delivery_now` reports on this test thread.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) fn set_delivery_now(now: Option<u64>) {
     DELIVERY_NOW.with(|cell| cell.set(now));
 }
@@ -521,7 +521,7 @@ pub(crate) fn set_delivery_now(now: Option<u64>) {
 /// A fresh clock reading taken after entries or a diff were computed under
 /// the vault lock; their record must still be unexpired at this time.
 pub(crate) fn delivery_now() -> u64 {
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     if let Some(now) = DELIVERY_NOW.with(std::cell::Cell::get) {
         return now;
     }
@@ -648,7 +648,7 @@ pub(crate) fn entry_diff(versions: desk_file_recovery::EntryVersions) -> FileRec
     dto
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) mod test_support {
     use desk_file_recovery::{
         BackupRequest, ChangeState, EntryInput, LockedVault, Record, RecordKind, Scope,

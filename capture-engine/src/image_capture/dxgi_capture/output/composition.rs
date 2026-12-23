@@ -90,13 +90,14 @@ impl ScreenOutput {
             .expect("ensure_move_surf must have populated move_surf");
         for mv in moves {
             let (src, dst) = dxgi_compose::set_move_rect(mv);
-            let mut src_box = D3D11_BOX::default();
-            src_box.left = src.left.max(0) as u32;
-            src_box.top = src.top.max(0) as u32;
-            src_box.right = src.right.max(0) as u32;
-            src_box.bottom = src.bottom.max(0) as u32;
-            src_box.front = 0;
-            src_box.back = 1;
+            let src_box = D3D11_BOX {
+                left: src.left.max(0) as u32,
+                top: src.top.max(0) as u32,
+                right: src.right.max(0) as u32,
+                bottom: src.bottom.max(0) as u32,
+                front: 0,
+                back: 1,
+            };
             unsafe {
                 // RT[src] → move_surf[src]
                 self.manager.device_context.CopySubresourceRegion(
@@ -138,11 +139,13 @@ impl ScreenOutput {
         while cap < verts_needed {
             cap = cap.saturating_mul(2);
         }
-        let mut desc = D3D11_BUFFER_DESC::default();
-        desc.Usage = D3D11_USAGE_DEFAULT;
-        desc.ByteWidth = (size_of::<VERTEX>() as u32) * cap;
-        desc.BindFlags = D3D11_BIND_VERTEX_BUFFER.0 as u32;
-        desc.CPUAccessFlags = 0;
+        let desc = D3D11_BUFFER_DESC {
+            Usage: D3D11_USAGE_DEFAULT,
+            ByteWidth: (size_of::<VERTEX>() as u32) * cap,
+            BindFlags: D3D11_BIND_VERTEX_BUFFER.0 as u32,
+            CPUAccessFlags: 0,
+            ..Default::default()
+        };
         let mut buf = None;
         unsafe {
             self.manager
@@ -188,13 +191,14 @@ impl ScreenOutput {
             .expect("ensure_dirty_vertex_buffer must populate dirty_vertex_buffer");
         // Upload vertices. We allocated DEFAULT-usage buffer so we
         // must use UpdateSubresource (Map is dynamic-only).
-        let mut update_box = D3D11_BOX::default();
-        update_box.left = 0;
-        update_box.right = verts_needed * size_of::<VERTEX>() as u32;
-        update_box.top = 0;
-        update_box.bottom = 1;
-        update_box.front = 0;
-        update_box.back = 1;
+        let update_box = D3D11_BOX {
+            left: 0,
+            right: verts_needed * size_of::<VERTEX>() as u32,
+            top: 0,
+            bottom: 1,
+            front: 0,
+            back: 1,
+        };
         unsafe {
             self.manager.device_context.UpdateSubresource(
                 buffer,
@@ -206,9 +210,11 @@ impl ScreenOutput {
             );
         }
         // Bind the acquired texture as the source SRV.
-        let mut srv_desc = D3D11_SHADER_RESOURCE_VIEW_DESC::default();
-        srv_desc.Format = acquired_desc.Format;
-        srv_desc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+        let mut srv_desc = D3D11_SHADER_RESOURCE_VIEW_DESC {
+            Format: acquired_desc.Format,
+            ViewDimension: D3D11_SRV_DIMENSION_TEXTURE2D,
+            ..Default::default()
+        };
         srv_desc.Anonymous.Texture2D.MostDetailedMip = acquired_desc.MipLevels - 1;
         srv_desc.Anonymous.Texture2D.MipLevels = acquired_desc.MipLevels;
         let mut srv = None;

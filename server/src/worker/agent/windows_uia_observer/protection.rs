@@ -175,7 +175,7 @@ mod tests {
             |n| Ok(*n),
             |n| Ok((false, if *n < 4096 { vec![n + 1] } else { vec![0] })),
         );
-        assert_eq!(result.unwrap(), false);
+        assert!(!result.unwrap());
     }
     #[test]
     fn protected_and_incomplete_are_different_results() {

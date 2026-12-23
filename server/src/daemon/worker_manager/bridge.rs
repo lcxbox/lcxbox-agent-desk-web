@@ -7,6 +7,7 @@ use super::*;
 /// transport-agnostic main loop is shared with the in-process portable
 /// path so behavioural differences (cmd → wire, wire → msg, daemon-
 /// initiated vs unexpected exit) live in exactly one place.
+#[cfg(unix)]
 pub(super) async fn bridge_loop<R, W>(
     reader: R,
     writer: W,

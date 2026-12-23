@@ -507,6 +507,7 @@ struct InprocessRestart {
 }
 
 enum ProcessHandle {
+    #[cfg(not(windows))]
     Tokio(tokio::process::Child),
     #[cfg(target_os = "windows")]
     WindowsNative(NativeWindowsChild),
@@ -515,6 +516,7 @@ enum ProcessHandle {
 impl ProcessHandle {
     async fn kill(&mut self) -> std::io::Result<()> {
         match self {
+            #[cfg(not(windows))]
             ProcessHandle::Tokio(c) => c.kill().await,
             #[cfg(target_os = "windows")]
             ProcessHandle::WindowsNative(h) => h.kill(),
@@ -523,6 +525,7 @@ impl ProcessHandle {
 
     async fn wait(&mut self) {
         match self {
+            #[cfg(not(windows))]
             ProcessHandle::Tokio(c) => {
                 let _ = c.wait().await;
             }

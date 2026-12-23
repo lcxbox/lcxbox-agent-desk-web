@@ -1187,9 +1187,11 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn key_derivation_separates_backend_and_device_name() {
-        let mut s = DeskSettings::default();
-        s.image_capture = Some("DXGI".into());
-        s.video_device_name = r"\\.\DISPLAY1".into();
+        let mut s = DeskSettings {
+            image_capture: Some("DXGI".into()),
+            video_device_name: r"\\.\DISPLAY1".into(),
+            ..Default::default()
+        };
         let k_dxgi_1 = key_for_settings(&s).unwrap();
 
         s.image_capture = Some("GDI".into());
@@ -1212,9 +1214,11 @@ mod tests {
     #[cfg(target_os = "windows")]
     #[test]
     fn key_derivation_separates_wgc_dxgi_gdi() {
-        let mut s = DeskSettings::default();
-        s.video_device_name = r"\\.\DISPLAY1".into();
-        s.image_capture = Some("WGC".into());
+        let mut s = DeskSettings {
+            video_device_name: r"\\.\DISPLAY1".into(),
+            image_capture: Some("WGC".into()),
+            ..Default::default()
+        };
         let k_wgc = key_for_settings(&s).unwrap();
         s.image_capture = Some("DXGI".into());
         let k_dxgi = key_for_settings(&s).unwrap();

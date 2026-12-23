@@ -239,36 +239,6 @@ unsafe extern "system" fn collect_window(hwnd: HWND, context: LPARAM) -> BOOL {
     BOOL(1)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn enumeration_reports_omitted_windows() {
-        let mut enumeration = WindowEnumeration::default();
-        for handle in 1..=4096 {
-            enumeration.push(handle);
-        }
-        assert!(!enumeration.truncated);
-        enumeration.push(4097);
-        assert!(enumeration.truncated);
-        assert_eq!(enumeration.handles.len(), 4096);
-    }
-
-    #[test]
-    fn application_session_rejects_service_and_other_user_sessions() {
-        assert!(validate_session(0, 0).is_err());
-        assert!(validate_session(1, 0).is_err());
-        assert!(validate_session(1, 2).is_err());
-        assert!(validate_session(2, 2).is_ok());
-    }
-
-    #[test]
-    fn missing_window_never_falls_back_to_foreground() {
-        assert!(application_by_window(0).is_err());
-    }
-}
-
 fn executable_name(path: &str) -> &str {
     path.rsplit(['\\', '/']).next().unwrap_or(path)
 }
@@ -320,5 +290,35 @@ fn collect_hosted_window_processes(
             return;
         };
         child = next;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn enumeration_reports_omitted_windows() {
+        let mut enumeration = WindowEnumeration::default();
+        for handle in 1..=4096 {
+            enumeration.push(handle);
+        }
+        assert!(!enumeration.truncated);
+        enumeration.push(4097);
+        assert!(enumeration.truncated);
+        assert_eq!(enumeration.handles.len(), 4096);
+    }
+
+    #[test]
+    fn application_session_rejects_service_and_other_user_sessions() {
+        assert!(validate_session(0, 0).is_err());
+        assert!(validate_session(1, 0).is_err());
+        assert!(validate_session(1, 2).is_err());
+        assert!(validate_session(2, 2).is_ok());
+    }
+
+    #[test]
+    fn missing_window_never_falls_back_to_foreground() {
+        assert!(application_by_window(0).is_err());
     }
 }

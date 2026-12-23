@@ -63,13 +63,14 @@ use desk_diagnose_core::ai_agent::WINDOWS_RAW_INPUT_ADAPTER_ID;
 use desk_diagnose_core::ai_agent::WINDOWS_UIA_ADAPTER_ID;
 use desk_diagnose_core::ai_agent::{
     CURRENT_SCREEN_ADAPTER_ID, DESKTOP_SESSION_ADAPTER_ID, FILE_ARTIFACT_ADAPTER_ID,
-    FILE_WORKSPACE_ADAPTER_ID, IWORK_ADAPTER_VERSION, OUTLOOK_NEW_MAILTO_ADAPTER_VERSION,
-    SPREADSHEET_FILE_ADAPTER_ID, SYSTEM_COMMAND_ADAPTER_ID, SYSTEM_DIAGNOSTICS_ADAPTER_ID,
-    TERMINAL_OUTPUT_ADAPTER_ID, ai_agent_edge_adapter_registry,
-    valid_raw_input_adapter_for_platform,
+    FILE_WORKSPACE_ADAPTER_ID, OUTLOOK_NEW_MAILTO_ADAPTER_VERSION, SPREADSHEET_FILE_ADAPTER_ID,
+    SYSTEM_COMMAND_ADAPTER_ID, SYSTEM_DIAGNOSTICS_ADAPTER_ID, TERMINAL_OUTPUT_ADAPTER_ID,
+    ai_agent_edge_adapter_registry, valid_raw_input_adapter_for_platform,
 };
 #[cfg(target_os = "macos")]
-use desk_diagnose_core::ai_agent::{MACOS_ACCESSIBILITY_ADAPTER_ID, MACOS_RAW_INPUT_ADAPTER_ID};
+use desk_diagnose_core::ai_agent::{
+    IWORK_ADAPTER_VERSION, MACOS_ACCESSIBILITY_ADAPTER_ID, MACOS_RAW_INPUT_ADAPTER_ID,
+};
 
 use crate::model::settings::ComputerUseSettings;
 
@@ -84,6 +85,7 @@ const OBJECT_REF_TTL_SECS: i64 = 300;
 const READINESS_VALIDITY_SECS: i64 = 60;
 const MAX_UI_INSPECT_DEPTH: u16 = 16;
 const MAX_OBJECT_REFS: usize = 8_192;
+#[cfg(target_os = "macos")]
 const MAX_RAW_INPUT_OBSERVATIONS: usize = 64;
 const SCREEN_CAPTURE_MIN_INTERVAL: StdDuration = StdDuration::from_secs(2);
 
@@ -114,7 +116,7 @@ thread_local! {
 }
 
 /// Count each access to user documents on the calling thread.
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
 pub(crate) fn note_user_document_access() {
     USER_DOCUMENT_ACCESSES.with(|count| count.set(count.get() + 1));
 }
@@ -183,13 +185,14 @@ pub(crate) enum ResolvedObject {
         document_url_hash: String,
         address: String,
     },
+    #[cfg(any(test, target_os = "macos"))]
     /// A live-document reference not yet bound to a document. Readiness
     /// issues it; the first approved read replaces it with the document it
     /// observed.
     FrontDocument {
         application: FrontDocumentApplication,
     },
-    #[cfg_attr(target_os = "linux", allow(dead_code))]
+    #[cfg(any(test, target_os = "macos"))]
     IworkNumbersCell {
         document_identity_sha256: String,
         sheet_name: String,
@@ -197,12 +200,12 @@ pub(crate) enum ResolvedObject {
         cell_address: String,
         before_sha256: String,
     },
-    #[cfg_attr(target_os = "linux", allow(dead_code))]
+    #[cfg(any(test, target_os = "macos"))]
     IworkPagesDocument {
         document_identity_sha256: String,
         before_sha256: String,
     },
-    #[cfg_attr(target_os = "linux", allow(dead_code))]
+    #[cfg(target_os = "macos")]
     IworkKeynoteSlide {
         document_identity_sha256: String,
         slide_number: i64,
@@ -211,6 +214,20 @@ pub(crate) enum ResolvedObject {
     },
 }
 
+impl ResolvedObject {
+    fn is_front_document(&self) -> bool {
+        #[cfg(any(test, target_os = "macos"))]
+        {
+            matches!(self, Self::FrontDocument { .. })
+        }
+        #[cfg(not(any(test, target_os = "macos")))]
+        {
+            false
+        }
+    }
+}
+
+#[cfg(any(test, target_os = "macos"))]
 /// The application whose document a placeholder reference stands for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FrontDocumentApplication {
@@ -278,6 +295,7 @@ struct ScreenCaptureGateState {
     last_started: Option<StdInstant>,
 }
 
+#[cfg(target_os = "macos")]
 #[derive(Clone)]
 struct RecordedRawInputObservation {
     display_ref: String,
@@ -326,6 +344,7 @@ pub struct ComputerUseBroker {
     #[cfg(any(windows, target_os = "linux"))]
     file_recovery_ready: AtomicBool,
     objects: Mutex<HashMap<String, StoredObject>>,
+    #[cfg(target_os = "macos")]
     raw_input_observations: Mutex<HashMap<String, RecordedRawInputObservation>>,
     ui_identities: Mutex<HashMap<String, ResolvedObject>>,
     ui_identity_session: Mutex<Option<String>>,
@@ -400,6 +419,7 @@ impl ComputerUseBroker {
             #[cfg(any(windows, target_os = "linux"))]
             file_recovery_ready: AtomicBool::new(false),
             objects: Mutex::new(HashMap::new()),
+            #[cfg(target_os = "macos")]
             raw_input_observations: Mutex::new(HashMap::new()),
             ui_identities: Mutex::new(HashMap::new()),
             ui_identity_session: Mutex::new(None),
@@ -915,12 +935,12 @@ impl ComputerUseBroker {
         #[cfg(windows)]
         {
             let _ = scoped_window_id;
-            return super::windows_uia_observer::preflight_action(
+            super::windows_uia_observer::preflight_action(
                 process_id,
                 &image_path,
                 &fingerprint,
                 action,
-            );
+            )
         }
         #[cfg(target_os = "linux")]
         {
@@ -981,7 +1001,7 @@ impl ComputerUseBroker {
                 budget,
             )
             .map_err(|error| (error, true))?;
-            return Ok(result.check);
+            Ok(result.check)
         }
         #[cfg(target_os = "linux")]
         {
@@ -1308,7 +1328,7 @@ impl ComputerUseBroker {
                 selected_display,
                 action,
             )?;
-            return Ok(());
+            Ok(())
         }
         #[cfg(target_os = "macos")]
         {
@@ -1746,7 +1766,6 @@ impl ComputerUseBroker {
         // per-operation approval, never the local Computer Use ceiling.
         let artifact_reason =
             (!file_provider_supported).then_some(ComputerUseReadinessReason::UnsupportedPlatform);
-        let iwork_provider_supported = cfg!(target_os = "macos");
         let outlook_provider_supported = cfg!(windows);
         let browser_provider_supported =
             cfg!(any(windows, target_os = "macos", target_os = "linux"));
@@ -1813,17 +1832,18 @@ impl ComputerUseBroker {
         let ui_ready = session_ready && macos_accessibility_ready && application_reason.is_none();
         #[cfg(target_os = "linux")]
         let ui_ready = session_ready && super::linux_desktop::atspi::lifetime::ready();
-        let DocumentPlaceholders {
-            numbers: (numbers_ref, numbers_error),
-            pages: (pages_ref, pages_error),
-            keynote: (keynote_ref, keynote_error),
-        } = self.document_placeholders(ceiling, session_ready, &interactive_session_incarnation);
+        let documents =
+            self.document_placeholders(ceiling, session_ready, &interactive_session_incarnation);
+        let (numbers_ref, pages_ref, keynote_ref) =
+            (documents.numbers.0, documents.pages.0, documents.keynote.0);
+        #[cfg(target_os = "macos")]
+        let (numbers_error, pages_error, keynote_error) =
+            (documents.numbers.1, documents.pages.1, documents.keynote.1);
+        #[cfg(target_os = "macos")]
         let iwork_reason = |ready: bool, failure: Option<ComputerUseReadinessReason>| {
             (!ready).then_some(
                 if !ceiling.observation_enabled() || !ceiling.iwork_semantic {
                     ComputerUseReadinessReason::DisabledByLocalCeiling
-                } else if !iwork_provider_supported {
-                    ComputerUseReadinessReason::UnsupportedPlatform
                 } else if !session_ready {
                     session_reason.unwrap_or(ComputerUseReadinessReason::NoInteractiveSession)
                 } else {
@@ -2237,7 +2257,7 @@ impl ComputerUseBroker {
                         kind: ComputerUseAdapterKind::IworkNumbers,
                         version: IWORK_ADAPTER_VERSION.into(),
                     },
-                    supported: iwork_provider_supported,
+                    supported: true,
                     ready: numbers_ref.is_some(),
                     reason: iwork_reason(numbers_ref.is_some(), numbers_error),
                 },
@@ -2250,7 +2270,7 @@ impl ComputerUseBroker {
                         kind: ComputerUseAdapterKind::IworkNumbers,
                         version: IWORK_ADAPTER_VERSION.into(),
                     },
-                    supported: iwork_provider_supported,
+                    supported: true,
                     ready: numbers_ref.is_some(),
                     reason: iwork_reason(numbers_ref.is_some(), numbers_error),
                 },
@@ -2263,7 +2283,7 @@ impl ComputerUseBroker {
                         kind: ComputerUseAdapterKind::IworkPages,
                         version: IWORK_ADAPTER_VERSION.into(),
                     },
-                    supported: iwork_provider_supported,
+                    supported: true,
                     ready: pages_ref.is_some(),
                     reason: iwork_reason(pages_ref.is_some(), pages_error),
                 },
@@ -2276,7 +2296,7 @@ impl ComputerUseBroker {
                         kind: ComputerUseAdapterKind::IworkPages,
                         version: IWORK_ADAPTER_VERSION.into(),
                     },
-                    supported: iwork_provider_supported,
+                    supported: true,
                     ready: pages_ref.is_some(),
                     reason: iwork_reason(pages_ref.is_some(), pages_error),
                 },
@@ -2289,7 +2309,7 @@ impl ComputerUseBroker {
                         kind: ComputerUseAdapterKind::IworkKeynote,
                         version: IWORK_ADAPTER_VERSION.into(),
                     },
-                    supported: iwork_provider_supported,
+                    supported: true,
                     ready: keynote_ref.is_some(),
                     reason: iwork_reason(keynote_ref.is_some(), keynote_error),
                 },
@@ -2302,7 +2322,7 @@ impl ComputerUseBroker {
                         kind: ComputerUseAdapterKind::IworkKeynote,
                         version: IWORK_ADAPTER_VERSION.into(),
                     },
-                    supported: iwork_provider_supported,
+                    supported: true,
                     ready: keynote_ref.is_some(),
                     reason: iwork_reason(keynote_ref.is_some(), keynote_error),
                 },
@@ -2644,6 +2664,7 @@ impl ComputerUseBroker {
         }
     }
 
+    #[cfg(any(test, target_os = "macos"))]
     /// Resolve a document reference for an approved read. A placeholder is
     /// bound here, inside the read, to what `observe` finds; the same
     /// reference then keeps that document. Writes never bind: they use
@@ -3508,10 +3529,9 @@ impl ComputerUseBroker {
             let before = objects.len();
             objects.retain(|_, object| {
                 // An unread document placeholder holds no content.
-                if matches!(
-                    &object.resolved,
-                    ResolvedObject::LaunchTarget { .. } | ResolvedObject::FrontDocument { .. }
-                ) {
+                if matches!(&object.resolved, ResolvedObject::LaunchTarget { .. })
+                    || object.resolved.is_front_document()
+                {
                     return true;
                 }
                 if keep_identity_checked
@@ -3598,6 +3618,7 @@ impl ComputerUseBroker {
         if let Ok(mut objects) = self.objects.lock() {
             objects.retain(|_, object| object.is_file_observation());
         }
+        #[cfg(target_os = "macos")]
         if let Ok(mut obs) = self.raw_input_observations.lock() {
             obs.clear();
         }
@@ -3625,6 +3646,7 @@ impl ComputerUseBroker {
         if let Ok(mut objects) = self.objects.lock() {
             objects.clear();
         }
+        #[cfg(target_os = "macos")]
         if let Ok(mut obs) = self.raw_input_observations.lock() {
             obs.clear();
         }
@@ -3636,7 +3658,7 @@ impl ComputerUseBroker {
         self.human_input_epoch.load(Ordering::SeqCst)
     }
 
-    #[cfg(any(test, target_os = "macos"))]
+    #[cfg(target_os = "macos")]
     pub(crate) fn record_raw_input_observation(
         &self,
         start_epoch: u64,
@@ -3694,7 +3716,7 @@ impl ComputerUseBroker {
         });
     }
 
-    #[cfg(any(test, target_os = "macos"))]
+    #[cfg(target_os = "macos")]
     pub(crate) fn verify_raw_input_observation(
         &self,
         observation_id: &str,
@@ -4005,7 +4027,8 @@ impl ComputerUseBroker {
         objects.retain(|_, object| object.expires_at.is_none_or(|expiry| expiry > now));
         // A front-document placeholder keeps its original deadline after binding.
         // The approved observation issues separate, version-bound document IDs.
-        let expires_at = matches!(resolved, ResolvedObject::FrontDocument { .. })
+        let expires_at = resolved
+            .is_front_document()
             .then(|| now + jiff::SignedDuration::from_secs(OBJECT_REF_TTL_SECS));
         let object_ref = ObjectRef {
             token: token.clone(),
@@ -4114,14 +4137,15 @@ impl ComputerUseBroker {
                 false,
             ));
         }
-        match self.resolve_stored(object_ref)? {
-            ResolvedObject::FrontDocument { .. } => Err(error(
+        let resolved = self.resolve_stored(object_ref)?;
+        if resolved.is_front_document() {
+            return Err(error(
                 AgentErrorKind::InvalidInput,
                 "read this document before changing it; the reference is bound to a document only by an approved read",
                 false,
-            )),
-            resolved => Ok(resolved),
+            ));
         }
+        Ok(resolved)
     }
 
     fn resolve_stored(&self, object_ref: &ObjectRef) -> Result<ResolvedObject, AgentError> {
@@ -4915,10 +4939,10 @@ fn observe_interactive_desktop() -> Result<ObservedDesktop, AgentError> {
             image_path: application.image_path,
             process_started_at: Some(application.process_started_at),
         });
-    return Ok(ObservedDesktop {
+    Ok(ObservedDesktop {
         session_id: session_id.to_string(),
         foreground_application,
-    });
+    })
 }
 
 #[cfg(target_os = "macos")]

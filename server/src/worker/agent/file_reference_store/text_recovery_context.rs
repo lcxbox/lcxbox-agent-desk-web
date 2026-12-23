@@ -56,6 +56,7 @@ pub(super) struct Planned {
     pub kind: RecordKind,
     /// `None` removes the file.
     pub content: Option<Vec<u8>>,
+    #[cfg(unix)]
     /// Backed-up metadata of the restored version, used when recreating it.
     pub metadata: Option<Vec<u8>>,
 }
@@ -174,12 +175,14 @@ impl RecoveryContext {
                 Ok(Planned {
                     kind: RecordKind::TextEdit,
                     content: Some(content),
+                    #[cfg(unix)]
                     metadata: None,
                 })
             }
             TextIntent::Delete => Ok(Planned {
                 kind: RecordKind::TextDelete,
                 content: None,
+                #[cfg(unix)]
                 metadata: None,
             }),
             TextIntent::Restore { recovery_id } => {
@@ -204,6 +207,7 @@ impl RecoveryContext {
                 Ok(Planned {
                     kind: RecordKind::TextRestore,
                     content: material.before,
+                    #[cfg(unix)]
                     metadata: material.metadata,
                 })
             }

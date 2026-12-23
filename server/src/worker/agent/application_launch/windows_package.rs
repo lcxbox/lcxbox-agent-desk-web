@@ -37,6 +37,10 @@ impl Drop for ComApartment {
     }
 }
 
+#[expect(
+    clippy::result_large_err,
+    reason = "Keep the shared LaunchError with its full native diagnostics."
+)]
 pub(crate) fn resolve(
     request: &LaunchApplicationRequest,
 ) -> Result<ResolvedApplicationIdentity, LaunchError> {
@@ -240,6 +244,10 @@ pub(crate) fn resolve(
     })
 }
 
+#[expect(
+    clippy::result_large_err,
+    reason = "Keep the shared LaunchError with its full native diagnostics."
+)]
 fn validate_manifest(bytes: &[u8], app_id: &str) -> Result<(), LaunchError> {
     use quick_xml::events::Event;
     let mut reader = quick_xml::Reader::from_reader(bytes);

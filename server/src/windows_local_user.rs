@@ -220,10 +220,9 @@ fn owner_pid(connection: &Connection) -> io::Result<u32> {
             if local == connection.peer
                 && remote == connection.local
                 && state == MIB_TCP_STATE_ESTAB.0 as u32
+                && (pid == 0 || matched.replace(pid).is_some())
             {
-                if pid == 0 || matched.replace(pid).is_some() {
-                    return Err(denied());
-                }
+                return Err(denied());
             }
             Ok(())
         };

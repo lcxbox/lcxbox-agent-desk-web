@@ -72,8 +72,10 @@ impl WindowsMouseEventHandler {
         let (vx, vy, vw, vh) = virtual_desktop_metrics();
         let (nx, ny) = to_absolute_normalized(abs_x, abs_y, vx, vy, vw, vh);
 
-        let mut input = INPUT::default();
-        input.r#type = INPUT_MOUSE;
+        let mut input = INPUT {
+            r#type: INPUT_MOUSE,
+            ..Default::default()
+        };
         input.Anonymous.mi.dx = nx;
         input.Anonymous.mi.dy = ny;
         input.Anonymous.mi.dwFlags =
@@ -174,8 +176,10 @@ impl MouseEventHandler for WindowsMouseEventHandler {
         // channel — and keeps the whole gesture in one synthetic stream so
         // a following drag is recognised.
         let move_input = self.build_move_input(event.x, event.y);
-        let mut button_input = INPUT::default();
-        button_input.r#type = INPUT_MOUSE;
+        let mut button_input = INPUT {
+            r#type: INPUT_MOUSE,
+            ..Default::default()
+        };
         button_input.Anonymous.mi.dwFlags = mouse_event_flags;
         mark_browser_input(&mut button_input);
         let inputs = [move_input, button_input];
@@ -211,8 +215,10 @@ impl MouseEventHandler for WindowsMouseEventHandler {
         // drag whose intermediate moves were dropped still lifts at the
         // correct point.
         let move_input = self.build_move_input(event.x, event.y);
-        let mut button_input = INPUT::default();
-        button_input.r#type = INPUT_MOUSE;
+        let mut button_input = INPUT {
+            r#type: INPUT_MOUSE,
+            ..Default::default()
+        };
         button_input.Anonymous.mi.dwFlags = mouse_event_flags;
         mark_browser_input(&mut button_input);
         let inputs = [move_input, button_input];
@@ -240,8 +246,10 @@ impl MouseEventHandler for WindowsMouseEventHandler {
         // Browser delta_y > 0 means scroll down
         // Windows MOUSEEVENTF_WHEEL: positive value means scroll up (away from user), negative means scroll down (towards user)
         if event.delta_y != 0.0 {
-            let mut input = INPUT::default();
-            input.r#type = INPUT_MOUSE;
+            let mut input = INPUT {
+                r#type: INPUT_MOUSE,
+                ..Default::default()
+            };
             input.Anonymous.mi.dwFlags = MOUSEEVENTF_WHEEL;
             input.Anonymous.mi.mouseData = (-event.delta_y) as i32 as u32;
             mark_browser_input(&mut input);
@@ -252,8 +260,10 @@ impl MouseEventHandler for WindowsMouseEventHandler {
         // Browser delta_x > 0 means scroll right
         // Windows MOUSEEVENTF_HWHEEL: positive value means scroll right, negative means scroll left
         if event.delta_x != 0.0 {
-            let mut input = INPUT::default();
-            input.r#type = INPUT_MOUSE;
+            let mut input = INPUT {
+                r#type: INPUT_MOUSE,
+                ..Default::default()
+            };
             input.Anonymous.mi.dwFlags = MOUSEEVENTF_HWHEEL;
             input.Anonymous.mi.mouseData = event.delta_x as i32 as u32;
             mark_browser_input(&mut input);
