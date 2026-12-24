@@ -45,7 +45,7 @@ class Reports(unittest.TestCase):
                 ('desk-diagnose-core', report.protected, core + 'file_handles::file'),
                 ('desk-diagnose-core', report.protected, core + 'file_handles::remember_call'),
                 ('desk-diagnose-core', report.protected, core + 'file_model_input::expand_handles'),
-                ('desk-diagnose-core', report.protected, core + 'ui_references::UiReferenceState::observe_file_history'),
+                ('desk-diagnose-core', report.protected, core + 'ui_references::UiReferenceState::observe_file_history_with_archive'),
                 ('desk-diagnose-core', report.protected, core + 'request_devices::infer_single_target'),
                 ('desk-diagnose-core', report.protected, core + 'model_input::describe_error_with_schema'),
                 ('desk-signal', report.protected, host_save + '::{closure#0}'),

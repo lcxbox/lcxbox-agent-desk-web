@@ -41,7 +41,7 @@ REQUIRED = {
         '^desk_diagnose_core::ai_agent::data_tools::(?:decode_error|parse_impl|forget_batch)$',
         '^desk_diagnose_core::ui_model_ids::project_request$',
         '^desk_diagnose_core::ui_model_ids::resolve_session_call_with_context$',
-        '^desk_diagnose_core::(?:ui_references::UiReferenceState|file_handles::_<impl desk_diagnose_core::ui_references::UiReferenceState>)::observe_file_history$',
+        '^desk_diagnose_core::(?:ui_references::UiReferenceState|file_handles::_<impl desk_diagnose_core::ui_references::UiReferenceState>)::observe_file_history_with_archive$',
         '^desk_diagnose_core::file_handles::file$',
         '^desk_diagnose_core::file_handles::remember_call$',
         '^desk_diagnose_core::provider_preflight::text_file::restore_changes::freeze_restore_input$',
@@ -434,6 +434,7 @@ def required_patterns(package, profile, binary=False):
     host = 'desk_signal' if package == 'desk-signal' else 'lcxbox_agent_desk_manager::service'
     # Optimized generic polls are inlined into their unchanged caller-owned phases.
     owners = {
+        'memory_read::read_on': '^' + host + r'::agent_data_store::memory_read::read::_\{\{closure\}\}$',
         'memory_write::sources::load_on': '^' + host + r'::agent_data_store::memory_write::write_on::_\{\{closure\}\}$',
         'memory_write::receipts::collect_on': '^' + host + r'::agent_data_store::output_archive::gc::collect_actor_transaction::_\{\{closure\}\}$',
         '::upload_store::link_request::': '^' + host + r'::agent_run_event_store::enqueue_admitted_input_on::_\{\{closure\}\}$',
