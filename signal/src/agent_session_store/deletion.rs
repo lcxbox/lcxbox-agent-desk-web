@@ -266,6 +266,9 @@ async fn delete_live_session_on(
     stop_removed_work_on(txn, id, actor, now_ms)
         .await
         .map_err(save_backend)?;
+    desk_agent_data_store::history_chunk::delete_for_conversation_on(txn, id)
+        .await
+        .map_err(save_backend)?;
     agent_session::Entity::delete_many()
         .filter(agent_session::Column::Id.eq(row.id))
         .exec(txn)

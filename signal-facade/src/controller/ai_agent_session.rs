@@ -1536,6 +1536,22 @@ pub fn evidence_counts(
     }
 }
 
+/// Counts of the lineage graph including cumulative archived-chunk totals.
+pub fn evidence_counts_with_archive(
+    messages: &[ChatMessage],
+    attachments: &[ContextAttachment],
+    archived: desk_diagnose_core::session::ArchivedEvidenceSummary,
+) -> EvidenceCountsDto {
+    let summary = build_evidence_summary(messages, attachments);
+    EvidenceCountsDto {
+        nodes: summary.nodes.len().saturating_add(archived.nodes as usize),
+        artifacts: summary
+            .artifacts
+            .len()
+            .saturating_add(archived.artifacts as usize),
+    }
+}
+
 /// Snapshot sections and the JSON fields each one covers.
 const SNAPSHOT_SECTIONS: [(&str, &[&str]); 5] = [
     ("messages", &["messages", "messagePage"]),

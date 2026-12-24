@@ -35,6 +35,7 @@ pub mod agent_schedule_run;
 pub mod agent_search_document;
 pub mod agent_search_term;
 pub mod agent_secret;
+pub mod agent_session_history_chunk;
 pub mod agent_skill;
 pub mod agent_skill_fetch;
 pub mod agent_skill_proposal;
@@ -104,5 +105,6 @@ pub fn register_schema(schema: sea_orm::SchemaBuilder) -> sea_orm::SchemaBuilder
         .register(agent_decision_resume::Entity)
         .register(agent_owner_question::Entity)
         .register(agent_secret::Entity)
+        .register(agent_session_history_chunk::Entity)
         .register(agent_upload::Entity)
 }

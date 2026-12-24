@@ -406,7 +406,12 @@ fn snapshot_from_session(
         context_usage: session
             .context_usage_basis
             .as_ref()
-            .and_then(|basis| basis.usage(&session.conversation))
+            .and_then(|basis| {
+                basis.usage_with_archive_offset(
+                    &session.conversation,
+                    session.archived_message_count as usize,
+                )
+            })
             .map(|mut usage| {
                 usage.latest_model_call = session.latest_model_context.clone();
                 usage
@@ -462,6 +467,50 @@ fn internal(message: impl Into<String>) -> AgentError {
         safe_for_model: false,
         error_code: None,
     }
+}
+
+async fn append_cold_chunks_on<C: sea_orm::ConnectionTrait>(
+    db: &C,
+    session: &PersistedAgentSession,
+    chunks: &[desk_diagnose_core::session::ColdArchiveChunk],
+) -> Result<(), AgentError> {
+    for chunk in chunks {
+        desk_agent_data_store::history_chunk::append_chunk_on(
+            db,
+            desk_agent_data_store::history_chunk::NewHistoryChunk {
+                conversation_id: session.conversation_id.clone(),
+                actor_id: session.actor_id.clone(),
+                chunk_seq: chunk.meta.chunk_seq,
+                start_index: chunk.meta.start_index,
+                message_count: chunk.meta.message_count,
+                first_message_id: chunk.meta.first_message_id.clone(),
+                last_message_id: chunk.meta.last_message_id.clone(),
+                chunk_json: chunk.chunk_json.clone(),
+                created_at_ms: chunk.created_at_ms,
+            },
+        )
+        .await
+        .map_err(|e| internal(format!("append cold history chunk: {e}")))?;
+    }
+    Ok(())
+}
+
+fn decode_history_chunk_rows(
+    rows: Vec<crate::entity::agent_session_history_chunk::Model>,
+) -> Result<Vec<desk_diagnose_core::session::ArchivedHistoryChunk>, AgentError> {
+    rows.into_iter()
+        .map(|row| {
+            let messages = desk_diagnose_core::session::decode_history_chunk(&row.chunk_json)
+                .map_err(|e| internal(format!("decode cold history chunk: {e}")))?;
+            Ok(desk_diagnose_core::session::ArchivedHistoryChunk {
+                chunk_seq: u32::try_from(row.chunk_seq)
+                    .map_err(|_| internal("invalid chunk_seq"))?,
+                start_index: u32::try_from(row.start_index)
+                    .map_err(|_| internal("invalid start_index"))?,
+                messages,
+            })
+        })
+        .collect()
 }
 
 fn transport(message: impl Into<String>) -> AgentError {
@@ -949,44 +998,64 @@ impl SignalAgentSessionStore {
                 .map_err(|error| internal(format!("save delegation source session: {error}")));
             }
             let now = desk_agent_data_store::datetime::utc_now();
+            let now_ms = now.timestamp_millis();
             let new_version = session.version + 1;
             desk_diagnose_core::image_input::retain_latest_session_image(&mut session.conversation)
                 .map_err(|error| internal(format!("invalid session image: {error}")))?;
+            let mut staged: Option<Box<PersistedAgentSession>> = None;
+            let mut pending_chunks: Vec<desk_diagnose_core::session::ColdArchiveChunk> = Vec::new();
+            if session.safe_cold_archive_watermark()
+                >= desk_diagnose_core::session::COLD_CHUNK_TARGET_MESSAGES
+            {
+                let mut candidate = session.clone_boxed();
+                while let Some(chunk) = candidate
+                    .take_cold_archive_chunk(now_ms)
+                    .map_err(|e| internal(format!("archive agent session chunk: {e}")))?
+                {
+                    pending_chunks.push(chunk);
+                }
+                if !pending_chunks.is_empty() {
+                    staged = Some(candidate);
+                }
+            }
+            let effective: &PersistedAgentSession = staged.as_deref().unwrap_or(session);
             // Pixels persist separately as attachments. Keep the latest validated
             // image in the live turn for the next model step, but save only the
             // text projection and attachment references in session JSON.
-            let state_json = session
+            let state_json = effective
                 .encode_json_for_storage_with_version(new_version)
                 .map_err(|e| internal(format!("encode agent session state: {e}")))?;
-            let lease_deadline = session.turn_state.is_active().then_some(
+            let lease_deadline = effective.turn_state.is_active().then_some(
                 now + desk_agent_data_store::datetime::database_interval(
                     jiff::SignedDuration::from_secs(LEASE_TTL_SECS),
                 ),
             );
-            let result = if session.surface == AgentSessionSurface::AiAgent
-                && session.agent_data.is_some()
+            let result = if effective.surface == AgentSessionSurface::AiAgent
+                && effective.agent_data.is_some()
             {
                 desk_diagnose_core::future::boxed(|| {
                     history_save::with_history(
                         &self.db,
-                        session,
+                        effective,
                         &state_json,
                         new_version,
                         now,
                         lease_deadline,
                         task_status_event,
+                        &pending_chunks,
                     )
                 })
                 .await?
-            } else if session.owner_question.as_ref().is_some_and(|w| w.open)
+            } else if effective.owner_question.as_ref().is_some_and(|w| w.open)
                 || task_status_event.is_some()
+                || !pending_chunks.is_empty()
             {
                 let txn = crate::db::begin_write(&self.db, agent_session::Entity)
                     .await
                     .map_err(|error| internal(format!("open session transaction: {error}")))?;
                 let update = history_save::persist_on(
                     &txn,
-                    session,
+                    effective,
                     &state_json,
                     new_version,
                     now,
@@ -999,8 +1068,14 @@ impl SignalAgentSessionStore {
                     txn.rollback().await.ok();
                     return Err(internal("agent session lease or version was lost"));
                 }
+                if !pending_chunks.is_empty() {
+                    desk_diagnose_core::future::boxed(|| {
+                        append_cold_chunks_on(&txn, effective, &pending_chunks)
+                    })
+                    .await?;
+                }
                 if let Some(event) = task_status_event {
-                    insert_task_status_event_on(&txn, session, event).await?;
+                    insert_task_status_event_on(&txn, effective, event).await?;
                 }
                 txn.commit()
                     .await
@@ -1009,7 +1084,7 @@ impl SignalAgentSessionStore {
             } else {
                 history_save::persist_on(
                     &self.db,
-                    session,
+                    effective,
                     &state_json,
                     new_version,
                     now,
@@ -1021,6 +1096,9 @@ impl SignalAgentSessionStore {
             };
             if result.rows_affected != 1 {
                 return Err(internal("agent session lease or version was lost"));
+            }
+            if let Some(archived) = staged {
+                *session = *archived;
             }
             session.version = new_version;
             Ok(())
@@ -1452,6 +1530,23 @@ impl SessionSeam for SignalAgentSessionStore {
             .await
             .map(|p| p.owner_question_timeout_ms)
             .map_err(|_| internal("goal question timeout policy is unavailable"))
+    }
+
+    async fn load_history_chunks(
+        &self,
+        conversation_id: &str,
+        chunk_seqs: &[u32],
+    ) -> Result<Vec<desk_diagnose_core::session::ArchivedHistoryChunk>, AgentError> {
+        let rows = desk_diagnose_core::future::boxed(|| {
+            desk_agent_data_store::history_chunk::load_chunks_by_seq_on(
+                &self.db,
+                conversation_id,
+                chunk_seqs,
+            )
+        })
+        .await
+        .map_err(|e| internal(format!("load cold history chunks: {e}")))?;
+        decode_history_chunk_rows(rows)
     }
 
     async fn save(&self, session: &mut PersistedAgentSession) -> Result<(), AgentError> {

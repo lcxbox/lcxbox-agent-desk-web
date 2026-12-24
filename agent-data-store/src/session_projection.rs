@@ -39,13 +39,21 @@ impl AgentSessionProjection {
     /// Derives the database projection columns from a decoded current-schema session.
     pub fn from_session(session: &PersistedAgentSession) -> Self {
         let first_question = session
-            .conversation
-            .iter()
-            .find(|message| {
-                message.role == ChatRole::User
-                    && !desk_diagnose_core::permission_resume::is_resume_control_message(message)
-            })
-            .and_then(|message| compact_question_prefix(&message.text));
+            .first_question_summary
+            .as_deref()
+            .and_then(compact_question_prefix)
+            .or_else(|| {
+                session
+                    .conversation
+                    .iter()
+                    .find(|message| {
+                        message.role == ChatRole::User
+                            && !desk_diagnose_core::permission_resume::is_resume_control_message(
+                                message,
+                            )
+                    })
+                    .and_then(|message| compact_question_prefix(&message.text))
+            });
 
         let surface = match session.surface {
             AgentSessionSurface::AiAgent => "ai_agent",
@@ -73,13 +81,15 @@ impl AgentSessionProjection {
             .count();
 
         let pending_total = pending_permissions.saturating_add(pending_directories);
-        let msg_count = session
-            .conversation
-            .iter()
-            .filter(|message| {
-                !desk_diagnose_core::permission_resume::is_resume_control_message(message)
-            })
-            .count();
+        let msg_count = (session.archived_message_count as usize).saturating_add(
+            session
+                .conversation
+                .iter()
+                .filter(|message| {
+                    !desk_diagnose_core::permission_resume::is_resume_control_message(message)
+                })
+                .count(),
+        );
 
         Self {
             first_question,

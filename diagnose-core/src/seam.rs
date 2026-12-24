@@ -1748,6 +1748,16 @@ pub trait SessionSeam {
         Ok(None)
     }
 
+    /// Load specific immutable cold history chunks for `conversation_id` ordered
+    /// by `chunk_seq ASC`. Hosts override this; pure in-memory seams return empty.
+    async fn load_history_chunks(
+        &self,
+        _conversation_id: &str,
+        _chunk_seqs: &[u32],
+    ) -> Result<Vec<crate::session::ArchivedHistoryChunk>, AgentError> {
+        Ok(Vec::new())
+    }
+
     /// Persist a model proposal under the exact held session version/lease and
     /// advance only this transaction's state, never adopt another writer's state.
     async fn propose_directory(

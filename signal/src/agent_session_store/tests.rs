@@ -753,6 +753,9 @@ async fn store_at(url: &str) -> SignalAgentSessionStore {
     db.execute(&schema.entity_table(agent_session::Entity))
         .await
         .unwrap();
+    db.execute(&schema.entity_table(crate::entity::agent_session_history_chunk::Entity))
+        .await
+        .unwrap();
     db.execute(&schema.entity_table(agent_goal_run::Entity))
         .await
         .unwrap();
@@ -1105,6 +1108,9 @@ async fn capability_disclosure_survives_sqlite_reopen_and_save_cas() {
     db.execute(&schema.entity_table(agent_session::Entity))
         .await
         .unwrap();
+    db.execute(&schema.entity_table(crate::entity::agent_session_history_chunk::Entity))
+        .await
+        .unwrap();
     db.execute(&schema.entity_table(agent_exec_task::Entity))
         .await
         .unwrap();
@@ -1238,6 +1244,9 @@ async fn thousand_turn_lcc_matrix_survives_oss_restart_and_rejects_stale_writer(
         .unwrap();
     let schema = Schema::new(db.get_database_backend());
     db.execute(&schema.entity_table(agent_session::Entity))
+        .await
+        .unwrap();
+    db.execute(&schema.entity_table(crate::entity::agent_session_history_chunk::Entity))
         .await
         .unwrap();
     db.execute(&schema.entity_table(agent_exec_task::Entity))
@@ -2004,6 +2013,9 @@ async fn create_file_store(path: &std::path::Path) -> SignalAgentSessionStore {
     .unwrap();
     let schema = Schema::new(db.get_database_backend());
     db.execute(&schema.entity_table(agent_session::Entity))
+        .await
+        .unwrap();
+    db.execute(&schema.entity_table(crate::entity::agent_session_history_chunk::Entity))
         .await
         .unwrap();
     db.execute(&schema.entity_table(agent_exec_task::Entity))

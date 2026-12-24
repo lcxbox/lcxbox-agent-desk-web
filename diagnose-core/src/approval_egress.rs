@@ -19,7 +19,7 @@ use crate::approval_review::{
     ApprovalSource, MAX_APPROVAL_CONTEXT_BYTES, SecretSourceRecord,
     is_historical_permission_pause_result, permission_item_action_json, review_user_prompt,
 };
-use crate::chat::ChatRole;
+use crate::chat::{ChatMessage, ChatRole};
 use crate::dynamic_run::{PermissionRequest, PermissionRequestState};
 use crate::goal::GoalRun;
 use crate::model_egress::message_content_bytes;
@@ -146,6 +146,34 @@ pub fn authorize_permission_review_egress(
     now_unix_ms: u64,
     secret_sources: &[SecretSourceRecord],
 ) -> Result<AuthorizedApprovalReview, ApprovalReviewError> {
+    authorize_permission_review_egress_with_archive(
+        candidate,
+        session,
+        &[],
+        request,
+        goal,
+        delegation,
+        destination,
+        now_unix_ms,
+        secret_sources,
+    )
+}
+
+/// Cold-archive-aware synchronous variant of [`authorize_permission_review_egress`].
+/// Callers preload only the cold messages referenced by `goal.source_message_id`
+/// or `candidate.context.evidence` before entering this pure check.
+#[allow(clippy::too_many_arguments)]
+pub fn authorize_permission_review_egress_with_archive(
+    candidate: &ApprovalReviewCandidate,
+    session: &PersistedAgentSession,
+    archived_messages: &[ChatMessage],
+    request: &PermissionRequest,
+    goal: Option<&GoalRun>,
+    delegation: &ApprovalDelegation,
+    destination: &DestinationIdentity,
+    now_unix_ms: u64,
+    secret_sources: &[SecretSourceRecord],
+) -> Result<AuthorizedApprovalReview, ApprovalReviewError> {
     validate_permission_review_current(candidate, session, request, goal, delegation, now_unix_ms)?;
     let user = session
         .authorization_requirement()
@@ -162,6 +190,11 @@ pub fn authorize_permission_review_egress(
             .conversation
             .iter()
             .find(|message| message.message_id == goal.source_message_id)
+            .or_else(|| {
+                archived_messages
+                    .iter()
+                    .find(|message| message.message_id == goal.source_message_id)
+            })
             .ok_or(ApprovalReviewError::InvalidContext)?;
         // The durable approved goal may be an AI-authored restatement of owner intent.
         // Its identity, revision and text are already bound to the current candidate.
@@ -172,6 +205,11 @@ pub fn authorize_permission_review_egress(
     }
     for evidence in &candidate.context.evidence {
         let message = crate::approval_review::review_evidence_message(session, &evidence.event_id)
+            .or_else(|| {
+                archived_messages
+                    .iter()
+                    .find(|message| message.message_id == evidence.event_id)
+            })
             .ok_or(ApprovalReviewError::InvalidContext)?;
         if is_historical_permission_pause_result(message) {
             return Err(ApprovalReviewError::InvalidContext);

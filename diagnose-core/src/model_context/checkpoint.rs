@@ -54,6 +54,13 @@ pub struct ContextCheckpointV1 {
     pub covered_from_message_id: String,
     pub covered_through_message_id: String,
     pub summary_omitted_through_message_id: Option<String>,
+    /// 0-based logical index of the first message covered by this checkpoint.
+    #[serde(default)]
+    pub covered_start_index: u32,
+    /// 0-based inclusive logical index of the last message in the omitted
+    /// `MessageGroup` corresponding to `summary_omitted_through_message_id`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary_omitted_through_index: Option<u32>,
     pub covered_message_count: u32,
     pub summary: ContextSummaryV1,
     pub summary_model_context_cost: u64,
@@ -361,6 +368,10 @@ pub struct CompressionPlan {
     pub covered_from_message_id: String,
     pub covered_through_message_id: String,
     pub summary_omitted_through_message_id: Option<String>,
+    pub covered_start_index: u32,
+    pub summary_omitted_through_index: Option<u32>,
+    /// Number of archived messages before `conversation[0]` when this plan was built.
+    pub archived_message_count: usize,
     pub floor_group_index: usize,
     pub input_start_group_index: usize,
     pub must_keep_group_index: usize,
@@ -520,13 +531,14 @@ pub fn plan_model_context_with_options(
     plan_for_request(conversation, state, policy, session_version, options, None)
 }
 
-pub(crate) fn plan_for_request(
+pub(crate) fn plan_for_request_with_archive(
     conversation: &[ChatMessage],
     state: &ModelContextState,
     policy: &PinnedContextPolicy,
     session_version: i64,
     options: super::ContextPlanningOptions,
     template: Option<&crate::seam::ModelRequest>,
+    archived_message_count: usize,
 ) -> Result<ContextBuildPlan, ModelContextError> {
     options.validate()?;
     let mut plan = plan_model_context_inner(
@@ -537,11 +549,31 @@ pub(crate) fn plan_for_request(
         options,
         false,
         template,
+        archived_message_count,
     )?;
     if let ContextBuildPlan::Ready(ready) = &mut plan {
         super::project_portable_replay(&mut ready.view.messages, policy);
     }
     Ok(plan)
+}
+
+pub(crate) fn plan_for_request(
+    conversation: &[ChatMessage],
+    state: &ModelContextState,
+    policy: &PinnedContextPolicy,
+    session_version: i64,
+    options: super::ContextPlanningOptions,
+    template: Option<&crate::seam::ModelRequest>,
+) -> Result<ContextBuildPlan, ModelContextError> {
+    plan_for_request_with_archive(
+        conversation,
+        state,
+        policy,
+        session_version,
+        options,
+        template,
+        0,
+    )
 }
 
 pub(crate) fn replay_plan(
@@ -560,6 +592,7 @@ pub(crate) fn replay_plan(
         options,
         true,
         None,
+        0,
     )?;
     if let ContextBuildPlan::Ready(ready) = &mut plan {
         super::project_portable_replay(&mut ready.view.messages, policy);
@@ -567,6 +600,7 @@ pub(crate) fn replay_plan(
     Ok(plan)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn plan_model_context_inner(
     conversation: &[ChatMessage],
     state: &ModelContextState,
@@ -575,6 +609,7 @@ fn plan_model_context_inner(
     options: super::ContextPlanningOptions,
     replay_only: bool,
     template: Option<&crate::seam::ModelRequest>,
+    archived_message_count: usize,
 ) -> Result<ContextBuildPlan, ModelContextError> {
     validate_state(state)?;
     if policy.context_strategy_schema_version != super::CONTEXT_STRATEGY_SCHEMA_VERSION {
@@ -601,7 +636,14 @@ fn plan_model_context_inner(
     let floor = resolve_floor(conversation, &groups, entry)?;
     let checkpoint = entry.and_then(|entry| entry.checkpoint.as_ref());
     if let Some(checkpoint) = checkpoint {
-        validate_checkpoint(checkpoint.v1(), conversation, &groups, policy, floor)?;
+        validate_checkpoint_with_archive(
+            checkpoint.v1(),
+            conversation,
+            &groups,
+            policy,
+            floor,
+            archived_message_count,
+        )?;
     }
 
     if let Some(last_discard) = groups
@@ -674,10 +716,23 @@ fn plan_model_context_inner(
     let covered_through_message_id = conversation[groups[suffix_start - 1].end - 1]
         .message_id
         .clone();
-    let covered_start = groups
+    let covered_start_opt = groups
         .iter()
-        .position(|group| conversation[group.start].message_id == covered_from_message_id)
-        .ok_or_else(|| ModelContextError::InvalidCheckpoint("covered start is missing".into()))?;
+        .position(|group| conversation[group.start].message_id == covered_from_message_id);
+    let archived_covered_start = match (covered_start_opt, checkpoint) {
+        (Some(_), _) => None,
+        (None, Some(cp))
+            if archived_message_count > 0
+                && (cp.v1().covered_start_index as usize) < archived_message_count =>
+        {
+            Some(cp.v1().covered_start_index)
+        }
+        (None, _) => {
+            return Err(ModelContextError::InvalidCheckpoint(
+                "covered start is missing".into(),
+            ));
+        }
+    };
 
     let display_summaries = crate::goal_projection::display_summary_ids(conversation);
     let must_keep = required_batch_start(conversation, &groups, floor, &display_summaries);
@@ -714,25 +769,57 @@ fn plan_model_context_inner(
         input_start += 1;
     };
 
-    let summary_omitted_through_message_id = if input_start > floor {
-        Some(
-            conversation[groups[input_start - 1].end - 1]
-                .message_id
-                .clone(),
+    let (summary_omitted_through_message_id, summary_omitted_through_index) = if input_start > floor
+    {
+        let omitted_idx = groups[input_start - 1].end - 1;
+        (
+            Some(conversation[omitted_idx].message_id.clone()),
+            u32::try_from(archived_message_count.saturating_add(omitted_idx)).ok(),
         )
     } else {
-        checkpoint.and_then(|c| c.v1().summary_omitted_through_message_id.clone())
+        (
+            checkpoint.and_then(|c| c.v1().summary_omitted_through_message_id.clone()),
+            checkpoint.and_then(|c| c.v1().summary_omitted_through_index),
+        )
     };
-    let covered_message_count = u32::try_from(
-        groups[covered_start..suffix_start]
-            .iter()
-            .try_fold(0usize, |count, group| {
-                count
-                    .checked_add(group.end - group.start)
-                    .ok_or(ModelContextError::ContextCostOverflow)
-            })?,
-    )
-    .map_err(|_| ModelContextError::InvalidCheckpoint("covered count overflow".into()))?;
+    let (covered_start_index, covered_message_count) =
+        match (covered_start_opt, archived_covered_start) {
+            (Some(covered_start), _) => {
+                let start_idx = checkpoint.map_or_else(
+                    || {
+                        u32::try_from(
+                            archived_message_count.saturating_add(groups[covered_start].start),
+                        )
+                        .unwrap_or(u32::MAX)
+                    },
+                    |c| c.v1().covered_start_index,
+                );
+                let count = u32::try_from(groups[covered_start..suffix_start].iter().try_fold(
+                    0usize,
+                    |count, group| {
+                        count
+                            .checked_add(group.end - group.start)
+                            .ok_or(ModelContextError::ContextCostOverflow)
+                    },
+                )?)
+                .map_err(|_| {
+                    ModelContextError::InvalidCheckpoint("covered count overflow".into())
+                })?;
+                (start_idx, count)
+            }
+            (None, Some(start_idx)) => {
+                let logical_end =
+                    archived_message_count.saturating_add(groups[suffix_start - 1].end);
+                let count = logical_end
+                    .checked_sub(start_idx as usize)
+                    .and_then(|n| u32::try_from(n).ok())
+                    .ok_or_else(|| {
+                        ModelContextError::InvalidCheckpoint("covered count overflow".into())
+                    })?;
+                (start_idx, count)
+            }
+            (None, None) => unreachable!("handled above"),
+        };
     let generation = match checkpoint {
         Some(value) => value.v1().generation.checked_add(1).ok_or_else(|| {
             ModelContextError::InvalidCheckpoint("checkpoint generation overflow".into())
@@ -760,6 +847,9 @@ fn plan_model_context_inner(
             covered_from_message_id,
             covered_through_message_id,
             summary_omitted_through_message_id,
+            covered_start_index,
+            summary_omitted_through_index,
+            archived_message_count,
             floor_group_index: floor,
             input_start_group_index: input_start,
             must_keep_group_index: must_keep,
@@ -1224,6 +1314,8 @@ pub fn apply_validated_checkpoint(
         covered_from_message_id: plan.covered_from_message_id.clone(),
         covered_through_message_id: plan.covered_through_message_id.clone(),
         summary_omitted_through_message_id: plan.summary_omitted_through_message_id.clone(),
+        covered_start_index: plan.covered_start_index,
+        summary_omitted_through_index: plan.summary_omitted_through_index,
         covered_message_count: plan.covered_message_count,
         summary: validated.summary,
         summary_model_context_cost: validated.summary_model_context_cost,
@@ -1461,12 +1553,13 @@ fn floor_reconciliation_plan(
     })
 }
 
-pub(super) fn validate_checkpoint(
+pub(crate) fn validate_checkpoint_with_archive(
     checkpoint: &ContextCheckpointV1,
     conversation: &[ChatMessage],
     groups: &[MessageGroup],
     policy: &PinnedContextPolicy,
     floor: usize,
+    archived_message_count: usize,
 ) -> Result<(), ModelContextError> {
     if checkpoint.generation == 0
         || checkpoint.policy_key != checkpoint.creation_policy.key()
@@ -1483,62 +1576,122 @@ pub(super) fn validate_checkpoint(
         ));
     }
     validate_provenance_shape(&checkpoint.compressor)?;
-    let start = groups
-        .iter()
-        .position(|group| {
-            conversation[group.start].message_id == checkpoint.covered_from_message_id
-        })
-        .ok_or_else(|| ModelContextError::InvalidCheckpoint("covered start missing".into()))?;
     let through = groups
         .iter()
         .position(|group| {
             conversation[group.end - 1].message_id == checkpoint.covered_through_message_id
         })
         .ok_or_else(|| ModelContextError::InvalidCheckpoint("covered end missing".into()))?;
-    if through + 1 != floor || start > through {
+    if through + 1 != floor {
         return Err(ModelContextError::InvalidCheckpoint(
             "checkpoint coverage is not contiguous with floor".into(),
         ));
     }
-    let covered_range = &conversation[groups[start].start..groups[through].end];
-    if u32::try_from(covered_range.len()).ok() != Some(checkpoint.covered_message_count) {
-        return Err(ModelContextError::InvalidCheckpoint(
-            "covered message count mismatch".into(),
-        ));
-    }
-    let required_image_start = match &checkpoint.summary_omitted_through_message_id {
-        Some(omitted_id) => {
-            let omitted_group = groups
-                .iter()
-                .position(|group| conversation[group.end - 1].message_id == *omitted_id)
-                .ok_or_else(|| {
-                    ModelContextError::InvalidCheckpoint("omitted boundary missing".into())
-                })?;
-            if omitted_group < start || omitted_group >= through {
+    let through_end = groups[through].end;
+    let hot_start = groups.iter().position(|group| {
+        conversation[group.start].message_id == checkpoint.covered_from_message_id
+    });
+    let (covered_hot_slice_start, archived_covered) = match hot_start {
+        Some(start) => {
+            if start > through {
                 return Err(ModelContextError::InvalidCheckpoint(
-                    "omitted boundary out of covered range".into(),
+                    "checkpoint coverage is not contiguous with floor".into(),
                 ));
             }
-            omitted_group + 1
+            let slice_start = groups[start].start;
+            let expected_start = archived_message_count.saturating_add(slice_start);
+            if archived_message_count > 0
+                && checkpoint.covered_start_index as usize != expected_start
+            {
+                return Err(ModelContextError::InvalidCheckpoint(
+                    "covered start index mismatch".into(),
+                ));
+            }
+            let covered_range = &conversation[slice_start..through_end];
+            if u32::try_from(covered_range.len()).ok() != Some(checkpoint.covered_message_count) {
+                return Err(ModelContextError::InvalidCheckpoint(
+                    "covered message count mismatch".into(),
+                ));
+            }
+            (slice_start, false)
         }
-        None => start,
+        None if archived_message_count > 0 => {
+            let start_idx = checkpoint.covered_start_index as usize;
+            let logical_end = archived_message_count.saturating_add(through_end);
+            if start_idx >= archived_message_count
+                || logical_end.checked_sub(start_idx)
+                    != Some(checkpoint.covered_message_count as usize)
+            {
+                return Err(ModelContextError::InvalidCheckpoint(
+                    "covered message count mismatch".into(),
+                ));
+            }
+            (0usize, true)
+        }
+        None => {
+            return Err(ModelContextError::InvalidCheckpoint(
+                "covered start missing".into(),
+            ));
+        }
     };
+    let required_image_start = match &checkpoint.summary_omitted_through_message_id {
+        Some(omitted_id) => match groups
+            .iter()
+            .position(|group| conversation[group.end - 1].message_id == *omitted_id)
+        {
+            Some(omitted_group) => {
+                if (!archived_covered && omitted_group < hot_start.unwrap_or(0))
+                    || omitted_group >= through
+                {
+                    return Err(ModelContextError::InvalidCheckpoint(
+                        "omitted boundary out of covered range".into(),
+                    ));
+                }
+                groups[omitted_group + 1].start
+            }
+            None if archived_covered
+                && checkpoint.summary_omitted_through_index.is_some_and(|idx| {
+                    idx >= checkpoint.covered_start_index && (idx as usize) < archived_message_count
+                }) =>
+            {
+                0
+            }
+            None => {
+                return Err(ModelContextError::InvalidCheckpoint(
+                    "omitted boundary missing".into(),
+                ));
+            }
+        },
+        None => covered_hot_slice_start,
+    };
+    let covered_range = &conversation[covered_hot_slice_start..through_end];
     let allowed = covered_range
         .iter()
         .map(|message| message.message_id.as_str())
         .collect::<HashSet<_>>();
-    let omitted_images = conversation[groups[required_image_start].start..groups[through].end]
+    let hot_all_ids = archived_covered.then(|| {
+        conversation
+            .iter()
+            .map(|message| message.message_id.as_str())
+            .collect::<HashSet<_>>()
+    });
+    let omitted_images = conversation[required_image_start..through_end]
         .iter()
         .filter(|message| has_omitted_image(message))
         .map(|message| message.message_id.as_str())
         .collect::<HashSet<_>>();
-    validate_summary_values(&checkpoint.summary, &allowed, &omitted_images)?;
+    validate_summary_values_with_archive(
+        &checkpoint.summary,
+        &allowed,
+        &omitted_images,
+        hot_all_ids.as_ref(),
+    )?;
     if checkpoint.unconsumed_tool_result_ids.len() > MAX_UNCONSUMED_TOOL_RESULTS {
         return Err(ModelContextError::InvalidCheckpoint(
             "too many unconsumed tool result references".into(),
         ));
     }
-    let covered_tools = conversation[groups[start].start..groups[through].end]
+    let covered_tools = covered_range
         .iter()
         .filter(|message| message.role == ChatRole::Tool)
         .map(|message| message.message_id.as_str())
@@ -1557,7 +1710,13 @@ pub(super) fn validate_checkpoint(
     }
     let canonical = canonical_json(&checkpoint.summary)?;
     if let Some(lineage) = &checkpoint.lineage {
-        validate_summary_lineage(lineage, &canonical, conversation)?;
+        validate_summary_lineage_with_archive(
+            lineage,
+            &canonical,
+            conversation,
+            archived_message_count,
+            through_end,
+        )?;
         if lineage.derivations.last().is_none_or(|step| {
             step.compressor != checkpoint.compressor || step.generation != checkpoint.generation
         }) {
@@ -1674,18 +1833,29 @@ fn validate_provenance_shape(compressor: &CompressorProvenanceV1) -> Result<(), 
     Ok(())
 }
 
-fn validate_summary_values(
+fn validate_summary_values_with_archive(
     summary: &ContextSummaryV1,
     allowed: &HashSet<&str>,
     omitted_images: &HashSet<&str>,
+    hot_all_ids: Option<&HashSet<&str>>,
 ) -> Result<(), ModelContextError> {
-    validate_summary_values_diagnosed(summary, allowed, omitted_images).map_err(|(err, _, _)| err)
+    validate_summary_values_diagnosed_with_archive(summary, allowed, omitted_images, hot_all_ids)
+        .map_err(|(err, _, _)| err)
 }
 
 fn validate_summary_values_diagnosed(
     summary: &ContextSummaryV1,
     allowed: &HashSet<&str>,
     omitted_images: &HashSet<&str>,
+) -> Result<(), (ModelContextError, SummaryFormatIssue, String)> {
+    validate_summary_values_diagnosed_with_archive(summary, allowed, omitted_images, None)
+}
+
+fn validate_summary_values_diagnosed_with_archive(
+    summary: &ContextSummaryV1,
+    allowed: &HashSet<&str>,
+    omitted_images: &HashSet<&str>,
+    hot_all_ids: Option<&HashSet<&str>>,
 ) -> Result<(), (ModelContextError, SummaryFormatIssue, String)> {
     let sections: [(&str, usize); 8] = [
         ("goals", summary.goals.len()),
@@ -1753,6 +1923,7 @@ fn validate_summary_values_diagnosed(
                 &fact.text,
                 &fact.source_message_ids,
                 allowed,
+                hot_all_ids,
             )?;
         }
     }
@@ -1763,6 +1934,7 @@ fn validate_summary_values_diagnosed(
             &fact.text,
             &fact.source_message_ids,
             allowed,
+            hot_all_ids,
         )?;
     }
     let reported_omitted = summary
@@ -1788,6 +1960,7 @@ fn validate_summary_fact_diagnosed(
     text: &str,
     source_message_ids: &[String],
     allowed: &HashSet<&str>,
+    hot_all_ids: Option<&HashSet<&str>>,
 ) -> Result<(), (ModelContextError, SummaryFormatIssue, String)> {
     if text.trim().is_empty()
         || text.len() > MAX_FACT_TEXT_BYTES
@@ -1810,7 +1983,9 @@ fn validate_summary_fact_diagnosed(
             Some("empty")
         } else if id.len() > MAX_SOURCE_ID_BYTES {
             Some("too_long")
-        } else if !allowed.contains(id.as_str()) {
+        } else if !allowed.contains(id.as_str())
+            && !hot_all_ids.is_some_and(|hot| !hot.contains(id.as_str()))
+        {
             Some("not_allowed")
         } else if !seen.insert(id) {
             Some("duplicate")
@@ -2891,7 +3066,7 @@ mod tests {
         let allowed_set = ["old"].into_iter().collect::<HashSet<_>>();
         let empty_set = HashSet::new();
         assert!(matches!(
-            validate_summary_values(&dup_persisted, &allowed_set, &empty_set),
+            validate_summary_values_with_archive(&dup_persisted, &allowed_set, &empty_set, None),
             Err(ModelContextError::InvalidCheckpoint(_))
         ));
         assert!(matches!(

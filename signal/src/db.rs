@@ -258,7 +258,7 @@ pub async fn init_db(
         .await
 }
 
-const SIGNAL_SCHEMA_VERSION: i32 = 78;
+const SIGNAL_SCHEMA_VERSION: i32 = 79;
 const SCHEMA_LOCK_TABLE: &str = "signal_schema_init_lock";
 const LEGACY_SCHEMA_LOCK_TABLE: &str = "signal_schema_migration_lock";
 
@@ -317,6 +317,12 @@ async fn create_latest_schema<C: ConnectionTrait + crate::config::ConfigConnecti
     create_latest_approval_model_probe_observation(db).await?;
     create_entity(db, &schema, host_remote_access_state::Entity).await?;
     create_entity(db, &schema, agent_session::Entity).await?;
+    create_entity(
+        db,
+        &schema,
+        crate::entity::agent_session_history_chunk::Entity,
+    )
+    .await?;
     create_entity(db, &schema, crate::entity::agent_origin::Entity).await?;
     create_entity(db, &schema, crate::entity::agent_history::Entity).await?;
     create_entity(
@@ -761,6 +767,7 @@ async fn validate_latest_schema<C: ConnectionTrait + crate::config::ConfigConnec
     check_entity!(agent_schedule);
     check_entity!(agent_schedule_run);
     check_entity!(agent_task_budget_reservation);
+    check_entity!(agent_session_history_chunk);
     if !remaining.is_empty() {
         return Err(DbErr::Custom(format!(
             "signal schema has unexpected tables: {remaining:?}"
@@ -922,6 +929,9 @@ mod tests {
 
         for required in [
             "device_code",
+            "agent_session_history_chunk",
+            "uq_agent_session_history_chunk_conv_seq",
+            "idx_agent_session_history_chunk_actor_conv",
             "turn_usage_hourly",
             "model_probe_observation",
             "approval_model_probe_observation",
@@ -1568,6 +1578,8 @@ pub(crate) async fn ensure_lifecycle_tables(db: &DatabaseConnection) {
 
 async fn create_agent_data_indexes<C: ConnectionTrait>(db: &C) -> Result<(), DbErr> {
     for ddl in [
+        "CREATE UNIQUE INDEX IF NOT EXISTS uq_agent_session_history_chunk_conv_seq ON agent_session_history_chunk (conversation_id, chunk_seq)",
+        "CREATE INDEX IF NOT EXISTS idx_agent_session_history_chunk_actor_conv ON agent_session_history_chunk (actor_id, conversation_id)",
         "CREATE UNIQUE INDEX IF NOT EXISTS uq_agent_history_native ON agent_history (actor_id, conversation_id, native_id, kind, fragment_index)",
         "CREATE INDEX IF NOT EXISTS idx_agent_history_scope_time ON agent_history (actor_id, device_ref, recorded_at_ms, id)",
         "CREATE INDEX IF NOT EXISTS idx_agent_history_actor_time ON agent_history (actor_id, recorded_at_ms, id)",

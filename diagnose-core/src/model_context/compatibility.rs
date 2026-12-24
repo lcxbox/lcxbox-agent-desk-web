@@ -73,6 +73,17 @@ pub fn adopt_compatible_checkpoint(
     policy: &PinnedContextPolicy,
     egress: Option<&crate::model_egress::ModelEgressPolicy>,
 ) -> Result<ModelContextState, ModelContextError> {
+    adopt_compatible_checkpoint_with_archive(state, conversation, policy, egress, 0)
+}
+
+/// Cold-archive-aware variant of [`adopt_compatible_checkpoint`].
+pub fn adopt_compatible_checkpoint_with_archive(
+    state: &ModelContextState,
+    conversation: &[ChatMessage],
+    policy: &PinnedContextPolicy,
+    egress: Option<&crate::model_egress::ModelEgressPolicy>,
+    archived_message_count: usize,
+) -> Result<ModelContextState, ModelContextError> {
     if !policy.preserve_history
         || state
             .entries
@@ -92,9 +103,27 @@ pub fn adopt_compatible_checkpoint(
     let groups = group_messages_for_policy(conversation, policy)?;
     let floor = checkpoint::resolve_floor(conversation, &groups, Some(previous))?;
     let checkpoint = previous.checkpoint.as_ref().unwrap().v1();
-    checkpoint::validate_checkpoint(checkpoint, conversation, &groups, policy, floor)?;
+    checkpoint::validate_checkpoint_with_archive(
+        checkpoint,
+        conversation,
+        &groups,
+        policy,
+        floor,
+        archived_message_count,
+    )?;
     if let Some(egress) = egress {
-        authorize_context_checkpoint(egress, state, &previous.policy_key, conversation)?;
+        let through_end = floor
+            .checked_sub(1)
+            .and_then(|idx| groups.get(idx))
+            .map_or(0, |group| group.end);
+        authorize_context_checkpoint_with_archive(
+            egress,
+            state,
+            &previous.policy_key,
+            conversation,
+            archived_message_count,
+            through_end,
+        )?;
     }
     let mut next = state.clone();
     let mut adopted = previous.clone();

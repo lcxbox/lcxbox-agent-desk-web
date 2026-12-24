@@ -19,6 +19,10 @@ pub struct SessionManagementMetadata {
     pub current_request_id: Option<String>,
     #[serde(default)]
     conversation: Vec<ManagementMessage>,
+    #[serde(default)]
+    archived_message_count: u32,
+    #[serde(default)]
+    first_question_summary: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -57,17 +61,21 @@ impl SessionManagementMetadata {
     }
 
     pub fn first_question(&self) -> Option<String> {
-        self.conversation
-            .iter()
-            .find(|message| message.is_visible_user())
-            .map(|message| message.text.clone())
+        self.first_question_summary.clone().or_else(|| {
+            self.conversation
+                .iter()
+                .find(|message| message.is_visible_user())
+                .map(|message| message.text.clone())
+        })
     }
 
     pub fn message_count(&self) -> usize {
-        self.conversation
-            .iter()
-            .filter(|message| !message.is_runtime_control())
-            .count()
+        (self.archived_message_count as usize).saturating_add(
+            self.conversation
+                .iter()
+                .filter(|message| !message.is_runtime_control())
+                .count(),
+        )
     }
 }
 

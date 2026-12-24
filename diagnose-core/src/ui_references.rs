@@ -1191,6 +1191,42 @@ impl UiReferenceState {
         changed
     }
 
+    /// Actively retire mappings owned exclusively by messages that just moved
+    /// into an append-only cold history chunk, advancing `desktop`'s retired
+    /// position watermark and preserving all protected aliases/file handles.
+    pub fn retire_archived_messages(
+        &mut self,
+        archived_message_ids: &BTreeSet<String>,
+        retired_call_ids: &BTreeSet<String>,
+        hot_message_ids: &BTreeSet<String>,
+        hot_call_ids: &BTreeSet<String>,
+        protected: &BTreeSet<String>,
+    ) -> bool {
+        let mut changed = false;
+        self.entries.retain(|id, entry| {
+            let before = entry.sources.len();
+            entry.sources.retain(|source| match source {
+                ReferenceSource::Message(msg_id) => {
+                    !archived_message_ids.contains(msg_id) || hot_message_ids.contains(msg_id)
+                }
+                ReferenceSource::Attachment { .. }
+                | ReferenceSource::Record
+                | ReferenceSource::Device(_) => true,
+            });
+            let retained = !entry.sources.is_empty() || protected.contains(id);
+            changed |= !retained || before != entry.sources.len();
+            retained
+        });
+        changed |= self
+            .files
+            .retire_archived_calls(retired_call_ids, hot_call_ids);
+        changed |= self.files.retain_messages(hot_message_ids);
+        changed |= self.prune_desktop(hot_message_ids);
+        changed |= self.recycle_records(protected);
+        self.rebuild_indexes();
+        changed
+    }
+
     /// Bounds durable record aliases. Only entries whose showing messages have
     /// all left the conversation are candidates; the oldest unprotected ones
     /// beyond the per-prefix limit are dropped. Dropped aliases are never reused.

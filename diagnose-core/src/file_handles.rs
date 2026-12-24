@@ -206,6 +206,21 @@ impl FileHandles {
         true
     }
 
+    /// Retire file-call bindings only when their owning messages are actively
+    /// archived to cold storage, never during regular hot-row saves.
+    pub(crate) fn retire_archived_calls(
+        &mut self,
+        retired_call_ids: &BTreeSet<String>,
+        hot_call_ids: &BTreeSet<String>,
+    ) -> bool {
+        let before = self.calls.len() + self.office_sources.len();
+        self.calls
+            .retain(|id, _| !retired_call_ids.contains(id) || hot_call_ids.contains(id));
+        self.office_sources
+            .retain(|id, _| !retired_call_ids.contains(id) || hot_call_ids.contains(id));
+        before != self.calls.len() + self.office_sources.len()
+    }
+
     pub(crate) fn directory_for_call(&self, call_id: &str, device_id: &str) -> Option<&str> {
         self.calls
             .get(call_id)
@@ -637,6 +652,15 @@ impl UiReferenceState {
         history: &[ChatMessage],
         scope: &SessionFileScope,
     ) -> Result<bool, AgentError> {
+        self.observe_file_history_with_archive(history, scope, false)
+    }
+
+    pub(crate) fn observe_file_history_with_archive(
+        &mut self,
+        history: &[ChatMessage],
+        scope: &SessionFileScope,
+        has_archived_messages: bool,
+    ) -> Result<bool, AgentError> {
         let mut changed = self.observe_file_directories(scope)?;
         if self.files.calls.is_empty() && self.files.office_sources.is_empty() {
             return Ok(changed);
@@ -695,6 +719,11 @@ impl UiReferenceState {
                 .receipts
                 .insert(message.message_id.clone(), aliases);
             changed = true;
+        }
+        if has_archived_messages {
+            // Cold archival retires call bindings explicitly via
+            // `retire_archived_calls`; never drop cold-linked handles here.
+            return Ok(changed);
         }
         let calls: BTreeSet<_> = history
             .iter()

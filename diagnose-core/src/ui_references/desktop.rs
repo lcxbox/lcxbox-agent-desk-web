@@ -6,15 +6,24 @@ use desk_agent_protocol::computer_use::{ComputerActionKind, UiEnabledState, UiSe
 pub(super) struct Desktop {
     next: u64,
     positions: BTreeMap<String, u64>,
+    /// Highest `position` belonging to a message retired to cold storage.
+    /// Any late replay/re-observation at or below this watermark is ignored.
+    #[serde(default)]
+    retired_position_watermark: u64,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub(super) withheld: BTreeSet<String>,
     facts: BTreeMap<String, Fact>,
     identities: BTreeMap<String, String>,
+    /// Monotonic epoch incremented on each device's `snapshot_id` rotation.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    device_epochs: BTreeMap<String, u64>,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Fact {
     position: u64,
+    #[serde(default)]
+    identity_epoch: u64,
     source: ReferenceSource,
     device: String,
     application: Option<String>,
@@ -27,6 +36,17 @@ struct Fact {
 impl UiReferenceState {
     pub(super) fn desktop_position(&mut self, message: &str) -> bool {
         if self.desktop.positions.contains_key(message) {
+            return false;
+        }
+        // Prevent retired/archived messages from receiving a fresh position
+        // above `retired_position_watermark` if re-observed later.
+        let already_retired = self.desktop.retired_position_watermark > 0
+            && self
+                .desktop
+                .facts
+                .values()
+                .any(|f| matches!(&f.source, ReferenceSource::Message(id) if id == message));
+        if already_retired {
             return false;
         }
         self.desktop.next += 1;
@@ -54,6 +74,10 @@ impl UiReferenceState {
         let Some(&position) = self.desktop.positions.get(message) else {
             return false;
         };
+        if position <= self.desktop.retired_position_watermark {
+            return false;
+        }
+        let identity_epoch = self.desktop.device_epochs.get(device).copied().unwrap_or(0);
         let mut changed = false;
         let ui = &body["DesktopUiInspect"];
         let nodes = ui["nodes"].as_array().map_or(&[][..], Vec::as_slice);
@@ -92,6 +116,7 @@ impl UiReferenceState {
                 alias,
                 Fact {
                     position,
+                    identity_epoch,
                     source: source.clone(),
                     device: device.into(),
                     application: application.map(str::to_owned),
@@ -162,6 +187,19 @@ impl UiReferenceState {
 
     pub(super) fn prune_desktop(&mut self, sources: &BTreeSet<String>) -> bool {
         let before = self.desktop.positions.len() + self.desktop.facts.len();
+        // Advance `retired_position_watermark` BEFORE draining `positions` so we
+        // still see the position of every message leaving the hot window.
+        let retired_max = self
+            .desktop
+            .positions
+            .iter()
+            .filter(|(message, _)| !sources.contains(*message))
+            .map(|(_, &pos)| pos)
+            .max()
+            .unwrap_or(0);
+        if retired_max > self.desktop.retired_position_watermark {
+            self.desktop.retired_position_watermark = retired_max;
+        }
         self.desktop
             .withheld
             .retain(|alias| self.entries.contains_key(alias));
@@ -199,6 +237,22 @@ impl UiReferenceState {
         self.desktop
             .identities
             .insert(target.device_id.clone(), identity.clone());
+        let next_epoch = self
+            .desktop
+            .device_epochs
+            .entry(target.device_id.clone())
+            .and_modify(|epoch| *epoch = epoch.saturating_add(1))
+            .or_insert(1);
+        let current_epoch = *next_epoch;
+        // Fail-closed: invalidate stale facts for this device AND any legacy
+        // device-less (`""`) facts from prior snapshot epochs.
+        self.desktop.facts.retain(|_, fact| {
+            if fact.device == target.device_id {
+                fact.identity_epoch == current_epoch
+            } else {
+                !fact.device.is_empty()
+            }
+        });
         true
     }
 
@@ -267,7 +321,14 @@ impl UiReferenceState {
     fn fact_by_alias(&self, id: &str, device: &str) -> Option<&Fact> {
         let entry = self.entries.get(id)?;
         let fact = self.desktop.facts.get(id)?;
+        let current_epoch = self
+            .desktop
+            .device_epochs
+            .get(&fact.device)
+            .copied()
+            .unwrap_or(0);
         (entry.sources.contains(&fact.source)
+            && fact.identity_epoch == current_epoch
             && (device.is_empty() || fact.device == device)
             && self
                 .desktop

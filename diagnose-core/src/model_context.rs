@@ -1032,5 +1032,5 @@ mod tests {
 }
 
 mod compatibility;
-pub use compatibility::adopt_compatible_checkpoint;
+pub use compatibility::{adopt_compatible_checkpoint, adopt_compatible_checkpoint_with_archive};
 pub(crate) use compatibility::{group_messages_for_policy, project_portable_replay};

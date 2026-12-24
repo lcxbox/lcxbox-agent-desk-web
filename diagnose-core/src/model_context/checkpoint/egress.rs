@@ -214,7 +214,35 @@ pub fn authorize_context_checkpoint(
     key: &ContextPolicyKey,
     conversation: &[ChatMessage],
 ) -> Result<(), ModelContextError> {
-    authorize_checkpoint(policy, state, key, conversation, &OnceCell::new())
+    authorize_checkpoint(
+        policy,
+        state,
+        key,
+        conversation,
+        0,
+        conversation.len(),
+        &OnceCell::new(),
+    )
+}
+
+/// Cold-archive-aware variant of [`authorize_context_checkpoint`].
+pub fn authorize_context_checkpoint_with_archive(
+    policy: &ModelEgressPolicy,
+    state: &ModelContextState,
+    key: &ContextPolicyKey,
+    conversation: &[ChatMessage],
+    archived_message_count: usize,
+    through_end: usize,
+) -> Result<(), ModelContextError> {
+    authorize_checkpoint(
+        policy,
+        state,
+        key,
+        conversation,
+        archived_message_count,
+        through_end,
+        &OnceCell::new(),
+    )
 }
 
 fn authorize_checkpoint(
@@ -222,6 +250,8 @@ fn authorize_checkpoint(
     state: &ModelContextState,
     key: &ContextPolicyKey,
     conversation: &[ChatMessage],
+    archived_message_count: usize,
+    through_end: usize,
     _history_exports: &OnceCell<HashSet<String>>,
 ) -> Result<(), ModelContextError> {
     let Some(checkpoint) = state
@@ -235,7 +265,13 @@ fn authorize_checkpoint(
     let checkpoint = checkpoint.v1();
     let lineage = checkpoint.lineage.as_ref().ok_or_else(lineage_error)?;
     let canonical = canonical_json(&checkpoint.summary)?;
-    validate_summary_lineage(lineage, &canonical, conversation)?;
+    validate_summary_lineage_with_archive(
+        lineage,
+        &canonical,
+        conversation,
+        archived_message_count,
+        through_end,
+    )?;
     if lineage.derivations.last().is_none_or(|step| {
         step.compressor != checkpoint.compressor
             || step.generation != checkpoint.generation
@@ -271,6 +307,8 @@ pub fn authorize_compression_input(
         &plan.base_state,
         &plan.policy_key,
         conversation,
+        plan.archived_message_count,
+        conversation.len(),
         &history_exports,
     )?;
     let sources = compression_source_bindings(plan, conversation)?;
@@ -395,7 +433,12 @@ pub(super) fn compression_source_bindings(
     if let Some(checkpoint) = prior_checkpoint(plan) {
         let lineage = checkpoint.lineage.as_ref().ok_or_else(lineage_error)?;
         for step in &lineage.derivations {
-            validate_source_bindings(&step.sources, conversation)?;
+            validate_source_bindings_with_archive(
+                &step.sources,
+                conversation,
+                plan.archived_message_count,
+                conversation.len(),
+            )?;
         }
     }
     if ids.is_empty() || ids.len() > MAX_SUMMARY_SOURCES {
@@ -436,33 +479,76 @@ fn validate_source_bindings(
     sources: &[ContextSummarySourceV1],
     conversation: &[ChatMessage],
 ) -> Result<(), ModelContextError> {
+    validate_source_bindings_with_archive(sources, conversation, 0, conversation.len())
+}
+
+fn validate_source_bindings_with_archive(
+    sources: &[ContextSummarySourceV1],
+    conversation: &[ChatMessage],
+    archived_message_count: usize,
+    through_end: usize,
+) -> Result<(), ModelContextError> {
     if sources.is_empty() || sources.len() > MAX_SUMMARY_SOURCES {
         return Err(lineage_error());
     }
     let messages = conversation_index(conversation)?;
+    let covered_end = through_end.min(conversation.len());
+    let covered_ids = (archived_message_count > 0).then(|| {
+        conversation[..covered_end]
+            .iter()
+            .map(|message| message.message_id.as_str())
+            .collect::<HashSet<_>>()
+    });
     let mut previous: Option<&str> = None;
     for source in sources {
         if previous.is_some_and(|id| id >= source.message_id.as_str()) {
             return Err(lineage_error());
         }
-        let message = messages
-            .get(source.message_id.as_str())
-            .ok_or_else(lineage_error)?;
-        if source_binding(&source.message_id, message)? != *source {
-            return Err(lineage_error());
+        match messages.get(source.message_id.as_str()) {
+            Some(message) => {
+                if let Some(covered) = &covered_ids
+                    && !covered.contains(source.message_id.as_str())
+                {
+                    return Err(lineage_error());
+                }
+                if source_binding(&source.message_id, message)? != *source {
+                    return Err(lineage_error());
+                }
+            }
+            None if archived_message_count > 0 => {
+                // Archived source IDs are bound by `source_binding_digest` +
+                // `lineage.envelope` + DB receipt audit; hot suffix IDs are
+                // rejected above.
+                if source.message_id.is_empty() || source.message_id.len() > MAX_SOURCE_ID_BYTES {
+                    return Err(lineage_error());
+                }
+            }
+            None => return Err(lineage_error()),
         }
         previous = Some(&source.message_id);
     }
     Ok(())
 }
 
-pub(super) fn validate_summary_lineage(
+pub(super) fn validate_summary_lineage_with_archive(
     lineage: &ContextSummaryLineageV1,
     canonical: &str,
     conversation: &[ChatMessage],
+    archived_message_count: usize,
+    through_end: usize,
 ) -> Result<(), ModelContextError> {
-    validate_source_bindings(&lineage.sources, conversation)?;
-    validate_summary_derivations(lineage, conversation)?;
+    validate_source_bindings_with_archive(
+        &lineage.sources,
+        conversation,
+        archived_message_count,
+        through_end,
+    )?;
+    validate_summary_derivations_with_archive(
+        lineage,
+        conversation,
+        archived_message_count,
+        through_end,
+    )?;
     lineage.envelope.validate().map_err(|_| lineage_error())?;
     if lineage.envelope.provenance.source_object_id.as_deref()
         != Some(source_binding_digest(&lineage.envelope, &lineage.sources)?.as_str())
@@ -481,6 +567,15 @@ pub fn validate_summary_derivations(
     lineage: &ContextSummaryLineageV1,
     conversation: &[ChatMessage],
 ) -> Result<(), ModelContextError> {
+    validate_summary_derivations_with_archive(lineage, conversation, 0, conversation.len())
+}
+
+pub fn validate_summary_derivations_with_archive(
+    lineage: &ContextSummaryLineageV1,
+    conversation: &[ChatMessage],
+    archived_message_count: usize,
+    through_end: usize,
+) -> Result<(), ModelContextError> {
     let Some(last) = lineage.derivations.last() else {
         return Err(lineage_error());
     };
@@ -489,7 +584,12 @@ pub fn validate_summary_derivations(
     }
     let mut previous_generation: Option<u32> = None;
     for step in &lineage.derivations {
-        validate_source_bindings(&step.sources, conversation)?;
+        validate_source_bindings_with_archive(
+            &step.sources,
+            conversation,
+            archived_message_count,
+            through_end,
+        )?;
         if step.export_authorization_id.trim().is_empty()
             || step.export_authorization_id.len() > 256
             || step.model_output_envelope_id.trim().is_empty()

@@ -16,6 +16,7 @@
 //! rebound on reconnect; the **turn routing** fields (connection / request /
 //! turn id) are transient and rebind each turn.
 
+mod cold_archive;
 #[cfg(test)]
 mod command_exemption_tests;
 #[cfg(test)]
@@ -27,7 +28,12 @@ pub mod steering;
 pub mod stop;
 pub mod task_control_recovery;
 mod wire;
+pub use cold_archive::{
+    ArchivedChunkRef, ArchivedEvidenceSummary, ArchivedHistoryChunk, COLD_CHUNK_TARGET_MESSAGES,
+    ColdArchiveChunk,
+};
 pub use executions::{BackgroundExecution, UnknownExecution};
+pub use wire::{decode_history_chunk, encode_history_chunk};
 
 use std::collections::HashSet;
 
@@ -42,7 +48,7 @@ use crate::context_attachment::{
 use crate::model_context::{ContextNotice, MAX_CONTEXT_NOTICES, ModelContextState};
 use crate::replay::{ReplayDisposition, ReplayUnavailableReason};
 
-pub const CONVERSATION_SCHEMA_VERSION: u16 = 70;
+pub const CONVERSATION_SCHEMA_VERSION: u16 = 71;
 /// Opaque replay is bounded independently from visible transcript text.
 pub const MAX_REPLAY_ENVELOPE_BYTES: usize = 256 * 1024;
 pub const MAX_SESSION_REPLAY_BYTES: usize = 2 * 1024 * 1024;
@@ -718,6 +724,16 @@ pub struct PersistedAgentSession {
     /// an added `#[serde(default)]` field or a removed field stays compatible.
     pub conversation_schema_version: u16,
     pub conversation: Vec<crate::chat::ChatMessage>,
+    /// Number of immutable historical messages archived in `agent_session_history_chunk`.
+    pub archived_message_count: u32,
+    /// Directory of append-only cold history chunks ordered by `chunk_seq`.
+    pub archived_chunks: Vec<ArchivedChunkRef>,
+    /// Immutable summary of the first accepted user question for zero-cold-read listings.
+    pub first_question_summary: Option<String>,
+    /// Cumulative metadata-only evidence counts for archived messages.
+    pub archived_evidence_summary: ArchivedEvidenceSummary,
+    /// Monotonic counter used by `unique_message_id` to prevent collisions across cold/hot history.
+    pub next_unique_message_seq: u64,
     /// Owner-uploaded text attachments bound to user messages in this session.
     pub owner_uploads: Vec<OwnerUploadRef>,
     /// Personal agent data state, frozen only when its first input commits.
@@ -1236,12 +1252,18 @@ impl PersistedAgentSession {
             if !cp.creation_policy.preserve_history {
                 return 0;
             }
-            let Some(from_idx) = self
+            let from_idx = match self
                 .conversation
                 .iter()
                 .position(|m| m.message_id == cp.covered_from_message_id)
-            else {
-                return 0;
+            {
+                Some(idx) => idx,
+                None if self.archived_message_count > 0
+                    && (cp.covered_start_index as usize) < self.archived_message_count as usize =>
+                {
+                    0
+                }
+                None => return 0,
             };
             let Some(through_idx) = self
                 .conversation
@@ -1381,9 +1403,11 @@ impl PersistedAgentSession {
     /// Registers aliases for the history and the stored checkpoint facts.
     /// Returns whether the alias table changed.
     pub(crate) fn observe_references(&mut self) -> Result<bool, desk_agent_protocol::AgentError> {
-        let files = self
-            .ui_references
-            .observe_file_history(&self.conversation, &self.file_scope)?;
+        let files = self.ui_references.observe_file_history_with_archive(
+            &self.conversation,
+            &self.file_scope,
+            self.archived_message_count > 0,
+        )?;
         let evidence = self.agent_role.subagent().is_some()
             && self.ui_references.observe_evidence(&self.conversation)?;
         let history = self.ui_references.observe(&self.conversation)?;
@@ -2041,6 +2065,11 @@ impl PersistedAgentSession {
             surface: AgentSessionSurface::Unknown,
             conversation_schema_version: CONVERSATION_SCHEMA_VERSION,
             conversation: Vec::new(),
+            archived_message_count: 0,
+            archived_chunks: Vec::new(),
+            first_question_summary: None,
+            archived_evidence_summary: ArchivedEvidenceSummary::default(),
+            next_unique_message_seq: 0,
             owner_uploads: Vec::new(),
             agent_data: None,
             focus_epoch: crate::focus_epoch::FocusEpochState::default(),
@@ -3448,8 +3477,8 @@ impl PersistedAgentSession {
     }
 
     /// Whether `message_id` falls within the covered range of any retained
-    /// checkpoint across all policy entries. Covered messages are bound into
-    /// `covered_projection_sha256` and must never be rewritten in place.
+    /// checkpoint across all policy entries. Covered messages must never be
+    /// rewritten in place.
     pub fn is_checkpoint_covered(&self, message_id: &str) -> bool {
         let Some(target_pos) = self
             .conversation
@@ -3458,18 +3487,13 @@ impl PersistedAgentSession {
         else {
             return false;
         };
+        let archived = self.archived_message_count as usize;
+        let logical_target = archived.saturating_add(target_pos);
         self.model_context_state.entries.iter().any(|entry| {
             let Some(checkpoint) = entry.checkpoint.as_ref() else {
                 return false;
             };
             let v1 = checkpoint.v1();
-            let Some(from_pos) = self
-                .conversation
-                .iter()
-                .position(|message| message.message_id == v1.covered_from_message_id)
-            else {
-                return false;
-            };
             let Some(through_pos) = self
                 .conversation
                 .iter()
@@ -3477,21 +3501,39 @@ impl PersistedAgentSession {
             else {
                 return false;
             };
-            target_pos >= from_pos && target_pos <= through_pos
+            let logical_through = archived.saturating_add(through_pos);
+            let logical_from = match self
+                .conversation
+                .iter()
+                .position(|message| message.message_id == v1.covered_from_message_id)
+            {
+                Some(from_pos) => archived.saturating_add(from_pos),
+                None if archived > 0 && (v1.covered_start_index as usize) < archived => {
+                    v1.covered_start_index as usize
+                }
+                None => return false,
+            };
+            logical_target >= logical_from && logical_target <= logical_through
         })
     }
 
-    fn unique_message_id(&self, base: &str) -> String {
-        if self.conversation.iter().all(|m| m.message_id != base) {
+    fn unique_message_id(&mut self, base: &str) -> String {
+        if self.archived_message_count == 0
+            && self.conversation.iter().all(|m| m.message_id != base)
+        {
             return base.to_string();
         }
-        let mut suffix = 2usize;
         loop {
-            let candidate = format!("{base}:{suffix}");
+            self.next_unique_message_seq = self.next_unique_message_seq.saturating_add(1);
+            let candidate = if self.archived_message_count == 0 && self.next_unique_message_seq == 1
+            {
+                format!("{base}:2")
+            } else {
+                format!("{base}:{}", self.next_unique_message_seq)
+            };
             if self.conversation.iter().all(|m| m.message_id != candidate) {
                 return candidate;
             }
-            suffix += 1;
         }
     }
 

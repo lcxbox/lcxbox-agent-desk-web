@@ -1425,7 +1425,7 @@ pub fn preflight_review_capacity(
 
 /// Inputs that must be selected by the server from persisted session, goal,
 /// permission and capability records. The model cannot supply any of them.
-const MAX_REVIEW_RECENT_MESSAGES: usize = 24;
+pub(crate) const MAX_REVIEW_RECENT_MESSAGES: usize = 24;
 /// Review candidates have a finite, deterministic lifetime independent of
 /// the grant TTL. A delayed reviewer must never make a pending request
 /// unreviewable after only a few minutes of device downtime.

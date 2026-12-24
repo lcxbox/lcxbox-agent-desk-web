@@ -60,7 +60,12 @@ impl SignalAgentSessionStore {
             context_usage: session
                 .context_usage_basis
                 .as_ref()
-                .and_then(|basis| basis.usage(&session.conversation))
+                .and_then(|basis| {
+                    basis.usage_with_archive_offset(
+                        &session.conversation,
+                        session.archived_message_count as usize,
+                    )
+                })
                 .map(|mut usage| {
                     usage.latest_model_call = session.latest_model_context.clone();
                     usage

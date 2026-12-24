@@ -708,6 +708,13 @@ async fn delete_expired_session_candidates(
             .filter(agent_exec_task::Column::ConversationId.is_in(run_ids))
             .exec(&txn)
             .await?;
+        let expired_conversation_ids: Vec<String> =
+            rows.iter().map(|row| row.conversation_id.clone()).collect();
+        desk_agent_data_store::history_chunk::delete_for_conversations_on(
+            &txn,
+            &expired_conversation_ids,
+        )
+        .await?;
         let deleted = agent_session::Entity::delete_many()
             .filter(agent_session::Column::Id.is_in(rows.iter().map(|row| row.id)))
             .exec(&txn)
@@ -933,6 +940,7 @@ mod tests {
         for stmt in [
             schema.entity_table(turn_usage::Entity),
             schema.entity_table(agent_session::Entity),
+            schema.entity_table(crate::entity::agent_session_history_chunk::Entity),
             schema.entity_table(agent_exec_task::Entity),
             schema.entity_table(agent_action_item::Entity),
             schema.entity_table(agent_capability_dispatch_outbox::Entity),
@@ -1581,6 +1589,38 @@ mod tests {
         assert_eq!(
             agent_session::Entity::find().all(&db).await.unwrap().len(),
             AGENT_SESSION_BATCH_ROWS as usize
+        );
+    }
+
+    #[tokio::test]
+    async fn expired_session_cleanup_deletes_cold_history_chunks() {
+        let db = cleanup_db().await;
+        seed_session(&db, "expired-cold", days_ago(40), false, None).await;
+        desk_agent_data_store::history_chunk::append_chunk_on(
+            &db,
+            desk_agent_data_store::history_chunk::NewHistoryChunk {
+                conversation_id: "expired-cold".into(),
+                actor_id: "actor".into(),
+                chunk_seq: 0,
+                start_index: 0,
+                message_count: 32,
+                first_message_id: "m0".into(),
+                last_message_id: "m31".into(),
+                chunk_json: "{}".into(),
+                created_at_ms: 1_700_000_000_000,
+            },
+        )
+        .await
+        .unwrap();
+        let (_, deleted) = cleanup_agent_sessions(&db, days_ago(30), now())
+            .await
+            .unwrap();
+        assert_eq!(deleted, 1);
+        assert!(
+            desk_agent_data_store::history_chunk::load_all_chunks_on(&db, "expired-cold")
+                .await
+                .unwrap()
+                .is_empty()
         );
     }
 }

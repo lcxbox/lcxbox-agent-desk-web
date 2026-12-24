@@ -12,6 +12,10 @@ pub struct ContextUsageBasis {
     request_budget: Option<ContextRequestBudget>,
     retained_ids: Vec<String>,
     retained_costs: Vec<(String, String, usize, usize)>,
+    /// Per-entry `is_tool` classification aligned with `retained_costs` so
+    /// archived retained messages keep exact breakdown accounting without cold reads.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    retained_is_tool: Vec<bool>,
     synthetic_bytes: usize,
     observed_len: usize,
     observed_tail_id: Option<String>,
@@ -78,13 +82,48 @@ fn source_digest(message: &ChatMessage) -> String {
 }
 
 impl ContextUsageBasis {
+    /// The message ID anchoring the latest observation (kept hot by anchor 12).
+    pub fn observed_tail_id(&self) -> Option<&str> {
+        self.observed_tail_id.as_deref()
+    }
+
     pub fn observe(
         history: &[ChatMessage],
         projected: &[ChatMessage],
         policy: &PinnedContextPolicy,
     ) -> Self {
+        Self::observe_with_archive_offset(history, projected, policy, 0)
+    }
+
+    pub fn observe_with_archive_offset(
+        history: &[ChatMessage],
+        projected: &[ChatMessage],
+        policy: &PinnedContextPolicy,
+        archived_message_count: usize,
+    ) -> Self {
         let ids: std::collections::HashSet<_> =
             history.iter().map(|m| m.message_id.as_str()).collect();
+        let mut retained_costs = Vec::new();
+        let mut retained_is_tool = Vec::new();
+        for m in projected
+            .iter()
+            .filter(|m| ids.contains(m.message_id.as_str()))
+        {
+            if let Some(source) = history
+                .iter()
+                .find(|source| source.message_id == m.message_id)
+            {
+                retained_costs.push((
+                    m.message_id.clone(),
+                    source_digest(source),
+                    model_context_cost(m),
+                    crate::trim::model_replay_cost(m),
+                ));
+                retained_is_tool.push(
+                    source.role == crate::chat::ChatRole::Tool || !source.tool_calls.is_empty(),
+                );
+            }
+        }
         Self {
             wire_snapshot: None,
             limit_bytes: policy.history_context_bytes(),
@@ -94,29 +133,14 @@ impl ContextUsageBasis {
                 .filter(|m| ids.contains(m.message_id.as_str()))
                 .map(|m| m.message_id.clone())
                 .collect(),
-            retained_costs: projected
-                .iter()
-                .filter(|m| ids.contains(m.message_id.as_str()))
-                .filter_map(|m| {
-                    history
-                        .iter()
-                        .find(|source| source.message_id == m.message_id)
-                        .map(|source| {
-                            (
-                                m.message_id.clone(),
-                                source_digest(source),
-                                model_context_cost(m),
-                                crate::trim::model_replay_cost(m),
-                            )
-                        })
-                })
-                .collect(),
+            retained_costs,
+            retained_is_tool,
             synthetic_bytes: projected
                 .iter()
                 .filter(|m| !ids.contains(m.message_id.as_str()))
                 .map(model_context_cost)
                 .sum(),
-            observed_len: history.len(),
+            observed_len: archived_message_count.saturating_add(history.len()),
             observed_tail_id: history.last().map(|m| m.message_id.clone()),
         }
     }
@@ -155,18 +179,37 @@ impl ContextUsageBasis {
     /// The next step may choose different tools/overhead, so this is not a promise
     /// that the same number of user-entered bytes will fit on the next request.
     pub fn usage(&self, history: &[ChatMessage]) -> Option<ContextUsage> {
-        if self.limit_bytes == 0
-            || history.len() < self.observed_len
-            || self
-                .observed_len
-                .checked_sub(1)
-                .and_then(|i| history.get(i))
-                .map(|m| &m.message_id)
-                != self.observed_tail_id.as_ref()
-        {
+        self.usage_with_archive_offset(history, 0)
+    }
+
+    /// Cold-archive-aware variant of [`Self::usage`]. `observed_len` is a logical
+    /// total length (`archived_message_count + hot_len`). Retained messages that
+    /// have already moved to cold chunks are accounted from their cached snapshot
+    /// costs with zero cold reads.
+    pub fn usage_with_archive_offset(
+        &self,
+        history: &[ChatMessage],
+        archived_message_count: usize,
+    ) -> Option<ContextUsage> {
+        let logical_len = archived_message_count.saturating_add(history.len());
+        if self.limit_bytes == 0 || logical_len < self.observed_len {
             return None;
         }
-        let ids: std::collections::HashSet<_> = self.retained_ids.iter().collect();
+        let observed_tail = self
+            .observed_len
+            .checked_sub(1)
+            .and_then(|idx| idx.checked_sub(archived_message_count))
+            .and_then(|hot_idx| history.get(hot_idx))
+            .map(|m| &m.message_id);
+        if self.observed_len > 0 && observed_tail != self.observed_tail_id.as_ref() {
+            return None;
+        }
+        if self.observed_len == 0 && self.observed_tail_id.is_some() {
+            return None;
+        }
+        let ids: std::collections::HashSet<&str> =
+            self.retained_ids.iter().map(String::as_str).collect();
+        let mut seen_hot: std::collections::HashSet<&str> = std::collections::HashSet::new();
         let mut breakdown = ContextUsageBreakdown {
             projected_bytes: self.synthetic_bytes,
             ..Default::default()
@@ -175,13 +218,17 @@ impl ContextUsageBasis {
         let mut source_changed = false;
         let display = crate::goal_projection::display_summary_ids(history);
         for (_, message) in history.iter().enumerate().filter(|(i, m)| {
-            ids.contains(&m.message_id)
-                || (*i >= self.observed_len && !display.contains(&m.message_id))
+            ids.contains(m.message_id.as_str())
+                || (archived_message_count.saturating_add(*i) >= self.observed_len
+                    && !display.contains(&m.message_id))
         }) {
+            if ids.contains(message.message_id.as_str()) {
+                seen_hot.insert(message.message_id.as_str());
+            }
             let prepared = self.retained_costs.iter().find(|(id, digest, _, _)| {
                 id == &message.message_id && digest == &source_digest(message)
             });
-            if ids.contains(&message.message_id) && prepared.is_none() {
+            if ids.contains(message.message_id.as_str()) && prepared.is_none() {
                 source_changed = true;
             }
             let cost =
@@ -199,6 +246,22 @@ impl ContextUsageBasis {
                 };
             *category = category.checked_add(cost.checked_sub(replay)?)?;
             used_bytes = used_bytes.checked_add(cost)?;
+        }
+        // Account retained messages that have already been archived to cold chunks
+        // directly from their observed snapshot costs (zero cold reads, no drop/underflow).
+        for (idx, (id, _, cost, replay)) in self.retained_costs.iter().enumerate() {
+            if seen_hot.contains(id.as_str()) {
+                continue;
+            }
+            let is_tool = self.retained_is_tool.get(idx).copied().unwrap_or(false);
+            breakdown.replay_bytes = breakdown.replay_bytes.checked_add(*replay)?;
+            let category = if is_tool {
+                &mut breakdown.tools_bytes
+            } else {
+                &mut breakdown.messages_bytes
+            };
+            *category = category.checked_add(cost.checked_sub(*replay)?)?;
+            used_bytes = used_bytes.checked_add(*cost)?;
         }
         if let Some(snapshot) = &self.wire_snapshot {
             used_bytes = usize::try_from(
@@ -218,7 +281,7 @@ impl ContextUsageBasis {
                 .map(|snapshot| snapshot.context_bytes),
             history_is_estimated: self.wire_snapshot.is_none()
                 || source_changed
-                || history.len() != self.observed_len,
+                || logical_len != self.observed_len,
             latest_model_call: None,
             used_bytes,
             limit_bytes: self.limit_bytes,

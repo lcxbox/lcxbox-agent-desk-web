@@ -1959,11 +1959,12 @@ async fn prepare_model_context(
             )
             .await);
         }
-        let compatible_state = crate::model_context::adopt_compatible_checkpoint(
+        let compatible_state = crate::model_context::adopt_compatible_checkpoint_with_archive(
             &session.model_context_state,
             &session.model_conversation(),
             &planning_policy,
             deps.model.model_egress_policy()?.as_ref(),
+            session.archived_message_count as usize,
         )
         .map_err(model_context_error)?;
         let floor = compatible_state
@@ -2023,13 +2024,14 @@ async fn prepare_model_context(
                     measured = true;
                     Ok(plan)
                 }
-                None => crate::model_context::plan_for_request(
+                None => crate::model_context::plan_for_request_with_archive(
                     &session.model_conversation(),
                     &compatible_state,
                     &planning_policy,
                     session.version,
                     options,
                     Some(template),
+                    session.archived_message_count as usize,
                 ),
             },
             Err(error) => Err(error),

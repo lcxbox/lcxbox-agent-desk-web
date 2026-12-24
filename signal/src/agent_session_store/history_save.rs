@@ -6,6 +6,7 @@ use crate::agent_data_store::{self, AgentStoreError};
 use desk_agent_protocol::ai_agent::history::HistoryAdmission;
 use sea_orm::ConnectionTrait;
 
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn with_history(
     db: &DatabaseConnection,
     session: &PersistedAgentSession,
@@ -14,6 +15,7 @@ pub(super) async fn with_history(
     now: sea_orm::prelude::DateTimeUtc,
     lease_deadline: Option<sea_orm::prelude::DateTimeUtc>,
     task_status_event: Option<&TaskStatusUpdatedEvent>,
+    pending_chunks: &[desk_diagnose_core::session::ColdArchiveChunk],
 ) -> Result<sea_orm::UpdateResult, AgentError> {
     let txn = crate::db::begin_write(db, agent_session::Entity)
         .await
@@ -52,6 +54,12 @@ pub(super) async fn with_history(
     if result.rows_affected != 1 {
         txn.rollback().await.map_err(history_error)?;
         return Ok(result);
+    }
+    if !pending_chunks.is_empty() {
+        desk_diagnose_core::future::boxed(|| {
+            super::append_cold_chunks_on(&txn, session, pending_chunks)
+        })
+        .await?;
     }
     desk_agent_data_store::snapshot_input::close(&txn, session)
         .await

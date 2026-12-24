@@ -457,7 +457,7 @@ impl Serialize for CompactContextCheckpointV1<'_> {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeStruct;
         let v1 = self.0;
-        let mut s = serializer.serialize_struct("ContextCheckpointV1", 12)?;
+        let mut s = serializer.serialize_struct("ContextCheckpointV1", 14)?;
         s.serialize_field("generation", &v1.generation)?;
         s.serialize_field("policy_key", &v1.policy_key)?;
         s.serialize_field("creation_policy", &v1.creation_policy)?;
@@ -467,6 +467,10 @@ impl Serialize for CompactContextCheckpointV1<'_> {
             "summary_omitted_through_message_id",
             &v1.summary_omitted_through_message_id,
         )?;
+        s.serialize_field("covered_start_index", &v1.covered_start_index)?;
+        if let Some(omitted_idx) = v1.summary_omitted_through_index {
+            s.serialize_field("summary_omitted_through_index", &omitted_idx)?;
+        }
         s.serialize_field("covered_message_count", &v1.covered_message_count)?;
         s.serialize_field("summary", &v1.summary)?;
         s.serialize_field("summary_model_context_cost", &v1.summary_model_context_cost)?;
@@ -591,6 +595,13 @@ struct WireSessionRef<'a> {
     surface: AgentSessionSurface,
     conversation_schema_version: u16,
     conversation: CompactConversation<'a>,
+    archived_message_count: u32,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    archived_chunks: &'a Vec<ArchivedChunkRef>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    first_question_summary: &'a Option<String>,
+    archived_evidence_summary: ArchivedEvidenceSummary,
+    next_unique_message_seq: u64,
     owner_uploads: &'a Vec<OwnerUploadRef>,
     agent_data: &'a Option<Box<crate::ai_agent::data_control::AgentDataSession>>,
     ui_references: &'a crate::ui_references::UiReferenceState,
@@ -710,6 +721,11 @@ struct WireAccum {
     surface: Option<AgentSessionSurface>,
     conversation_schema_version: Option<u16>,
     conversation: Option<Vec<ChatMessage>>,
+    archived_message_count: Option<u32>,
+    archived_chunks: Option<Vec<ArchivedChunkRef>>,
+    first_question_summary: Option<Option<String>>,
+    archived_evidence_summary: Option<ArchivedEvidenceSummary>,
+    next_unique_message_seq: Option<u64>,
     owner_uploads: Option<Vec<OwnerUploadRef>>,
     agent_data: Option<Option<Box<crate::ai_agent::data_control::AgentDataSession>>>,
     ui_references: Option<crate::ui_references::UiReferenceState>,
@@ -850,6 +866,27 @@ fn read_wire_group_1<'de, A: serde::de::MapAccess<'de>>(
             map,
         )?,
         "conversation" => set_slot(&mut acc.conversation, "conversation", map)?,
+        "archived_message_count" => set_slot(
+            &mut acc.archived_message_count,
+            "archived_message_count",
+            map,
+        )?,
+        "archived_chunks" => set_slot(&mut acc.archived_chunks, "archived_chunks", map)?,
+        "first_question_summary" => set_slot(
+            &mut acc.first_question_summary,
+            "first_question_summary",
+            map,
+        )?,
+        "archived_evidence_summary" => set_slot(
+            &mut acc.archived_evidence_summary,
+            "archived_evidence_summary",
+            map,
+        )?,
+        "next_unique_message_seq" => set_slot(
+            &mut acc.next_unique_message_seq,
+            "next_unique_message_seq",
+            map,
+        )?,
         "owner_uploads" => set_slot(&mut acc.owner_uploads, "owner_uploads", map)?,
         "agent_data" => set_slot(&mut acc.agent_data, "agent_data", map)?,
         _ => return Ok(false),
@@ -1069,6 +1106,11 @@ fn build_wire_ref<'a>(
             messages: &session.conversation,
             overrides: message_overrides,
         },
+        archived_message_count: session.archived_message_count,
+        archived_chunks: &session.archived_chunks,
+        first_question_summary: &session.first_question_summary,
+        archived_evidence_summary: session.archived_evidence_summary,
+        next_unique_message_seq: session.next_unique_message_seq,
         owner_uploads: &session.owner_uploads,
         agent_data: &session.agent_data,
         ui_references,
@@ -1258,6 +1300,11 @@ fn finish_wire_accum(acc: Box<WireAccum>) -> Result<Box<PersistedAgentSession>, 
         surface: acc.surface.unwrap_or_default(),
         conversation_schema_version: acc.conversation_schema_version.unwrap_or_default(),
         conversation: acc.conversation.ok_or("missing field `conversation`")?,
+        archived_message_count: acc.archived_message_count.unwrap_or_default(),
+        archived_chunks: acc.archived_chunks.unwrap_or_default(),
+        first_question_summary: acc.first_question_summary.unwrap_or_default(),
+        archived_evidence_summary: acc.archived_evidence_summary.unwrap_or_default(),
+        next_unique_message_seq: acc.next_unique_message_seq.unwrap_or_default(),
         owner_uploads: acc.owner_uploads.ok_or("missing field `owner_uploads`")?,
         agent_data: acc.agent_data.ok_or("missing field `agent_data`")?,
         ui_references: acc.ui_references.ok_or("missing field `ui_references`")?,
@@ -1384,6 +1431,7 @@ pub(super) fn encode_storage(
     // 1. Apply sparse replay evictions and image stripping (must run BEFORE building
     // the envelope dictionary because `remove_image` updates `message.data_envelope`).
     let mut message_overrides: BTreeMap<usize, ChatMessage> = BTreeMap::new();
+    let mut evicted_thinking_ids: HashSet<&str> = HashSet::new();
     for index in session.replay_evictions(0) {
         let mut msg = session.conversation[index].clone();
         let source_context_key = msg
@@ -1395,6 +1443,7 @@ pub(super) fn encode_storage(
             source_context_key,
             reason: ReplayUnavailableReason::EvictedByStorageLimit,
         });
+        evicted_thinking_ids.insert(session.conversation[index].message_id.as_str());
         message_overrides.insert(index, msg);
     }
     for (index, original) in session.conversation.iter().enumerate() {
@@ -1407,6 +1456,8 @@ pub(super) fn encode_storage(
     }
 
     // 2. Project ui_references (observe_evidence -> observe_file_history -> protected -> retain).
+    // When archived messages exist, destructive retirement runs exclusively in
+    // `take_cold_archive_chunk` so regular hot saves never strip cold-linked state.
     let mut ui_references = session.ui_references.clone();
     if session.agent_role.subagent().is_some() {
         ui_references
@@ -1414,31 +1465,43 @@ pub(super) fn encode_storage(
             .map_err(|error| <serde_json::Error as serde::ser::Error>::custom(error.message))?;
     }
     ui_references
-        .observe_file_history(&session.conversation, &session.file_scope)
+        .observe_file_history_with_archive(
+            &session.conversation,
+            &session.file_scope,
+            session.archived_message_count > 0,
+        )
         .map_err(|error| <serde_json::Error as serde::ser::Error>::custom(error.message))?;
     let source_ids: BTreeSet<String> = session
         .conversation
         .iter()
         .map(|message| message.message_id.clone())
         .collect();
-    let protected = session.protected_references_with_ui(&ui_references);
-    ui_references.retain_sources(&source_ids, &protected);
+    if session.archived_message_count == 0 {
+        let protected = session.protected_references_with_ui(&ui_references);
+        ui_references.retain_sources(&source_ids, &protected);
+    }
 
     // 3. Borrowed thinking_prefix filtering without cloning message ids.
+    // Cold archival already drops archived message keys from `thinking_prefix`,
+    // and any message evicted by the 2 MiB replay ceiling is dropped here too.
     let source_refs: HashSet<&str> = source_ids.iter().map(String::as_str).collect();
     let thinking_prefix = CompactThinkingPrefix {
         bindings: session
             .thinking_prefix
             .bindings
             .iter()
-            .filter(|(id, _)| source_refs.contains(id.as_str()))
+            .filter(|(id, _)| {
+                source_refs.contains(id.as_str()) && !evicted_thinking_ids.contains(id.as_str())
+            })
             .map(|(k, v)| (k.as_str(), v.as_str()))
             .collect(),
         invalidated: session
             .thinking_prefix
             .invalidated
             .iter()
-            .filter(|id| source_refs.contains(id.as_str()))
+            .filter(|id| {
+                source_refs.contains(id.as_str()) && !evicted_thinking_ids.contains(id.as_str())
+            })
             .map(String::as_str)
             .collect(),
     };
@@ -1488,6 +1551,138 @@ pub(super) fn encode_storage(
         &codec,
     );
     serialize_wire_ref_string(wire)
+}
+
+/// Compact wire format for one append-only cold history chunk.
+#[derive(Serialize)]
+struct ColdHistoryChunkWireRef<'a> {
+    schema_version: u16,
+    messages: CompactConversation<'a>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    envelope_id_table: &'a Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    envelope_source_runs: &'a Vec<Vec<[u32; 2]>>,
+}
+
+#[derive(Deserialize)]
+struct ColdHistoryChunkWireOwned {
+    schema_version: u16,
+    messages: Vec<ChatMessage>,
+    #[serde(default)]
+    envelope_id_table: Vec<String>,
+    #[serde(default)]
+    envelope_source_runs: Vec<Vec<[u32; 2]>>,
+}
+
+/// Encode an immutable cold history chunk using the shared ordered dictionary
+/// and run-length `source_envelope_ids` codec.
+pub fn encode_history_chunk(messages: &[ChatMessage]) -> Result<String, serde_json::Error> {
+    let mut codec = EnvelopeIdCodec::new();
+    for message in messages {
+        codec.collect_message(message);
+    }
+    let empty_overrides = BTreeMap::new();
+    let wire = ColdHistoryChunkWireRef {
+        schema_version: CONVERSATION_SCHEMA_VERSION,
+        messages: CompactConversation {
+            messages,
+            overrides: &empty_overrides,
+        },
+        envelope_id_table: &codec.table,
+        envelope_source_runs: &codec.runs,
+    };
+    serde_json::to_string(&wire)
+}
+
+/// Decode one immutable cold history chunk, enforcing schema version and
+/// bounded run-length hydration (no inline `source_envelope_ids`).
+pub fn decode_history_chunk(chunk_json: &str) -> Result<Vec<ChatMessage>, SessionDecodeError> {
+    let mut decoded: ColdHistoryChunkWireOwned = serde_json::from_str(chunk_json)?;
+    if decoded.schema_version != CONVERSATION_SCHEMA_VERSION {
+        return Err(SessionDecodeError::UnsupportedVersion(u64::from(
+            decoded.schema_version,
+        )));
+    }
+    hydrate_message_envelopes(
+        &mut decoded.messages,
+        &decoded.envelope_id_table,
+        &decoded.envelope_source_runs,
+    )
+    .map_err(|err| {
+        SessionDecodeError::Json(<serde_json::Error as serde::de::Error>::custom(err))
+    })?;
+    Ok(decoded.messages)
+}
+
+fn hydrate_message_envelopes(
+    messages: &mut [ChatMessage],
+    table: &[String],
+    runs: &[Vec<[u32; 2]>],
+) -> Result<(), &'static str> {
+    let mut slot_index = 0usize;
+    let mut total_bytes = 0usize;
+    let mut restore = |env: &mut DataEnvelope| -> Result<(), &'static str> {
+        if !env.provenance.source_envelope_ids.is_empty() {
+            return Err("unexpected inline source_envelope_ids in compacted history chunk");
+        }
+        let Some(ranges) = runs.get(slot_index) else {
+            return Err("missing envelope_source_runs slot in compacted history chunk");
+        };
+        slot_index += 1;
+        if ranges.is_empty() {
+            return Ok(());
+        }
+        let mut count = 0usize;
+        for &[start, end] in ranges {
+            if start > end || (end as usize) >= table.len() {
+                return Err("envelope_source_runs ordinal out of bounds");
+            }
+            let span = (end as usize) - (start as usize) + 1;
+            count = count
+                .checked_add(span)
+                .filter(|c| *c <= table.len())
+                .ok_or("envelope_source_runs expansion exceeds dictionary size")?;
+            for item in &table[(start as usize)..=(end as usize)] {
+                total_bytes = total_bytes
+                    .checked_add(item.len())
+                    .filter(|b| *b <= MAX_SOURCE_LINEAGE_BYTES)
+                    .ok_or("envelope_source_runs expansion exceeds lineage byte bound")?;
+            }
+        }
+        let mut ids = Vec::with_capacity(count);
+        for &[start, end] in ranges {
+            for item in &table[(start as usize)..=(end as usize)] {
+                ids.push(item.clone());
+            }
+        }
+        env.provenance.source_envelope_ids = ids;
+        Ok(())
+    };
+    for msg in messages {
+        if let Some(env) = &mut msg.data_envelope {
+            restore(env)?;
+        }
+        for root in &mut msg.stored_roots {
+            restore(&mut root.label)?;
+        }
+        if let Some(read) = &mut msg.attachment_read
+            && let Some(env) = &mut read.original_envelope
+        {
+            restore(env)?;
+        }
+        if let Some(raw) = &mut msg.raw_result {
+            if let Some(env) = &mut raw.original_envelope {
+                restore(env)?;
+            }
+            if let Some(env) = &mut raw.envelope {
+                restore(env)?;
+            }
+        }
+    }
+    if slot_index != runs.len() {
+        return Err("envelope_source_runs slot count mismatch");
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1779,6 +1974,8 @@ mod tests {
                 covered_from_message_id: "m0".into(),
                 covered_through_message_id: "m1".into(),
                 summary_omitted_through_message_id: None,
+                covered_start_index: 0,
+                summary_omitted_through_index: None,
                 covered_message_count: 2,
                 summary: ContextSummaryV1::default(),
                 summary_model_context_cost: 0,

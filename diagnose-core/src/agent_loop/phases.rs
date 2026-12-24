@@ -2250,11 +2250,13 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                         })
                         .cloned()
                         .collect::<Vec<_>>();
-                    let mut basis = crate::context_usage::ContextUsageBasis::observe(
-                        &session.conversation,
-                        &projected_history,
-                        &usage_policy,
-                    );
+                    let mut basis =
+                        crate::context_usage::ContextUsageBasis::observe_with_archive_offset(
+                            &session.conversation,
+                            &projected_history,
+                            &usage_policy,
+                            session.archived_message_count as usize,
+                        );
                     if let Some(prepared) = &preparation {
                         let overhead = usage_policy.request_overhead_bytes;
                         let base = base_preparation.as_ref().unwrap_or(prepared);
@@ -2340,7 +2342,7 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                         .unwrap_or(u64::MAX),
                         authorized_provider_tool_count: u64::try_from(raw_provider_exposed.len())
                             .unwrap_or(u64::MAX),
-                        conversation_message_count: u64::try_from(session.conversation.len())
+                        conversation_message_count: u64::try_from(session.total_message_count())
                             .unwrap_or(u64::MAX),
                         session_snapshot_json_bytes: u64::try_from(
                             serde_json::to_vec(session)
