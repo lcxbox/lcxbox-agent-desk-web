@@ -192,3 +192,31 @@ it('displays file_name for owner uploads, uses it on download, and shows evicted
     view.rerender(<AgentAttachments sessionId="run-evicted" attachmentIds={['att-upload-1']} open onOpenChange={() => {}} showTrigger={false} />);
     await screen.findByText(new RegExp(key('evicted')));
 });
+
+it('falls back to .webp extension when downloading an unnamed webp image attachment', async () => {
+    const webpImage = {
+        ...item,
+        attachment_id: 'att-webp-1',
+        origin: 'owner_upload',
+        tool_call_id: null,
+        file_name: null,
+        part: 'upload',
+        kind: 'image',
+        media_type: 'image/webp',
+        status: 'available',
+    };
+    vi.mocked(listAgentAttachments).mockResolvedValue({
+        ...listing(),
+        data: { ...listing().data, attachments: [webpImage] },
+    });
+    vi.mocked(getAgentAttachment).mockResolvedValue(new Blob([new Uint8Array([1, 2, 3])], { type: 'application/octet-stream' }));
+    const clicked: string[] = [];
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+        clicked.push(this.download);
+    });
+
+    render(<AgentAttachments sessionId="run-webp" attachmentIds={['att-webp-1']} open onOpenChange={() => {}} showTrigger={false} />);
+    await screen.findByRole('button', { name: key('download') });
+    fireEvent.click(screen.getByRole('button', { name: key('download') }));
+    await waitFor(() => expect(clicked).toEqual(['attachment.webp']));
+});

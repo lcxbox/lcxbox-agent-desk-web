@@ -28,7 +28,7 @@ pub fn verify(render: impl Fn(&ModelRequest) -> Value) {
         ],
     );
     let mut picture = ChatMessage::tool_result("t1", "pic", "picture");
-    picture.image_data_url = Some("data:image/jpeg;base64,AQID".into());
+    picture.image_data_urls = vec!["data:image/jpeg;base64,AQID".into()];
     let mut request = ModelRequest::text_only(
         vec![
             assistant,

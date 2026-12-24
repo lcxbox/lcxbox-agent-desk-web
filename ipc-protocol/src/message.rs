@@ -294,6 +294,12 @@ pub enum ServiceToWorker {
     /// [`WorkerToService::LocaleApplied`].
     SetLocale(SetLocalePayload),
 
+    /// Daemon → session-user worker notification that the configured root
+    /// directory for AI conversation device uploads changed. Best effort: the
+    /// worker mirrors it into its live settings copy, and central directory
+    /// resolution also carries the authoritative snapshot per request.
+    SetAgentSessionUploadDir(SetAgentSessionUploadDirPayload),
+
     // ---------- Security policy (event pipe) ----------
     /// Daemon → worker: the host security policy, as the daemon now holds it.
     ///

@@ -634,6 +634,8 @@ async fn queued_owner_input_roundtrip(workbench: bool, delete_workbench: bool, w
                 entered_secret_refs: Vec::new(),
                 upload_ids: Vec::new(),
                 explicit_skills: Vec::new(),
+                device_upload_inputs: Vec::new(),
+                verified_device_uploads: Vec::new(),
             };
             SignalAgentRunEventStore::new(db.clone())
                 .admit_user_input(
@@ -1821,6 +1823,8 @@ async fn run_selected_command(finish: SelectedCommandFinish) {
             entered_secret_refs: Vec::new(),
             upload_ids: Vec::new(),
             explicit_skills: Vec::new(),
+            device_upload_inputs: Vec::new(),
+            verified_device_uploads: Vec::new(),
         };
         let request_id = if retired {
             None
@@ -3635,7 +3639,7 @@ async fn run_selected_device_reads(scenario: SelectedReadScenario) {
                     .await
                     .unwrap();
             assert_eq!(image.frame.device_id, target);
-            assert!(image.restore(&pixels).unwrap().image_data_url.is_some());
+            assert!(image.restore(&pixels).unwrap().has_images());
             // The stored screenshot is registered under a session alias.
             assert_eq!(frame.evidence_id.len(), 26, "{}", frame.evidence_id);
             let references = serde_json::to_value(&saved.ui_references).unwrap();
@@ -3806,6 +3810,7 @@ async fn respond_to_selected_desktop(
                     object_kind: ObjectKind::Directory,
                     expires_at: String::new(),
                 },
+                verified_files: Vec::new(),
             }),
             None,
         )

@@ -38,7 +38,7 @@ async fn try_generate(
                     envelope.provenance.source_provider_id == "ai-agent-user"
                 })
         })
-        .filter(|message| !message.text.trim().is_empty() && message.image_data_url.is_none())
+        .filter(|message| !message.text.trim().is_empty() && message.image_data_urls.is_empty())
     else {
         return Ok(());
     };

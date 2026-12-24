@@ -25,7 +25,8 @@ export interface UploadRequest {
     type: 'upload_request';
     transfer_id: string;
     target_dir?: string;
-    target_location?: 'downloads';
+    target_location?: 'downloads' | 'agent_session';
+    session_key?: string;
     file_name: string;
     file_size: number;
     chunk_size: number;

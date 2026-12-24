@@ -70,7 +70,7 @@ fn redundant(input: &Input<'_>, message: &ChatMessage) -> Option<Redundancy> {
         || message.tool_ok != Some(true)
         || message.tool_status != Some(ToolStatus::Completed)
         || message.authorization.is_some()
-        || message.image_data_url.is_some()
+        || !message.image_data_urls.is_empty()
         || message.background_task_id.is_some()
         || !message.stored_roots.is_empty()
         || message.attachment_read.is_some()

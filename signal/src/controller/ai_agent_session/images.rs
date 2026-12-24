@@ -20,6 +20,29 @@ pub async fn list_agent_images(
         Err(_) => Ok(not_accessible()),
     }
 }
+pub(super) async fn read_image_on(
+    db: &crate::config::connection::DatabaseConnection,
+    actor: &str,
+    session: &str,
+    id: &str,
+) -> HttpResponse {
+    match crate::agent_attachment_store::read(db, session, actor, id, true).await {
+        Ok(part)
+            if part.metadata.kind
+                == desk_diagnose_core::conversation_attachment::ContentKind::Image
+                && part.metadata.availability
+                    == desk_diagnose_core::conversation_attachment::Availability::Available =>
+        {
+            HttpResponse::Ok()
+                .insert_header(("Cache-Control", "private, no-store"))
+                .insert_header(("X-Content-Type-Options", "nosniff"))
+                .content_type(part.metadata.media_type)
+                .body(part.content)
+        }
+        _ => HttpResponse::NotFound().finish(),
+    }
+}
+
 #[utoipa::path(tag = TAG, params(
     ("session" = String, Query), ("attachment" = String, Query)),
     responses((status = 200, description = "Stored image bytes", content_type = "image/png", body = AgentImageBytes), (status = 404)))]
@@ -32,20 +55,7 @@ pub async fn get_agent_image(
     let Some(id) = query.attachment.as_deref() else {
         return Ok(HttpResponse::NotFound().finish());
     };
-    match crate::agent_image_store::read(db, &query.session, &actor, Some(id), None).await {
-        Ok((attachment, pixels)) => Ok(HttpResponse::Ok()
-            .insert_header(("Cache-Control", "private, no-store"))
-            .insert_header(("X-Content-Type-Options", "nosniff"))
-            .content_type(
-                attachment
-                    .frame
-                    .media_type
-                    .as_deref()
-                    .unwrap_or("application/octet-stream"),
-            )
-            .body(pixels)),
-        Err(_) => Ok(HttpResponse::NotFound().finish()),
-    }
+    Ok(read_image_on(db, &actor, &query.session, id).await)
 }
 #[utoipa::path(tag = TAG, params(
     ("session" = String, Query), ("attachment" = String, Query)),

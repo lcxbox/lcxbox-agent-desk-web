@@ -14,7 +14,7 @@ Fixed-device and multi-device conversations both support temporary chats. Follow
 
 See [Long-term Memory](/features/agent-memory) for personalization, memory and history search.
 
-Built-in diagnostics cover system information, processes, listening ports, service status and the container list. For system events, you can provide a relevant log file. If the device blocks commands and no other logs are available, the agent may be unable to check those events.
+Built-in diagnostics cover system information, processes, listening ports, service status and the container list. For system events or UI issues, you can attach text log files or images in the main composer (up to 4 images per message for vision-capable models; pixels are not stored in conversation state), or stream arbitrary large files directly to the target device's isolated session directory for local processing; uploaded images and files are treated as untrusted data, never as instructions or authorization. If the device blocks commands and no other logs are available, the agent may be unable to check those events.
 
 ::: info Under a shared access code
 When you connect by an [access code](/guide/access-codes) rather than as the owner, the session is capability-scoped. Device-side AI, including owner free-form command admission, is available only to the device owner.

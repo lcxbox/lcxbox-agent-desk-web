@@ -121,7 +121,7 @@ pub(super) fn validate_destination(
         let recovered_image = session.trigger_origin
             == desk_diagnose_core::session::TriggerOrigin::ScheduledTask
             && original.output.image_data_url.is_some()
-            && existing.image_data_url.is_none()
+            && existing.image_data_urls.is_empty()
             && existing.text
                 == desk_diagnose_core::image_input::recovered_result_text(
                     &original.output.content,
@@ -134,7 +134,8 @@ pub(super) fn validate_destination(
                     existing,
                     &original.output.content,
                     Some(&original.receipt.envelope),
-                ) || existing.image_data_url != original.output.image_data_url))
+                ) || existing.image_data_urls.as_slice()
+                    != original.output.image_data_url.as_slice()))
             || (existing.raw_result.is_none()
                 && existing.data_envelope.as_ref() != Some(&original.receipt.envelope))
             || existing.tool_call_id.as_deref() != Some(call)

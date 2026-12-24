@@ -2055,7 +2055,7 @@ pub(super) fn canonical_stored_message(
 ) -> Result<ChatMessage, ModelContextError> {
     let mut canonical = crate::conversation_attachment::model_read::canonical_source(message)
         .map_err(|error| ModelContextError::InvalidCheckpoint(error.message))?;
-    if canonical.image_data_url.is_some() {
+    if !canonical.image_data_urls.is_empty() {
         crate::image_input::remove_image(&mut canonical);
     }
     canonical.sent_model_output = None;
@@ -2267,7 +2267,7 @@ fn build_compression_input_for_range(
 }
 
 fn has_omitted_image(message: &ChatMessage) -> bool {
-    message.image_data_url.is_some()
+    message.has_images()
         || message
             .text
             .contains(crate::image_input::IMAGE_NOT_RETAINED_PLACEHOLDER)
@@ -2281,7 +2281,7 @@ fn has_omitted_image(message: &ChatMessage) -> bool {
 }
 
 fn project_message(message: &ChatMessage) -> CompressionMessageV1 {
-    let omitted_image = if let Some(data_url) = message.image_data_url.as_ref() {
+    let omitted_image = if let Some(data_url) = message.image_data_urls.first() {
         let media_type = data_url
             .strip_prefix("data:")
             .and_then(|value| value.split_once(';').map(|(media_type, _)| media_type))
@@ -3141,7 +3141,7 @@ mod tests {
     #[test]
     fn server_records_omitted_image_evidence_even_when_the_model_does_not() {
         let mut old = user("old-image", 9000);
-        old.image_data_url = Some("data:image/png;base64,AAAA".into());
+        old.set_image(Some("data:image/png;base64,AAAA".into()));
         let conversation = vec![old, user("recent", 8000)];
         let plan = compression_plan(&conversation);
         assert!(
@@ -3565,9 +3565,9 @@ mod tests {
     fn screenshot_coverage_hash_and_omitted_image_survive_save_reload_and_early_drop() {
         let high = policy().max_context_bytes;
         let mut early_img = user("early-img", high + 1);
-        early_img.image_data_url = Some("data:image/png;base64,AAAA".into());
+        early_img.set_image(Some("data:image/png;base64,AAAA".into()));
         let mut kept_img = user("kept-img", 100);
-        kept_img.image_data_url = Some("data:image/png;base64,BBBB".into());
+        kept_img.set_image(Some("data:image/png;base64,BBBB".into()));
         let mut conversation = vec![early_img, kept_img];
 
         let plan = compression_plan(&conversation);

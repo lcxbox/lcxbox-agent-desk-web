@@ -6,7 +6,9 @@
 const PATTERNS: &[&str] = &[
     ".data_envelope = ",
     ".text = ",
-    ".image_data_url = ",
+    ".image_data_urls = ",
+    ".image_data_urls.push(",
+    ".image_data_urls.extend(",
     ".stored_roots = ",
     ".text.push_str(",
     ".text.push(",
@@ -58,7 +60,9 @@ const ALLOWED: &[(&str, &str, usize)] = &[
         1,
     ),
     ("diagnose-core/src/chat.rs", ".data_envelope = ", 3),
-    ("diagnose-core/src/chat.rs", ".image_data_url = ", 2),
+    ("diagnose-core/src/chat.rs", ".image_data_urls = ", 2),
+    ("diagnose-core/src/chat.rs", ".image_data_urls.extend(", 1),
+    ("diagnose-core/src/chat.rs", ".image_data_urls.push(", 1),
     ("diagnose-core/src/chat.rs", ".stored_roots = ", 1),
     ("diagnose-core/src/chat.rs", ".text = ", 3),
     (

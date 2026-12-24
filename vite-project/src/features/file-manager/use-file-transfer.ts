@@ -20,7 +20,7 @@ import {
     SIGNALING_TYPE_CODE_CLOSE_REMOTE_SESSION,
     SIGNALING_TYPE_CODE_ERROR,
 } from '../desk/constants';
-import { UploadController, initialUpload, type UploadStatus } from './upload-controller';
+import { UploadController, initialUpload, type UploadProgress, type UploadStatus, type UploadTarget } from './upload-controller';
 import { readSessionGrant } from '@/features/desk/session-grant';
 import {
     BufferedDownloadSink,
@@ -1275,7 +1275,8 @@ export function useFileTransfer(deskId: string | undefined, orgId?: number, fixe
     }, [ensureDataChannel, updateTransfer, settleTransfer, failDownload]);
 
     // Uploads and downloads share the channel, but only the upload controller owns upload state.
-    const uploadFile = useCallback(async (targetDir: string, file: File) => {
+    const uploadFile = useCallback(async (target: string | UploadTarget, file: File): Promise<UploadProgress | undefined> => {
+        const uploadTarget: UploadTarget = typeof target === 'string' ? { target_dir: target } : target;
         const id = uuidv4();
         const preparation = { cancelled: false };
         uploadPreparations.current.set(id, preparation);
@@ -1283,16 +1284,26 @@ export function useFileTransfer(deskId: string | undefined, orgId?: number, fixe
         setTransfers(previous => [...previous, row]);
         try {
             const session = await ensureSession();
-            if (preparation.cancelled) return;
+            if (preparation.cancelled) return { ...row, status: 'cancelled' };
             if (!supportsFileTransfer(session.init.operation_system)) throw new SignalingError('Remote device does not support file transfer', deskErrorCodeEnum.NOT_IMPLEMENTED_YET);
             const channel = await ensureDataChannel();
-            if (preparation.cancelled) return;
+            if (preparation.cancelled) return { ...row, status: 'cancelled' };
             const owner = uploadController.current;
             if (!owner || owner.channel !== channel) throw new Error('File transfer channel was replaced');
             uploadPreparations.current.delete(id);
-            await owner.upload(file, { target_dir: targetDir }, id);
+            return await owner.upload(file, uploadTarget, id);
         } catch (error) {
-            if (!preparation.cancelled) updateTransfer(id, { status: 'error', errorMessage: error instanceof Error ? error.message : 'Upload failed', errorCode: error instanceof SignalingError ? error.code : undefined });
+            if (!preparation.cancelled) {
+                const failed: UploadProgress = {
+                    ...row,
+                    status: 'error',
+                    errorMessage: error instanceof Error ? error.message : 'Upload failed',
+                    errorCode: error instanceof SignalingError ? error.code : undefined,
+                };
+                updateTransfer(id, { status: 'error', errorMessage: failed.errorMessage, errorCode: failed.errorCode });
+                return failed;
+            }
+            return { ...row, status: 'cancelled' };
         } finally {
             uploadPreparations.current.delete(id);
         }

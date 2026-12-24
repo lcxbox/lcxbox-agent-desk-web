@@ -183,7 +183,7 @@ pub struct ToolCallRef {
 /// replaces an "outcome unknown" placeholder, which must keep the conversation
 /// well-formed (no second tool result for the same call).
 ///
-/// `image_data_url`, when set, is attached as a vision image alongside the text.
+/// `image_data_urls`, when non-empty, are attached as vision images alongside the text.
 /// `tool_calls` is non-empty only on an agent message that requested tools.
 /// `tool_call_id` links a [`ChatRole::Tool`] result or a later
 /// [`ChatRole::UntrustedOutput`] completion to the originating call.
@@ -267,8 +267,8 @@ pub struct ChatMessage {
     /// Reviewed presentation text; dialects must not add it to model input.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub image_data_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub image_data_urls: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tool_calls: Vec<ToolCallRef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -466,7 +466,7 @@ impl ChatMessage {
             turn_id: None,
             role,
             text: text.into(),
-            image_data_url: None,
+            image_data_urls: Vec::new(),
             tool_calls: Vec::new(),
             tool_call_id: None,
             tool_ok: None,
@@ -494,9 +494,20 @@ impl ChatMessage {
         }
     }
 
-    /// Builder: attach a vision image (data URL) to this message.
+    /// Builder: append a vision image (data URL) to this message.
     pub fn with_image(mut self, url: impl Into<String>) -> Self {
-        self.image_data_url = Some(url.into());
+        self.image_data_urls.push(url.into());
+        self
+    }
+
+    /// Builder: append vision images (data URLs) to this message.
+    pub fn with_images<I, S>(mut self, urls: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.image_data_urls
+            .extend(urls.into_iter().map(Into::into));
         self
     }
 
@@ -534,7 +545,7 @@ impl ChatMessage {
             turn_id: None,
             role: ChatRole::Assistant,
             text: text.into(),
-            image_data_url: None,
+            image_data_urls: Vec::new(),
             tool_calls,
             tool_call_id: None,
             tool_ok: None,
@@ -648,9 +659,19 @@ impl ChatMessage {
         self.sent_model_output = preserved;
     }
 
-    /// Attaches or removes the image the message carries.
+    /// Attaches a single image (replacing any existing images) or clears all images.
     pub fn set_image(&mut self, image_data_url: Option<String>) {
-        self.image_data_url = image_data_url;
+        self.image_data_urls = image_data_url.into_iter().collect();
+    }
+
+    /// Replaces the images carried by this message.
+    pub fn set_images(&mut self, image_data_urls: Vec<String>) {
+        self.image_data_urls = image_data_urls;
+    }
+
+    /// Returns whether this message carries at least one vision image.
+    pub fn has_images(&self) -> bool {
+        !self.image_data_urls.is_empty()
     }
 
     /// Instructions the server compiles or an administrator configures. The
@@ -689,7 +710,7 @@ impl ChatMessage {
             turn_id: None,
             role: ChatRole::UntrustedOutput,
             text: text.into(),
-            image_data_url: None,
+            image_data_urls: Vec::new(),
             tool_calls: Vec::new(),
             tool_call_id: Some(tool_call_id.into()),
             tool_ok: None,
@@ -730,7 +751,7 @@ impl ChatMessage {
             turn_id: None,
             role: ChatRole::Tool,
             text: text.into(),
-            image_data_url: None,
+            image_data_urls: Vec::new(),
             tool_calls: Vec::new(),
             tool_call_id: Some(tool_call_id.into()),
             tool_ok: None,
@@ -776,7 +797,7 @@ impl ChatMessage {
             turn_id: None,
             role: ChatRole::Tool,
             text: background_task_running_result(&background_task_id, run_mode),
-            image_data_url: None,
+            image_data_urls: Vec::new(),
             tool_calls: Vec::new(),
             tool_call_id: Some(tool_call_id.into()),
             tool_ok: None,
@@ -1189,7 +1210,7 @@ mod tests {
         assert!(user_json.get("tool_calls").is_none());
         assert!(user_json.get("tool_call_id").is_none());
         assert!(user_json.get("tool_ok").is_none());
-        assert!(user_json.get("image_data_url").is_none());
+        assert!(user_json.get("image_data_urls").is_none());
 
         // The tool message carries its tool_call_id but no tool_calls.
         let tool_json = serde_json::to_value(&tool).unwrap();

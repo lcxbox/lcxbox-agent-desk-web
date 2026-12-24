@@ -505,6 +505,8 @@ impl FileTransferDispatcher {
                     match error.kind() {
                         std::io::ErrorKind::NotFound => DeskErrorCode::FILE_PATH_NOT_FOUND,
                         std::io::ErrorKind::AlreadyExists => DeskErrorCode::INVALID_STATE,
+                        std::io::ErrorKind::InvalidInput => DeskErrorCode::INVALID_PARAMS,
+                        std::io::ErrorKind::PermissionDenied => DeskErrorCode::PERMISSION_ERROR,
                         _ => DeskErrorCode::SYSTEM_ERROR,
                     },
                     format!("Could not prepare upload: {error}"),
@@ -528,16 +530,69 @@ impl FileTransferDispatcher {
         cancellation: Option<&AtomicBool>,
     ) -> std::io::Result<Option<Arc<Upload>>> {
         let cancelled = || cancellation.is_some_and(|flag| flag.load(Ordering::SeqCst));
-        let no_replace = req.target_location == Some(UploadLocation::Downloads);
+        let no_replace = matches!(
+            req.target_location,
+            Some(UploadLocation::Downloads | UploadLocation::AgentSession)
+        );
         let missing_target = || {
             std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
                 "exactly one upload target is required",
             )
         };
+        let reject_session_key = || {
+            if req.session_key.is_some() {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "session_key is only allowed for agent_session uploads",
+                ))
+            } else {
+                Ok(())
+            }
+        };
         let directory = match (&req.target_dir, req.target_location) {
-            (None, Some(UploadLocation::Downloads)) => self.downloads_directory().await?,
-            (Some(path), None) => explicit_upload_dir(path).ok_or_else(missing_target)?,
+            (None, Some(UploadLocation::Downloads)) => {
+                reject_session_key()?;
+                self.downloads_directory().await?
+            }
+            (None, Some(UploadLocation::AgentSession)) => {
+                let session_key = req.session_key.as_deref().ok_or_else(|| {
+                    std::io::Error::new(
+                        std::io::ErrorKind::InvalidInput,
+                        "session_key is required for agent_session uploads",
+                    )
+                })?;
+                super::session_directory::validate_session_key(session_key)?;
+                super::session_directory::validate_leaf_file_name(&req.file_name)?;
+                super::session_directory::validate_leaf_file_name(file_name)?;
+                let raw_root = match &self.settings {
+                    Some(settings) => settings
+                        .read()
+                        .await
+                        .system
+                        .agent_session_upload_dir
+                        .clone(),
+                    None => None,
+                };
+                let root_override =
+                    super::session_directory::parse_root_override(raw_root.as_deref())?;
+                #[cfg(test)]
+                let root_override = root_override.or_else(|| {
+                    self.download_directory
+                        .as_ref()
+                        .map(|dir| dir.join(super::session_directory::DEFAULT_SUBDIR))
+                });
+                let session_key = session_key.to_owned();
+                tokio::task::spawn_blocking(move || {
+                    super::session_directory::ensure(root_override.as_deref(), &session_key)
+                })
+                .await
+                .map_err(std::io::Error::other)??
+            }
+            (Some(path), None) => {
+                reject_session_key()?;
+                explicit_upload_dir(path).ok_or_else(missing_target)?
+            }
             _ => return Err(missing_target()),
         };
         let directory = tokio::fs::canonicalize(directory).await?;

@@ -1038,6 +1038,7 @@ async fn upload_creates_file_and_completes_on_last_chunk() {
         transfer_id: transfer_id.clone(),
         target_dir: Some(tmp.path().to_string_lossy().to_string()),
         target_location: None,
+        session_key: None,
         file_name: "uploaded.bin".to_string(),
         file_size: (chunk_size as u64) * total_chunks,
         chunk_size,
@@ -1097,6 +1098,7 @@ async fn upload_of_an_empty_file_completes_with_no_chunks() {
         transfer_id: transfer_id.clone(),
         target_dir: Some(tmp.path().to_string_lossy().to_string()),
         target_location: None,
+        session_key: None,
         file_name: "empty.txt".to_string(),
         file_size: 0,
         chunk_size: 8,
@@ -1152,6 +1154,7 @@ async fn upload_rejects_controller_declared_size_mismatch() {
         transfer_id: transfer_id.clone(),
         target_dir: Some(tmp.path().to_string_lossy().to_string()),
         target_location: None,
+        session_key: None,
         file_name: "mismatch.bin".to_string(),
         file_size: 9,
         chunk_size: 8,
@@ -1201,6 +1204,7 @@ async fn upload_states_with_identical_ids_are_isolated_by_connection() {
             transfer_id: transfer_id.to_string(),
             target_dir: Some(tmp.path().to_string_lossy().to_string()),
             target_location: None,
+            session_key: None,
             file_name: file_name.to_string(),
             file_size: 4,
             chunk_size: 4,
@@ -1258,6 +1262,7 @@ async fn upload_rejects_duplicate_id_within_one_connection() {
             transfer_id: transfer_id.to_string(),
             target_dir: Some(tmp.path().to_string_lossy().to_string()),
             target_location: None,
+            session_key: None,
             file_name: file_name.to_string(),
             file_size: 4,
             chunk_size: 4,
@@ -1766,6 +1771,7 @@ async fn upload_one_chunk(
             transfer_id: transfer_id.to_string(),
             target_dir: Some(target_dir.to_string_lossy().to_string()),
             target_location: None,
+            session_key: None,
             file_name: file_name.to_string(),
             file_size: body.len() as u64,
             chunk_size: body.len(),
@@ -1840,6 +1846,7 @@ async fn a_second_upload_to_the_same_file_is_refused() {
             transfer_id: transfer_id.to_string(),
             target_dir: Some(tmp.path().to_string_lossy().to_string()),
             target_location: None,
+            session_key: None,
             file_name: "contested.bin".to_string(),
             file_size: 4,
             chunk_size: 4,
@@ -1900,6 +1907,7 @@ async fn an_upload_onto_a_directory_is_refused_before_any_bytes_arrive() {
             transfer_id: transfer_id.to_string(),
             target_dir: Some(tmp.path().to_string_lossy().to_string()),
             target_location: None,
+            session_key: None,
             file_name: "occupied".to_string(),
             file_size: 4,
             chunk_size: 4,
@@ -2291,6 +2299,7 @@ async fn handle_send_failed_aborts_only_targeted_upload() {
             transfer_id: tid.clone(),
             target_dir: Some(tmp.path().to_string_lossy().to_string()),
             target_location: None,
+            session_key: None,
             file_name: format!("up-{tid}.bin"),
             file_size: 4,
             chunk_size: 4,
@@ -2373,6 +2382,7 @@ async fn handle_send_failed_without_transfer_id_aborts_all_uploads() {
             transfer_id: tid.clone(),
             target_dir: Some(tmp.path().to_string_lossy().to_string()),
             target_location: None,
+            session_key: None,
             file_name: format!("up-{tid}.bin"),
             file_size: 4,
             chunk_size: 4,
@@ -2484,6 +2494,7 @@ async fn an_upload_that_cannot_open_its_target_reports_why() {
             transfer_id: transfer_id.clone(),
             target_dir: Some(tmp.path().to_string_lossy().to_string()),
             target_location: None,
+            session_key: None,
             file_name: "taken".to_string(),
             file_size: 4,
             chunk_size: 4,
@@ -2581,6 +2592,155 @@ async fn cancels_for_transfers_that_are_not_streaming_leave_nothing_behind() {
     );
     drop(inner);
     assert_no_message(&mut rx).await;
+}
+
+#[tokio::test]
+async fn agent_session_upload_uses_custom_root_renames_collisions_and_rejects_bad_requests() {
+    let custom_root = TempDir::new().unwrap();
+    let mut settings = crate::model::settings::Settings::default();
+    settings.system.agent_session_upload_dir =
+        Some(custom_root.path().to_string_lossy().into_owned());
+    let shared = Arc::new(crate::model::settings::SharedSettings::from(settings));
+    let (mut d, mut rx) = dispatcher();
+    d.settings = Some(shared);
+    d.start_connection(&start_payload("c1")).await;
+
+    let session_key = "chat-0123456789abcdef";
+    let send_upload = |tid: &str,
+                       target_dir: Option<&str>,
+                       target_location: Option<UploadLocation>,
+                       key: Option<&str>,
+                       file_name: &str,
+                       body: &[u8]| FileTransferPayload {
+        connection_id: "c1".into(),
+        data: serde_json::to_vec(&FileTransferMessage::UploadRequest(UploadRequest {
+            transfer_id: tid.to_string(),
+            target_dir: target_dir.map(str::to_owned),
+            target_location,
+            session_key: key.map(str::to_owned),
+            file_name: file_name.to_string(),
+            file_size: body.len() as u64,
+            chunk_size: body.len().max(1),
+            total_chunks: u64::from(!body.is_empty()),
+        }))
+        .unwrap(),
+        is_text: true,
+        transfer_id: None,
+    };
+
+    // Reject missing/invalid session_key, traversal file names, and session_key on other targets.
+    for (tid, target_dir, loc, key, name) in [
+        (
+            "00000000-0000-4000-8000-000000000101",
+            None,
+            Some(UploadLocation::AgentSession),
+            None,
+            "a.bin",
+        ),
+        (
+            "00000000-0000-4000-8000-000000000102",
+            None,
+            Some(UploadLocation::AgentSession),
+            Some("../bad"),
+            "a.bin",
+        ),
+        (
+            "00000000-0000-4000-8000-000000000103",
+            None,
+            Some(UploadLocation::AgentSession),
+            Some(session_key),
+            ".",
+        ),
+        (
+            "00000000-0000-4000-8000-000000000104",
+            None,
+            Some(UploadLocation::AgentSession),
+            Some(session_key),
+            "..",
+        ),
+        (
+            "00000000-0000-4000-8000-000000000105",
+            None,
+            Some(UploadLocation::Downloads),
+            Some(session_key),
+            "a.bin",
+        ),
+        (
+            "00000000-0000-4000-8000-000000000106",
+            Some(custom_root.path().to_str().unwrap()),
+            None,
+            Some(session_key),
+            "a.bin",
+        ),
+    ] {
+        d.handle_command(send_upload(tid, target_dir, loc, key, name, b"abc"))
+            .await;
+        match expect_message(&mut rx).await {
+            FileTransferMessage::TransferError(err) => {
+                assert_eq!(err.transfer_id, tid);
+                assert_eq!(err.error_code, DeskErrorCode::INVALID_PARAMS);
+            }
+            other => panic!("expected INVALID_PARAMS for {tid}, got {other:?}"),
+        }
+    }
+
+    // Two uploads of the same filename both succeed without overwriting.
+    let expected_dir = std::fs::canonicalize(custom_root.path())
+        .unwrap()
+        .join(session_key);
+    for (tid, expected_name, payload) in [
+        (
+            "00000000-0000-4000-8000-000000000110",
+            "log.txt",
+            b"one".as_slice(),
+        ),
+        (
+            "00000000-0000-4000-8000-000000000111",
+            "log (1).txt",
+            b"two".as_slice(),
+        ),
+    ] {
+        d.handle_command(send_upload(
+            tid,
+            None,
+            Some(UploadLocation::AgentSession),
+            Some(session_key),
+            "log.txt",
+            payload,
+        ))
+        .await;
+        match expect_message(&mut rx).await {
+            FileTransferMessage::UploadResponse(resp) => {
+                assert!(resp.accepted);
+                assert_eq!(resp.resolved_file_name, expected_name);
+                assert_eq!(PathBuf::from(&resp.resolved_target_dir), expected_dir);
+            }
+            other => panic!("expected UploadResponse, got {other:?}"),
+        }
+        d.handle_command(FileTransferPayload {
+            connection_id: "c1".into(),
+            data: build_binary_chunk(tid, 0, payload),
+            is_text: false,
+            transfer_id: None,
+        })
+        .await;
+        match expect_message(&mut rx).await {
+            FileTransferMessage::TransferComplete(done) => {
+                assert_eq!(done.resolved_file_name.as_deref(), Some(expected_name));
+            }
+            other => panic!("expected TransferComplete, got {other:?}"),
+        }
+    }
+    assert_eq!(
+        tokio::fs::read(expected_dir.join("log.txt")).await.unwrap(),
+        b"one"
+    );
+    assert_eq!(
+        tokio::fs::read(expected_dir.join("log (1).txt"))
+            .await
+            .unwrap(),
+        b"two"
+    );
 }
 
 /// A download that ends on its own must not leave its cancel behind either: the

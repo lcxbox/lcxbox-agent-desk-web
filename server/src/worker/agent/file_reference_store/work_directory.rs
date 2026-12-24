@@ -59,6 +59,7 @@ pub(super) fn anchor(
     Ok(DirectoryOutput {
         canonical_path,
         directory,
+        verified_files: Vec::new(),
     })
 }
 
@@ -113,6 +114,7 @@ pub(crate) fn create(
         Ok(DirectoryOutput {
             canonical_path,
             directory,
+            verified_files: Vec::new(),
         })
     })();
     match result {

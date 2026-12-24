@@ -384,6 +384,7 @@ impl SettingsCoordinator {
             published,
             application_policy,
             label_idle_moved,
+            upload_dir_moved,
             ai_policy_moved,
             durability,
             stopped_background,
@@ -427,6 +428,9 @@ impl SettingsCoordinator {
             let durability = candidate.save_with_status()?;
 
             let locale_moved = candidate.system.locale != live.system.locale;
+            let upload_dir_moved = (candidate.system.agent_session_upload_dir
+                != live.system.agent_session_upload_dir)
+                .then(|| candidate.system.agent_session_upload_dir.clone());
             let ai_policy_moved = candidate.ai_policy != live.ai_policy;
             let label_idle_moved = (candidate.ai_policy.windows_sandbox_label_idle_minutes()
                 != live.ai_policy.windows_sandbox_label_idle_minutes())
@@ -484,6 +488,7 @@ impl SettingsCoordinator {
                 policy_changed.then_some(snapshot),
                 application_policy,
                 label_idle_moved,
+                upload_dir_moved,
                 ai_policy_moved,
                 durability,
                 stopped_background,
@@ -508,6 +513,9 @@ impl SettingsCoordinator {
         }
         if let Some(minutes) = label_idle_moved {
             self.send_sandbox_label_idle(minutes).await;
+        }
+        if let Some(dir) = upload_dir_moved {
+            self.send_agent_session_upload_dir(dir).await;
         }
         if let Some(policy) = application_policy
             && let Some(manager) = self.shared.worker_manager.get()
@@ -580,6 +588,22 @@ impl SettingsCoordinator {
         {
             log::debug!(
                 "[settings] no live worker to tell about the sandbox label idle time: {error}"
+            );
+        }
+    }
+
+    async fn send_agent_session_upload_dir(&self, dir: Option<String>) {
+        let Some(manager) = self.shared.worker_manager.get() else {
+            return;
+        };
+        if let Err(error) = manager
+            .broadcast_to_workers(ServiceToWorker::SetAgentSessionUploadDir(
+                desk_ipc_protocol::message::SetAgentSessionUploadDirPayload { dir },
+            ))
+            .await
+        {
+            log::debug!(
+                "[settings] no live worker to tell about the agent session upload dir change: {error}"
             );
         }
     }
@@ -1237,6 +1261,44 @@ mod tests {
             other => panic!("unexpected message: {other:?}"),
         }
         let _ = crate::locale::set_global_locale("zh-CN");
+    }
+
+    #[tokio::test]
+    async fn a_committed_agent_session_upload_dir_reaches_the_worker() {
+        let dir = tempfile::tempdir().unwrap();
+        let (coordinator, mut ipc_rx) = coordinator_with_worker(&dir.path().join("config")).await;
+        let custom = dir.path().join("uploads").to_string_lossy().into_owned();
+        let expected = custom.clone();
+
+        coordinator
+            .commit(move |settings| {
+                settings.system.agent_session_upload_dir = Some(custom);
+                Ok(())
+            })
+            .await
+            .unwrap();
+
+        match ipc_rx.try_recv().expect("an upload dir instruction") {
+            ServiceToWorker::SetAgentSessionUploadDir(payload) => {
+                assert_eq!(payload.dir.as_deref(), Some(expected.as_str()));
+            }
+            other => panic!("unexpected message: {other:?}"),
+        }
+
+        coordinator
+            .commit(|settings| {
+                settings.system.agent_session_upload_dir = None;
+                Ok(())
+            })
+            .await
+            .unwrap();
+
+        match ipc_rx.try_recv().expect("a reset instruction") {
+            ServiceToWorker::SetAgentSessionUploadDir(payload) => {
+                assert_eq!(payload.dir, None);
+            }
+            other => panic!("unexpected message: {other:?}"),
+        }
     }
 
     /// With no worker to publish to, a commit still succeeds — the settings are

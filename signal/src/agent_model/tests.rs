@@ -448,6 +448,8 @@ async fn seed_native_publication(
         entered_secret_refs: Vec::new(),
         upload_ids: Vec::new(),
         explicit_skills: Vec::new(),
+        device_upload_inputs: Vec::new(),
+        verified_device_uploads: Vec::new(),
     };
     let store = crate::agent_run_event_store::SignalAgentRunEventStore::new(db.clone());
     let receipt = store.append_user_followup(&params).await.unwrap();

@@ -86,3 +86,58 @@ it.each(['en-US', 'zh-CN'])('groups, filters and resets UI rechecks in %s, keepi
     fireEvent.keyDown(depth, { key: 'Enter' });
     await waitFor(() => expect(api.updateHostFlags).toHaveBeenLastCalledWith({ max_ancestor_depth: 0 }));
 });
+
+it.each(['en-US', 'zh-CN'])('validates, saves, and resets agent_session_upload_dir as text in %s', async lng => {
+    vi.clearAllMocks();
+    const i18n = createInstance();
+    await i18n.init({ lng, keySeparator: false, fallbackLng: false, resources: {
+        'en-US': { translation: en }, 'zh-CN': { translation: zh },
+    } });
+    const chinese = lng === 'zh-CN';
+    const flags: Record<string, { default: string | null; override: string | null; invalid: boolean }> = {
+        agent_session_upload_dir: { default: null, override: null, invalid: false },
+    };
+    api.queryHostFlags.mockImplementation(async () => ({ data: flags }));
+    api.updateHostFlags.mockImplementation(async patch => {
+        Object.assign(flags.agent_session_upload_dir, { override: patch.agent_session_upload_dir });
+    });
+    const load = async () => ({
+        data: { entries: [{
+            key: 'agent_session_upload_dir',
+            group: 'ai-policy',
+            scope: 'local',
+            applicable_roles: ['default'],
+            access: 'editable' as const,
+            origin: flags.agent_session_upload_dir.override == null ? 'default' as const : 'overridden' as const,
+        }] },
+    });
+    render(<MemoryRouter><QueryClientProvider client={new QueryClient()}>
+        <I18nextProvider i18n={i18n}>
+            <SettingsExplorer identity="local" scope="local" resolve={resolveHost} load={load} />
+        </I18nextProvider>
+    </QueryClientProvider></MemoryRouter>);
+
+    const input = await screen.findByRole('textbox', {
+        name: chinese ? '智能体会话上传根目录' : 'Agent session upload directory',
+    });
+    expect(input).toHaveAttribute('placeholder', chinese
+        ? '默认（<Downloads>/lcxbox-agent-sessions）'
+        : 'Default (<Downloads>/lcxbox-agent-sessions)');
+
+    fireEvent.change(input, { target: { value: 'relative/path' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(screen.getByRole('alert')).toBeVisible();
+    expect(api.updateHostFlags).not.toHaveBeenCalled();
+
+    fireEvent.change(input, { target: { value: '/data/agent-uploads' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    await waitFor(() => expect(api.updateHostFlags).toHaveBeenCalledWith({
+        agent_session_upload_dir: '/data/agent-uploads',
+    }));
+
+    const reset = await screen.findByRole('button', { name: chinese ? '恢复默认' : 'Reset to default' });
+    fireEvent.click(reset);
+    await waitFor(() => expect(api.updateHostFlags).toHaveBeenLastCalledWith({
+        agent_session_upload_dir: null,
+    }));
+});

@@ -776,13 +776,36 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
     } else {
         None
     };
-    let request_requirements =
-        tool_requirements.union(crate::model_capability::ModelRequirements::for_messages(
+    let has_pending_owner_images = !session.pending_owner_images.is_empty()
+        && deps.model.command_completion_event_id().is_none();
+    let request_requirements = tool_requirements
+        .union(crate::model_capability::ModelRequirements::for_messages(
             completion_messages
                 .as_deref()
                 .unwrap_or(&session.model_conversation()),
-        ));
-    let mut pinned_context = deps.model.context_policy(request_requirements).await?;
+        ))
+        .union(if has_pending_owner_images {
+            crate::model_capability::ModelRequirements::IMAGE_INPUT
+        } else {
+            crate::model_capability::ModelRequirements::TEXT_ONLY
+        });
+    let mut pinned_context = match deps.model.context_policy(request_requirements).await {
+        Ok(context) => context,
+        Err(error)
+            if has_pending_owner_images
+                && error.error_code
+                    == Some(
+                        desk_utils::error::DeskErrorCode::AI_MODEL_IMAGE_INPUT_UNSUPPORTED.code(),
+                    ) =>
+        {
+            // Clear queued owner images so subsequent text turns are not wedged
+            // if the session switched to a text-only model after admission.
+            session.pending_owner_images.clear();
+            deps.session_seam.save(session).await?;
+            return Err(error);
+        }
+        Err(error) => return Err(error),
+    };
     pinned_context.preserve_history = session.surface == AgentSessionSurface::AiAgent;
     let mut definition_registry = callable_registry.clone();
     for (tool, callable) in &selected_reads {
@@ -2184,6 +2207,25 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                         .saturating_add(added_work_state_bytes)
                         .saturating_add(current_memory_bytes);
                 }
+                let mut delivered_owner_image_ids: Vec<String> = Vec::new();
+                if !session.pending_owner_images.is_empty()
+                    && deps.model.command_completion_event_id().is_none()
+                {
+                    let delivery = crate::future::boxed(|| {
+                        deliver_pending_owner_images(deps, session, &mut request)
+                    })
+                    .await?;
+                    if !delivery.stale_ids.is_empty() {
+                        session.clear_pending_owner_images(&delivery.stale_ids);
+                        deps.session_seam.save(session).await?;
+                    }
+                    if let Some(decision) = delivery.blocked_decision {
+                        return Ok(PhaseResult::Complete(Some(LoopOutcome::ContentRejected(
+                            decision,
+                        ))));
+                    }
+                    delivered_owner_image_ids = delivery.delivered_ids;
+                }
                 let preparation = request
                     .timing
                     .measure("final", || deps.model.prepare_request(&request))?;
@@ -2842,6 +2884,7 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                             );
                         }
                         let mut staged = session.clone_boxed();
+                        staged.clear_pending_owner_images(&delivered_owner_image_ids);
                         append_refusal_placeholder(&mut staged, &mut (state.mint), safety_decision);
                         reconcile_seen_events_on_save(
                             &mut staged,
@@ -2904,6 +2947,7 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                         // until the lease/version check and seen-task writes commit together.
                         // The physical request and its token charge already happened.
                         let mut staged = session.clone_boxed();
+                        staged.clear_pending_owner_images(&delivered_owner_image_ids);
                         if let Some(projection) = request_projection {
                             let (handles, basis) = *projection;
                             staged.delivered_handles = handles;
@@ -3403,4 +3447,155 @@ fn apply_sent_tool_outputs(
         message.sent_model_output = Some(output);
     }
     events
+}
+
+struct PendingOwnerImageDelivery {
+    delivered_ids: Vec<String>,
+    stale_ids: Vec<String>,
+    blocked_decision: Option<ContentSafetyDecision>,
+}
+
+/// Loads pending owner-uploaded images outside session JSON, reviews each one,
+/// and injects allowed pixels into the matching original user message on the
+/// request view only (never into `runtime-latest-input-*` copies).
+#[inline(never)]
+async fn deliver_pending_owner_images(
+    deps: &LoopDeps<'_>,
+    session: &PersistedAgentSession,
+    request: &mut ModelRequest,
+) -> Result<PendingOwnerImageDelivery, AgentError> {
+    use crate::conversation_attachment::{AttachmentSource, ContentKind};
+    let pending = session.pending_owner_images.clone();
+    let policy = deps.model.model_egress_policy()?;
+    let present_user_message_ids: HashSet<String> = request
+        .messages
+        .iter()
+        .filter(|msg| {
+            msg.role == ChatRole::User && !msg.message_id.starts_with("runtime-latest-input-")
+        })
+        .map(|msg| msg.message_id.clone())
+        .collect();
+
+    let mut loaded_by_message: std::collections::BTreeMap<
+        String,
+        Vec<(String, desk_agent_protocol::data_lineage::DataEnvelope)>,
+    > = std::collections::BTreeMap::new();
+    let mut delivered_ids = Vec::new();
+    let mut stale_ids = Vec::new();
+    let mut total_count = 0usize;
+    let mut total_bytes = 0usize;
+
+    for entry in &pending {
+        if !present_user_message_ids.contains(&entry.message_id)
+            || total_count >= crate::image_input::MAX_IMAGES_PER_REQUEST
+        {
+            stale_ids.push(entry.attachment_id.clone());
+            continue;
+        }
+        let part = match deps
+            .session_seam
+            .read_attachment(session, &entry.attachment_id, false)
+            .await
+        {
+            Ok(part) => part,
+            Err(error) if error.retryable => return Err(error),
+            Err(_) => {
+                stale_ids.push(entry.attachment_id.clone());
+                continue;
+            }
+        };
+        if part.metadata.kind != ContentKind::Image
+            || !matches!(part.metadata.source, AttachmentSource::OwnerUpload { .. })
+            || part.metadata.image_source.is_some()
+            || part.metadata.verify(&part.content).is_err()
+        {
+            stale_ids.push(entry.attachment_id.clone());
+            continue;
+        }
+        let Some(envelope) = part.metadata.source_envelope.as_ref() else {
+            stale_ids.push(entry.attachment_id.clone());
+            continue;
+        };
+        if envelope.validate().is_err()
+            || policy
+                .as_ref()
+                .is_some_and(|active| !active.has_gateway_authority(envelope))
+        {
+            stale_ids.push(entry.attachment_id.clone());
+            continue;
+        }
+        let data_url = crate::conversation_attachment::upload::format_image_data_url(
+            &part.metadata.media_type,
+            &part.content,
+        );
+        let Ok(info) = crate::image_input::validate_image_data_url(&data_url) else {
+            stale_ids.push(entry.attachment_id.clone());
+            continue;
+        };
+        let Some(next_bytes) = total_bytes.checked_add(info.decoded_bytes) else {
+            stale_ids.push(entry.attachment_id.clone());
+            continue;
+        };
+        if next_bytes > crate::image_input::MAX_REQUEST_IMAGE_DECODED_BYTES {
+            stale_ids.push(entry.attachment_id.clone());
+            continue;
+        }
+        match review_image(deps, &data_url, &info.media_type).await {
+            Ok(ContentSafetyDecision::Allow) => {
+                total_count += 1;
+                total_bytes = next_bytes;
+                delivered_ids.push(entry.attachment_id.clone());
+                loaded_by_message
+                    .entry(entry.message_id.clone())
+                    .or_default()
+                    .push((data_url, envelope.clone()));
+            }
+            Ok(decision @ (ContentSafetyDecision::Block | ContentSafetyDecision::SafeRedirect)) => {
+                // Clear every queued owner image from this batch so a blocked
+                // image cannot re-trigger on subsequent text turns.
+                return Ok(PendingOwnerImageDelivery {
+                    delivered_ids: Vec::new(),
+                    stale_ids: pending.into_iter().map(|item| item.attachment_id).collect(),
+                    blocked_decision: Some(decision),
+                });
+            }
+            Err(error) => return Err(error),
+        }
+    }
+
+    if !loaded_by_message.is_empty() {
+        // Pending owner images take request priority over older tool images so
+        // total images never exceed MAX_IMAGES_PER_REQUEST.
+        for msg in &mut request.messages {
+            if !msg.image_data_urls.is_empty() {
+                crate::image_input::remove_image(msg);
+            }
+        }
+        for msg in &mut request.messages {
+            if msg.role != ChatRole::User || msg.message_id.starts_with("runtime-latest-input-") {
+                continue;
+            }
+            let Some(items) = loaded_by_message.remove(&msg.message_id) else {
+                continue;
+            };
+            let mut urls = Vec::with_capacity(items.len());
+            let mut envs = Vec::with_capacity(items.len());
+            for (url, env) in &items {
+                urls.push(url.clone());
+                envs.push(env);
+            }
+            msg.set_images(urls);
+            if let Some(derived) =
+                crate::model_message_labels::multimodal_user_message_envelope(msg, &envs)?
+            {
+                msg.set_label(Some(derived));
+            }
+        }
+    }
+
+    Ok(PendingOwnerImageDelivery {
+        delivered_ids,
+        stale_ids,
+        blocked_decision: None,
+    })
 }

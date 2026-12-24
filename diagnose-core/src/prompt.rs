@@ -457,7 +457,7 @@ mod tests {
         assert!(user["evidence"].get("screen.capture.current").is_none());
         // The image rides on the user message as the edge-produced data URL.
         assert_eq!(
-            msgs[1].image_data_url.as_deref(),
+            msgs[1].image_data_urls.first().map(String::as_str),
             Some("data:image/jpeg;base64,AAAA")
         );
     }
@@ -491,6 +491,6 @@ mod tests {
         let msgs = build_messages("q", &snap, 128_000, None, &[]);
         let user: Value = serde_json::from_str(&msgs[1].text).unwrap();
         assert_eq!(user["screen"]["available"], false);
-        assert!(msgs[1].image_data_url.is_none());
+        assert!(msgs[1].image_data_urls.is_empty());
     }
 }

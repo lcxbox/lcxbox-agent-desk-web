@@ -226,7 +226,7 @@ impl Selection<'_> {
         let label = msg.data_envelope.as_ref()?;
         if label.sensitivity == desk_agent_protocol::data_lineage::Sensitivity::Secret
             || label.content.size_bytes() > MAX_APPROVAL_CONTEXT_BYTES as u64
-            || msg.image_data_url.is_some()
+            || !msg.image_data_urls.is_empty()
             || crate::model_egress::envelope_expires_by(label, self.now)
             || msg.text.len() > MAX_APPROVAL_CONTEXT_BYTES
             || msg.raw_result.is_some()

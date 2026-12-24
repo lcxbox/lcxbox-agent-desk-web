@@ -173,7 +173,7 @@ fn prepare_model_budget(
         request
             .messages
             .iter()
-            .filter_map(|message| message.image_data_url.as_deref()),
+            .flat_map(|message| message.image_data_urls.iter().map(String::as_str)),
     )
     .ok_or_else(|| crate::subagent::invalid("model budget arithmetic overflow"))?;
     let upper = GoalUsage {

@@ -265,11 +265,14 @@ fn build_catalog(s: &Settings) -> SettingsCatalog {
         );
     }
     for (key, origin) in flag_origins(s) {
-        let (roles, group) = if key.starts_with("ui_readback_")
+        let (roles, group) = if key == "agent_session_upload_dir" {
+            (HOST, "ai-policy")
+        } else if key.starts_with("ui_readback_")
             || matches!(
                 key,
                 "max_ancestor_depth" | "max_ancestor_labels" | "max_context_ancestors"
-            ) {
+            )
+        {
             (HOST, "computer_use")
         } else if key.starts_with("worker_") {
             (DAEMON, "watchdog")
@@ -507,5 +510,27 @@ mod tests {
                 assert_eq!(custom.entries.iter().any(|e| e.key == key), visible);
             }
         }
+    }
+
+    #[test]
+    fn agent_session_upload_dir_belongs_to_ai_policy_group() {
+        let mut s = Settings::default();
+        let catalog = build_catalog(&s);
+        let row = catalog
+            .entries
+            .iter()
+            .find(|entry| entry.key == "agent_session_upload_dir")
+            .unwrap();
+        assert_eq!(row.group, "ai-policy");
+        assert_eq!(row.origin, Some(SettingOrigin::Default));
+
+        s.system.agent_session_upload_dir = Some("relative/bad".into());
+        let catalog = build_catalog(&s);
+        let row = catalog
+            .entries
+            .iter()
+            .find(|entry| entry.key == "agent_session_upload_dir")
+            .unwrap();
+        assert_eq!(row.origin, Some(SettingOrigin::Invalid));
     }
 }

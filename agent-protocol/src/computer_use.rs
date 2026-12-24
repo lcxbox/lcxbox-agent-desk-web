@@ -739,6 +739,14 @@ pub struct BatchDocumentSourceProjection {
 #[derive(
     Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
 )]
+pub struct VerifiedSessionFile {
+    pub file_name: String,
+    pub size_bytes: u64,
+}
+
+#[derive(
+    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum FileDirectoryResolveParams {
     /// Resolve only the parent identity for one exclusive create.
@@ -755,6 +763,12 @@ pub enum FileDirectoryResolveParams {
         parent_path: String,
         name: String,
     },
+    /// Resolve an existing device upload directory for a conversation and stat
+    /// each expected leaf file without following symlinks or hashing content.
+    AgentSession {
+        session_key: String,
+        expected_files: Vec<String>,
+    },
 }
 
 impl From<&str> for FileDirectoryResolveParams {
@@ -769,6 +783,8 @@ impl From<&str> for FileDirectoryResolveParams {
 pub struct FileDirectoryResolveOutput {
     pub canonical_path: String,
     pub directory: ObjectRef,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub verified_files: Vec<VerifiedSessionFile>,
 }
 
 pub const MAX_RELATIVE_PATH_BYTES: usize = 1024;
@@ -5203,5 +5219,41 @@ mod relative_path_and_search_tests {
             unordered.push(b'x');
         }
         assert!(decode_skill_bundle(&unordered).is_err());
+    }
+
+    #[test]
+    fn agent_session_directory_resolve_serde_round_trips() {
+        let params = FileDirectoryResolveParams::AgentSession {
+            session_key: "chat-0123456789abcdef".into(),
+            expected_files: vec!["large.bin".into()],
+        };
+        let encoded = serde_json::to_string(&params).unwrap();
+        let decoded: FileDirectoryResolveParams = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(decoded, params);
+
+        let base = serde_json::json!({
+            "canonical_path": "/tmp/sessions/chat-1",
+            "directory": {
+                "token": "tok",
+                "snapshot_id": "snap",
+                "object_kind": "directory",
+                "expires_at": ""
+            }
+        });
+        let without_files: FileDirectoryResolveOutput = serde_json::from_value(base).unwrap();
+        assert!(without_files.verified_files.is_empty());
+        let reencoded = serde_json::to_value(&without_files).unwrap();
+        assert!(reencoded.get("verified_files").is_none());
+
+        let with_files = FileDirectoryResolveOutput {
+            verified_files: vec![VerifiedSessionFile {
+                file_name: "large.bin".into(),
+                size_bytes: 123_456_789,
+            }],
+            ..without_files
+        };
+        let round_tripped: FileDirectoryResolveOutput =
+            serde_json::from_value(serde_json::to_value(&with_files).unwrap()).unwrap();
+        assert_eq!(round_tripped, with_files);
     }
 }

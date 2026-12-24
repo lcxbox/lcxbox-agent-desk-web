@@ -195,7 +195,7 @@ async fn responses_trials_preserve_unproven_partial_or_nonordinary_results() {
                 .provenance
                 .source_tool_name = "other".into()
         },
-        |r| r.messages[3].image_data_url = Some("data:image/png;base64,Yg==".into()),
+        |r| r.messages[3].image_data_urls = vec!["data:image/png;base64,Yg==".into()],
         |r| {
             r.messages[3].authorization = Some(ToolAuthorization {
                 authority: ToolAuthority::DirectoryScope,

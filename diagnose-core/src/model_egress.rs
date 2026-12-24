@@ -290,17 +290,28 @@ impl ModelEgressPolicy {
                 }
             };
 
-            if message.image_data_url.is_some()
-                && (message.role != ChatRole::Tool
-                    || source.provenance.source_tool_name != crate::tool_names::READ_CURRENT_SCREEN
-                    || !(self
+            let has_images = !message.image_data_urls.is_empty();
+            if has_images {
+                let tool_screen = message.role == ChatRole::Tool
+                    && source.provenance.source_tool_name == crate::tool_names::READ_CURRENT_SCREEN
+                    && (self
                         .selected_source_tools
                         .contains(crate::tool_names::READ_CURRENT_SCREEN)
                         || history_exports.contains(&message.message_id)
                         || self.has_gateway_authority(&source))
-                    || source.sensitivity != Sensitivity::Sensitive)
-            {
-                return Err(ModelEgressError::ImageNotSupported);
+                    && source.sensitivity == Sensitivity::Sensitive;
+                let owner_image = matches!(message.role, ChatRole::User | ChatRole::Tool)
+                    && source.provenance.source_provider_id == "ai-agent-user"
+                    && source.provenance.source_tool_name
+                        == crate::model_message_labels::sources::USER_MESSAGE
+                    && matches!(
+                        source.sensitivity,
+                        Sensitivity::UserContent | Sensitivity::Sensitive
+                    )
+                    && self.has_gateway_authority(&source);
+                if !(tool_screen || owner_image) {
+                    return Err(ModelEgressError::ImageNotSupported);
+                }
             }
 
             let projected = if source
@@ -361,6 +372,12 @@ impl ModelEgressPolicy {
             payloads.push(bytes);
         }
 
+        let image_urls = request
+            .messages
+            .iter()
+            .flat_map(|message| message.image_data_urls.iter().map(String::as_str));
+        crate::image_input::validate_image_request(image_urls)
+            .map_err(|error| ModelEgressError::Encode(error.to_string()))?;
         let inputs = projected_envelopes
             .iter()
             .zip(payloads.iter())
@@ -540,11 +557,14 @@ struct AgentPayload<'a, T> {
 }
 
 pub fn message_content_bytes(message: &ChatMessage) -> Result<Vec<u8>, ModelEgressError> {
-    if message.image_data_url.is_some() && !message.tool_calls.is_empty() {
+    if !message.image_data_urls.is_empty() && !message.tool_calls.is_empty() {
         return Err(ModelEgressError::ImageNotSupported);
     }
     if message.tool_calls.is_empty() {
-        message_payload_bytes(&message.text, message.image_data_url.as_deref())
+        message_payload_bytes_multi(
+            &message.text,
+            message.image_data_urls.iter().map(String::as_str),
+        )
     } else {
         serde_json::to_vec(&AgentPayload::<ToolCallRef> {
             text: &message.text,
@@ -557,37 +577,60 @@ pub fn message_content_bytes(message: &ChatMessage) -> Result<Vec<u8>, ModelEgre
 /// Return the exact bytes bound by a message's `DataEnvelope`.
 ///
 /// Text-only messages intentionally retain their historical raw-text encoding.
-/// An image-bearing message uses a tagged, length-delimited encoding so neither
-/// the text/image boundary nor a future payload kind can change the digest's
-/// meaning. The data URL is validated before it can influence an authorization.
+/// Image-bearing messages use a tagged, length-delimited encoding with fixed-size
+/// digests per validated image (`media_type`, `decoded_bytes`, and SHA-256 of the
+/// data URL) so multi-image requests stay well within [`MAX_SINK_BYTES`] without
+/// copying megabytes of base64 into sink audit buffers.
 pub fn message_payload_bytes(
     text: &str,
     image_data_url: Option<&str>,
 ) -> Result<Vec<u8>, ModelEgressError> {
-    let Some(image_data_url) = image_data_url else {
-        return Ok(text.as_bytes().to_vec());
-    };
-    crate::image_input::validate_image_data_url(image_data_url)
-        .map_err(|error| ModelEgressError::Encode(error.to_string()))?;
+    message_payload_bytes_multi(text, image_data_url)
+}
 
-    const IMAGE_PAYLOAD_TAG: &[u8] = b"lad-model-image-v1\0";
+/// Variant of [`message_payload_bytes`] supporting zero or more vision images.
+pub fn message_payload_bytes_multi<'a>(
+    text: &str,
+    image_data_urls: impl IntoIterator<Item = &'a str>,
+) -> Result<Vec<u8>, ModelEgressError> {
+    let mut urls = image_data_urls.into_iter().peekable();
+    if urls.peek().is_none() {
+        return Ok(text.as_bytes().to_vec());
+    }
+
+    const IMAGE_PAYLOAD_TAG: &[u8] = b"lad-model-image-v2\0";
     let text_len = u64::try_from(text.len())
         .map_err(|_| ModelEgressError::Encode("message text is too large".into()))?;
-    let image_len = u64::try_from(image_data_url.len())
-        .map_err(|_| ModelEgressError::Encode("message image is too large".into()))?;
-    let capacity = IMAGE_PAYLOAD_TAG
-        .len()
-        .checked_add(std::mem::size_of::<u64>())
-        .and_then(|value| value.checked_add(text.len()))
-        .and_then(|value| value.checked_add(std::mem::size_of::<u64>()))
-        .and_then(|value| value.checked_add(image_data_url.len()))
-        .ok_or_else(|| ModelEgressError::Encode("message payload is too large".into()))?;
-    let mut payload = Vec::with_capacity(capacity);
+    let mut payload = Vec::with_capacity(
+        IMAGE_PAYLOAD_TAG
+            .len()
+            .saturating_add(std::mem::size_of::<u64>())
+            .saturating_add(text.len())
+            .saturating_add(std::mem::size_of::<u64>()),
+    );
     payload.extend_from_slice(IMAGE_PAYLOAD_TAG);
     payload.extend_from_slice(&text_len.to_le_bytes());
     payload.extend_from_slice(text.as_bytes());
-    payload.extend_from_slice(&image_len.to_le_bytes());
-    payload.extend_from_slice(image_data_url.as_bytes());
+    let count_pos = payload.len();
+    payload.extend_from_slice(&0u64.to_le_bytes());
+    let mut count = 0u64;
+    for url in urls {
+        let info = crate::image_input::validate_image_data_url(url)
+            .map_err(|error| ModelEgressError::Encode(error.to_string()))?;
+        let digest = Sha256::digest(url.as_bytes());
+        let media_len = u64::try_from(info.media_type.len())
+            .map_err(|_| ModelEgressError::Encode("image media type is too large".into()))?;
+        let decoded_len = u64::try_from(info.decoded_bytes)
+            .map_err(|_| ModelEgressError::Encode("message image is too large".into()))?;
+        payload.extend_from_slice(&media_len.to_le_bytes());
+        payload.extend_from_slice(info.media_type.as_bytes());
+        payload.extend_from_slice(&decoded_len.to_le_bytes());
+        payload.extend_from_slice(&digest);
+        count = count
+            .checked_add(1)
+            .ok_or_else(|| ModelEgressError::Encode("too many images".into()))?;
+    }
+    payload[count_pos..count_pos + 8].copy_from_slice(&count.to_le_bytes());
     Ok(payload)
 }
 
@@ -2379,7 +2422,7 @@ mod tests {
             .authorize_request(request)
             .unwrap();
         assert_eq!(authorized.request.messages.len(), 1);
-        assert!(authorized.request.messages[0].image_data_url.is_some());
+        assert!(!authorized.request.messages[0].image_data_urls.is_empty());
         assert_eq!(authorized.input_envelopes.len(), 1);
         assert_eq!(
             authorized.input_envelopes[0].sensitivity,
@@ -2388,6 +2431,70 @@ mod tests {
         assert_eq!(
             authorized.input_envelopes[0].allowed_destinations,
             vec![destination()]
+        );
+    }
+
+    #[test]
+    fn multimodal_owner_message_with_four_max_images_stays_within_sink_budget_and_registers_owner_text()
+     {
+        let image = crate::conversation_attachment::upload::format_image_data_url(
+            "image/png",
+            &vec![7u8; crate::image_input::MAX_IMAGE_DECODED_BYTES],
+        );
+        let mut user = crate::model_message_labels::model_bound_user_message(
+            "m-multi".into(),
+            "compare all four".into(),
+            destination(),
+        )
+        .unwrap();
+        let base_env = user.data_envelope.clone().unwrap();
+        user.set_images(vec![
+            image.clone(),
+            image.clone(),
+            image.clone(),
+            image.clone(),
+        ]);
+        let derived =
+            crate::model_message_labels::multimodal_user_message_envelope(&user, &[&base_env])
+                .unwrap()
+                .unwrap();
+        user.set_label(Some(derived.clone()));
+
+        let reg = crate::ai_agent::source_registry::registered_leaf(
+            &derived,
+            1,
+            crate::ai_agent::source_registry::SOURCE_CONTRACT_REVISION,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            reg.contract,
+            crate::ai_agent::source_registry::RegisteredSourceContract::OwnerText
+        );
+
+        let authorized = policy(&[])
+            .authorize_request(ModelRequest::text_only(
+                vec![user.clone()],
+                ResponseFormatSpec::None,
+            ))
+            .unwrap();
+        assert_eq!(authorized.request.messages[0].image_data_urls.len(), 4);
+        assert!(authorized.audit.total_bytes < 1024);
+
+        // Fifth image in one request is rejected.
+        user.set_images(vec![image; 5]);
+        let fifth_env =
+            crate::model_message_labels::multimodal_user_message_envelope(&user, &[&base_env])
+                .unwrap()
+                .unwrap();
+        user.set_label(Some(fifth_env));
+        assert!(
+            policy(&[])
+                .authorize_request(ModelRequest::text_only(
+                    vec![user],
+                    ResponseFormatSpec::None,
+                ))
+                .is_err()
         );
     }
 

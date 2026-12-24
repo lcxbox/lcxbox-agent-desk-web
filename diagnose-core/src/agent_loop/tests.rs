@@ -1109,6 +1109,7 @@ impl ToolSeam for RecordingTools {
                     object_kind: desk_agent_protocol::computer_use::ObjectKind::Directory,
                     expires_at: "2030-01-01T00:00:00Z".into(),
                 },
+                verified_files: Vec::new(),
             },
         )
     }
@@ -8079,7 +8080,7 @@ async fn rejected_tool_image_is_not_persisted_and_remaining_calls_are_paired() {
         stored
             .conversation
             .iter()
-            .all(|message| message.image_data_url.is_none())
+            .all(|message| message.image_data_urls.is_empty())
     );
     let serialized = serde_json::to_string(&stored.conversation).unwrap();
     assert!(!serialized.contains(&image_data_url));
@@ -8172,7 +8173,7 @@ async fn rejected_mutating_result_image_is_not_persisted_and_delivery_is_acked()
         stored
             .conversation
             .iter()
-            .all(|message| message.image_data_url.is_none())
+            .all(|message| message.image_data_urls.is_empty())
     );
     let serialized = serde_json::to_string(&stored.conversation).unwrap();
     assert!(!serialized.contains(&image_data_url));
@@ -8277,7 +8278,7 @@ async fn unavailable_wait_result_image_fails_closed_clears_task_and_acks() {
         stored
             .conversation
             .iter()
-            .all(|message| message.image_data_url.is_none())
+            .all(|message| message.image_data_urls.is_empty())
     );
     let serialized = serde_json::to_string(&stored.conversation).unwrap();
     assert!(!serialized.contains(&image_data_url));
@@ -11061,9 +11062,12 @@ async fn read_conversation_attachment_exposed_only_with_real_attachment_sources(
             attachment_id: "att-upload".into(),
             message_id: "u1".into(),
             file_name: "app.log".into(),
+            kind: crate::conversation_attachment::ContentKind::Text,
             media_type: "text/plain".into(),
             size_bytes: 128,
-            line_count: 5,
+            line_count: Some(5),
+            width: None,
+            height: None,
         });
     assert!(run_with_session(with_upload).await);
 

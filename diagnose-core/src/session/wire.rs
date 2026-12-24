@@ -312,8 +312,8 @@ impl Serialize for CompactChatMessage<'_> {
         if let Some(v) = &msg.reasoning {
             s.serialize_field("reasoning", v)?;
         }
-        if let Some(v) = &msg.image_data_url {
-            s.serialize_field("image_data_url", v)?;
+        if !msg.image_data_urls.is_empty() {
+            s.serialize_field("image_data_urls", &msg.image_data_urls)?;
         }
         if !msg.tool_calls.is_empty() {
             s.serialize_field("tool_calls", &msg.tool_calls)?;
@@ -603,6 +603,10 @@ struct WireSessionRef<'a> {
     archived_evidence_summary: ArchivedEvidenceSummary,
     next_unique_message_seq: u64,
     owner_uploads: &'a Vec<OwnerUploadRef>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pending_owner_images: &'a Vec<PendingOwnerImage>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    device_uploads: &'a Vec<DeviceUploadRef>,
     agent_data: &'a Option<Box<crate::ai_agent::data_control::AgentDataSession>>,
     ui_references: &'a crate::ui_references::UiReferenceState,
     #[serde(skip_serializing_if = "crate::result_candidates::DeliveredHandles::is_empty")]
@@ -727,6 +731,8 @@ struct WireAccum {
     archived_evidence_summary: Option<ArchivedEvidenceSummary>,
     next_unique_message_seq: Option<u64>,
     owner_uploads: Option<Vec<OwnerUploadRef>>,
+    pending_owner_images: Option<Vec<PendingOwnerImage>>,
+    device_uploads: Option<Vec<DeviceUploadRef>>,
     agent_data: Option<Option<Box<crate::ai_agent::data_control::AgentDataSession>>>,
     ui_references: Option<crate::ui_references::UiReferenceState>,
     delivered_handles: Option<crate::result_candidates::DeliveredHandles>,
@@ -888,6 +894,10 @@ fn read_wire_group_1<'de, A: serde::de::MapAccess<'de>>(
             map,
         )?,
         "owner_uploads" => set_slot(&mut acc.owner_uploads, "owner_uploads", map)?,
+        "pending_owner_images" => {
+            set_slot(&mut acc.pending_owner_images, "pending_owner_images", map)?
+        }
+        "device_uploads" => set_slot(&mut acc.device_uploads, "device_uploads", map)?,
         "agent_data" => set_slot(&mut acc.agent_data, "agent_data", map)?,
         _ => return Ok(false),
     }
@@ -1112,6 +1122,8 @@ fn build_wire_ref<'a>(
         archived_evidence_summary: session.archived_evidence_summary,
         next_unique_message_seq: session.next_unique_message_seq,
         owner_uploads: &session.owner_uploads,
+        pending_owner_images: &session.pending_owner_images,
+        device_uploads: &session.device_uploads,
         agent_data: &session.agent_data,
         ui_references,
         delivered_handles: &session.delivered_handles,
@@ -1306,6 +1318,8 @@ fn finish_wire_accum(acc: Box<WireAccum>) -> Result<Box<PersistedAgentSession>, 
         archived_evidence_summary: acc.archived_evidence_summary.unwrap_or_default(),
         next_unique_message_seq: acc.next_unique_message_seq.unwrap_or_default(),
         owner_uploads: acc.owner_uploads.ok_or("missing field `owner_uploads`")?,
+        pending_owner_images: acc.pending_owner_images.unwrap_or_default(),
+        device_uploads: acc.device_uploads.unwrap_or_default(),
         agent_data: acc.agent_data.ok_or("missing field `agent_data`")?,
         ui_references: acc.ui_references.ok_or("missing field `ui_references`")?,
         delivered_handles: acc.delivered_handles.unwrap_or_default(),
@@ -1412,20 +1426,18 @@ pub(super) fn encode_storage(
     session: &PersistedAgentSession,
     version: i64,
 ) -> Result<String, serde_json::Error> {
-    // Validate the latest image URL without cloning the session, matching the
+    // Validate the latest image message without cloning the session, matching the
     // prior `retain_latest_session_image` guard before stripping images on save.
     if let Some(latest) = session
         .conversation
         .iter()
-        .rposition(|message| message.image_data_url.is_some())
+        .rposition(|message| message.has_images())
     {
-        crate::image_input::validate_image_data_url(
-            session.conversation[latest]
-                .image_data_url
-                .as_deref()
-                .unwrap_or_default(),
-        )
-        .map_err(|error| <serde_json::Error as serde::ser::Error>::custom(error.to_string()))?;
+        for url in &session.conversation[latest].image_data_urls {
+            crate::image_input::validate_image_data_url(url).map_err(|error| {
+                <serde_json::Error as serde::ser::Error>::custom(error.to_string())
+            })?;
+        }
     }
 
     // 1. Apply sparse replay evictions and image stripping (must run BEFORE building
@@ -1447,7 +1459,7 @@ pub(super) fn encode_storage(
         message_overrides.insert(index, msg);
     }
     for (index, original) in session.conversation.iter().enumerate() {
-        if original.image_data_url.is_some() {
+        if original.has_images() {
             let entry = message_overrides
                 .entry(index)
                 .or_insert_with(|| original.clone());

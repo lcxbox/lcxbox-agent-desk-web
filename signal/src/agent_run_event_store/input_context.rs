@@ -159,6 +159,11 @@ pub(super) fn validate_replay(
         || stored != expected
         || !ReadContextSelection::matches_receipt(selection, params.read_context.as_ref())
         || !session.matches_message_uploads(&params.message.message_id, &params.upload_ids)
+        || !super::device_uploads::matches_message_device_uploads(
+            session,
+            &params.message.message_id,
+            &params.device_upload_inputs,
+        )
         || !event.matches_targets(&params.target_refs, session)
         || event.input_seq > session.latest_input_seq
         || event.event.input_revision > session.input_revision
@@ -471,6 +476,16 @@ async fn original_with_time_on(
         entered_secret_refs: Vec::new(),
         upload_ids: Vec::new(),
         explicit_skills: Vec::new(),
+        device_upload_inputs: session
+            .device_uploads
+            .iter()
+            .filter(|upload| upload.message_id == event.message_id)
+            .map(|upload| desk_agent_protocol::ai_agent::DeviceUploadInput {
+                device_ref: upload.device_ref.clone(),
+                file_name: upload.file_name.clone(),
+            })
+            .collect(),
+        verified_device_uploads: Vec::new(),
     };
     validate_replay(row, &params, session)?;
 

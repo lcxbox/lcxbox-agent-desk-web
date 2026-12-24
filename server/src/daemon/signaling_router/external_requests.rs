@@ -113,9 +113,17 @@ pub(super) async fn handle_remote_tool_request_inbound(
             });
         }
         RemoteReadExecutor::SessionWorker => {
+            let (ui_ancestors, agent_session_upload_dir) = {
+                let settings = ctx.settings.read().await;
+                (
+                    settings.system.ui_ancestors(),
+                    settings.system.agent_session_upload_dir.clone(),
+                )
+            };
             let read = ServiceToWorker::InvokeRemoteRead(
                 desk_ipc_protocol::message::RemoteReadRequestPayload {
-                    ui_ancestors: ctx.settings.read().await.system.ui_ancestors(),
+                    ui_ancestors,
+                    agent_session_upload_dir,
                     request_id: dispatch_id.clone(),
                     envelope: request.envelope,
                 },
@@ -156,7 +164,9 @@ pub(crate) fn send_remote_read_result(
         }
         Err(error) => {
             let code = error.error_code.filter(|code| {
-                desk_diagnose_core::device_privacy_prompt::directory_message(Some(*code)).is_some()
+                *code == desk_utils::error::DeskErrorCode::AI_DEVICE_UPLOAD_UNAVAILABLE.code()
+                    || desk_diagnose_core::device_privacy_prompt::directory_message(Some(*code))
+                        .is_some()
             });
             let _ = connection.send(remote_tool_error_text(
                 request_id,

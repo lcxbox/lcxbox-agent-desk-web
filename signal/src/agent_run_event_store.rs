@@ -1,6 +1,7 @@
 //! SQLite append-only event ledger for the OSS dynamic AI Agent run.
 
 use crate::config::connection::{DatabaseConnection, DatabaseTransaction};
+pub(crate) mod device_uploads;
 mod external_reads;
 pub(crate) mod input_context;
 pub(crate) mod main_requests;
@@ -56,6 +57,11 @@ pub struct AppendUserFollowupParams {
     pub upload_ids: Vec<String>,
     /// Explicit `/skill-name` invocations attached to this user message.
     pub explicit_skills: Vec<desk_agent_protocol::ai_agent::ExplicitSkillInvocation>,
+    /// Ordered device session upload references requested by the client (0..=16).
+    pub device_upload_inputs: Vec<desk_agent_protocol::ai_agent::DeviceUploadInput>,
+    /// Authoritative device-resolved session directories verified outside the
+    /// database admission transaction (empty for enqueue-only or replay).
+    pub verified_device_uploads: Vec<device_uploads::VerifiedDeviceUploadDir>,
 }
 
 #[derive(Debug, Clone)]
@@ -352,7 +358,7 @@ impl SignalAgentRunEventStore {
                     "workbench input requires its exact queued request",
                 ));
             }
-            if !params.upload_ids.is_empty()
+            if (!params.upload_ids.is_empty() || !params.device_upload_inputs.is_empty())
                 && (workbench_id.is_some() || session.agent_role.workbench_id().is_some())
             {
                 return Err(internal("workbench inputs cannot attach uploaded files"));
@@ -571,7 +577,7 @@ impl SignalAgentRunEventStore {
             let focus_wait_ends = pre_focus_wait_ends.retain_closed(&closed_wait_ids);
             if owner_sourced {
                 session.clear_stop_mark();
-            } else if !params.upload_ids.is_empty() {
+            } else if !params.upload_ids.is_empty() || !params.device_upload_inputs.is_empty() {
                 return Err(internal(
                     "external subscription inputs cannot attach uploaded files",
                 ));
@@ -603,6 +609,18 @@ impl SignalAgentRunEventStore {
                 )
             })
             .await?;
+            if !params.device_upload_inputs.is_empty() {
+                let now_ms = u64::try_from(now.timestamp_millis())
+                    .map_err(|_| internal("invalid device upload admission timestamp"))?;
+                device_uploads::register_in_session(
+                    &mut session,
+                    &params.event_id,
+                    &params.message.message_id,
+                    &params.device_upload_inputs,
+                    &params.verified_device_uploads,
+                    now_ms,
+                )?;
+            }
             session.last_event_seq = session
                 .last_event_seq
                 .checked_add(1)
@@ -1637,6 +1655,7 @@ fn check_queue_intent(
         || ask.temporary_conversation != params.temporary_conversation
         || ask.upload_ids != params.upload_ids
         || ask.explicit_skills != params.explicit_skills
+        || ask.device_uploads != params.device_upload_inputs
     {
         return Err(internal("queued agent conversation intent changed"));
     }
@@ -1700,6 +1719,29 @@ fn validate_append_params(params: &AppendUserFollowupParams) -> Result<(), Agent
     desk_agent_data_store::upload_store::validate_upload_count(&params.upload_ids)?;
     desk_agent_protocol::ai_agent::validate_explicit_skills(&params.explicit_skills)
         .map_err(internal)?;
+    if !params.device_upload_inputs.is_empty() {
+        desk_agent_protocol::ai_agent::validate_device_uploads(&params.device_upload_inputs)
+            .map_err(|message| AgentError {
+                kind: AgentErrorKind::InvalidInput,
+                message: message.into(),
+                retryable: false,
+                safe_for_model: true,
+                error_code: Some(desk_utils::error::DeskErrorCode::INVALID_PARAMS.code()),
+            })?;
+        if !params
+            .client_conversation_id
+            .as_deref()
+            .is_some_and(desk_diagnose_core::conversation_key::is_valid_client_conversation_id)
+        {
+            return Err(AgentError {
+                kind: AgentErrorKind::InvalidInput,
+                message: "Device uploads require a valid client conversation id".into(),
+                retryable: false,
+                safe_for_model: true,
+                error_code: Some(desk_utils::error::DeskErrorCode::INVALID_PARAMS.code()),
+            });
+        }
+    }
     if params.message.role != ChatRole::User
         || params.message.text.trim().is_empty()
         || !params.message.tool_calls.is_empty()
@@ -1952,6 +1994,8 @@ pub(crate) mod tests {
             entered_secret_refs: Vec::new(),
             upload_ids: Vec::new(),
             explicit_skills: Vec::new(),
+            device_upload_inputs: Vec::new(),
+            verified_device_uploads: Vec::new(),
         }
     }
 

@@ -884,7 +884,7 @@ async fn image_attachment_reads_large_jpeg_under_32k_limit_and_replays_cleanly_a
         .unwrap();
         assert!(res.ok);
         assert!(!res.replayed);
-        assert!(res.message.image_data_url.is_some());
+        assert!(!res.message.image_data_urls.is_empty());
         let expected_settled =
             u64::from(serialized_tool_response_bytes(&call.id, &res.message.text, None).unwrap());
         let budget = &session.agent_data.as_ref().unwrap().retrieval_budget;
@@ -913,7 +913,7 @@ async fn image_attachment_reads_large_jpeg_under_32k_limit_and_replays_cleanly_a
         .unwrap();
         assert!(replay_same.ok);
         assert!(replay_same.replayed);
-        assert!(replay_same.message.image_data_url.is_some());
+        assert!(!replay_same.message.image_data_urls.is_empty());
         assert_eq!(
             session
                 .agent_data
@@ -950,7 +950,7 @@ async fn image_attachment_reads_large_jpeg_under_32k_limit_and_replays_cleanly_a
         .unwrap();
         assert!(replay_stripped.ok);
         assert!(replay_stripped.replayed);
-        assert!(replay_stripped.message.image_data_url.is_none());
+        assert!(replay_stripped.message.image_data_urls.is_empty());
         assert_eq!(
             session
                 .agent_data
@@ -1043,7 +1043,7 @@ async fn image_attachment_rejects_oversized_or_unauthorized_reads_and_keeps_text
     .await
     .unwrap();
     assert!(!err_res.ok);
-    assert!(err_res.message.image_data_url.is_none());
+    assert!(err_res.message.image_data_urls.is_empty());
     assert!(err_res.message.text.contains("not authorized"));
 
     // 3) Text attachments still honor `response_bytes` strictly.

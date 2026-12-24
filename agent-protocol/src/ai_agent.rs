@@ -116,6 +116,28 @@ pub struct AiAgentSettingsUpdate {
 pub const MAX_EXPLICIT_SKILLS_PER_ASK: usize = 4;
 /// Maximum byte length of arguments passed to one explicitly invoked skill.
 pub const MAX_EXPLICIT_SKILL_ARGUMENTS_BYTES: usize = 4096;
+/// Maximum number of device session uploads referenced by one owner message.
+pub const MAX_DEVICE_UPLOADS_PER_ASK: usize = 16;
+
+/// Short metadata for one file streamed directly to the target device's session directory.
+#[derive(
+    Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
+)]
+pub struct DeviceUploadInput {
+    pub device_ref: String,
+    pub file_name: String,
+}
+
+/// Validates a leaf file name placed directly inside a device session upload directory.
+pub fn is_valid_device_upload_file_name(file_name: &str) -> bool {
+    !file_name.is_empty()
+        && file_name.len() <= 255
+        && file_name != "."
+        && file_name != ".."
+        && !file_name.contains('/')
+        && !file_name.contains('\\')
+        && !file_name.chars().any(char::is_control)
+}
 
 /// Explicit skill invocation triggered by `/skill-name [arguments]` in owner input.
 #[derive(
@@ -242,6 +264,9 @@ pub struct AiAgentAsk {
     /// Explicit `/skill-name [arguments]` invocations attached by the composer.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub explicit_skills: Vec<ExplicitSkillInvocation>,
+    /// Files streamed directly to the target device's session directory for this message.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub device_uploads: Vec<DeviceUploadInput>,
 }
 
 /// Browser to central brain: independently reconcile the durable context
@@ -479,7 +504,33 @@ impl AiAgentAsk {
             .and_then(|_| validate_attachment_ids(&self.selected_attachment_ids))
             .and_then(|_| validate_target_refs(self.target_refs.iter().map(String::as_str)))
             .and_then(|_| validate_explicit_skills(&self.explicit_skills))
+            .and_then(|_| validate_device_uploads(&self.device_uploads))
     }
+}
+
+pub fn validate_device_uploads(uploads: &[DeviceUploadInput]) -> Result<(), &'static str> {
+    if uploads.len() > MAX_DEVICE_UPLOADS_PER_ASK {
+        return Err("too many device uploads in one request");
+    }
+    let mut unique = std::collections::BTreeSet::new();
+    for item in uploads {
+        let device_ref = item.device_ref.as_str();
+        let file_name = item.file_name.as_str();
+        if device_ref.is_empty()
+            || device_ref.len() > 256
+            || device_ref.trim() != device_ref
+            || device_ref.chars().any(char::is_control)
+        {
+            return Err("invalid device upload device reference");
+        }
+        if !is_valid_device_upload_file_name(file_name) {
+            return Err("invalid device upload file name");
+        }
+        if !unique.insert((device_ref, file_name)) {
+            return Err("duplicate device upload in one request");
+        }
+    }
+    Ok(())
 }
 
 pub fn validate_explicit_skills(skills: &[ExplicitSkillInvocation]) -> Result<(), &'static str> {
@@ -632,6 +683,7 @@ mod tests {
             secret_inputs: Vec::new(),
             upload_ids: Vec::new(),
             explicit_skills: Vec::new(),
+            device_uploads: Vec::new(),
         };
         let value = serde_json::to_value(&ask).unwrap();
         assert!(value.get("action").is_none());

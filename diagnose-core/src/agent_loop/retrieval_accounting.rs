@@ -409,7 +409,7 @@ pub(super) fn settle_with_policy(
         message.tool_call_id.as_deref().unwrap_or_default(),
         &message.text,
         (!exclude_image_payload)
-            .then_some(message.image_data_url.as_deref())
+            .then_some(message.image_data_urls.first().map(String::as_str))
             .flatten(),
     )
     .map_err(invalid)?;
@@ -443,7 +443,7 @@ pub(super) fn fits_with_policy(
         message.tool_call_id.as_deref().unwrap_or_default(),
         &message.text,
         (!exclude_image_payload)
-            .then_some(message.image_data_url.as_deref())
+            .then_some(message.image_data_urls.first().map(String::as_str))
             .flatten(),
     )
     .is_ok_and(|bytes| bytes <= reservation.upper_bytes)

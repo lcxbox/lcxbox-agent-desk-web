@@ -356,6 +356,7 @@ pub struct SessionSnapshot {
     pub context_attachments: Vec<ContextAttachment>,
     pub device_aliases: std::collections::BTreeMap<String, String>,
     pub owner_uploads: Vec<desk_diagnose_core::session::OwnerUploadRef>,
+    pub device_uploads: Vec<desk_diagnose_core::session::DeviceUploadRef>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -445,6 +446,7 @@ fn snapshot_from_session(
         context_attachments: session.context_attachments,
         device_aliases: session.ui_references.native_to_device_alias_map(),
         owner_uploads: session.owner_uploads,
+        device_uploads: session.device_uploads,
     }
 }
 

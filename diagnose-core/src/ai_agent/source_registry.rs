@@ -356,7 +356,8 @@ fn canonical_user_blob(envelope: &DataEnvelope) -> bool {
         return false;
     };
     envelope.sensitivity == Sensitivity::UserContent
-        && envelope.envelope_id == format!("user-message-{id}")
+        && (envelope.envelope_id == format!("user-message-{id}")
+            || envelope.envelope_id == format!("user-message-images-{id}"))
         && matches!(&envelope.content, ContentRef::Message { message_id, size_bytes, media_type }
             if message_id == id && *size_bytes > 0 && media_type == "text/plain;charset=utf-8")
 }

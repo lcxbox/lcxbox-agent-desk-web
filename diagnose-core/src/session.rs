@@ -48,7 +48,7 @@ use crate::context_attachment::{
 use crate::model_context::{ContextNotice, MAX_CONTEXT_NOTICES, ModelContextState};
 use crate::replay::{ReplayDisposition, ReplayUnavailableReason};
 
-pub const CONVERSATION_SCHEMA_VERSION: u16 = 71;
+pub const CONVERSATION_SCHEMA_VERSION: u16 = 72;
 /// Opaque replay is bounded independently from visible transcript text.
 pub const MAX_REPLAY_ENVELOPE_BYTES: usize = 256 * 1024;
 pub const MAX_SESSION_REPLAY_BYTES: usize = 2 * 1024 * 1024;
@@ -636,7 +636,7 @@ pub struct MainCoordinationLease {
     pub expires_at_ms: i64,
 }
 
-/// Owner-uploaded conversation text attachment tracked across turns and
+/// Owner-uploaded conversation attachment tracked across turns and
 /// context compactions.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -644,9 +644,38 @@ pub struct OwnerUploadRef {
     pub attachment_id: String,
     pub message_id: String,
     pub file_name: String,
+    pub kind: crate::conversation_attachment::ContentKind,
     pub media_type: String,
     pub size_bytes: u64,
-    pub line_count: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line_count: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
+}
+
+/// Short reference to an owner-uploaded image awaiting first-turn delivery on
+/// the request view. Pixels are stored outside session JSON.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PendingOwnerImage {
+    pub message_id: String,
+    pub attachment_id: String,
+}
+
+/// Short reference to a file streamed directly to the target device's
+/// authorized session directory.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeviceUploadRef {
+    pub upload_id: String,
+    pub message_id: String,
+    pub device_ref: String,
+    pub directory_request_id: String,
+    pub file_name: String,
+    pub canonical_path: String,
+    pub size_bytes: u64,
 }
 
 /// Kind of server-delivered event recorded in [`PersistedAgentSession::pending_model_events`].
@@ -734,8 +763,12 @@ pub struct PersistedAgentSession {
     pub archived_evidence_summary: ArchivedEvidenceSummary,
     /// Monotonic counter used by `unique_message_id` to prevent collisions across cold/hot history.
     pub next_unique_message_seq: u64,
-    /// Owner-uploaded text attachments bound to user messages in this session.
+    /// Owner-uploaded text and image attachments bound to user messages in this session.
     pub owner_uploads: Vec<OwnerUploadRef>,
+    /// Owner-uploaded image IDs awaiting first-turn delivery into the request view.
+    pub pending_owner_images: Vec<PendingOwnerImage>,
+    /// Files streamed directly to the target device's authorized session directory.
+    pub device_uploads: Vec<DeviceUploadRef>,
     /// Personal agent data state, frozen only when its first input commits.
     pub agent_data: Option<Box<crate::ai_agent::data_control::AgentDataSession>>,
     /// Session-local model aliases; deleted with this session.
@@ -1448,8 +1481,38 @@ impl PersistedAgentSession {
             self.ui_references
                 .register_attachment(&upload.attachment_id, message_id)?;
         }
+        for upload in &uploads {
+            if upload.kind == crate::conversation_attachment::ContentKind::Image {
+                self.pending_owner_images.push(PendingOwnerImage {
+                    message_id: message_id.to_owned(),
+                    attachment_id: upload.attachment_id.clone(),
+                });
+            }
+        }
+        // When stacked steer/follow-up messages add more images before the prior
+        // response commits, retain the newest entries within the request limit.
+        // Older entries remain in `owner_uploads` for on-demand attachment reads.
+        if self.pending_owner_images.len() > crate::image_input::MAX_IMAGES_PER_REQUEST {
+            let overflow =
+                self.pending_owner_images.len() - crate::image_input::MAX_IMAGES_PER_REQUEST;
+            self.pending_owner_images.drain(..overflow);
+        }
         self.owner_uploads.extend(uploads);
         Ok(())
+    }
+
+    pub fn clear_pending_owner_images(&mut self, attachment_ids: &[String]) -> bool {
+        if attachment_ids.is_empty() || self.pending_owner_images.is_empty() {
+            return false;
+        }
+        let before = self.pending_owner_images.len();
+        self.pending_owner_images
+            .retain(|entry| !attachment_ids.contains(&entry.attachment_id));
+        self.pending_owner_images.len() != before
+    }
+
+    pub fn admit_device_uploads(&mut self, uploads: Vec<DeviceUploadRef>) {
+        self.device_uploads.extend(uploads);
     }
 
     pub fn matches_message_uploads(&self, message_id: &str, requested_ids: &[String]) -> bool {
@@ -1498,6 +1561,22 @@ impl PersistedAgentSession {
                     self.owner_uploads
                         .iter()
                         .map(|upload| upload.attachment_id.as_str()),
+                ),
+            );
+        }
+        if !self.pending_owner_images.is_empty() {
+            protected.extend(
+                ui_references.attachment_aliases(
+                    self.pending_owner_images
+                        .iter()
+                        .map(|entry| entry.attachment_id.as_str()),
+                ),
+            );
+            protected.extend(
+                ui_references.message_aliases(
+                    self.pending_owner_images
+                        .iter()
+                        .map(|entry| entry.message_id.as_str()),
                 ),
             );
         }
@@ -2071,6 +2150,8 @@ impl PersistedAgentSession {
             archived_evidence_summary: ArchivedEvidenceSummary::default(),
             next_unique_message_seq: 0,
             owner_uploads: Vec::new(),
+            pending_owner_images: Vec::new(),
+            device_uploads: Vec::new(),
             agent_data: None,
             focus_epoch: crate::focus_epoch::FocusEpochState::default(),
             capability_disclosure: crate::capability_disclosure::CapabilityDisclosureState::default(
@@ -6453,7 +6534,7 @@ mod tests {
         assert!(
             s.conversation
                 .iter()
-                .all(|message| message.image_data_url.is_none())
+                .all(|message| message.image_data_urls.is_empty())
         );
         assert!(
             s.conversation[0]
@@ -7171,9 +7252,9 @@ mod tests {
 
         let encoded = value.encode_json_for_storage().unwrap();
         assert!(!encoded.contains("data:image/jpeg;base64,AQID"));
-        assert!(value.conversation[0].image_data_url.is_some());
+        assert!(!value.conversation[0].image_data_urls.is_empty());
         let stored = PersistedAgentSession::decode_json(&encoded).unwrap();
-        assert!(stored.conversation[0].image_data_url.is_none());
+        assert!(stored.conversation[0].image_data_urls.is_empty());
         assert!(
             stored.conversation[0]
                 .text
@@ -8026,17 +8107,23 @@ mod turn_state_name_tests {
                         attachment_id: "att-native-1".into(),
                         message_id: "m1".into(),
                         file_name: "a.log".into(),
+                        kind: crate::conversation_attachment::ContentKind::Text,
                         media_type: "text/plain".into(),
                         size_bytes: 10,
-                        line_count: 1,
+                        line_count: Some(1),
+                        width: None,
+                        height: None,
                     },
                     super::OwnerUploadRef {
                         attachment_id: "att-native-2".into(),
                         message_id: "m1".into(),
                         file_name: "b.log".into(),
+                        kind: crate::conversation_attachment::ContentKind::Text,
                         media_type: "text/plain".into(),
                         size_bytes: 20,
-                        line_count: 2,
+                        line_count: Some(2),
+                        width: None,
+                        height: None,
                     },
                 ],
             )
@@ -8054,6 +8141,75 @@ mod turn_state_name_tests {
         let json = session.encode_json_for_storage().unwrap();
         let decoded = super::PersistedAgentSession::decode_json(&json).unwrap();
         assert_eq!(decoded.protected_references(), protected);
+    }
+
+    #[test]
+    fn pending_owner_images_keep_newest_four_and_device_uploads_round_trip() {
+        let mut session = super::PersistedAgentSession::new(
+            "conv-img",
+            "owner-1",
+            "",
+            1,
+            desk_agent_protocol::AgentScope {
+                granted: vec![],
+                expires_at: None,
+                policy_name: None,
+            },
+            "2026-12-23T00:00:00Z",
+        );
+        let mk_img = |i: usize, msg: &str| super::OwnerUploadRef {
+            attachment_id: format!("img-{i}"),
+            message_id: msg.into(),
+            file_name: format!("p{i}.png"),
+            kind: crate::conversation_attachment::ContentKind::Image,
+            media_type: "image/png".into(),
+            size_bytes: 100,
+            line_count: None,
+            width: Some(64),
+            height: Some(64),
+        };
+        session
+            .admit_owner_uploads(
+                "m1",
+                vec![mk_img(1, "m1"), mk_img(2, "m1"), mk_img(3, "m1")],
+            )
+            .unwrap();
+        session
+            .admit_owner_uploads(
+                "m2",
+                vec![mk_img(4, "m2"), mk_img(5, "m2"), mk_img(6, "m2")],
+            )
+            .unwrap();
+        assert_eq!(session.owner_uploads.len(), 6);
+        let kept: Vec<&str> = session
+            .pending_owner_images
+            .iter()
+            .map(|item| item.attachment_id.as_str())
+            .collect();
+        assert_eq!(kept, vec!["img-3", "img-4", "img-5", "img-6"]);
+        assert!(session.clear_pending_owner_images(&["img-4".into(), "missing".into()]));
+        assert!(!session.clear_pending_owner_images(&["img-4".into()]));
+        let remaining: Vec<&str> = session
+            .pending_owner_images
+            .iter()
+            .map(|item| item.attachment_id.as_str())
+            .collect();
+        assert_eq!(remaining, vec!["img-3", "img-5", "img-6"]);
+
+        session.admit_device_uploads(vec![super::DeviceUploadRef {
+            upload_id: "dup-1".into(),
+            message_id: "m2".into(),
+            device_ref: "pub-dev-1".into(),
+            directory_request_id: "dir-req-1".into(),
+            file_name: "archive.tar.gz".into(),
+            canonical_path: "/tmp/sessions/c1".into(),
+            size_bytes: 99_999,
+        }]);
+        let json = session.encode_json_for_storage().unwrap();
+        let decoded = super::PersistedAgentSession::decode_json(&json).unwrap();
+        assert_eq!(decoded.conversation_schema_version, 72);
+        assert_eq!(decoded.pending_owner_images, session.pending_owner_images);
+        assert_eq!(decoded.device_uploads, session.device_uploads);
     }
 }
 

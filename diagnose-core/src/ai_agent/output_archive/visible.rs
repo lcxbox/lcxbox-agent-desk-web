@@ -27,7 +27,7 @@ impl ArchivedAgentOutput {
         if message.role != ChatRole::Assistant
             || message.data_envelope.as_ref() != Some(&self.output)
             || message.tool_call_id.is_some()
-            || message.image_data_url.is_some()
+            || !message.image_data_urls.is_empty()
             || message.background_task_id.is_some()
             || message.attachment_read.is_some()
             || message.raw_result.is_some()

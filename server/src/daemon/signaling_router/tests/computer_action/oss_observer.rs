@@ -239,3 +239,30 @@ async fn directory_privacy_frame_reaches_only_the_registered_oss_waiter() {
         assert!(!owner.message.contains("untrusted device detail"));
     }
 }
+
+#[tokio::test]
+async fn remote_read_result_preserves_device_upload_unavailable_code() {
+    use desk_utils::error::DeskErrorCode;
+    let (socket, mut frames) = tokio::sync::mpsc::unbounded_channel();
+    let code = DeskErrorCode::AI_DEVICE_UPLOAD_UNAVAILABLE.code();
+    crate::daemon::signaling_router::send_remote_read_result(
+        &socket,
+        "req-upload",
+        Err(AgentError {
+            kind: AgentErrorKind::InvalidInput,
+            error_code: Some(code),
+            message: "uploaded file is unavailable".into(),
+            safe_for_model: true,
+            retryable: false,
+        }),
+    );
+    let model: SignalingModel = serde_json::from_str(&frames.try_recv().unwrap()).unwrap();
+    let response: desk_agent_protocol::remote_tool::RemoteToolResponse = model.get_data().unwrap();
+    match response {
+        desk_agent_protocol::remote_tool::RemoteToolResponse::Error(err) => {
+            assert_eq!(err.request_id, "req-upload");
+            assert_eq!(err.error.error_code, Some(code));
+        }
+        other => panic!("expected RemoteToolResponse::Error, got {other:?}"),
+    }
+}

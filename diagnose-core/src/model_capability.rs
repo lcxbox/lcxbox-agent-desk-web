@@ -25,7 +25,7 @@ impl ModelRequirements {
         Self {
             image_input: messages
                 .iter()
-                .any(|message| message.image_data_url.is_some()),
+                .any(|message| !message.image_data_urls.is_empty()),
         }
     }
 

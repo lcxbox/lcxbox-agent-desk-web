@@ -1,0 +1,1 @@
+{"type":"object","required":["uploadId","deviceRef","fileName","canonicalPath","sizeBytes"],"properties":{"canonicalPath":{"type":"string"},"deviceRef":{"type":"string"},"fileName":{"type":"string"},"sizeBytes":{"type":"integer","format":"int64","minimum":0},"uploadId":{"type":"string"}},"x-readme-ref-name":"MessageDeviceUploadDto"}

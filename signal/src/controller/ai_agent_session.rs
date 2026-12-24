@@ -624,6 +624,7 @@ pub async fn get_ai_agent_session(
                         aliases: Some(&snapshot.device_aliases),
                         names: Some(&device_names),
                         owner_uploads: Some(&snapshot.owner_uploads),
+                        device_uploads: Some(&snapshot.device_uploads),
                     },
                 )
             .map_err(|message| {
@@ -1295,6 +1296,7 @@ pub(crate) async fn decide_permission_on(
             secret_inputs: Vec::new(),
             upload_ids: Vec::new(),
             explicit_skills: Vec::new(),
+            device_uploads: Vec::new(),
         };
         let resume_connections = connection_map.clone();
         let resume_db = db.clone();
@@ -1565,12 +1567,13 @@ mod tests {
             name: "read_system_info".into(),
             arguments_json: "{}".into(),
         });
-        message.image_data_url = Some("data:image/jpeg;base64,AQID".into());
+        message.set_image(Some("data:image/jpeg;base64,AQID".into()));
         let value = serde_json::to_value(SnapshotMessageDto::from(message)).unwrap();
         assert_eq!(value["id"], "m1");
         assert_eq!(value["toolCalls"][0]["argumentsJson"], "{}");
         assert!(value.get("tool_calls").is_none());
         assert!(value.get("imageDataUrl").is_none());
+        assert!(value.get("imageDataUrls").is_none());
         assert!(!value.to_string().contains("AQID"));
 
         let completion = ChatMessage::untrusted_output("done-1", "call-1", "task-1", "exit_code=0");

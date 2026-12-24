@@ -81,7 +81,7 @@ impl CreationEnvelope {
             || original.role != ChatRole::User
             || !original.tool_calls.is_empty()
             || original.tool_call_id.is_some()
-            || original.image_data_url.is_some()
+            || !original.image_data_urls.is_empty()
             || !session.permission_requests.is_empty()
         {
             return Err(super::invalid(
@@ -259,7 +259,7 @@ impl CreationEnvelope {
             || message.role != ChatRole::User
             || !message.tool_calls.is_empty()
             || message.tool_call_id.is_some()
-            || message.image_data_url.is_some()
+            || !message.image_data_urls.is_empty()
             || message.text.trim().is_empty()
             || !super::valid_id(&message.message_id)
             || crate::permission_resume::is_resume_control_message(message)

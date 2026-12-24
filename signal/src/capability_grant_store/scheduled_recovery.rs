@@ -180,7 +180,8 @@ async fn reconcile_inner_on(
                         message,
                         &original.output.content,
                         Some(&original.receipt.envelope),
-                    ) || message.image_data_url != original.output.image_data_url
+                    ) || message.image_data_urls.as_slice()
+                        != original.output.image_data_url.as_slice()
                 })
             {
                 return Err(invalid());

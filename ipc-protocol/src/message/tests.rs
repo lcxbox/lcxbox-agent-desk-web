@@ -1639,6 +1639,9 @@ fn service_to_worker_all_variants_round_trip() {
             operation_id: "op-locale".to_string(),
             locale: "en-US".to_string(),
         }),
+        ServiceToWorker::SetAgentSessionUploadDir(SetAgentSessionUploadDirPayload {
+            dir: Some("/data/agent-uploads".to_string()),
+        }),
         ServiceToWorker::StartTerminal(StartTerminalPayload {
             request_id: "r6".to_string(),
             connection_id: "c".to_string(),
@@ -3036,6 +3039,21 @@ const SAMPLE_UI_ANCESTORS: UiAncestorTuning = UiAncestorTuning {
     max_context_ancestors: 3,
 };
 
+#[test]
+fn set_agent_session_upload_dir_round_trips_and_stays_with_the_user_worker() {
+    for dir in [Some("/data/agent-uploads".to_string()), None] {
+        let msg = ServiceToWorker::SetAgentSessionUploadDir(SetAgentSessionUploadDirPayload {
+            dir: dir.clone(),
+        });
+        assert!(msg.allowed_for_profile(WorkerProfile::SessionUser));
+        assert!(!msg.allowed_for_profile(WorkerProfile::RestrictedDesktop));
+        let ServiceToWorker::SetAgentSessionUploadDir(decoded) = wincode_round_trip(&msg) else {
+            panic!("wrong variant")
+        };
+        assert_eq!(decoded.dir, dir);
+    }
+}
+
 /// `ServiceToWorker::InvokeAgentCapability` carries the full embedded
 /// `AgentEnvelope` across the daemon → worker wire byte-for-byte.
 #[test]
@@ -3063,6 +3081,7 @@ fn invoke_agent_capability_round_trips_wincode() {
 fn remote_read_round_trips_wincode_and_stays_off_restricted_workers() {
     let request = ServiceToWorker::InvokeRemoteRead(RemoteReadRequestPayload {
         ui_ancestors: SAMPLE_UI_ANCESTORS,
+        agent_session_upload_dir: Some("/data/agent-uploads".to_string()),
         request_id: "read-1".to_string(),
         envelope: sample_readonly_agent_envelope(),
     });
@@ -3070,6 +3089,10 @@ fn remote_read_round_trips_wincode_and_stays_off_restricted_workers() {
         ServiceToWorker::InvokeRemoteRead(p) => {
             assert_eq!(p.request_id, "read-1");
             assert_eq!(p.ui_ancestors, SAMPLE_UI_ANCESTORS);
+            assert_eq!(
+                p.agent_session_upload_dir.as_deref(),
+                Some("/data/agent-uploads")
+            );
             assert_eq!(p.envelope, sample_readonly_agent_envelope());
         }
         other => panic!("unexpected: {other:?}"),

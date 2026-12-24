@@ -144,10 +144,13 @@ async fn scenario(stack_bytes: usize) {
 
     let prepared = PreparedUpload {
         file_name: "service.log".into(),
+        kind: desk_diagnose_core::conversation_attachment::ContentKind::Text,
         media_type: "text/plain".into(),
         content: b"line 1 ok\nowner uploaded failure line 42\n".to_vec(),
         size_bytes: 41,
-        line_count: 2,
+        line_count: Some(2),
+        width: None,
+        height: None,
     };
     let owner_id = crate::control_authorizer::SINGLE_ACCOUNT_USER_ID.to_string();
     let staged = upload_store::stage(&db, &owner_id, &prepared, 10_000)

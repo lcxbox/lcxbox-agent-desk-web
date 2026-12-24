@@ -607,7 +607,7 @@ impl UiReferenceState {
             .map(String::as_str)
     }
 
-    pub(crate) fn observe_file_directories(
+    pub fn observe_file_directories(
         &mut self,
         scope: &SessionFileScope,
     ) -> Result<bool, AgentError> {

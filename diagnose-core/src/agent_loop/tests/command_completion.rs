@@ -93,7 +93,7 @@ async fn check_completion_usage(with_usage: bool, invalid_count: usize) {
         "expired".repeat(TEST_MODEL_CONTEXT_BYTES),
     ));
     session.conversation.push(user.clone());
-    session.conversation[0].image_data_url = Some("data:image/png;base64,old-image".into());
+    session.conversation[0].set_image(Some("data:image/png;base64,old-image".into()));
     for index in [1, 2] {
         let event = format!("completed-{index}");
         let mut result = ChatMessage::untrusted_output(

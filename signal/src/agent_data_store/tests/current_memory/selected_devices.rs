@@ -84,6 +84,8 @@ async fn personal_input_selects_current_facts_by_device_and_rechecks_before_mode
         entered_secret_refs: Vec::new(),
         upload_ids: Vec::new(),
         explicit_skills: Vec::new(),
+        device_upload_inputs: Vec::new(),
+        verified_device_uploads: Vec::new(),
     };
     let inputs = SignalAgentRunEventStore::new(store.db.clone());
     let receipt = inputs.append_user_followup(&input).await.unwrap();

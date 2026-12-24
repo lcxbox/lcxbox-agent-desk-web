@@ -117,7 +117,7 @@ pub(crate) fn validate_issue_reply_messages(
             .data_envelope
             .as_ref()
             .is_none_or(|label| !is_issue_reply_instruction(label))
-        || instruction.image_data_url.is_some()
+        || !instruction.image_data_urls.is_empty()
         || instruction.raw_result.is_some()
         || !instruction.tool_calls.is_empty()
         || instruction.tool_call_id.is_some()
@@ -138,7 +138,7 @@ fn validate_materials(
 ) -> Result<(), ModelEgressError> {
     for message in materials {
         if message.role != ChatRole::UntrustedOutput
-            || message.image_data_url.is_some()
+            || !message.image_data_urls.is_empty()
             || message.raw_result.is_some()
             || !message.tool_calls.is_empty()
             || message.tool_call_id.is_some()

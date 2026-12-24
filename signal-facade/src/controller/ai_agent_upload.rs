@@ -19,10 +19,16 @@ pub struct UploadAgentFile {
 #[derive(Debug, Serialize, ToSchema)]
 pub struct AgentUploadDto {
     pub upload_id: String,
+    pub kind: String,
     pub file_name: String,
     pub media_type: String,
     pub size_bytes: u64,
-    pub line_count: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub line_count: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -90,7 +96,7 @@ mod tests {
         })
         .unwrap();
         assert_eq!(ok.file_name, "app.log");
-        assert_eq!(ok.line_count, 2);
+        assert_eq!(ok.line_count, Some(2));
 
         let oversized = UploadAgentFile {
             file_name: "big.log".into(),

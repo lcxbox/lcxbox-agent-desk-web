@@ -569,7 +569,7 @@ fn authorize_review_sources(
     }
     for message in messages {
         let message_id = message.message_id.as_str();
-        if message.image_data_url.is_some() {
+        if !message.image_data_urls.is_empty() {
             return Err(ApprovalReviewError::InvalidContext);
         }
         // Attachment storage proofs are not model input. Authorize the current
@@ -745,7 +745,7 @@ pub(crate) fn is_completed_history_receipt(
             .ok()
             .is_some_and(|output| matches!(output, desk_agent_protocol::OperationOutput::Exec(_)));
     matches!(message.role, ChatRole::Tool | ChatRole::UntrustedOutput)
-        && message.image_data_url.is_none()
+        && message.image_data_urls.is_empty()
         && message.attachment_read.is_none()
         && matches!(
             source.content,
@@ -1606,7 +1606,7 @@ mod tests {
                         };
                         *size_bytes += 1;
                     }
-                    5 => message.image_data_url = Some("data:image/png;base64,aW1hZ2U=".into()),
+                    5 => message.set_image(Some("data:image/png;base64,aW1hZ2U=".into())),
                     _ => unreachable!(),
                 }
                 if matches!(invalid, 3 | 5) {

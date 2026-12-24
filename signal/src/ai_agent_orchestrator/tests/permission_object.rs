@@ -1125,6 +1125,8 @@ async fn run_case_with_live_inner(change: Option<&str>, mode: ResumeMode, live: 
                         entered_secret_refs: Vec::new(),
                         upload_ids: Vec::new(),
                         explicit_skills: Vec::new(),
+                        device_upload_inputs: Vec::new(),
+                        verified_device_uploads: Vec::new(),
                     })
                     .await
                     .unwrap();

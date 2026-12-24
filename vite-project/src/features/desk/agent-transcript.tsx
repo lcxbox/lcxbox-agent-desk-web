@@ -1,16 +1,21 @@
-import { Bot, Paperclip } from 'lucide-react';
+import { Bot, Download, HardDriveUpload, Paperclip, Trash2 } from 'lucide-react';
 import { Fragment, memo, useEffect, useMemo, useRef, useState, type ComponentProps } from 'react';
 import { matchesAgentMessage, type AgentMessageFocus } from './agent-message-history';
 import { useTranslation } from 'react-i18next';
 import { MarkdownContent } from '@/components/markdown-content';
 import type { DeviceFileLinkTarget } from '@/components/markdown-device-file-links';
 import { SecretText } from '@/components/secret-placeholder';
+import { useConfirm } from '@/components/confirm-dialog';
 import { Button } from '@/components/ui/button';
+import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog';
+import { previewFormat } from '@/features/file-manager/preview-format';
 import { formatBytes } from '@/lib/utils';
+import { deleteAgentImage, getAgentAttachment, getAgentImage } from '@/services/clients';
 import { agentCitations } from './agent-data-api';
 import { extractKnownDeviceFiles } from './agent-device-files';
 import type { AgentFileScopeView } from './agent-file-scope';
 import type { ContextNoticeDto } from '@/services/types';
+import type { AgentUploadAttachmentPreview } from './use-agent-uploads';
 import type { AiAgentMessage, AiAgentToolActivity } from './use-ai-agent-chat';
 import { AgentImages } from './agent-images';
 import { AgentReasoning } from './agent-reasoning';
@@ -21,6 +26,157 @@ import { AgentAttachments, AgentResultAttachments } from './agent-attachments';
 import { AgentContextNotices, noticeMessageId, type ContextSummarySourceNavigation } from './agent-context-notices';
 
 const EMPTY_NOTICES: ContextNoticeDto[] = [];
+
+function imageExtensionForMime(mediaType?: string): string {
+    if (mediaType === 'image/jpeg') return 'jpg';
+    if (mediaType === 'image/webp') return 'webp';
+    return 'png';
+}
+
+function isUploadedImage(upload: AgentUploadAttachmentPreview): boolean {
+    return upload.kind === 'image' || upload.mediaType?.startsWith('image/') === true;
+}
+
+function OwnerUploadedImage({
+    sessionId,
+    upload,
+    readOnly,
+}: {
+    sessionId?: string;
+    upload: AgentUploadAttachmentPreview;
+    readOnly: boolean;
+}) {
+    const { t } = useTranslation();
+    const { confirm, dialog } = useConfirm();
+    const [url, setUrl] = useState<string | null>(null);
+    const [failed, setFailed] = useState(false);
+    const [open, setOpen] = useState(false);
+    const [deleting, setDeleting] = useState(false);
+    const [deleted, setDeleted] = useState(false);
+    const [downloading, setDownloading] = useState(false);
+
+    const durable = Boolean(sessionId && upload.attachmentId);
+
+    useEffect(() => {
+        if (!durable || deleted) return;
+        const controller = new AbortController();
+        let objectUrl: string | null = null;
+        setFailed(false);
+        void getAgentImage(
+            { session: sessionId!, attachment: upload.attachmentId },
+            { responseType: 'blob', signal: controller.signal },
+        ).then((data) => {
+            if (controller.signal.aborted) return;
+            if (!(data instanceof Blob) || !data.type.startsWith('image/')) throw new Error('Invalid image');
+            objectUrl = URL.createObjectURL(data);
+            setUrl(objectUrl);
+        }).catch(() => {
+            if (!controller.signal.aborted) setFailed(true);
+        });
+        return () => {
+            controller.abort();
+            if (objectUrl) URL.revokeObjectURL(objectUrl);
+        };
+    }, [durable, deleted, sessionId, upload.attachmentId]);
+
+    if (deleted) return null;
+    const source = url ?? upload.previewUrl ?? null;
+
+    const download = async () => {
+        if (!durable || downloading) return;
+        setDownloading(true);
+        try {
+            const data: unknown = await getAgentAttachment(
+                { session: sessionId!, attachment: upload.attachmentId },
+                { responseType: 'blob' },
+            );
+            if (!(data instanceof Blob) || data.type !== 'application/octet-stream') throw new Error('Attachment unavailable');
+            const objectUrl = URL.createObjectURL(data);
+            const anchor = document.createElement('a');
+            anchor.href = objectUrl;
+            anchor.download = upload.fileName || `image.${imageExtensionForMime(upload.mediaType)}`;
+            anchor.click();
+            URL.revokeObjectURL(objectUrl);
+        } catch {
+            setFailed(true);
+        } finally {
+            setDownloading(false);
+        }
+    };
+
+    const remove = async () => {
+        if (!durable || deleting) return;
+        setDeleting(true);
+        try {
+            if (!await confirm({ title: t('pages.aiAgent.imageDeleteConfirm') })) return;
+            await deleteAgentImage({ session: sessionId!, attachment: upload.attachmentId });
+            setDeleted(true);
+            setOpen(false);
+        } catch {
+            setFailed(true);
+        } finally {
+            setDeleting(false);
+        }
+    };
+
+    return (
+        <div className="overflow-hidden rounded-md border bg-background/80">
+            {dialog}
+            {source ? (
+                <Button
+                    variant="unstyled"
+                    type="button"
+                    className="block overflow-hidden"
+                    aria-label={t('pages.aiAgent.imageOpen')}
+                    onClick={() => setOpen(true)}
+                >
+                    <img
+                        src={source}
+                        alt={upload.fileName}
+                        loading="lazy"
+                        className="h-24 w-24 object-cover"
+                    />
+                </Button>
+            ) : (
+                <div className="flex h-24 w-24 items-center justify-center px-2 text-center text-[11px] text-muted-foreground">
+                    {t(failed ? 'pages.aiAgent.imageUnavailable' : 'pages.aiAgent.imageLoading')}
+                </div>
+            )}
+            <Dialog open={open} onOpenChange={setOpen}>
+                <DialogContent className="max-w-[95vw] sm:max-w-[85vw]">
+                    <DialogTitle className="truncate">{upload.fileName}</DialogTitle>
+                    {source && (
+                        <img
+                            src={source}
+                            alt={upload.fileName}
+                            className="max-h-[75vh] w-full object-contain"
+                        />
+                    )}
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+                        <span>
+                            {formatBytes(upload.sizeBytes)}
+                            {upload.width != null && upload.height != null ? ` · ${upload.width}×${upload.height}` : ''}
+                        </span>
+                        {durable && (
+                            <div className="flex items-center gap-2">
+                                <Button type="button" size="sm" variant="outline" disabled={downloading} onClick={() => void download()}>
+                                    <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                                    {t('pages.aiAgent.attachments.download')}
+                                </Button>
+                                {!readOnly && (
+                                    <Button type="button" size="sm" variant="ghost" disabled={deleting} onClick={() => void remove()}>
+                                        <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                                        {t('pages.aiAgent.imageDelete')}
+                                    </Button>
+                                )}
+                            </div>
+                        )}
+                    </div>
+                </DialogContent>
+            </Dialog>
+        </div>
+    );
+}
 
 /** Main and delegated sessions share presentation, never their input authority. */
 /** Memoized: typing in the composer re-renders the page, not the transcript. */
@@ -152,23 +308,74 @@ export const AgentTranscript = memo(function AgentTranscript({
                     {message.citationsIncomplete && <p className="text-xs text-muted-foreground">{t('pages.aiAgent.memory.citationsIncomplete')}</p>}</>
                 : <><p className="whitespace-pre-wrap">{message.id === focusedId && focus?.parts
                     ? <><SecretText text={focus.parts.before} /><mark className="bg-primary/20 text-foreground"><SecretText text={focus.parts.match} /></mark><SecretText text={focus.parts.after} /></> : <SecretText text={message.text} />}</p>
-                    {message.uploads && message.uploads.length > 0 && (
+                    {message.uploads && message.uploads.length > 0 && (() => {
+                        const images = message.uploads.filter(isUploadedImage);
+                        const files = message.uploads.filter(item => !isUploadedImage(item));
+                        return (
+                            <div className="mt-2 space-y-1.5">
+                                {images.length > 0 && (
+                                    <div className="flex flex-wrap gap-1.5">
+                                        {images.map((upload, index) => (
+                                            <OwnerUploadedImage
+                                                key={upload.attachmentId || upload.previewUrl || `${message.id}-img-${index}`}
+                                                sessionId={sessionId}
+                                                upload={upload}
+                                                readOnly={readOnly}
+                                            />
+                                        ))}
+                                    </div>
+                                )}
+                                {files.length > 0 && (
+                                    <div className="flex flex-wrap gap-1.5">
+                                        {files.map((upload, index) => (
+                                            <Button
+                                                key={upload.attachmentId || `${message.id}-upload-${index}`}
+                                                type="button"
+                                                size="sm"
+                                                variant="outline"
+                                                className="h-7 gap-1.5 px-2 text-xs"
+                                                disabled={!sessionId || !upload.attachmentId}
+                                                onClick={() => upload.attachmentId && setSelectedUploadId(upload.attachmentId)}
+                                            >
+                                                <Paperclip className="h-3 w-3 shrink-0" aria-hidden="true" />
+                                                <span className="max-w-44 truncate">{upload.fileName}</span>
+                                                <span className="text-muted-foreground">{formatBytes(upload.sizeBytes)}</span>
+                                            </Button>
+                                        ))}
+                                    </div>
+                                )}
+                            </div>
+                        );
+                    })()}
+                    {message.deviceUploads && message.deviceUploads.length > 0 && (
                         <div className="mt-2 flex flex-wrap gap-1.5">
-                            {message.uploads.map((upload, index) => (
-                                <Button
-                                    key={upload.attachmentId || `${message.id}-upload-${index}`}
-                                    type="button"
-                                    size="sm"
-                                    variant="outline"
-                                    className="h-7 gap-1.5 px-2 text-xs"
-                                    disabled={!sessionId || !upload.attachmentId}
-                                    onClick={() => upload.attachmentId && setSelectedUploadId(upload.attachmentId)}
-                                >
-                                    <Paperclip className="h-3 w-3 shrink-0" aria-hidden="true" />
-                                    <span className="max-w-44 truncate">{upload.fileName}</span>
-                                    <span className="text-muted-foreground">{formatBytes(upload.sizeBytes)}</span>
-                                </Button>
-                            ))}
+                            {message.deviceUploads.map((file, index) => {
+                                const canOpen = interactiveDeviceFiles && Boolean(file.canonicalPath && file.deviceRef);
+                                return (
+                                    <Button
+                                        key={file.uploadId || `${message.id}-dev-upload-${index}`}
+                                        type="button"
+                                        size="sm"
+                                        variant="outline"
+                                        className="h-7 gap-1.5 px-2 text-xs"
+                                        disabled={!canOpen}
+                                        onClick={event => {
+                                            if (!canOpen || !onOpenDeviceFile) return;
+                                            onOpenDeviceFile({
+                                                path: file.canonicalPath,
+                                                name: file.fileName,
+                                                format: previewFormat(file.fileName) ?? { kind: 'text', mime: 'application/octet-stream' },
+                                                deviceRef: file.deviceRef,
+                                                trigger: event.currentTarget,
+                                            });
+                                        }}
+                                    >
+                                        <HardDriveUpload className="h-3 w-3 shrink-0" aria-hidden="true" />
+                                        <span className="max-w-44 truncate">{file.fileName}</span>
+                                        <span className="text-muted-foreground">{formatBytes(file.sizeBytes)}</span>
+                                    </Button>
+                                );
+                            })}
                         </div>
                     )}
                 </>}

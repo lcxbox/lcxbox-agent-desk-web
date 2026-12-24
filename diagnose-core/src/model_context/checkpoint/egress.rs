@@ -644,7 +644,7 @@ fn authorize_sources(
                 .get(source.message_id.as_str())
                 .ok_or_else(lineage_error)?;
             let mut normalized = (*message).clone();
-            if normalized.image_data_url.is_some() {
+            if !normalized.image_data_urls.is_empty() {
                 crate::image_input::remove_image(&mut normalized);
             }
             #[cfg(test)]

@@ -70,6 +70,8 @@ pub struct UploadRequest {
     pub transfer_id: String,
     pub target_dir: Option<String>,
     pub target_location: Option<UploadLocation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_key: Option<String>,
     pub file_name: String,
     pub file_size: u64,
     pub chunk_size: usize,
@@ -89,6 +91,7 @@ pub struct UploadResponse {
 #[serde(rename_all = "snake_case")]
 pub enum UploadLocation {
     Downloads,
+    AgentSession,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]

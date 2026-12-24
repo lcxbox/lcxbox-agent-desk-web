@@ -19,10 +19,28 @@ pub(crate) async fn resolve_candidate(
             true,
         )
     };
-    if let desk_agent_protocol::computer_use::FileDirectoryResolveParams::Path { path } = candidate
-        && (path.trim().is_empty() || path.len() > 4096 || path.chars().any(char::is_control))
-    {
-        return Err(fail());
+    match candidate {
+        desk_agent_protocol::computer_use::FileDirectoryResolveParams::Path { path }
+            if path.trim().is_empty()
+                || path.len() > 4096
+                || path.chars().any(char::is_control) =>
+        {
+            return Err(fail());
+        }
+        desk_agent_protocol::computer_use::FileDirectoryResolveParams::AgentSession {
+            session_key,
+            expected_files,
+        } if !desk_diagnose_core::conversation_key::is_valid_client_conversation_id(
+            session_key,
+        ) || expected_files.is_empty()
+            || expected_files.len() > desk_agent_protocol::ai_agent::MAX_DEVICE_UPLOADS_PER_ASK
+            || expected_files.iter().any(|name| {
+                !desk_agent_protocol::ai_agent::is_valid_device_upload_file_name(name)
+            }) =>
+        {
+            return Err(fail());
+        }
+        _ => {}
     }
     match request_selection(
         connections,

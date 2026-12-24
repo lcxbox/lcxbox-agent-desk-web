@@ -121,8 +121,9 @@ impl ImageAttachment {
             message
         };
         let url = message
-            .image_data_url
-            .take()
+            .image_data_urls
+            .drain(..)
+            .next()
             .ok_or_else(|| error("Screenshot pixels are missing"))?;
         let info =
             crate::image_input::validate_image_data_url(&url).map_err(|e| error(e.to_string()))?;
@@ -165,10 +166,9 @@ impl ImageAttachment {
             return Err(error("Screenshot attachment integrity check failed"));
         }
         let mut message = self.message.clone();
-        message.set_image(Some(format!(
-            "data:{media_type};base64,{}",
-            base64::engine::general_purpose::STANDARD.encode(pixels)
-        )));
+        message.set_image(Some(
+            crate::conversation_attachment::upload::format_image_data_url(media_type, pixels),
+        ));
         let bytes =
             crate::model_egress::message_content_bytes(&message).map_err(|e| e.agent_error())?;
         let envelope = message
@@ -339,7 +339,7 @@ mod tests {
             assert_eq!(frame["window"]["id"], "w1");
             assert_eq!(frame["width"], 320);
             assert!(!view.text.contains("opaque-window"));
-            assert_eq!(view.image_data_url, restored.image_data_url);
+            assert_eq!(view.image_data_urls, restored.image_data_urls);
             assert_eq!(view.data_envelope, restored.data_envelope);
         }
         assert_eq!(restored.text, body);

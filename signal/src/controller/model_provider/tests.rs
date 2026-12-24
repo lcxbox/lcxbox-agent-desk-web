@@ -13,7 +13,7 @@ impl ModelSeam for OkSeam {
         request: ModelRequest,
         _sink: &mut dyn TurnSink,
     ) -> Result<ModelTurn, AgentError> {
-        let visual = request.messages[0].image_data_url.is_some();
+        let visual = request.messages[0].has_images();
         assert_eq!(request.use_case, ModelUseCase::Probe);
         assert_eq!(request.caller_output_hard_cap, None);
         Ok(ModelTurn {

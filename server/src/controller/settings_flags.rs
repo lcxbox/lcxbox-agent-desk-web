@@ -58,6 +58,9 @@ macro_rules! valid_flag {
     (opus_encoder_application, $v:expr, $range:pat) => {
         matches!($v.as_str(), "Audio" | "Voip" | "LowDelay")
     };
+    (agent_session_upload_dir, $v:expr, $range:pat) => {
+        crate::worker::file_transfer_dispatcher::session_directory::validate_custom_root($v).is_ok()
+    };
     ($name:ident, $v:expr, $range:pat) => {
         matches!(*$v, $range)
     };
@@ -169,6 +172,7 @@ flags! {
     av1_encoder_rtc: bool, has_host, av1(), Some(true), _, encoder_overrides.av1_encoder.rtc;
     av1_encoder_target_bps: u32, has_host, av1(), Some(0), _, encoder_overrides.av1_encoder.target_bps;
     opus_encoder_application: String, has_host, true, Some("Audio".into()), _, encoder_overrides.opus_encoder.application;
+    agent_session_upload_dir: String, has_host, true, None, _, system.agent_session_upload_dir;
 }
 #[utoipa::path(tag="Settings",responses((status=200,body=RestResponse<HostFlags>)))]
 #[get("/settings/flags")]
@@ -463,5 +467,64 @@ mod tests {
             Some(DEFAULT_DAEMON_ICE_FAILED_TIMEOUT_SECS)
         );
         assert_eq!(timeout.configured, None);
+    }
+
+    #[test]
+    fn agent_session_upload_dir_validates_resets_and_marks_invalid_disk_values() {
+        let tmp = tempfile::tempdir().unwrap();
+        let valid_dir = tmp
+            .path()
+            .join("agent-uploads")
+            .to_string_lossy()
+            .into_owned();
+        let mut s = Settings::default();
+        s.args.startup_mode = StartupMode::DeskServer;
+        let patch = |body| from_value::<HostFlagsPatch>(body).unwrap();
+
+        assert_eq!(
+            HostFlags::read(&s)
+                .agent_session_upload_dir
+                .unwrap()
+                .default,
+            None
+        );
+        assert!(
+            !HostFlags::read(&s)
+                .agent_session_upload_dir
+                .unwrap()
+                .invalid
+        );
+
+        patch(json!({"agent_session_upload_dir": valid_dir}))
+            .apply(&mut s)
+            .unwrap();
+        assert_eq!(
+            HostFlags::read(&s)
+                .agent_session_upload_dir
+                .unwrap()
+                .configured
+                .as_deref(),
+            Some(valid_dir.as_str())
+        );
+
+        for bad in ["", "relative/dir", "/", "/tmp/../escape", "/tmp/bad\0dir"] {
+            let err = patch(json!({"agent_session_upload_dir": bad}))
+                .apply(&mut s)
+                .unwrap_err();
+            assert!(matches!(
+                err,
+                DeskError::CustomError(inner) if inner.error_code == DeskErrorCode::INVALID_PARAMS
+            ));
+        }
+
+        patch(json!({"agent_session_upload_dir": null}))
+            .apply(&mut s)
+            .unwrap();
+        assert_eq!(s.system.agent_session_upload_dir, None);
+
+        s.system.agent_session_upload_dir = Some("relative/from-disk".into());
+        let flag = HostFlags::read(&s).agent_session_upload_dir.unwrap();
+        assert!(flag.invalid);
+        assert_eq!(flag.configured, None);
     }
 }

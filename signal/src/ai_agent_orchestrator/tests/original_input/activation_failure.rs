@@ -790,6 +790,8 @@ async fn an_admitted_device_request_resumes_with_its_usual_tools() {
         entered_secret_refs: Vec::new(),
         upload_ids: Vec::new(),
         explicit_skills: Vec::new(),
+        device_upload_inputs: Vec::new(),
+        verified_device_uploads: Vec::new(),
     };
     SignalAgentRunEventStore::new(host.db.clone())
         .admit_user_input(

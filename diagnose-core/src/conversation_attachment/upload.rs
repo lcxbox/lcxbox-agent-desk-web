@@ -1,4 +1,5 @@
-//! Validation and conversion for owner-uploaded conversation text files.
+//! Validation and conversion for owner-uploaded conversation text and image files.
+use base64::Engine as _;
 use desk_agent_protocol::{AgentError, AgentErrorKind, data_lineage::DataEnvelope};
 use desk_utils::error::DeskErrorCode;
 
@@ -7,19 +8,185 @@ use super::{
     batch::{MAX_PARTS, PreparedAttachment},
     delivery, utf8_end,
 };
+use crate::image_input::MAX_IMAGE_DECODED_BYTES;
 
 pub const MAX_RAW_UPLOAD_BYTES: usize = 4 * 1024 * 1024;
 pub const MAX_UPLOADS_PER_MESSAGE: usize = MAX_PARTS;
 pub const MAX_STAGED_UPLOADS_PER_OWNER: usize = 16;
 pub const MAX_FILENAME_BYTES: usize = 255;
+pub const MAX_IMAGE_DIMENSION: u32 = 16_384;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PreparedUpload {
     pub file_name: String,
+    pub kind: ContentKind,
     pub media_type: String,
     pub content: Vec<u8>,
     pub size_bytes: u64,
-    pub line_count: u64,
+    pub line_count: Option<u64>,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ImageMagic {
+    Jpeg,
+    Png,
+    Webp,
+}
+
+impl ImageMagic {
+    fn media_type(self) -> &'static str {
+        match self {
+            Self::Jpeg => "image/jpeg",
+            Self::Png => "image/png",
+            Self::Webp => "image/webp",
+        }
+    }
+
+    fn default_file_name(self) -> &'static str {
+        match self {
+            Self::Jpeg => "image.jpg",
+            Self::Png => "image.png",
+            Self::Webp => "image.webp",
+        }
+    }
+}
+
+fn detect_image_magic(raw: &[u8]) -> Option<ImageMagic> {
+    if raw.len() >= 3 && raw[0] == 0xFF && raw[1] == 0xD8 && raw[2] == 0xFF {
+        Some(ImageMagic::Jpeg)
+    } else if raw.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
+        Some(ImageMagic::Png)
+    } else if raw.len() >= 12 && &raw[0..4] == b"RIFF" && &raw[8..12] == b"WEBP" {
+        Some(ImageMagic::Webp)
+    } else {
+        None
+    }
+}
+
+fn valid_dimension(value: u32) -> bool {
+    (1..=MAX_IMAGE_DIMENSION).contains(&value)
+}
+
+fn parse_jpeg_dimensions(raw: &[u8]) -> Option<(u32, u32)> {
+    if raw.len() < 4 || raw[0] != 0xFF || raw[1] != 0xD8 {
+        return None;
+    }
+    let mut pos = 2usize;
+    while pos < raw.len() {
+        if raw[pos] != 0xFF {
+            return None;
+        }
+        while pos < raw.len() && raw[pos] == 0xFF {
+            pos += 1;
+        }
+        if pos >= raw.len() {
+            return None;
+        }
+        let marker = raw[pos];
+        pos += 1;
+        match marker {
+            0x01 | 0xD0..=0xD7 | 0xD8 => continue,
+            0xD9 | 0xDA => return None,
+            _ => {}
+        }
+        let len_bytes = raw.get(pos..pos.checked_add(2)?)?;
+        let seg_len = usize::from(u16::from_be_bytes([len_bytes[0], len_bytes[1]]));
+        if seg_len < 2 {
+            return None;
+        }
+        let seg_end = pos.checked_add(seg_len)?;
+        let seg = raw.get(pos..seg_end)?;
+        if matches!(
+            marker,
+            0xC0..=0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF
+        ) {
+            if seg.len() < 7 {
+                return None;
+            }
+            let height = u32::from(u16::from_be_bytes([seg[3], seg[4]]));
+            let width = u32::from(u16::from_be_bytes([seg[5], seg[6]]));
+            return (valid_dimension(width) && valid_dimension(height)).then_some((width, height));
+        }
+        pos = seg_end;
+    }
+    None
+}
+
+fn parse_png_dimensions(raw: &[u8]) -> Option<(u32, u32)> {
+    let header = raw.get(8..24)?;
+    let ihdr_len = u32::from_be_bytes([header[0], header[1], header[2], header[3]]) as usize;
+    if ihdr_len < 13 || &header[4..8] != b"IHDR" {
+        return None;
+    }
+    let chunk_end = 16usize.checked_add(ihdr_len)?;
+    if chunk_end > raw.len() {
+        return None;
+    }
+    let width = u32::from_be_bytes([header[8], header[9], header[10], header[11]]);
+    let height = u32::from_be_bytes([header[12], header[13], header[14], header[15]]);
+    (valid_dimension(width) && valid_dimension(height)).then_some((width, height))
+}
+
+fn parse_webp_dimensions(raw: &[u8]) -> Option<(u32, u32)> {
+    if raw.len() < 12 || &raw[0..4] != b"RIFF" || &raw[8..12] != b"WEBP" {
+        return None;
+    }
+    let mut pos = 12usize;
+    while let Some(chunk_hdr) = raw.get(pos..pos.checked_add(8)?) {
+        let fourcc = &chunk_hdr[0..4];
+        let chunk_size =
+            u32::from_le_bytes([chunk_hdr[4], chunk_hdr[5], chunk_hdr[6], chunk_hdr[7]]) as usize;
+        let data_start = pos.checked_add(8)?;
+        let data_end = data_start.checked_add(chunk_size)?;
+        let data = raw.get(data_start..data_end)?;
+        let dims = match fourcc {
+            b"VP8X" if data.len() >= 10 => {
+                let width = 1u32.checked_add(u32::from_le_bytes([data[4], data[5], data[6], 0]))?;
+                let height =
+                    1u32.checked_add(u32::from_le_bytes([data[7], data[8], data[9], 0]))?;
+                Some((width, height))
+            }
+            b"VP8L" if data.len() >= 5 && data[0] == 0x2F => {
+                let bits = u32::from_le_bytes([data[1], data[2], data[3], data[4]]);
+                let width = 1 + (bits & 0x3FFF);
+                let height = 1 + ((bits >> 14) & 0x3FFF);
+                Some((width, height))
+            }
+            b"VP8 " if data.len() >= 10 => {
+                if (data[0] & 0x01) != 0 || data[3] != 0x9D || data[4] != 0x01 || data[5] != 0x2A {
+                    return None;
+                }
+                let width = u32::from(u16::from_le_bytes([data[6], data[7]]) & 0x3FFF);
+                let height = u32::from(u16::from_le_bytes([data[8], data[9]]) & 0x3FFF);
+                Some((width, height))
+            }
+            _ => None,
+        };
+        if let Some((width, height)) = dims {
+            return (valid_dimension(width) && valid_dimension(height)).then_some((width, height));
+        }
+        // RIFF chunks are padded to an even byte boundary.
+        pos = data_end.checked_add(chunk_size & 1)?;
+    }
+    None
+}
+
+fn parse_image_dimensions(magic: ImageMagic, raw: &[u8]) -> Option<(u32, u32)> {
+    match magic {
+        ImageMagic::Jpeg => parse_jpeg_dimensions(raw),
+        ImageMagic::Png => parse_png_dimensions(raw),
+        ImageMagic::Webp => parse_webp_dimensions(raw),
+    }
+}
+
+/// Encodes validated image bytes as a canonical `data:<media_type>;base64,...` URL.
+pub fn format_image_data_url(media_type: &str, pixels: &[u8]) -> String {
+    format!(
+        "data:{media_type};base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(pixels)
+    )
 }
 
 fn upload_error(code: DeskErrorCode, message: impl Into<String>) -> AgentError {
@@ -32,9 +199,9 @@ fn upload_error(code: DeskErrorCode, message: impl Into<String>) -> AgentError {
     }
 }
 
-/// Validates raw bytes as plain text (UTF-8 or BOM-prefixed UTF-16 LE/BE),
-/// rejects NUL bytes, normalizes to UTF-8 within [`MAX_UPLOAD_BYTES`], and
-/// sanitizes the filename and line count.
+/// Validates raw bytes as either a supported image (JPEG/PNG/WebP identified
+/// strictly by magic bytes with valid dimensions within [`MAX_IMAGE_DECODED_BYTES`])
+/// or plain text (UTF-8 or BOM-prefixed UTF-16 LE/BE within [`MAX_UPLOAD_BYTES`]).
 pub fn prepare_upload(raw_file_name: &str, raw_bytes: &[u8]) -> Result<PreparedUpload, AgentError> {
     if raw_bytes.is_empty() {
         return Err(upload_error(
@@ -42,6 +209,38 @@ pub fn prepare_upload(raw_file_name: &str, raw_bytes: &[u8]) -> Result<PreparedU
             "Uploaded file is empty",
         ));
     }
+
+    if let Some(magic) = detect_image_magic(raw_bytes) {
+        if raw_bytes.len() > MAX_IMAGE_DECODED_BYTES {
+            return Err(upload_error(
+                DeskErrorCode::AI_UPLOAD_TOO_LARGE,
+                format!(
+                    "Uploaded image is {} bytes, exceeding the {} byte limit",
+                    raw_bytes.len(),
+                    MAX_IMAGE_DECODED_BYTES
+                ),
+            ));
+        }
+        let Some((width, height)) = parse_image_dimensions(magic, raw_bytes) else {
+            return Err(upload_error(
+                DeskErrorCode::AI_UPLOAD_UNSUPPORTED,
+                "Uploaded image header is invalid or dimensions are out of range",
+            ));
+        };
+        let file_name = sanitize_file_name_with_default(raw_file_name, magic.default_file_name());
+        let size_bytes = u64::try_from(raw_bytes.len()).unwrap_or(u64::MAX);
+        return Ok(PreparedUpload {
+            file_name,
+            kind: ContentKind::Image,
+            media_type: magic.media_type().to_owned(),
+            content: raw_bytes.to_vec(),
+            size_bytes,
+            line_count: None,
+            width: Some(width),
+            height: Some(height),
+        });
+    }
+
     if raw_bytes.len() > MAX_RAW_UPLOAD_BYTES {
         return Err(upload_error(
             DeskErrorCode::AI_UPLOAD_TOO_LARGE,
@@ -78,10 +277,13 @@ pub fn prepare_upload(raw_file_name: &str, raw_bytes: &[u8]) -> Result<PreparedU
 
     Ok(PreparedUpload {
         file_name,
+        kind: ContentKind::Text,
         media_type,
         content,
         size_bytes,
-        line_count,
+        line_count: Some(line_count),
+        width: None,
+        height: None,
     })
 }
 
@@ -158,6 +360,10 @@ fn is_bidi_control(c: char) -> bool {
 }
 
 pub fn sanitize_file_name(raw: &str) -> String {
+    sanitize_file_name_with_default(raw, "upload.txt")
+}
+
+pub fn sanitize_file_name_with_default(raw: &str, default_name: &str) -> String {
     let base = raw
         .rsplit(['/', '\\'])
         .next()
@@ -167,12 +373,12 @@ pub fn sanitize_file_name(raw: &str) -> String {
         .collect::<String>();
     let trimmed = base.trim();
     if trimmed.is_empty() {
-        return "upload.txt".to_owned();
+        return default_name.to_owned();
     }
     let end = utf8_end(trimmed, MAX_FILENAME_BYTES);
     let sliced = trimmed[..end].trim();
     if sliced.is_empty() {
-        "upload.txt".to_owned()
+        default_name.to_owned()
     } else {
         sliced.to_owned()
     }
@@ -231,7 +437,7 @@ pub fn attachment_record(
             file_name: upload.file_name.clone(),
         },
         part: "upload".to_owned(),
-        kind: ContentKind::Text,
+        kind: upload.kind,
         media_type: upload.media_type.clone(),
         original_bytes: upload.size_bytes,
         size_bytes: upload.size_bytes,
@@ -259,8 +465,11 @@ mod tests {
     fn decodes_utf8_and_utf16_boms_and_rejects_binary_or_gbk() {
         let utf8 = prepare_upload("app.log", b"line 1\nline 2\n").unwrap();
         assert_eq!(utf8.file_name, "app.log");
+        assert_eq!(utf8.kind, ContentKind::Text);
         assert_eq!(utf8.media_type, "text/plain");
-        assert_eq!(utf8.line_count, 2);
+        assert_eq!(utf8.line_count, Some(2));
+        assert_eq!(utf8.width, None);
+        assert_eq!(utf8.height, None);
         assert_eq!(utf8.content, b"line 1\nline 2\n");
 
         let mut bom_utf8 = vec![0xEF, 0xBB, 0xBF];
@@ -268,7 +477,7 @@ mod tests {
         let parsed = prepare_upload("/var/log/server.json", &bom_utf8).unwrap();
         assert_eq!(parsed.file_name, "server.json");
         assert_eq!(parsed.media_type, "application/json");
-        assert_eq!(parsed.line_count, 2);
+        assert_eq!(parsed.line_count, Some(2));
         assert_eq!(parsed.content, "你好\nworld".as_bytes());
 
         let mut le = vec![0xFF, 0xFE];
@@ -393,5 +602,185 @@ mod tests {
         tool_meta.original_bytes = half_meg.len() as u64;
         tool_meta.source_envelope = None;
         assert!(tool_meta.verify(&half_meg).is_err());
+    }
+
+    fn make_png(width: u32, height: u32, total_len: usize) -> Vec<u8> {
+        let mut bytes = Vec::with_capacity(total_len.max(33));
+        bytes.extend_from_slice(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]);
+        bytes.extend_from_slice(&13u32.to_be_bytes());
+        bytes.extend_from_slice(b"IHDR");
+        bytes.extend_from_slice(&width.to_be_bytes());
+        bytes.extend_from_slice(&height.to_be_bytes());
+        bytes.extend_from_slice(&[8, 2, 0, 0, 0]);
+        bytes.extend_from_slice(&[0; 4]);
+        if bytes.len() < total_len {
+            bytes.resize(total_len, 0);
+        }
+        bytes
+    }
+
+    fn make_jpeg(sof_marker: u8, width: u16, height: u16) -> Vec<u8> {
+        let mut bytes = vec![0xFF, 0xD8];
+        // APP0 segment to skip before SOF.
+        bytes.extend_from_slice(&[0xFF, 0xE0, 0x00, 0x04, 0x00, 0x00]);
+        // Fill bytes + standalone RST0 marker.
+        bytes.extend_from_slice(&[0xFF, 0xFF, 0xD0]);
+        // SOF segment (length 11: 2 len + 1 precision + 2 H + 2 W + 1 components + 3 comp).
+        bytes.extend_from_slice(&[0xFF, sof_marker, 0x00, 0x0B, 0x08]);
+        bytes.extend_from_slice(&height.to_be_bytes());
+        bytes.extend_from_slice(&width.to_be_bytes());
+        bytes.extend_from_slice(&[0x01, 0x01, 0x11, 0x00]);
+        bytes.extend_from_slice(&[0xFF, 0xD9]);
+        bytes
+    }
+
+    fn make_webp_vp8x(width: u32, height: u32) -> Vec<u8> {
+        let w = (width - 1).to_le_bytes();
+        let h = (height - 1).to_le_bytes();
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"RIFF");
+        bytes.extend_from_slice(&22u32.to_le_bytes());
+        bytes.extend_from_slice(b"WEBP");
+        bytes.extend_from_slice(b"VP8X");
+        bytes.extend_from_slice(&10u32.to_le_bytes());
+        bytes.extend_from_slice(&[0, 0, 0, 0, w[0], w[1], w[2], h[0], h[1], h[2]]);
+        bytes
+    }
+
+    fn make_webp_vp8l(width: u32, height: u32) -> Vec<u8> {
+        let bits = (width - 1) | ((height - 1) << 14);
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"RIFF");
+        bytes.extend_from_slice(&18u32.to_le_bytes());
+        bytes.extend_from_slice(b"WEBP");
+        bytes.extend_from_slice(b"VP8L");
+        bytes.extend_from_slice(&5u32.to_le_bytes());
+        bytes.push(0x2F);
+        bytes.extend_from_slice(&bits.to_le_bytes());
+        bytes.push(0);
+        bytes
+    }
+
+    fn make_webp_vp8(width: u16, height: u16) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"RIFF");
+        bytes.extend_from_slice(&22u32.to_le_bytes());
+        bytes.extend_from_slice(b"WEBP");
+        bytes.extend_from_slice(b"VP8 ");
+        bytes.extend_from_slice(&10u32.to_le_bytes());
+        bytes.extend_from_slice(&[0x00, 0x00, 0x00, 0x9D, 0x01, 0x2A]);
+        bytes.extend_from_slice(&width.to_le_bytes());
+        bytes.extend_from_slice(&height.to_le_bytes());
+        bytes
+    }
+
+    #[test]
+    fn parses_png_jpeg_webp_and_enforces_magic_bounds_and_defaults() {
+        // Fake .txt extension still detects PNG strictly from magic bytes.
+        let png = make_png(640, 480, 128);
+        let parsed_png = prepare_upload("renamed.txt", &png).unwrap();
+        assert_eq!(parsed_png.kind, ContentKind::Image);
+        assert_eq!(parsed_png.media_type, "image/png");
+        assert_eq!(parsed_png.width, Some(640));
+        assert_eq!(parsed_png.height, Some(480));
+        assert_eq!(parsed_png.line_count, None);
+
+        // Empty filename defaults by magic type.
+        assert_eq!(prepare_upload("", &png).unwrap().file_name, "image.png");
+        let jpeg_sof0 = make_jpeg(0xC0, 800, 600);
+        let parsed_jpg0 = prepare_upload("", &jpeg_sof0).unwrap();
+        assert_eq!(parsed_jpg0.file_name, "image.jpg");
+        assert_eq!(parsed_jpg0.media_type, "image/jpeg");
+        assert_eq!(
+            (parsed_jpg0.width, parsed_jpg0.height),
+            (Some(800), Some(600))
+        );
+
+        let jpeg_sof2 = make_jpeg(0xC2, 1024, 768);
+        let parsed_jpg2 = prepare_upload("photo.jpeg", &jpeg_sof2).unwrap();
+        assert_eq!(
+            (parsed_jpg2.width, parsed_jpg2.height),
+            (Some(1024), Some(768))
+        );
+
+        let vp8x = make_webp_vp8x(1920, 1080);
+        let parsed_vp8x = prepare_upload("", &vp8x).unwrap();
+        assert_eq!(parsed_vp8x.file_name, "image.webp");
+        assert_eq!(parsed_vp8x.media_type, "image/webp");
+        assert_eq!(
+            (parsed_vp8x.width, parsed_vp8x.height),
+            (Some(1920), Some(1080))
+        );
+
+        let vp8l = make_webp_vp8l(320, 240);
+        let parsed_vp8l = prepare_upload("lossless.webp", &vp8l).unwrap();
+        assert_eq!(
+            (parsed_vp8l.width, parsed_vp8l.height),
+            (Some(320), Some(240))
+        );
+
+        let vp8 = make_webp_vp8(512, 256);
+        let parsed_vp8 = prepare_upload("lossy.webp", &vp8).unwrap();
+        assert_eq!(
+            (parsed_vp8.width, parsed_vp8.height),
+            (Some(512), Some(256))
+        );
+
+        // Exact 400_000 B allowed, 400_001 B rejected.
+        let exact = make_png(100, 100, MAX_IMAGE_DECODED_BYTES);
+        assert!(prepare_upload("exact.png", &exact).is_ok());
+        let over = make_png(100, 100, MAX_IMAGE_DECODED_BYTES + 1);
+        assert_eq!(
+            prepare_upload("over.png", &over).unwrap_err().error_code,
+            Some(DeskErrorCode::AI_UPLOAD_TOO_LARGE.code())
+        );
+
+        // Zero or oversized dimensions rejected with AI_UPLOAD_UNSUPPORTED.
+        assert_eq!(
+            prepare_upload("zero.png", &make_png(0, 10, 64))
+                .unwrap_err()
+                .error_code,
+            Some(DeskErrorCode::AI_UPLOAD_UNSUPPORTED.code())
+        );
+        assert_eq!(
+            prepare_upload("huge.png", &make_png(MAX_IMAGE_DIMENSION + 1, 10, 64))
+                .unwrap_err()
+                .error_code,
+            Some(DeskErrorCode::AI_UPLOAD_UNSUPPORTED.code())
+        );
+        // Truncated JPEG header rejected.
+        assert_eq!(
+            prepare_upload("bad.jpg", &[0xFF, 0xD8, 0xFF, 0xC0, 0x00, 0x02])
+                .unwrap_err()
+                .error_code,
+            Some(DeskErrorCode::AI_UPLOAD_UNSUPPORTED.code())
+        );
+        // OwnerUpload image verifies cleanly on targetless sessions (device_id == "").
+        let envelope = crate::model_message_labels::model_bound_user_message(
+            "m-img".into(),
+            "see image".into(),
+            desk_agent_protocol::data_lineage::DestinationIdentity::Model {
+                connection_id: "c1".into(),
+                connection_revision: 1,
+                model_id: "vision".into(),
+                profile_revision: 1,
+            },
+        )
+        .unwrap()
+        .data_envelope;
+        let rec = attachment_record(
+            "img-1",
+            "conv",
+            "actor",
+            "",
+            "m-img",
+            envelope.as_ref(),
+            &parsed_png,
+            100,
+        )
+        .unwrap();
+        assert_eq!(rec.metadata.kind, ContentKind::Image);
+        assert!(rec.metadata.image_source.is_none());
+        assert!(rec.metadata.device_id.is_empty());
     }
 }

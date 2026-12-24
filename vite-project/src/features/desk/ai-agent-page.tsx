@@ -25,6 +25,14 @@ import {
 import { useInvocableSkills } from './use-invocable-skills';
 import { AgentComposerUploads } from './agent-composer-uploads';
 import { useAgentUploads } from './use-agent-uploads';
+import { isImageFile } from './agent-image-normalize';
+import { AgentComposerDeviceUploads } from './agent-composer-device-uploads';
+import {
+    AgentDeviceUploadHost,
+    shouldRouteFileToDevice,
+    useAgentDeviceUploads,
+} from './use-agent-device-uploads';
+import { supportsFileTransfer } from './file-transfer-support';
 import { AgentObservationResult } from './agent-observation-result';
 import { useFollowLatest } from '@/hooks/use-follow-latest';
 import './agent-responsive.css';
@@ -65,7 +73,7 @@ import { capabilityDescriptionKey } from './agent-capability-copy';
 import { type FormEvent, type MouseEvent, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useHref, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import { BookOpen, Bot, Check, ArrowDown, ArrowLeft, CalendarClock, Eye, FolderKey, KeyRound, ListTodo, ListTree, LoaderCircle, Monitor, Paperclip, RefreshCw, Settings2, ShieldCheck, SlidersHorizontal, X } from 'lucide-react';
+import { BookOpen, Bot, Check, ArrowDown, ArrowLeft, CalendarClock, Eye, FolderKey, HardDriveUpload, KeyRound, ListTodo, ListTree, LoaderCircle, Monitor, Paperclip, RefreshCw, Settings2, ShieldCheck, SlidersHorizontal, X } from 'lucide-react';
 
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
@@ -371,6 +379,41 @@ export function AiAgentWorkspace({
         return connectionId ? { connectionId, orgId: target?.orgId } : null;
     }, [deskId, stableDeviceId, target?.orgId, chat.sessionTargetReady, chat.sessionTarget?.target_id, requestDevices]);
     const filePreview = useAgentFilePreview({ resolveTarget: resolvePreviewTarget });
+    const deviceUploads = useAgentDeviceUploads({
+        resolveTarget: resolvePreviewTarget,
+        ensureConversation: chat.ensureConversation,
+    });
+    const { clear: clearDeviceUploads } = deviceUploads;
+    const deviceUploadTargets = useMemo(() => {
+        if (hasDevice) {
+            const os = recoveryConnection?.peer.operation_system;
+            if (!stableDeviceId || !supportsFileTransfer(os)) return [];
+            return [{
+                id: stableDeviceId,
+                name: recoveryConnection?.peer.display_name || chat.sessionTarget?.display_name || stableDeviceId,
+            }];
+        }
+        if (personalScope) {
+            return requestDevices.selected
+                .filter(device => supportsFileTransfer(device.platform))
+                .map(device => ({ id: device.id, name: device.name }));
+        }
+        return [];
+    }, [
+        hasDevice,
+        personalScope,
+        stableDeviceId,
+        recoveryConnection?.peer.operation_system,
+        recoveryConnection?.peer.display_name,
+        chat.sessionTarget?.display_name,
+        requestDevices.selected,
+    ]);
+    const [deviceUploadChoice, setDeviceUploadChoice] = useState<string>();
+    const singleDeviceUploadTarget = deviceUploadTargets.length === 1 ? deviceUploadTargets[0] : null;
+    const activeDeviceUploadTarget = singleDeviceUploadTarget
+        ?? deviceUploadTargets.find(item => item.id === deviceUploadChoice)
+        ?? deviceUploadTargets[0]
+        ?? null;
     // Stable callbacks keep the memoized transcript from re-rendering while
     // the owner types.
     const exportSessionBackup = useCallback(async (conversation: string | undefined, id: string) => {
@@ -435,9 +478,37 @@ export function AiAgentWorkspace({
     const goalReplyRef = useRef<HTMLTextAreaElement>(null);
     const goalComposerRequested = useRef(false);
     const fileInputRef = useRef<HTMLInputElement>(null);
+    const deviceFileInputRef = useRef<HTMLInputElement>(null);
     const [dragOverFiles, setDragOverFiles] = useState(false);
     const uploads = useAgentUploads();
-    const { clear: clearUploads } = uploads;
+    const { clear: clearUploads, syncHandedOffPreviews } = uploads;
+    useEffect(() => {
+        const activeUrls = new Set<string>();
+        for (const message of chat.messages) {
+            for (const upload of message.uploads ?? []) {
+                if (upload.previewUrl) activeUrls.add(upload.previewUrl);
+            }
+        }
+        syncHandedOffPreviews(activeUrls);
+    }, [chat.messages, syncHandedOffPreviews]);
+    const addRoutedFiles = useCallback((files: FileList | File[]) => {
+        const list = Array.from(files);
+        if (!list.length) return;
+        if (!singleDeviceUploadTarget) {
+            uploads.addFiles(list);
+            return;
+        }
+        const deviceBatch: File[] = [];
+        const attachmentBatch: File[] = [];
+        for (const file of list) {
+            if (shouldRouteFileToDevice(file)) deviceBatch.push(file);
+            else attachmentBatch.push(file);
+        }
+        if (attachmentBatch.length) uploads.addFiles(attachmentBatch);
+        if (deviceBatch.length) {
+            deviceUploads.addFiles(deviceBatch, singleDeviceUploadTarget.id, singleDeviceUploadTarget.name);
+        }
+    }, [singleDeviceUploadTarget, uploads, deviceUploads]);
     const focusGoalComposer = () => {
         if (goalDetailsOpen) {
             goalComposerRequested.current = true;
@@ -580,11 +651,11 @@ export function AiAgentWorkspace({
     const busy = !!chat.steerTarget || chat.turnRunning || !!chat.queuedMessages.length
         || !!chat.decisionPause || pendingPermissionCount > 0 || chat.mainStopped || !!chat.pendingInputCount;
     const inputMode = useAgentInputMode(JSON.stringify([draftScope, chat.conversationKey]),
-        providerConfig?.model ?? '', draftScope, !!question || !!uploads.items.length || !!selectedSkills.length,
+        providerConfig?.model ?? '', draftScope, !!question || !!uploads.items.length || !!deviceUploads.items.length || !!selectedSkills.length,
         busy, chat.steerTarget, !chat.temporaryConversation);
     const deviceSelection = JSON.stringify(requestDevices.selected.map(device => device.id));
     const capabilitySelection = JSON.stringify(selectedCapabilityIds);
-    const draftGeneration = useMemo(() => ({}), [question, selectedSkills, secretValues, uploads.items, selectedIssues,
+    const draftGeneration = useMemo(() => ({}), [question, selectedSkills, secretValues, uploads.items, deviceUploads.items, selectedIssues,
         capabilitySelection, deviceSelection, startGoal, previousCompletedGoalId, goalTargetRef, inputMode.binding]);
     const handledInput = useRef<string | null>(null);
     useEffect(() => {
@@ -603,13 +674,14 @@ export function AiAgentWorkspace({
         setPreviousCompletedGoalId(null);
         setSelectedCapabilityIds(current => current.filter(id => id !== CURRENT_SCREEN_CAPABILITY_ID));
         clearUploads();
-    }, [chat.acceptedInput, clearUploads, draftGeneration]);
+        clearDeviceUploads();
+    }, [chat.acceptedInput, clearUploads, clearDeviceUploads, draftGeneration]);
 
     const canQueueInput = !startGoal;
     const composerDisabled = !agentEnabled || !isConnected || chat.hydrating || chat.contextUpdating || modelMissing;
     const sendDisabled = chat.recoveringInput || (canQueueInput && inputMode.disabled) || (!canQueueInput && chat.turnRunning) || chat.stopping || !!chat.deliveryState
         || !agentEnabled || (!question.trim() && selectedSkills.length === 0) || !isConnected || chat.hydrating || chat.historyRestoreFailed || !chat.sessionTargetReady
-        || chat.sessionTargetResolving || chat.contextUpdating || modelMissing || uploads.uploading
+        || chat.sessionTargetResolving || chat.contextUpdating || modelMissing || uploads.uploading || deviceUploads.inFlight
         || !requestDevices.ready || (startGoal && (!goalBudgetPolicy || (!hasDevice && !goalDevice)));
     const slashMatch = !composerDisabled && slashDismissedFor !== question ? matchSlashQuery(question) : null;
     const slashCandidates = useMemo(
@@ -645,7 +717,8 @@ export function AiAgentWorkspace({
         const explicitSkills = buildExplicitSkills(selectedSkills, texts.slice(1));
         chat.start(texts[0], i18n.language, selectedContext, startGoal, previousCompletedGoalId, selectedIssues,
             startGoal && goalDevice ? [goalDevice.id] : requestDevices.selected.map(device => device.id),
-            secretInputs, uploads.uploadIds, uploads.readyUploads, explicitSkills, startGoal ? undefined : inputMode.expected, draftGeneration);
+            secretInputs, uploads.uploadIds, uploads.readyUploads, explicitSkills, startGoal ? undefined : inputMode.expected, draftGeneration,
+            deviceUploads.readyItems, deviceUploads.readyPreviews);
     };
 
     const resetConversation = (temporary = false) => {
@@ -961,7 +1034,7 @@ export function AiAgentWorkspace({
                         </div>
                         <div className="agent-header-actions flex shrink-0 items-center gap-1">
                             <AgentHistory deskId={deskId} deviceId={recoveryConnection?.device_id} disabled={chat.hydrating || chat.contextUpdating || chat.permissionUpdating || !!chat.grantRevoking}
-                                onDeleted={id => { if (chat.forgetConversation(id)) { setSelectedCapabilityIds([]); setSelectedIssues([]); uploads.discardAll(); } }}
+                                onDeleted={id => { if (chat.forgetConversation(id)) { setSelectedCapabilityIds([]); setSelectedIssues([]); uploads.discardAll(); clearDeviceUploads(); } }}
                                 onSelect={(id) => {
                                     if (!chat.selectConversation(id)) return false;
                                     setSelectedCapabilityIds([]);
@@ -1178,7 +1251,7 @@ export function AiAgentWorkspace({
                             setDragOverFiles(false);
                             if (composerDisabled || !event.dataTransfer?.files?.length) return;
                             event.preventDefault();
-                            uploads.addFiles(event.dataTransfer.files);
+                            addRoutedFiles(event.dataTransfer.files);
                         }}
                     >
                         <input
@@ -1188,7 +1261,24 @@ export function AiAgentWorkspace({
                             className="hidden"
                             data-testid="agent-upload-input"
                             onChange={event => {
-                                if (event.target.files?.length) uploads.addFiles(event.target.files);
+                                if (event.target.files?.length) addRoutedFiles(event.target.files);
+                                event.target.value = '';
+                            }}
+                        />
+                        <input
+                            ref={deviceFileInputRef}
+                            type="file"
+                            multiple
+                            className="hidden"
+                            data-testid="agent-device-upload-input"
+                            onChange={event => {
+                                if (event.target.files?.length && activeDeviceUploadTarget) {
+                                    deviceUploads.addFiles(
+                                        event.target.files,
+                                        activeDeviceUploadTarget.id,
+                                        activeDeviceUploadTarget.name,
+                                    );
+                                }
                                 event.target.value = '';
                             }}
                         />
@@ -1231,6 +1321,13 @@ export function AiAgentWorkspace({
                             </p>
                         )}
                         <AgentComposerUploads items={uploads.items} limitError={uploads.limitError} onRemove={uploads.removeFile} />
+                        <AgentComposerDeviceUploads
+                            items={deviceUploads.items}
+                            limitError={deviceUploads.limitError}
+                            onCancel={deviceUploads.cancelFile}
+                            onRetry={deviceUploads.retryFile}
+                            onRemove={deviceUploads.removeFile}
+                        />
                         <AgentSlashSkillPopover
                             skills={slashCandidates}
                             activeIndex={slashActiveIndex}
@@ -1256,6 +1353,23 @@ export function AiAgentWorkspace({
                                 onCompositionEnd={() => inputMode.setComposing(false)}
                                 secretKeys={secretKeys}
                                 onChange={(event) => { setSlashDismissedFor(null); setQuestion(event.target.value); }}
+                                onPaste={(event) => {
+                                    if (composerDisabled) return;
+                                    const pastedImages: File[] = [];
+                                    for (const item of Array.from(event.clipboardData?.items ?? [])) {
+                                        if (item.kind !== 'file') continue;
+                                        const file = item.getAsFile();
+                                        if (file && isImageFile(file)) pastedImages.push(file);
+                                    }
+                                    if (!pastedImages.length) {
+                                        for (const file of Array.from(event.clipboardData?.files ?? [])) {
+                                            if (isImageFile(file)) pastedImages.push(file);
+                                        }
+                                    }
+                                    if (!pastedImages.length) return;
+                                    if (!event.clipboardData?.getData('text/plain')) event.preventDefault();
+                                    uploads.addFiles(pastedImages);
+                                }}
                                 onKeyDown={(event) => {
                                     if (!slashMatch || !slashCandidates.length) return;
                                     const visibleCount = Math.min(8, slashCandidates.length);
@@ -1294,6 +1408,9 @@ export function AiAgentWorkspace({
                                     key={`${permissionHistoryKey}:${subagents.selected?.subagent_id ?? 'main'}`}
                                     sections={menuSections}
                                     onUploadFiles={composerDisabled ? undefined : () => fileInputRef.current?.click()}
+                                    onUploadDeviceFiles={composerDisabled || !activeDeviceUploadTarget
+                                        ? undefined
+                                        : () => deviceFileInputRef.current?.click()}
                                     onContext={hasDevice || issueSources ? () => setPanel('context') : undefined}
                                     goal={(hasDevice || personalScope) ? {
                                         checked: startGoal, disabled: !agentEnabled || chat.turnRunning || !!chat.deliveryState,
@@ -1301,6 +1418,27 @@ export function AiAgentWorkspace({
                                         summary: startGoal && goalBudgetPolicy ? <GoalLimitsSummary policy={goalBudgetPolicy} /> : undefined,
                                     } : undefined}
                                 />
+                                {personalScope && deviceUploadTargets.length > 1 && (
+                                    <DropdownMenu>
+                                        <DropdownMenuTrigger asChild>
+                                            <Button type="button" variant="outline" size="sm" className="min-w-0 max-w-44" disabled={composerDisabled}>
+                                                <HardDriveUpload className="h-4 w-4 shrink-0" aria-hidden="true" />
+                                                <span className="truncate">{activeDeviceUploadTarget?.name}</span>
+                                            </Button>
+                                        </DropdownMenuTrigger>
+                                        <DropdownMenuContent align="start">
+                                            {deviceUploadTargets.map(device => (
+                                                <DropdownMenuItem
+                                                    key={device.id}
+                                                    onSelect={() => setDeviceUploadChoice(device.id)}
+                                                >
+                                                    <Check className={device.id === activeDeviceUploadTarget?.id ? 'text-primary' : 'invisible'} aria-hidden="true" />
+                                                    {device.name}
+                                                </DropdownMenuItem>
+                                            ))}
+                                        </DropdownMenuContent>
+                                    </DropdownMenu>
+                                )}
                                 {secretsAvailable && <SecretInsertButton target={goalReplyRef} count={secretKeys.size} onInsert={insertSecret}
                                     disabled={!agentEnabled || !isConnected || chat.hydrating || chat.contextUpdating || modelMissing} />}
                                 {startGoal && personalScope && <DropdownMenu>
@@ -1364,6 +1502,7 @@ export function AiAgentWorkspace({
                         onOpenChange={setAttachmentsOpen} showTrigger={false} />
                     <AgentSecrets sessionId={chat.sessionId} open={secretsOpen} onOpenChange={setSecretsOpen} />
                     <AgentFilePreviewHost {...filePreview.hostProps} />
+                    <AgentDeviceUploadHost {...deviceUploads.hostProps} />
                     <Sheet open={goalDetailsOpen} onOpenChange={setGoalDetailsOpen}>
                         <SheetContent className="w-full overflow-y-auto sm:max-w-xl" onCloseAutoFocus={event => {
                             if (goalComposerRequested.current) {

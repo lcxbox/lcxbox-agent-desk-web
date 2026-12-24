@@ -531,6 +531,7 @@ fn canonical_path_changes_require_confirmation_and_retries_bind_original_intent(
     let resolved = FileDirectoryResolveOutput {
         canonical_path: "/private/tmp/agent-test".into(),
         directory: proposal().directory,
+        verified_files: Vec::new(),
     };
     let selection = owner_selection(&wire, subject(), resolved).unwrap();
     assert!(matches!(
@@ -597,6 +598,7 @@ fn windows_prefix_conversion_keeps_owner_selection_but_not_target_changes() {
             FileDirectoryResolveOutput {
                 canonical_path: canonical.into(),
                 directory: proposal().directory,
+                verified_files: Vec::new(),
             },
         )
         .unwrap();

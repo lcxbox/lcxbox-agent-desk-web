@@ -26,11 +26,31 @@ export function AgentComposerUploads({ items, limitError, onRemove }: {
                                     : 'bg-muted/40 text-foreground'
                             }`}
                         >
-                            {item.status === 'uploading'
+                            {item.kind === 'image' && item.previewUrl ? (
+                                <span className="relative h-8 w-8 shrink-0 overflow-hidden rounded border bg-muted">
+                                    <img
+                                        src={item.previewUrl}
+                                        alt={item.fileName}
+                                        className="h-full w-full object-cover"
+                                    />
+                                    {item.status === 'uploading' && (
+                                        <span className="absolute inset-0 flex items-center justify-center bg-background/60">
+                                            <LoaderCircle className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                                        </span>
+                                    )}
+                                </span>
+                            ) : item.status === 'uploading'
                                 ? <LoaderCircle className="h-3.5 w-3.5 shrink-0 animate-spin" aria-hidden="true" />
                                 : <Paperclip className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />}
-                            <span className="max-w-44 truncate font-medium" title={item.fileName}>{item.fileName}</span>
-                            <span className="shrink-0 text-muted-foreground">{formatBytes(item.sizeBytes)}</span>
+                            <div className="flex min-w-0 flex-col">
+                                <span className="max-w-44 truncate font-medium" title={item.fileName}>{item.fileName}</span>
+                                <span className="flex items-center gap-1 text-[11px] text-muted-foreground">
+                                    <span>{formatBytes(item.sizeBytes)}</span>
+                                    {item.width != null && item.height != null && (
+                                        <span>{item.width}×{item.height}</span>
+                                    )}
+                                </span>
+                            </div>
                             {item.status === 'uploading' && (
                                 <span className="sr-only">{t('pages.aiAgent.uploads.uploading')}</span>
                             )}

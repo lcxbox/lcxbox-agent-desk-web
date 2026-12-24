@@ -114,4 +114,34 @@ describe('channel uploads', () => {
         channel.message({ type: 'transfer_complete', transfer_id: id });
         expect(rows.at(-1)?.status).toBe('unconfirmed');
     });
+
+    it('serializes agent_session target_location and session_key on upload_request', async () => {
+        const { controller, channel } = setup();
+        const result = controller.upload(uploadTestFile('dump.tar.gz', 0), {
+            target_location: 'agent_session',
+            session_key: 'chat-session-123',
+        });
+        const request = channel.texts[0];
+        expect(request.target_location).toBe('agent_session');
+        expect(request.session_key).toBe('chat-session-123');
+        expect(request.target_dir).toBeUndefined();
+        channel.message({
+            type: 'upload_response',
+            transfer_id: request.transfer_id,
+            accepted: true,
+            resolved_target_dir: '/home/user/Downloads/lcxbox-agent-sessions/chat-session-123',
+            resolved_file_name: 'dump (1).tar.gz',
+        });
+        await flush();
+        channel.message({
+            type: 'transfer_complete',
+            transfer_id: request.transfer_id,
+            resolved_target_dir: '/home/user/Downloads/lcxbox-agent-sessions/chat-session-123',
+            resolved_file_name: 'dump (1).tar.gz',
+        });
+        const final = await result;
+        expect(final.status).toBe('completed');
+        expect(final.resolvedFileName).toBe('dump (1).tar.gz');
+        expect(final.resolvedTargetDir).toBe('/home/user/Downloads/lcxbox-agent-sessions/chat-session-123');
+    });
 });

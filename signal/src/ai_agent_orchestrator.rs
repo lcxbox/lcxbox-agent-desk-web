@@ -1534,6 +1534,36 @@ fn validate_input_source(
         desk_diagnose_core::agent_policy::validate_agent_ask_scope(ask, !targetless)
             .map_err(transport_error)?;
     }
+    if !ask.device_uploads.is_empty() {
+        if delegated || resumed_child || resume_conversation_id.is_some() {
+            return Err(transport_error(
+                "Device uploads are only supported on main conversation messages",
+            ));
+        }
+        desk_agent_protocol::ai_agent::validate_device_uploads(&ask.device_uploads).map_err(
+            |message| AgentError {
+                kind: AgentErrorKind::InvalidInput,
+                message: message.into(),
+                retryable: false,
+                safe_for_model: true,
+                error_code: Some(desk_utils::error::DeskErrorCode::INVALID_PARAMS.code()),
+            },
+        )?;
+        if !ask
+            .conversation_id
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(is_valid_client_conversation_id)
+        {
+            return Err(AgentError {
+                kind: AgentErrorKind::InvalidInput,
+                message: "Device uploads require a valid client conversation id".into(),
+                retryable: false,
+                safe_for_model: true,
+                error_code: Some(desk_utils::error::DeskErrorCode::INVALID_PARAMS.code()),
+            });
+        }
+    }
     Ok(resumed_child)
 }
 
@@ -1574,6 +1604,13 @@ async fn prepare_composed_turn(
             || !ask.selected_attachment_ids.is_empty())
     {
         return Err(transport_error("invalid delegated runtime composition"));
+    }
+    if !ask.device_uploads.is_empty()
+        && (scheduled.is_some() || goal_resume.is_some() || delegated.is_some())
+    {
+        return Err(transport_error(
+            "Device uploads are only supported on main conversation messages",
+        ));
     }
     let cancel_registration = cancellation::register(actor_user_id, &request_id);
     // A first queued activation withholds every frame until native admission.
@@ -1690,6 +1727,52 @@ async fn prepare_composed_turn(
         }
     };
     let actor_id = actor_user_id.to_string();
+    if !ask.upload_ids.is_empty() {
+        let linked_request_id = match owner_queue.as_deref() {
+            Some(OwnerQueueTurn::Activate { request_id, .. }) => Some(request_id.as_str()),
+            _ => None,
+        };
+        let has_images = desk_diagnose_core::future::boxed(|| {
+            desk_agent_data_store::upload_store::has_image_uploads(
+                &db,
+                &actor_id,
+                &ask.upload_ids,
+                linked_request_id,
+            )
+        })
+        .await
+        .map_err(|error| transport_error(format!("failed to inspect staged uploads: {error}")))?;
+        let requirements = if has_images {
+            desk_diagnose_core::model_capability::ModelRequirements::TEXT_ONLY
+                .union(desk_diagnose_core::model_capability::ModelRequirements::IMAGE_INPUT)
+        } else {
+            desk_diagnose_core::model_capability::ModelRequirements::TEXT_ONLY
+        };
+        let capabilities = ModelCapabilities {
+            image_input: config.supports_image_input,
+        };
+        if !capabilities.satisfies(requirements) {
+            let error = AgentError {
+                kind: AgentErrorKind::ModelRejected,
+                message: "The selected AI model does not support image input.".into(),
+                retryable: false,
+                safe_for_model: true,
+                error_code: Some(
+                    desk_utils::error::DeskErrorCode::AI_MODEL_IMAGE_INPUT_UNSUPPORTED.code(),
+                ),
+            };
+            desk_diagnose_core::future::boxed(|| async {
+                stream_event(
+                    connections.as_ref(),
+                    &browser_connection_id,
+                    &activation_error(owner_queue.as_deref(), &request_id, 1, error),
+                )
+                .await
+            })
+            .await;
+            return Ok(PreparationStep::Ready(None));
+        }
+    }
     let client_conversation_id = ask
         .conversation_id
         .as_deref()
@@ -3494,6 +3577,59 @@ async fn prepare_composed_turn(
                                         let sessions = &sessions;
                                         desk_diagnose_core::future::phase(|| async move {
         let issue_source = owner_queue.as_deref().and_then(OwnerQueueTurn::issue_source);
+        if issue_source.is_some() && !ask.device_uploads.is_empty() {
+            let error = transport_error(
+                "External subscription inputs cannot attach device uploaded files",
+            );
+            desk_diagnose_core::future::boxed(|| async {
+                stream_event(
+                    connections.as_ref(),
+                    &browser_connection_id,
+                    &activation_error(owner_queue.as_deref(), &request_id, 1, error),
+                )
+                .await
+            })
+            .await;
+            return Ok(None);
+        }
+        let verified_device_uploads = if !ask.device_uploads.is_empty() {
+            match desk_diagnose_core::future::boxed(|| {
+                crate::agent_run_event_store::device_uploads::verify_device_uploads(
+                    &db,
+                    connections.as_ref(),
+                    &actor_id,
+                    &target_device_id,
+                    &ask.target_refs,
+                    client_conversation_id.as_deref(),
+                    &ask.device_uploads,
+                )
+            })
+            .await
+            {
+                Ok(verified) => verified,
+                Err(error) => {
+                    if owner_queue
+                        .as_deref()
+                        .and_then(|q| q.admission().activation())
+                        .is_some()
+                    {
+                        return Err(error);
+                    }
+                    desk_diagnose_core::future::boxed(|| async {
+                        stream_event(
+                            connections.as_ref(),
+                            &browser_connection_id,
+                            &activation_error(owner_queue.as_deref(), &request_id, 1, error),
+                        )
+                        .await
+                    })
+                    .await;
+                    return Ok(None);
+                }
+            }
+        } else {
+            Vec::new()
+        };
         let request_origin = if issue_source.is_some() { TriggerOrigin::IssueSubscription } else { TriggerOrigin::User };
         let user = match if let Some(source) = issue_source {
             source.purpose_message(&destination)
@@ -3546,6 +3682,8 @@ async fn prepare_composed_turn(
             entered_secret_refs,
             upload_ids: ask.upload_ids,
             explicit_skills: ask.explicit_skills,
+            device_upload_inputs: ask.device_uploads,
+            verified_device_uploads,
         });
         let event_store = crate::agent_run_event_store::SignalAgentRunEventStore::new(db.clone());
         let admission = owner_queue.as_deref().map_or(OwnerAdmission::Native, OwnerQueueTurn::admission);

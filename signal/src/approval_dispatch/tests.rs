@@ -245,6 +245,8 @@ async fn unavailable_invalid_decision_hands_permission_to_owner_while_policy_sta
             entered_secret_refs: Vec::new(),
             upload_ids: Vec::new(),
             explicit_skills: Vec::new(),
+            device_upload_inputs: Vec::new(),
+            verified_device_uploads: Vec::new(),
         })
         .await
         .unwrap();

@@ -20,6 +20,7 @@ fn request(
         transfer_id: id.into(),
         target_dir: directory.map(|dir| dir.to_string_lossy().into_owned()),
         target_location: directory.is_none().then_some(UploadLocation::Downloads),
+        session_key: None,
         file_name: name.into(),
         file_size: bytes,
         chunk_size: 4,

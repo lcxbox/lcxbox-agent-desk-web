@@ -564,6 +564,9 @@ desk_error_codes! {
     /// The pending TOTP setup draft is absent, expired, or does not match the
     /// active session or credential revision.
     TWO_FACTOR_SETUP_EXPIRED = 133,
+    /// The target device is offline, its conversation upload directory is
+    /// unavailable, or an uploaded file is no longer present as a regular file.
+    AI_DEVICE_UPLOAD_UNAVAILABLE = 134,
 
     ACTION_NEED_RETRY = 1001,
 
@@ -896,6 +899,36 @@ mod tests {
         assert!(!codes.contains(&DeskErrorCode::AI_UPLOAD_UNAVAILABLE.code()));
         assert!(!codes.contains(&DeskErrorCode::CLIENT_VERSION_UNSUPPORTED.code()));
         assert!(!codes.contains(&DeskErrorCode::CLIENT_VERSION_REJECTED.code()));
+    }
+
+    #[test]
+    fn ai_device_upload_unavailable_code_is_stable_and_distinct() {
+        assert_eq!(DeskErrorCode::AI_DEVICE_UPLOAD_UNAVAILABLE.code(), 134);
+        assert_ne!(
+            DeskErrorCode::AI_DEVICE_UPLOAD_UNAVAILABLE,
+            DeskErrorCode::TWO_FACTOR_SETUP_EXPIRED
+        );
+        assert_ne!(
+            DeskErrorCode::AI_DEVICE_UPLOAD_UNAVAILABLE,
+            DeskErrorCode::AI_UPLOAD_UNAVAILABLE
+        );
+        let tail: Vec<_> = DeskErrorCode::ALL
+            .iter()
+            .filter(|(name, _)| {
+                matches!(
+                    *name,
+                    "TWO_FACTOR_SETUP_EXPIRED" | "AI_DEVICE_UPLOAD_UNAVAILABLE"
+                )
+            })
+            .copied()
+            .collect();
+        assert_eq!(
+            tail,
+            [
+                ("TWO_FACTOR_SETUP_EXPIRED", 133),
+                ("AI_DEVICE_UPLOAD_UNAVAILABLE", 134),
+            ]
+        );
     }
 
     #[test]

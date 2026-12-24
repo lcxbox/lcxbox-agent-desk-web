@@ -99,6 +99,7 @@ impl SignalAgentSessionStore {
             context_attachments: session.context_attachments,
             device_aliases: session.ui_references.native_to_device_alias_map(),
             owner_uploads: session.owner_uploads,
+            device_uploads: session.device_uploads,
         }))
     }
 }

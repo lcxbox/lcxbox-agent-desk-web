@@ -558,7 +558,7 @@ impl PersistedAgentSession {
 
     /// Dedicated cold-archive terminalization for `conversation[0..archive_len]`.
     ///
-    /// - Strips inline `image_data_url`.
+    /// - Strips inline `image_data_urls`.
     /// - Tombstones `Present` replay payloads EXCEPT `ReplayCodec::OpenAiReasoningContent`.
     /// - Clears ALL archived message IDs (including `OpenAiReasoningContent`) from
     ///   `thinking_prefix.{bindings, invalidated}` so hot rows keep zero orphan keys.
@@ -566,7 +566,7 @@ impl PersistedAgentSession {
     pub fn finalize_cold_prefix_for_archive(&mut self, archive_len: usize) {
         let end = archive_len.min(self.conversation.len());
         for msg in &mut self.conversation[..end] {
-            if msg.image_data_url.is_some() {
+            if msg.has_images() {
                 crate::image_input::remove_image(msg);
             }
             let should_tombstone = matches!(
@@ -888,7 +888,7 @@ mod tests {
 
         let decoded = wire::decode_history_chunk(&chunk.chunk_json).unwrap();
         assert_eq!(decoded.len(), chunk.meta.message_count as usize);
-        assert!(decoded[0].image_data_url.is_none());
+        assert!(decoded[0].image_data_urls.is_empty());
         // Security envelope fields participating in output_label_sha256 stay untouched.
         assert_eq!(
             decoded[2].data_envelope.as_ref().unwrap().sensitivity,

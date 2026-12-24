@@ -61,6 +61,96 @@ pub fn model_bound_user_message(
     Ok(message)
 }
 
+/// Derives a request-view `DataEnvelope` for a user message carrying one or more
+/// owner-uploaded images. Combines the message envelope and all image source
+/// envelopes (highest sensitivity, strictest retention, gateway-compatible
+/// destination intersection) and binds `size_bytes` to
+/// `model_egress::message_content_bytes(message)`.
+pub fn multimodal_user_message_envelope(
+    message: &ChatMessage,
+    image_envelopes: &[&DataEnvelope],
+) -> Result<Option<DataEnvelope>, AgentError> {
+    let Some(base) = message.data_envelope.as_ref() else {
+        return Ok(None);
+    };
+    let mut parents = Vec::with_capacity(1 + image_envelopes.len());
+    parents.push(base);
+    parents.extend_from_slice(image_envelopes);
+    for parent in &parents {
+        parent.validate().map_err(|_| invalid_label())?;
+    }
+    let MergedInputs {
+        sensitivity,
+        retention,
+        allowed,
+        ..
+    } = merge_inputs(&parents)?;
+    if allowed.is_empty() {
+        return Err(invalid_label());
+    }
+    let bytes = crate::model_egress::message_content_bytes(message).map_err(|_| invalid_label())?;
+    let envelope = DataEnvelope {
+        schema_version: DATA_ENVELOPE_SCHEMA_VERSION,
+        envelope_id: format!("user-message-images-{}", message.message_id),
+        content: ContentRef::Message {
+            message_id: message.message_id.clone(),
+            size_bytes: bytes.len() as u64,
+            media_type: "text/plain;charset=utf-8".into(),
+        },
+        provenance: DataProvenance {
+            source_provider_id: "ai-agent-user".into(),
+            source_tool_name: sources::USER_MESSAGE.into(),
+            source_object_id: Some(message.message_id.clone()),
+            source_envelope_ids: Vec::new(),
+        },
+        sensitivity,
+        allowed_destinations: allowed.into_iter().collect(),
+        retention,
+    };
+    envelope.validate().map_err(|_| invalid_label())?;
+    Ok(Some(envelope))
+}
+
+/// Derives a `DataEnvelope` for a `read_conversation_attachment` tool message
+/// restoring an owner-uploaded image, bound to the complete message payload
+/// digest length (`text` + image digest metadata).
+pub fn owner_upload_image_result_envelope(
+    call_id: &str,
+    message: &ChatMessage,
+    attachment_envelope: &DataEnvelope,
+) -> Result<DataEnvelope, AgentError> {
+    attachment_envelope
+        .validate()
+        .map_err(|_| invalid_label())?;
+    let bytes = crate::model_egress::message_content_bytes(message).map_err(|_| invalid_label())?;
+    let identity = serde_json::to_vec(&(
+        "attachment-owner-image",
+        &attachment_envelope.envelope_id,
+        call_id,
+    ))
+    .map_err(|_| invalid_label())?;
+    let envelope = DataEnvelope {
+        schema_version: DATA_ENVELOPE_SCHEMA_VERSION,
+        envelope_id: format!("attachment-image-{:x}", Sha256::digest(identity)),
+        content: ContentRef::Projection {
+            projection: "attachment-owner-image".into(),
+            size_bytes: bytes.len() as u64,
+            media_type: "application/octet-stream".into(),
+        },
+        provenance: DataProvenance {
+            source_provider_id: "ai-agent-user".into(),
+            source_tool_name: sources::USER_MESSAGE.into(),
+            source_object_id: attachment_envelope.provenance.source_object_id.clone(),
+            source_envelope_ids: vec![attachment_envelope.envelope_id.clone()],
+        },
+        sensitivity: attachment_envelope.sensitivity,
+        allowed_destinations: attachment_envelope.allowed_destinations.clone(),
+        retention: attachment_envelope.retention,
+    };
+    envelope.validate().map_err(|_| invalid_label())?;
+    Ok(envelope)
+}
+
 pub struct ReadResultLabel {
     pub envelope_id: String,
     pub observation_id: String,

@@ -82,7 +82,7 @@ fn credentials_are_hidden_in_every_non_assistant_message_but_assistant_text_is_r
         .iter()
         .find(|m| m.message_id == "image")
         .unwrap();
-    assert!(image.image_data_url.as_ref().unwrap().contains(&token));
+    assert!(image.image_data_urls[0].contains(&token));
     // Durable messages keep their bytes and the projection is a fixed point.
     assert_eq!(wire(&request), original);
     assert_eq!(wire(&project_request(&projected)), wire(&projected));

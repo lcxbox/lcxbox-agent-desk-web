@@ -4,11 +4,38 @@ import { useGetCurrentUser } from '@/services/hooks/userController/useGetCurrent
 import { useQueryServerInfo } from '@/services/hooks/systemController/useQueryServerInfo';
 import type { HostFlagsPatch } from '@/services/types';
 import SettingsExplorer from './settings-explorer';
-import type { Field } from './override-group';
-import type { Fields, Resolver } from './flat-types';
+import type { Fields, FlatField, Resolver, Value } from './flat-types';
 import { localSource } from './flat-host';
 import { policySource, policyLabel } from './flat-policy';
 import { modelSource, modelLabel } from './flat-model';
+
+type HostFlagRule = {
+    kind?: FlatField['kind'];
+    min?: number;
+    max?: number;
+    choices?: readonly string[];
+    defaultLabelKey?: string;
+    validate?: (value: Value, t: Parameters<Resolver>[1]['t']) => string | undefined;
+};
+
+function validateSessionUploadDir(value: Value, t: Parameters<Resolver>[1]['t']): string | undefined {
+    if (value == null) return undefined;
+    if (typeof value !== 'string') return t('flags.invalidSessionUploadDir');
+    const trimmed = value.trim();
+    if (!trimmed || trimmed.length > 4096) return t('flags.invalidSessionUploadDir');
+    for (let i = 0; i < trimmed.length; i += 1) {
+        const code = trimmed.charCodeAt(i);
+        // verify-error-codes: allow
+        if (code < 0x20 || code === 0x7f) return t('flags.invalidSessionUploadDir');
+    }
+    if (trimmed.startsWith('\\\\') || trimmed.startsWith('//')) return t('flags.invalidSessionUploadDir');
+    const isUnixAbs = trimmed.startsWith('/');
+    const isWinAbs = /^[A-Za-z]:[\\/]/.test(trimmed);
+    if (!isUnixAbs && !isWinAbs) return t('flags.invalidSessionUploadDir');
+    if (trimmed === '/' || /^[A-Za-z]:[\\/]?$/.test(trimmed)) return t('flags.invalidSessionUploadDir');
+    if (trimmed.split(/[\\/]+/).some(segment => segment === '..')) return t('flags.invalidSessionUploadDir');
+    return undefined;
+}
 
 const controls = {
     max_ancestor_depth: { min: 0, max: 32 },
@@ -39,30 +66,46 @@ const controls = {
     av1_encoder_rtc: {},
     av1_encoder_target_bps: { max: 4294967295 },
     opus_encoder_application: { choices: ['Audio', 'Voip', 'LowDelay'] },
-} satisfies Record<keyof HostFlagsPatch, Omit<Field, 'key'>>;
+    agent_session_upload_dir: {
+        kind: 'text',
+        defaultLabelKey: 'flags.defaultSessionUploadDir',
+        validate: validateSessionUploadDir,
+    },
+} satisfies Record<keyof HostFlagsPatch, HostFlagRule>;
 
 export const resolveHost: Resolver = (entry, ctx) => {
     if (!Object.hasOwn(controls, entry.key)) return localSource(entry, ctx) ?? modelSource(entry, ctx) ?? policySource(entry, ctx);
     const { t } = ctx;
     return { id: 'host-tuning', async load(signal) {
-        const data = (await queryHostFlags({ signal })).data!;
+        const data = (await queryHostFlags({ signal })).data! as Record<string, { default?: unknown; override?: unknown; invalid: boolean } | null | undefined>;
         const fields: Fields = {};
         for (const [name, rule] of Object.entries(controls)) {
-            const key = name as keyof HostFlagsPatch;
+            const key = name as keyof typeof controls;
             const view = data[key];
             if (!view) continue;
-            const { choices, min, max } = rule as Omit<Field, 'key'>;
+            const { choices, min, max, kind: explicitKind, defaultLabelKey, validate } = rule as HostFlagRule;
             const d = view.default;
+            const kind: FlatField['kind'] = explicitKind ?? (typeof d === 'boolean' || choices ? 'select' : 'number');
             const disabled = key === 'av1_encoder_target_bps' && (data.av1_encoder_rtc?.override ?? data.av1_encoder_rtc?.default) === false;
+            const defaultValue = defaultLabelKey
+                ? t(defaultLabelKey)
+                : d == null ? t('flags.auto') : typeof d === 'boolean' ? t(d ? 'settings.choice.on' : 'settings.choice.off') : String(d);
             fields[key] = {
-                kind: typeof d === 'boolean' || choices ? 'select' : 'number',
-                value: view.override ?? null,
-                defaultLabel: t('flags.choiceDefault', { value: d == null ? t('flags.auto') : typeof d === 'boolean' ? t(d ? 'settings.choice.on' : 'settings.choice.off') : String(d) }),
-                invalid: view.invalid, min: min ?? 0, max, disabled,
-                hint: key.startsWith('ui_readback_') || key.startsWith('max_ancestor_') || key === 'max_context_ancestors' ? t('flags.hint.' + key)
+                kind,
+                value: (view.override ?? null) as Value,
+                defaultLabel: t('flags.choiceDefault', {
+                    value: defaultValue,
+                    ...(defaultLabelKey ? { interpolation: { escapeValue: false } } : {}),
+                }),
+                invalid: view.invalid,
+                ...(kind === 'number' ? { min: min ?? 0, max } : {}),
+                disabled,
+                hint: key.startsWith('ui_readback_') || key.startsWith('max_ancestor_') || key === 'max_context_ancestors' || key === 'agent_session_upload_dir'
+                    ? t('flags.hint.' + key)
                     : disabled ? t('flags.av1RequiresRtc')
                     : key.includes('_encoder_') || key === 'enable_d3d_debug' || key === 'tokio_console_enabled' ? t('flags.restart') : undefined,
                 choices: choices?.map(value => ({ value, label: value })),
+                ...(validate ? { validate: (value: Value) => validate(value, t) } : {}),
                 save: value => updateHostFlags({ [key]: value } as HostFlagsPatch),
             };
         }

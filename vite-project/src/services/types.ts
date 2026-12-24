@@ -1256,9 +1256,18 @@ export type AgentUploadDto = {
     file_name: string;
     /**
      * @minLength 0
-     * @type integer, int64
+     * @type integer,null, int32
     */
-    line_count: number;
+    height?: number | null;
+    /**
+     * @type string
+    */
+    kind: string;
+    /**
+     * @minLength 0
+     * @type integer,null, int64
+    */
+    line_count?: number | null;
     /**
      * @type string
     */
@@ -1272,6 +1281,25 @@ export type AgentUploadDto = {
      * @type string
     */
     upload_id: string;
+    /**
+     * @minLength 0
+     * @type integer,null, int32
+    */
+    width?: number | null;
+};
+
+/**
+ * @description Short metadata for one file streamed directly to the target device\'s session directory.
+*/
+export type DeviceUploadInput = {
+    /**
+     * @type string
+    */
+    device_ref: string;
+    /**
+     * @type string
+    */
+    file_name: string;
 };
 
 /**
@@ -1373,6 +1401,11 @@ export type AiAgentAsk = {
      * @type string,null
     */
     conversation_id?: string | null;
+    /**
+     * @description Files streamed directly to the target device\'s session directory for this message.
+     * @type array | undefined
+    */
+    device_uploads?: DeviceUploadInput[];
     /**
      * @description Explicit `/skill-name [arguments]` invocations attached by the composer.
      * @type array | undefined
@@ -3029,6 +3062,30 @@ export type ToolAuthorization = {
     concrete_call_reviewed: boolean;
 };
 
+export type MessageDeviceUploadDto = {
+    /**
+     * @type string
+    */
+    canonicalPath: string;
+    /**
+     * @type string
+    */
+    deviceRef: string;
+    /**
+     * @type string
+    */
+    fileName: string;
+    /**
+     * @minLength 0
+     * @type integer, int64
+    */
+    sizeBytes: number;
+    /**
+     * @type string
+    */
+    uploadId: string;
+};
+
 export const modelOutputStageEnum = {
     preview: "preview",
     final: "final"
@@ -3093,9 +3150,18 @@ export type MessageUploadDto = {
     fileName: string;
     /**
      * @minLength 0
-     * @type integer, int64
+     * @type integer,null, int32
     */
-    lineCount: number;
+    height?: number | null;
+    /**
+     * @type string
+    */
+    kind: string;
+    /**
+     * @minLength 0
+     * @type integer,null, int64
+    */
+    lineCount?: number | null;
     /**
      * @type string
     */
@@ -3105,6 +3171,11 @@ export type MessageUploadDto = {
      * @type integer, int64
     */
     sizeBytes: number;
+    /**
+     * @minLength 0
+     * @type integer,null, int32
+    */
+    width?: number | null;
 };
 
 export type SnapshotMessageDto = {
@@ -3122,6 +3193,10 @@ export type SnapshotMessageDto = {
      * @type boolean | undefined
     */
     citationsIncomplete?: boolean;
+    /**
+     * @type array | undefined
+    */
+    deviceUploads?: MessageDeviceUploadDto[];
     /**
      * @description True when this assistant message was committed as the explicit final answer for its turn.
      * @type boolean | undefined
@@ -8244,6 +8319,7 @@ export const deskErrorCodeEnum = {
     TWO_FACTOR_ALREADY_ENABLED: 131,
     TWO_FACTOR_NOT_ENABLED: 132,
     TWO_FACTOR_SETUP_EXPIRED: 133,
+    AI_DEVICE_UPLOAD_UNAVAILABLE: 134,
     ACTION_NEED_RETRY: 1001,
     REMOTE_DESK_OFFLINE: 10003,
     TIMEOUT: 10004,
@@ -9850,7 +9926,8 @@ export type FileRecoveryPageBody = {
 };
 
 export const uploadLocationEnum = {
-    downloads: "downloads"
+    downloads: "downloads",
+    agent_session: "agent_session"
 } as const;
 
 export type UploadLocationEnumKey = (typeof uploadLocationEnum)[keyof typeof uploadLocationEnum];
@@ -9872,6 +9949,10 @@ export type UploadRequest = {
      * @type integer, int64
     */
     file_size: number;
+    /**
+     * @type string,null
+    */
+    session_key?: string | null;
     /**
      * @type string,null
     */
@@ -10393,6 +10474,7 @@ export type HostFlags = {
     adaptive_debounce_ms?: (null | FlagValueU64);
     adaptive_min_delta_px?: (null | FlagValueU32);
     adaptive_throttle_ms?: (null | FlagValueU64);
+    agent_session_upload_dir?: (null | FlagValueString);
     av1_encoder_crf?: (null | FlagValueU32);
     av1_encoder_preset?: (null | FlagValueU32);
     av1_encoder_rtc?: (null | FlagValueBool);
@@ -10436,6 +10518,10 @@ export type HostFlagsPatch = {
      * @type integer,null, int64
     */
     adaptive_throttle_ms?: number | null;
+    /**
+     * @type string,null
+    */
+    agent_session_upload_dir?: string | null;
     /**
      * @minLength 0
      * @type integer,null, int32
@@ -14874,9 +14960,18 @@ export type RestResponseAgentUploadDto = {
         file_name: string;
         /**
          * @minLength 0
-         * @type integer, int64
+         * @type integer,null, int32
         */
-        line_count: number;
+        height?: number | null;
+        /**
+         * @type string
+        */
+        kind: string;
+        /**
+         * @minLength 0
+         * @type integer,null, int64
+        */
+        line_count?: number | null;
         /**
          * @type string
         */
@@ -14890,6 +14985,11 @@ export type RestResponseAgentUploadDto = {
          * @type string
         */
         upload_id: string;
+        /**
+         * @minLength 0
+         * @type integer,null, int32
+        */
+        width?: number | null;
     };
     /**
      * @type string,null
@@ -17522,6 +17622,7 @@ export type RestResponseHostFlags = {
         adaptive_debounce_ms?: (null | FlagValueU64);
         adaptive_min_delta_px?: (null | FlagValueU32);
         adaptive_throttle_ms?: (null | FlagValueU64);
+        agent_session_upload_dir?: (null | FlagValueString);
         av1_encoder_crf?: (null | FlagValueU32);
         av1_encoder_preset?: (null | FlagValueU32);
         av1_encoder_rtc?: (null | FlagValueBool);

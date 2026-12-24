@@ -137,6 +137,10 @@ pub struct SystemSettings {
     pub ui_readback_retries: Option<u32>,
     pub ui_readback_batch_budget_ms: Option<u32>,
 
+    /// Optional absolute root directory overriding `<Downloads>/lcxbox-agent-sessions`
+    /// for AI conversation file uploads.
+    pub agent_session_upload_dir: Option<String>,
+
     /// Override for the daemon-side WebRTC ICE `disconnected` timeout
     /// (the duration without ICE traffic before an agent flips
     /// `Connected → Disconnected`). `None` means use the built-in
@@ -244,6 +248,7 @@ impl std::fmt::Debug for SystemSettings {
                 "ui_readback_batch_budget_ms",
                 &self.ui_readback_batch_budget_ms,
             )
+            .field("agent_session_upload_dir", &self.agent_session_upload_dir)
             .field(
                 "webrtc_ice_disconnected_timeout_secs",
                 &self.webrtc_ice_disconnected_timeout_secs,
@@ -349,6 +354,7 @@ impl Default for SystemSettings {
             ui_readback_initial_delay_ms: None,
             ui_readback_retries: None,
             ui_readback_batch_budget_ms: None,
+            agent_session_upload_dir: None,
             webrtc_ice_disconnected_timeout_secs: None,
             webrtc_ice_failed_timeout_secs: None,
             // Secure by default: refuse public plaintext signaling dials.

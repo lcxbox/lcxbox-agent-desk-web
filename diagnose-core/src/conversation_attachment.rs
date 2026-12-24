@@ -112,7 +112,8 @@ impl AttachmentMetadata {
             || self.device_id.len() > 256
             || (self.device_id.is_empty()
                 && self.kind == ContentKind::Image
-                && self.image_source.is_none())
+                && self.image_source.is_none()
+                && matches!(self.source, AttachmentSource::ToolResult { .. }))
             || self.part.is_empty()
             || self.part.len() > 32
             || self.media_type.len() > 128
@@ -128,7 +129,7 @@ impl AttachmentMetadata {
             AttachmentSource::OwnerUpload { file_name } => {
                 if file_name.is_empty()
                     || file_name.len() > upload::MAX_FILENAME_BYTES
-                    || self.kind != ContentKind::Text
+                    || !matches!(self.kind, ContentKind::Text | ContentKind::Image)
                     || self.image_source.is_some()
                     || self.source_truncated
                     || self.storage_truncated
@@ -198,7 +199,7 @@ impl AttachmentMetadata {
                 || self.source.tool_call_id() != Some(source.frame.tool_call_id.as_str())
                 || source.frame.media_type.as_deref() != Some(self.media_type.as_str())
                 || source.message.message_id != self.message_id
-                || source.message.image_data_url.is_some()
+                || !source.message.image_data_urls.is_empty()
                 || source.frame.preview_data_url.is_some()
                 || source.message.text.len() > MAX_JSON_BYTES
             {

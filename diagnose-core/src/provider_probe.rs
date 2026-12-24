@@ -103,8 +103,9 @@ mod tests {
         assert!(
             probe
                 .message
-                .image_data_url
-                .as_deref()
+                .image_data_urls
+                .first()
+                .map(String::as_str)
                 .unwrap()
                 .starts_with("data:image/png;base64,")
         );
@@ -116,7 +117,7 @@ mod tests {
     #[test]
     fn text_probe_only_requires_nonempty_response() {
         let probe = provider_probe_request(ModelCapabilities::default());
-        assert!(probe.message.image_data_url.is_none());
+        assert!(probe.message.image_data_urls.is_empty());
         assert!(verify_probe_response(&probe, " pong ").is_ok());
         assert!(verify_probe_response(&probe, "arbitrary provider prose").is_err());
         assert!(verify_probe_response(&probe, " ").is_err());

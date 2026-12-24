@@ -197,7 +197,7 @@ pub fn recovered_result_text(
 
 pub(crate) fn remove_image(message: &mut ChatMessage) {
     use desk_agent_protocol::data_lineage::{ContentRef, MAX_LINEAGE_ID_BYTES};
-    if message.image_data_url.is_none() {
+    if message.image_data_urls.is_empty() {
         return;
     }
     // Derive only from a receipt whose original payload is still verifiable.
@@ -265,14 +265,9 @@ pub(crate) fn remove_image(message: &mut ChatMessage) {
 pub fn retain_latest_session_image(messages: &mut [ChatMessage]) -> Result<(), ImageInputError> {
     let latest = messages
         .iter()
-        .rposition(|message| message.image_data_url.is_some());
+        .rposition(|message| !message.image_data_urls.is_empty());
     if let Some(index) = latest {
-        validate_image_data_url(
-            messages[index]
-                .image_data_url
-                .as_deref()
-                .unwrap_or_default(),
-        )?;
+        validate_image_request(messages[index].image_data_urls.iter().map(String::as_str))?;
         for (message_index, message) in messages.iter_mut().enumerate() {
             if message_index != index {
                 remove_image(message);
@@ -555,15 +550,15 @@ mod tests {
                 .with_image(data_url(&[2])),
         ];
         retain_latest_session_image(&mut messages).unwrap();
-        assert!(messages[0].image_data_url.is_none());
+        assert!(messages[0].image_data_urls.is_empty());
         assert!(messages[0].text.contains(IMAGE_NOT_RETAINED_PLACEHOLDER));
-        assert!(messages[1].image_data_url.is_some());
+        assert!(!messages[1].image_data_urls.is_empty());
 
         strip_session_images(&mut messages);
         assert!(
             messages
                 .iter()
-                .all(|message| message.image_data_url.is_none())
+                .all(|message| message.image_data_urls.is_empty())
         );
         assert!(messages[1].text.contains(IMAGE_NOT_RETAINED_PLACEHOLDER));
     }
@@ -581,7 +576,7 @@ mod tests {
         assert!(
             messages
                 .iter()
-                .all(|message| message.image_data_url.is_some()),
+                .all(|message| !message.image_data_urls.is_empty()),
             "validation failure must not masquerade as successful compaction"
         );
 
@@ -589,7 +584,7 @@ mod tests {
         assert!(
             messages
                 .iter()
-                .all(|message| message.image_data_url.is_none())
+                .all(|message| message.image_data_urls.is_empty())
         );
     }
 

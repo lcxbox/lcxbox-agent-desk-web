@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Layers, Paperclip, Plus, ToggleLeft, ToggleRight, type LucideIcon } from 'lucide-react';
+import { HardDriveUpload, Layers, Paperclip, Plus, ToggleLeft, ToggleRight, type LucideIcon } from 'lucide-react';
 import { useIsMobile } from '@/hooks/use-mobile';
 import { Button } from '@/components/ui/button';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
@@ -11,10 +11,11 @@ export type AgentMenuSection = {
     actions: Array<{ label: string; icon?: LucideIcon; disabled?: boolean; onSelect: () => void }>;
 };
 
-export function AgentComposerMenu({ sections, onContext, onUploadFiles, goal }: {
+export function AgentComposerMenu({ sections, onContext, onUploadFiles, onUploadDeviceFiles, goal }: {
     sections: AgentMenuSection[];
     onContext?: () => void;
     onUploadFiles?: () => void;
+    onUploadDeviceFiles?: () => void;
     goal?: { checked: boolean; disabled: boolean; onCheckedChange: (checked: boolean) => void; summary?: ReactNode };
 }) {
     const { t } = useTranslation();
@@ -36,11 +37,16 @@ export function AgentComposerMenu({ sections, onContext, onUploadFiles, goal }: 
             <SheetContent side="bottom" aria-describedby={undefined} className="max-h-[85dvh] overflow-y-auto rounded-t-xl px-4 pb-[calc(1rem+env(safe-area-inset-bottom))] pt-5">
                 <SheetHeader><SheetTitle>{label}</SheetTitle></SheetHeader>
                 <div className="mt-4 space-y-4">
-                    {(onUploadFiles || onContext || goal) && <div className="space-y-1">
+                    {(onUploadFiles || onUploadDeviceFiles || onContext || goal) && <div className="space-y-1">
                         {onUploadFiles && <Button type="button" variant="ghost" className="min-h-11 w-full justify-start gap-3"
                             onClick={() => { setOpen(false); onUploadFiles(); }}>
                             <Paperclip className="h-4 w-4 shrink-0" aria-hidden="true" />
                             {t('pages.aiAgent.uploads.addFiles')}
+                        </Button>}
+                        {onUploadDeviceFiles && <Button type="button" variant="ghost" className="min-h-11 w-full justify-start gap-3"
+                            onClick={() => { setOpen(false); onUploadDeviceFiles(); }}>
+                            <HardDriveUpload className="h-4 w-4 shrink-0" aria-hidden="true" />
+                            {t('pages.aiAgent.deviceUploads.addFiles')}
                         </Button>}
                         {onContext && <Button type="button" variant="ghost" className="min-h-11 w-full justify-start gap-3"
                             onClick={() => { setOpen(false); onContext(); }}>
@@ -76,6 +82,9 @@ export function AgentComposerMenu({ sections, onContext, onUploadFiles, goal }: 
             {onUploadFiles && <DropdownMenuItem onSelect={onUploadFiles}>
                 <Paperclip aria-hidden="true" />{t('pages.aiAgent.uploads.addFiles')}
             </DropdownMenuItem>}
+            {onUploadDeviceFiles && <DropdownMenuItem onSelect={onUploadDeviceFiles}>
+                <HardDriveUpload aria-hidden="true" />{t('pages.aiAgent.deviceUploads.addFiles')}
+            </DropdownMenuItem>}
             {onContext && <DropdownMenuItem onSelect={onContext}>
                 <Layers aria-hidden="true" />{t('pages.aiAgent.workspace.addContext')}
             </DropdownMenuItem>}
@@ -85,7 +94,7 @@ export function AgentComposerMenu({ sections, onContext, onUploadFiles, goal }: 
             </DropdownMenuItem>}
             {goal?.summary && <div className="px-2 py-1">{goal.summary}</div>}
             {sections.map((section, index) => <div key={section.label}>
-                {(index > 0 || onUploadFiles || onContext || goal) && <DropdownMenuSeparator />}
+                {(index > 0 || onUploadFiles || onUploadDeviceFiles || onContext || goal) && <DropdownMenuSeparator />}
                 <DropdownMenuLabel>{section.label}</DropdownMenuLabel>
                 {section.actions.map(action => <DropdownMenuItem key={action.label} disabled={action.disabled}
                     onSelect={action.onSelect}>

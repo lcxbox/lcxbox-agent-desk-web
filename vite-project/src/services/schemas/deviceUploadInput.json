@@ -1,0 +1,1 @@
+{"type":"object","description":"Short metadata for one file streamed directly to the target device's session directory.","required":["device_ref","file_name"],"properties":{"device_ref":{"type":"string"},"file_name":{"type":"string"}},"x-readme-ref-name":"DeviceUploadInput"}

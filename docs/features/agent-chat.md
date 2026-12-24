@@ -75,6 +75,8 @@ Actions already sent to a device can finish after you stop or adjust a request. 
 
 Background commands and actions retain their original results. You can inspect receipts if automatic interpretation is unavailable. Tool records distinguish success, failure, not-started and unknown outcomes.
 
+The main conversation composer (Web, Android, iOS) lets you send images (JPEG, PNG, WebP) alongside non-empty text—via file selection, drag-and-drop, or paste on Web, and via photo picker with automatic HEIC/HEIF conversion on mobile—as well as stream large or arbitrary files directly to a target device. Each message accepts up to 8 conversation uploads (at most 4 images). If the selected model does not support image input, sending is rejected (error code `85`) while keeping your draft and thumbnails. Sending is paused while device file transfers are in flight; completed device files appear as clickable chips below the sent message for preview or download. Subagent, question-card, terminal AI, and workbench inputs do not offer these upload entries. See [Files, directories and recovery](/features/agent-files#upload-and-preview-files) for full limits and behavior.
+
 ## Switch or delete conversations
 
 You can create or switch conversations while another runs in the background. The conversation list shows a spinner for active conversations and sorts running conversations first, then by most recent activity within each group. Deletion requires confirmation, with an additional warning for a running conversation. It removes history and images, stops further AI processing and cancels associated conversation timers. Background commands receive best-effort cancellation; stopping is not guaranteed and completed actions are not undone.

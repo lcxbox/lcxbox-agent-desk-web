@@ -329,6 +329,8 @@ async fn frozen_comment_uses_native_queue_and_cannot_claim_as_owner() {
         entered_secret_refs: Vec::new(),
         upload_ids: Vec::new(),
         explicit_skills: Vec::new(),
+        device_upload_inputs: Vec::new(),
+        verified_device_uploads: Vec::new(),
     };
     let store = SignalAgentRunEventStore::new(db.clone());
     assert!(

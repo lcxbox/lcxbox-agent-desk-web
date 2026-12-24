@@ -574,6 +574,7 @@ mod tests {
                 FileDirectoryResolveOutput {
                     canonical_path: "/home/reports".into(),
                     directory: reference("child"),
+                    verified_files: Vec::new(),
                 },
             )),
         };

@@ -124,7 +124,7 @@ async fn reconcile_inner_on(
                         &output.content,
                         Some(&receipt.envelope),
                     )
-                    || m.image_data_url != output.image_data_url
+                    || m.image_data_urls.as_slice() != output.image_data_url.as_slice()
                     || m.tool_call_id.as_deref() != Some(call.id.as_str())
                     || (m.raw_result.is_none()
                         && m.data_envelope.as_ref() != Some(&receipt.envelope))

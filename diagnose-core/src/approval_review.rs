@@ -1556,7 +1556,7 @@ fn recent_review_evidence(
             envelope.retention.expires_at_unix_ms.is_some_and(|expires| expires <= now_unix_ms)
                 || matches!(&envelope.content, desk_agent_protocol::data_lineage::ContentRef::EphemeralObservation {expires_at_unix_ms,..} if *expires_at_unix_ms <= now_unix_ms)
         });
-        if message.image_data_url.is_some()
+        if !message.image_data_urls.is_empty()
             || evidence.len() >= MAX_APPROVAL_REFERENCES
             || (expired && !crate::approval_egress::is_completed_history_receipt(session, message))
         {

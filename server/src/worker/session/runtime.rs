@@ -686,6 +686,7 @@ impl WorkerSession {
                 connection_ceilings.clone(),
                 writer_tx.clone(),
             )
+            .with_settings(Arc::clone(&shared_settings))
         });
         // Whiteboard dispatcher. Spawns a bridge thread to
         // the host_control_hub on construction; reuses the same hub
@@ -1358,6 +1359,34 @@ impl WorkerSession {
                                     crate::worker::exec_sandbox::set_idle_minutes(
                                         _payload.minutes,
                                     );
+                                }
+                                ServiceToWorker::SetAgentSessionUploadDir(payload) => {
+                                    match &payload.dir {
+                                        Some(dir) => {
+                                            match crate::worker::file_transfer_dispatcher::session_directory::validate_custom_root(dir) {
+                                                Ok(_) => {
+                                                    shared_settings_data
+                                                        .write()
+                                                        .await
+                                                        .system
+                                                        .agent_session_upload_dir =
+                                                        Some(dir.clone());
+                                                }
+                                                Err(error) => {
+                                                    warn!(
+                                                        "Worker ignored invalid agent_session_upload_dir: {error}"
+                                                    );
+                                                }
+                                            }
+                                        }
+                                        None => {
+                                            shared_settings_data
+                                                .write()
+                                                .await
+                                                .system
+                                                .agent_session_upload_dir = None;
+                                        }
+                                    }
                                 }
                                 ServiceToWorker::SetLocale(payload) => {
                                     // The daemon has already persisted this; the
@@ -2051,6 +2080,9 @@ impl WorkerSession {
                                             computer_use_broker,
                                         )
                                         .with_ui_ancestors(payload.ui_ancestors)
+                                        .with_agent_session_upload_dir(
+                                            payload.agent_session_upload_dir,
+                                        )
                                         .with_audit(std::sync::Arc::new(
                                             crate::worker::agent::audit_sink::LogAuditSink,
                                         ));

@@ -15,9 +15,15 @@ impl FileTransferDispatcher {
             hub,
             connection_ceilings,
             activity_sender,
+            settings: None,
             #[cfg(test)]
             download_directory: None,
         }
+    }
+
+    pub fn with_settings(mut self, settings: Arc<crate::model::settings::SharedSettings>) -> Self {
+        self.settings = Some(settings);
+        self
     }
 
     pub(super) async fn start_activity(

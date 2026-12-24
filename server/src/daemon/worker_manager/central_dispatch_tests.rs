@@ -81,6 +81,7 @@ fn read_context(request_id: &str, kind: desk_agent_protocol::ContextKind) -> Ser
     };
     ServiceToWorker::InvokeRemoteRead(RemoteReadRequestPayload {
         ui_ancestors: Default::default(),
+        agent_session_upload_dir: None,
         request_id: request_id.into(),
         envelope: envelope.try_into().unwrap(),
     })

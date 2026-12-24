@@ -136,7 +136,7 @@ function AttachmentPanel({ sessionId, attachmentIds }: { sessionId: string; atta
             const url = URL.createObjectURL(blob);
             const anchor = document.createElement('a');
             anchor.href = url;
-            anchor.download = item.file_name || `attachment.${item.kind === 'json' ? 'json' : item.kind === 'text' ? 'txt' : item.media_type === 'image/jpeg' ? 'jpg' : 'png'}`;
+            anchor.download = item.file_name || `attachment.${item.kind === 'json' ? 'json' : item.kind === 'text' ? 'txt' : item.media_type === 'image/jpeg' ? 'jpg' : item.media_type === 'image/webp' ? 'webp' : 'png'}`;
             anchor.click(); URL.revokeObjectURL(url);
         } catch { if (!signal.aborted) { setFailed(true); void load(); } }
         finally { if (!signal.aborted) setBusy(false); }

@@ -3,7 +3,7 @@ import { useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AgentTranscript } from './agent-transcript';
 import type { AiAgentMessage } from './use-ai-agent-chat';
-import { listAgentAttachments } from '@/services/clients';
+import { deleteAgentImage, getAgentImage, listAgentAttachments } from '@/services/clients';
 
 const { renders, markdownRenders, markdownProps } = vi.hoisted(() => ({
     renders: { count: 0 },
@@ -14,6 +14,7 @@ const { renders, markdownRenders, markdownProps } = vi.hoisted(() => ({
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } }) }));
 vi.mock('@/services/clients', () => ({
     deleteAgentAttachments: vi.fn(), getAgentAttachment: vi.fn(),
+    deleteAgentImage: vi.fn(), getAgentImage: vi.fn(),
     listAgentAttachments: vi.fn(), readAgentAttachment: vi.fn(),
 }));
 vi.mock('react-markdown', () => ({
@@ -130,6 +131,58 @@ describe('agent transcript', () => {
         fireEvent.click(screen.getByRole('button', { name: /crash\.log/ }));
         await screen.findByText(/pages\.aiAgent\.attachments\.evicted/);
         expect(listAgentAttachments).toHaveBeenCalledWith({ session: 'session-1', before: undefined }, expect.anything());
+    });
+
+    it('renders owner image thumbnails, opens lightbox, deletes image, and opens device file chips', async () => {
+        URL.createObjectURL = vi.fn(() => 'blob:owner-img-1');
+        URL.revokeObjectURL = vi.fn();
+        vi.mocked(getAgentImage).mockResolvedValue(new Blob([new Uint8Array([1, 2, 3])], { type: 'image/webp' }) as never);
+        vi.mocked(deleteAgentImage).mockResolvedValue({ success: true, code: 0, data: true } as never);
+        const onOpenDeviceFile = vi.fn();
+        const messages: AiAgentMessage[] = [{
+            id: 'u-media',
+            role: 'user',
+            text: 'Check these',
+            uploads: [{
+                attachmentId: 'att-img-1',
+                fileName: 'diagram.webp',
+                kind: 'image',
+                mediaType: 'image/webp',
+                sizeBytes: 2048,
+                width: 800,
+                height: 600,
+            }],
+            deviceUploads: [{
+                uploadId: 'du-1',
+                deviceRef: 'dev-1',
+                fileName: 'report.pdf',
+                canonicalPath: '/tmp/sessions/s1/report.pdf',
+                sizeBytes: 5_000_000,
+            }],
+        }];
+
+        render(
+            <AgentTranscript
+                sessionId="session-1"
+                messages={messages}
+                tools={tools}
+                running={false}
+                onOpenDeviceFile={onOpenDeviceFile}
+            />,
+        );
+
+        const img = await screen.findByAltText('diagram.webp');
+        expect(img).toHaveAttribute('src', 'blob:owner-img-1');
+        fireEvent.click(screen.getByRole('button', { name: 'pages.aiAgent.imageOpen' }));
+        await screen.findByText('diagram.webp');
+        fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+
+        fireEvent.click(screen.getByRole('button', { name: /report\.pdf/ }));
+        expect(onOpenDeviceFile).toHaveBeenCalledWith(expect.objectContaining({
+            deviceRef: 'dev-1',
+            name: 'report.pdf',
+            path: '/tmp/sessions/s1/report.pdf',
+        }));
     });
 
     it('renders unmatched earlier notices before messages and matched notices inline after their anchor message', () => {

@@ -807,6 +807,9 @@ fn a_locked_host_still_accepts_the_instructions_about_itself() {
             operation_id: "op".to_string(),
             locale: "en-US".to_string(),
         }),
+        ServiceToWorker::SetAgentSessionUploadDir(
+            desk_ipc_protocol::message::SetAgentSessionUploadDirPayload { dir: None },
+        ),
         ServiceToWorker::SetInteractiveRoute(
             desk_ipc_protocol::message::InteractiveRouteCommandPayload {
                 route_epoch: 9,
@@ -969,6 +972,7 @@ fn a_locked_worker_refuses_central_recovery_and_reads_with_their_typed_answers()
     let read =
         ServiceToWorker::InvokeRemoteRead(desk_ipc_protocol::message::RemoteReadRequestPayload {
             ui_ancestors: Default::default(),
+            agent_session_upload_dir: None,
             request_id: "dispatch-2".into(),
             envelope: remote_read_envelope(),
         });

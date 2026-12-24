@@ -102,6 +102,12 @@ The file manager uploads to the selected remote folder and replaces an existing 
 
 During upload, a temporary `.<name>.<id>.part` file sits beside the destination; its dot prefix does not hide it on Windows. Cancelling before submission or a failure known to occur before publication removes it and preserves the existing file. An unconfirmed publication can leave a temporary or final file for inspection.
 
+### Uploading to an AI session directory
+
+From the AI Agent main composer (Web, Android, iOS), when a target device is available and supports file transfer, large or arbitrary files stream over the same file-manager WebRTC data channel into an isolated session directory on the device, bypassing central server HTTP and database limits. The directory defaults to `<Downloads>/lcxbox-agent-sessions/<session_key>/` under the interactive desktop user; device owners can override the parent directory via `agent_session_upload_dir` in device-local advanced settings (`/system/flags`, `ai-policy` group) and reset it to `null` to restore the default.
+
+Transfers honor `allow_file_transfer` and device approval rules, auto-rename colliding filenames without overwriting, and remove `.part` temp files on cancel. Before admitting the turn, the host verifies the directory and files directly with the device and grants access only to that session subdirectory (never parent `Downloads/`). See [Files, directories and recovery](/features/agent-files#upload-and-preview-files) for details.
+
 ### When file transfers are unavailable
 
 Browsing and deleting travel over the signaling connection, while the file bytes

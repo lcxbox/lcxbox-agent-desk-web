@@ -927,6 +927,8 @@ fn followup(event_id: &str, message_id: &str, text: &str) -> AppendUserFollowupP
         entered_secret_refs: Vec::new(),
         upload_ids: Vec::new(),
         explicit_skills: Vec::new(),
+        device_upload_inputs: Vec::new(),
+        verified_device_uploads: Vec::new(),
     }
 }
 
@@ -1908,8 +1910,9 @@ async fn save_keeps_turn_image_in_memory_but_never_in_sqlite_session_json() {
             .conversation
             .last()
             .unwrap()
-            .image_data_url
-            .as_deref(),
+            .image_data_urls
+            .first()
+            .map(String::as_str),
         Some(image_data_url)
     );
 
@@ -1924,7 +1927,7 @@ async fn save_keeps_turn_image_in_memory_but_never_in_sqlite_session_json() {
         persisted
             .conversation
             .iter()
-            .all(|message| message.image_data_url.is_none())
+            .all(|message| !message.has_images())
     );
 }
 
@@ -2233,15 +2236,15 @@ async fn snapshot_reports_active_then_settled_and_advances() {
         Some("generation-bg-1")
     );
     assert_eq!(active.messages.len(), 1);
-    assert!(active.messages[0].image_data_url.is_none());
-    assert!(session.conversation[0].image_data_url.is_some());
+    assert!(!active.messages[0].has_images());
+    assert!(session.conversation[0].has_images());
 
     session.finish_turn(
         TurnState::Idle,
         desk_utils::datetime::rfc3339(jiff::Timestamp::now()),
     );
     store.save(&mut session).await.unwrap();
-    assert!(session.conversation[0].image_data_url.is_some());
+    assert!(session.conversation[0].has_images());
     let settled = store
         .read_snapshot("conversation-1")
         .await

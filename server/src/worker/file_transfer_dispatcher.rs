@@ -88,10 +88,11 @@ use crate::worker::connection_ceiling::ConnectionCeilingStore;
 
 mod approval;
 mod download;
-mod download_directory;
+pub(crate) mod download_directory;
 mod lifecycle;
 mod metrics;
 mod preview;
+pub(crate) mod session_directory;
 mod upload;
 
 use metrics::*;
@@ -339,6 +340,7 @@ pub struct FileTransferDispatcher {
     /// can only tighten file-transfer; owner connections carry no ceiling.
     connection_ceilings: ConnectionCeilingStore,
     activity_sender: mpsc::UnboundedSender<WorkerToService>,
+    settings: Option<Arc<crate::model::settings::SharedSettings>>,
     #[cfg(test)]
     download_directory: Option<PathBuf>,
 }

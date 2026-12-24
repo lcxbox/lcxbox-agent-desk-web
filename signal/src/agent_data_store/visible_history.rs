@@ -518,7 +518,7 @@ fn control_display_witness(
 ) -> bool {
     if !display.tool_calls.is_empty()
         || display.tool_call_id.is_some()
-        || display.image_data_url.is_some()
+        || display.has_images()
         || proof.input_revision != session.input_revision
         || session
             .agent_data

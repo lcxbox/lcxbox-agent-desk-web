@@ -807,6 +807,12 @@ pub struct SetLocalePayload {
     pub locale: String,
 }
 
+/// Payload for [`crate::message::ServiceToWorker::SetAgentSessionUploadDir`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SchemaWrite, SchemaRead)]
+pub struct SetAgentSessionUploadDirPayload {
+    pub dir: Option<String>,
+}
+
 /// Payload for [`ServiceToWorker::UpdateSecurityPolicy`].
 #[derive(Debug, Clone, Serialize, Deserialize, SchemaWrite, SchemaRead)]
 pub struct UpdateSecurityPolicyPayload {

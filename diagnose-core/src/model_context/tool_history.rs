@@ -68,7 +68,7 @@ pub(crate) fn eligible(message: &ChatMessage) -> bool {
     message.role == ChatRole::Tool
         && message.is_tool_evidence()
         && message.raw_result.is_none()
-        && message.image_data_url.is_none()
+        && message.image_data_urls.is_empty()
         && message.background_task_id.is_none()
         && message.attachment_read.is_none()
         && matches!(

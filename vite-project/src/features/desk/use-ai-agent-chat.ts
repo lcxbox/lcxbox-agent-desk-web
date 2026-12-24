@@ -31,13 +31,14 @@ import type {
     CapabilityGrantDto,
     ContextNoticeDto,
     DecisionPauseDto,
-    MessageUploadDto,
     PermissionDecisionBody,
     PermissionRequestDto,
     AiAgentMainRequestsDto,
     ToolAuthorization,
     ToolStatus,
 } from '@/services/types';
+import type { AgentUploadAttachmentPreview } from './use-agent-uploads';
+import type { AgentDeviceUploadInput, AgentDeviceUploadPreview } from './use-agent-device-uploads';
 import type { SkillProposalView } from '@/services/types';
 import { deskErrorCodeEnum } from '@/services/types';
 import {
@@ -99,7 +100,8 @@ export type AiAgentMessage = {
     modelOutputStage?: 'preview' | 'final' | null;
     reasoning?: string | null;
     finalAnswer?: boolean;
-    uploads?: MessageUploadDto[];
+    uploads?: AgentUploadAttachmentPreview[];
+    deviceUploads?: AgentDeviceUploadPreview[];
 };
 
 /** An owner input waiting outside the saved conversation. */
@@ -124,7 +126,8 @@ type SentInput = {
     inputRevision?: number;
     requestId?: string;
     confirmedOrder?: number;
-    uploads?: MessageUploadDto[];
+    uploads?: AgentUploadAttachmentPreview[];
+    deviceUploads?: AgentDeviceUploadPreview[];
 };
 
 const isWaitingReceipt = (state: string) => state === 'queued' || state === 'activated';
@@ -356,7 +359,8 @@ type PersistedSnapshotMessage = {
     authorization?: ToolAuthorization | null;
     backgroundTaskId?: string | null;
     toolCalls?: PersistedToolCall[];
-    uploads?: MessageUploadDto[];
+    uploads?: AgentUploadAttachmentPreview[];
+    deviceUploads?: AgentDeviceUploadPreview[];
 };
 
 export type AiAgentGoal = {
@@ -509,6 +513,7 @@ export function projectPersistedSnapshot(snapshot: Pick<PersistedSnapshot, 'mess
                 reasoning: message.role === 'assistant' ? message.reasoning : undefined,
                 ...(message.role === 'assistant' && message.finalAnswer ? { finalAnswer: true } : {}),
                 ...(message.role === 'user' && message.uploads?.length ? { uploads: message.uploads } : {}),
+                ...(message.role === 'user' && message.deviceUploads?.length ? { deviceUploads: message.deviceUploads } : {}),
             });
         }
         for (const call of message.toolCalls ?? []) {
@@ -2708,10 +2713,12 @@ export function useAiAgentChat({
         requestTargetRefs = targetRefs,
         secretInputs: readonly string[] = [],
         uploadIds: readonly string[] = [],
-        uploadPreviews: readonly MessageUploadDto[] = [],
+        uploadPreviews: readonly AgentUploadAttachmentPreview[] = [],
         explicitSkills: readonly ExplicitSkillInvocation[] = [],
         expected?: SteerTarget | null,
         draftGeneration?: object,
+        deviceUploads: readonly AgentDeviceUploadInput[] = [],
+        deviceUploadPreviews: readonly AgentDeviceUploadPreview[] = [],
     ) => {
         const trimmed = question.trim();
         if (!trimmed || recoveringInput || hydrating || historyRestoreFailed || approvalInitializing || contextRequest.current
@@ -2756,6 +2763,7 @@ export function useAiAgentChat({
                 streamId: requestId,
                 busy,
                 ...(uploadPreviews.length ? { uploads: [...uploadPreviews] } : {}),
+                ...(deviceUploadPreviews.length ? { deviceUploads: [...deviceUploadPreviews] } : {}),
             }]);
         }
         if (nativeTurn) {
@@ -2787,6 +2795,7 @@ export function useAiAgentChat({
                 // Values stay in memory only; the host replaces them with stored placeholders.
                 ...(secretInputs.length ? { secret_inputs: [...secretInputs] } : {}),
                 ...(uploadIds.length ? { upload_ids: [...uploadIds] } : {}),
+                ...(deviceUploads.length ? { device_uploads: deviceUploads.map(item => ({ ...item })) } : {}),
                 ...(explicitSkills.length ? { explicit_skills: explicitSkills.map(item => ({ ...item })) } : {}),
             } satisfies AiAgentAsk;
         pendingDelivery.current = { id: clientMessageId, question: trimmed,
@@ -3402,6 +3411,7 @@ export function useAiAgentChat({
                 role: 'user',
                 text: item.question,
                 ...(item.uploads?.length ? { uploads: item.uploads } : {}),
+                ...(item.deviceUploads?.length ? { deviceUploads: item.deviceUploads } : {}),
             }))] : messages,
             queuedMessages: queued,
         };

@@ -211,7 +211,7 @@ pub fn validate_model_output_lineage(
 pub fn model_output_message_envelope(
     message: &ChatMessage,
 ) -> Result<&DataEnvelope, InvalidModelInputLineage> {
-    if message.role != ChatRole::Assistant || message.image_data_url.is_some() {
+    if message.role != ChatRole::Assistant || !message.image_data_urls.is_empty() {
         return Err(InvalidModelInputLineage);
     }
     let output = message

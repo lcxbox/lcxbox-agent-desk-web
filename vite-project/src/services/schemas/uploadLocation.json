@@ -1,1 +1,1 @@
-{"type":"string","enum":["downloads"],"x-readme-ref-name":"UploadLocation"}
+{"type":"string","enum":["downloads","agent_session"],"x-readme-ref-name":"UploadLocation"}

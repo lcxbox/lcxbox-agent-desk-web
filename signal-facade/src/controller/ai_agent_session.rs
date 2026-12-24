@@ -438,20 +438,56 @@ pub struct SnapshotToolCallDto {
 #[serde(rename_all = "camelCase")]
 pub struct MessageUploadDto {
     pub attachment_id: String,
+    pub kind: String,
     pub file_name: String,
     pub media_type: String,
     pub size_bytes: u64,
-    pub line_count: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub line_count: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
 }
 
 impl From<&desk_diagnose_core::session::OwnerUploadRef> for MessageUploadDto {
     fn from(value: &desk_diagnose_core::session::OwnerUploadRef) -> Self {
         Self {
             attachment_id: value.attachment_id.clone(),
+            kind: match value.kind {
+                desk_diagnose_core::conversation_attachment::ContentKind::Image => "image",
+                desk_diagnose_core::conversation_attachment::ContentKind::Text => "text",
+                desk_diagnose_core::conversation_attachment::ContentKind::Json => "json",
+            }
+            .to_owned(),
             file_name: value.file_name.clone(),
             media_type: value.media_type.clone(),
             size_bytes: value.size_bytes,
             line_count: value.line_count,
+            width: value.width,
+            height: value.height,
+        }
+    }
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MessageDeviceUploadDto {
+    pub upload_id: String,
+    pub device_ref: String,
+    pub file_name: String,
+    pub canonical_path: String,
+    pub size_bytes: u64,
+}
+
+impl From<&desk_diagnose_core::session::DeviceUploadRef> for MessageDeviceUploadDto {
+    fn from(value: &desk_diagnose_core::session::DeviceUploadRef) -> Self {
+        Self {
+            upload_id: value.upload_id.clone(),
+            device_ref: value.device_ref.clone(),
+            file_name: value.file_name.clone(),
+            canonical_path: value.canonical_path.clone(),
+            size_bytes: value.size_bytes,
         }
     }
 }
@@ -468,6 +504,8 @@ pub struct SnapshotMessageDto {
     pub text: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub uploads: Vec<MessageUploadDto>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub device_uploads: Vec<MessageDeviceUploadDto>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub citations: Vec<desk_agent_protocol::ai_agent::source::AgentCitation>,
     #[schema(required = false)]
@@ -584,6 +622,7 @@ pub struct SnapshotDeviceDisplay<'a> {
     pub aliases: Option<&'a std::collections::BTreeMap<String, String>>,
     pub names: Option<&'a std::collections::BTreeMap<String, String>>,
     pub owner_uploads: Option<&'a [desk_diagnose_core::session::OwnerUploadRef]>,
+    pub device_uploads: Option<&'a [desk_diagnose_core::session::DeviceUploadRef]>,
 }
 
 pub fn project_snapshot_message_page(
@@ -613,6 +652,7 @@ pub fn project_snapshot_message_page_with_devices(
     let aliases = device_display.aliases.unwrap_or(&empty_aliases);
     let names = device_display.names.unwrap_or(&empty_names);
     let owner_uploads = device_display.owner_uploads.unwrap_or(&[]);
+    let device_uploads = device_display.device_uploads.unwrap_or(&[]);
     let has_device_display = !aliases.is_empty() || !names.is_empty();
     let limit = requested_limit.unwrap_or(DEFAULT_SNAPSHOT_MESSAGE_PAGE_SIZE);
     if limit == 0 || limit > MAX_SNAPSHOT_MESSAGE_PAGE_SIZE {
@@ -661,6 +701,13 @@ pub fn project_snapshot_message_page_with_devices(
                         .iter()
                         .filter(|upload| upload.message_id == dto.id)
                         .map(MessageUploadDto::from)
+                        .collect();
+                }
+                if !device_uploads.is_empty() && dto.role == "user" {
+                    dto.device_uploads = device_uploads
+                        .iter()
+                        .filter(|upload| upload.message_id == dto.id)
+                        .map(MessageDeviceUploadDto::from)
                         .collect();
                 }
                 dto
@@ -838,6 +885,7 @@ impl From<ChatMessage> for SnapshotMessageDto {
             },
             text: message.text,
             uploads: Vec::new(),
+            device_uploads: Vec::new(),
             citations: Vec::new(),
             citations_incomplete: false,
             tool_calls: message
@@ -4036,6 +4084,7 @@ mod configured_page_budget_tests {
             aliases: Some(&aliases),
             names: Some(&names),
             owner_uploads: None,
+            device_uploads: None,
         };
         // Tight page budget fits only one formatted message because long_name expanded before sizing.
         let tight = project_snapshot_message_page_with_devices(
@@ -4649,24 +4698,40 @@ mod snapshot_section_tests {
             desk_diagnose_core::session::OwnerUploadRef {
                 attachment_id: "att-1".into(),
                 message_id: "m1".into(),
+                kind: desk_diagnose_core::conversation_attachment::ContentKind::Text,
                 file_name: "a.log".into(),
                 media_type: "text/plain".into(),
                 size_bytes: 120,
-                line_count: 5,
+                line_count: Some(5),
+                width: None,
+                height: None,
             },
             desk_diagnose_core::session::OwnerUploadRef {
                 attachment_id: "att-2".into(),
                 message_id: "m2".into(),
-                file_name: "b.log".into(),
-                media_type: "text/plain".into(),
+                kind: desk_diagnose_core::conversation_attachment::ContentKind::Image,
+                file_name: "shot.png".into(),
+                media_type: "image/png".into(),
                 size_bytes: 240,
-                line_count: 10,
+                line_count: None,
+                width: Some(640),
+                height: Some(480),
             },
         ];
+        let device_uploads = vec![desk_diagnose_core::session::DeviceUploadRef {
+            upload_id: "du-1".into(),
+            message_id: "m2".into(),
+            device_ref: "dev-pub-1".into(),
+            directory_request_id: "dir-req-1".into(),
+            file_name: "dump.tar.gz".into(),
+            canonical_path: "/home/u/Downloads/lcxbox-agent-sessions/c1".into(),
+            size_bytes: 1_048_576,
+        }];
         let m1 = ChatMessage::text("m1", desk_diagnose_core::chat::ChatRole::User, "first");
         let m2 = ChatMessage::text("m2", desk_diagnose_core::chat::ChatRole::User, "second");
         let display = SnapshotDeviceDisplay {
             owner_uploads: Some(&uploads),
+            device_uploads: Some(&device_uploads),
             ..Default::default()
         };
         let full = project_snapshot_message_page_with_devices(
@@ -4680,11 +4745,20 @@ mod snapshot_section_tests {
         assert_eq!(full.messages.len(), 2);
         let serialized = serde_json::to_value(&full.messages).unwrap();
         assert_eq!(serialized[0]["uploads"][0]["attachmentId"], "att-1");
+        assert_eq!(serialized[0]["uploads"][0]["kind"], "text");
         assert_eq!(serialized[0]["uploads"][0]["fileName"], "a.log");
         assert_eq!(serialized[0]["uploads"][0]["mediaType"], "text/plain");
         assert_eq!(serialized[0]["uploads"][0]["sizeBytes"], 120);
         assert_eq!(serialized[0]["uploads"][0]["lineCount"], 5);
         assert_eq!(serialized[1]["uploads"][0]["attachmentId"], "att-2");
+        assert_eq!(serialized[1]["uploads"][0]["kind"], "image");
+        assert_eq!(serialized[1]["uploads"][0]["width"], 640);
+        assert_eq!(serialized[1]["uploads"][0]["height"], 480);
+        assert!(serialized[1]["uploads"][0].get("lineCount").is_none());
+        assert_eq!(serialized[1]["deviceUploads"][0]["uploadId"], "du-1");
+        assert_eq!(serialized[1]["deviceUploads"][0]["deviceRef"], "dev-pub-1");
+        assert_eq!(serialized[1]["deviceUploads"][0]["fileName"], "dump.tar.gz");
+        assert_eq!(serialized[1]["deviceUploads"][0]["sizeBytes"], 1_048_576);
 
         let single_budget = serde_json::to_vec(&full.messages[1..2]).unwrap().len() + 2;
         let tight = project_snapshot_message_page_with_devices(

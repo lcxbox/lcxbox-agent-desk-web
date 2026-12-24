@@ -21,7 +21,10 @@ export interface UploadProgress {
     errorMessage?: string;
     errorCode?: number;
 }
-export type UploadTarget = { target_dir: string } | { target_location: 'downloads' };
+export type UploadTarget =
+    | { target_dir: string }
+    | { target_location: 'downloads' }
+    | { target_location: 'agent_session'; session_key: string };
 
 interface PendingUpload {
     row: UploadProgress;

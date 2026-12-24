@@ -162,6 +162,7 @@ fn listing_handles_survive_relisting_storage_and_child_approval() {
             token: "child-object".into(),
             ..root.clone()
         },
+        verified_files: Vec::new(),
     };
     let proposal = crate::directory_tools::proposal("child-grant".into(), input, proof);
     assert_eq!(proposal.source_directory_handle.as_deref(), Some("d2"));

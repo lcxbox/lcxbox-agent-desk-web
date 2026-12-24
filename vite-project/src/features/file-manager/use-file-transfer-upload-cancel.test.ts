@@ -11,7 +11,7 @@ it('cancels before connection setup completes without starting a file transfer a
     const { result } = renderHook(() => useFileTransfer('host'));
     const stream = vi.fn();
     const file = { name: 'never-read', size: 10, stream } as unknown as File;
-    let upload!: Promise<void>;
+    let upload!: Promise<unknown>;
     act(() => { upload = result.current.uploadFile('/downloads', file); });
     act(() => { result.current.cancelTransfer(result.current.transfers[0].transferId); });
     await openSession();

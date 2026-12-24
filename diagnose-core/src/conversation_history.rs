@@ -119,7 +119,7 @@ pub fn conversation_history_tool_registry() -> Vec<RegisteredTool> {
     vec![RegisteredTool {
         spec: ToolSpec {
             name: crate::conversation_attachment::READ_ATTACHMENT_TOOL.into(),
-            description: "Read an immutable attachment from this conversation by attachment_id. When a tool result is externalized, read it before interpreting its content or taking dependent actions. Owner-uploaded files listed in the work_state owner-uploaded files section are read as text attachments. JSON supports original ordered pages, never search; narrow the source tool's parameters for filtered JSON. Without query, a page returns content: one contiguous text that starts at content.start_line (a non-zero content.byte_offset_in_line continues a line split by the previous page) and fills up to max_bytes; pass the returned cursor to continue. Text supports a single-line regex query and symmetric context_lines, returned as numbered lines; each page reports total_lines stored. A source_truncated part holds only the beginning of the source output, so its end is not stored. Images return historical pixels, never fresh desktop observations. Deleted or automatically evicted contents cannot be recovered; never repeat a side effect to recreate them. After you use a page, its body may become a short receipt when you answer, settle a goal segment, submit a yielding child report, or need room before summarization. Reopen the attachment if you need the body again. Rereading requires an available attachment and remaining read budget.".into(),
+            description: "Read an immutable attachment from this conversation by attachment_id. When a tool result is externalized, read it before interpreting its content or taking dependent actions. Owner-uploaded files and images listed in the work_state owner-uploaded files section can be read with this tool (current-turn images are also attached directly to the user message; omit query/paging for images). JSON supports original ordered pages, never search; narrow the source tool's parameters for filtered JSON. Without query, a page returns content: one contiguous text that starts at content.start_line (a non-zero content.byte_offset_in_line continues a line split by the previous page) and fills up to max_bytes; pass the returned cursor to continue. Text supports a single-line regex query and symmetric context_lines, returned as numbered lines; each page reports total_lines stored. A source_truncated part holds only the beginning of the source output, so its end is not stored. Images return historical pixels, never fresh desktop observations. Deleted or automatically evicted contents cannot be recovered; never repeat a side effect to recreate them. After you use a page, its body may become a short receipt when you answer, settle a goal segment, submit a yielding child report, or need room before summarization. Reopen the attachment if you need the body again. Rereading requires an available attachment and remaining read budget.".into(),
             parameters_schema: json!({"type":"object", "required":["attachment_id"], "properties":{
                 "attachment_id":{"description":"Copy the attachment_id shown in the result, such as att3.","type":"string","minLength":1,"maxLength":256},
                 "cursor":{"type":"string"},
@@ -392,7 +392,7 @@ fn authorize_candidates(
 
     for (idx, original) in selected.iter().enumerate() {
         let mut normalized = (*original).clone();
-        let was_image = normalized.image_data_url.is_some();
+        let was_image = !normalized.image_data_urls.is_empty();
         if was_image {
             crate::image_input::remove_image(&mut normalized);
         }
@@ -911,7 +911,7 @@ fn is_eligible_history_message(
         ChatRole::Assistant => {
             include_tool_results
                 || !message.text.trim().is_empty()
-                || message.image_data_url.is_some()
+                || !message.image_data_urls.is_empty()
         }
         ChatRole::Tool => include_tool_results,
         ChatRole::System | ChatRole::ContextSummary => false,
@@ -1620,7 +1620,9 @@ mod tests {
         let mut screen =
             ChatMessage::tool_result("t-screen", "c-screen", r#"{"width":1920,"height":1080}"#);
         screen.tool_ok = Some(true);
-        screen.image_data_url = Some("data:image/png;base64,iVBORw0KGgoAAAANSUhEUg==".into());
+        screen.set_image(Some(
+            "data:image/png;base64,iVBORw0KGgoAAAANSUhEUg==".into(),
+        ));
         screen.data_envelope = Some(
             crate::model_message_labels::read_result_envelope(
                 &registry,
@@ -1635,7 +1637,7 @@ mod tests {
                     authorization: None,
                     format: crate::seam::ToolOutputFormat::Text,
                     content: screen.text.clone(),
-                    image_data_url: screen.image_data_url.clone(),
+                    image_data_url: screen.image_data_urls.first().cloned(),
                     document_preview: None,
                 },
                 crate::model_message_labels::ReadResultLabel {

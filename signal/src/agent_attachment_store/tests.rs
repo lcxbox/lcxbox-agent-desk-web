@@ -304,10 +304,13 @@ async fn owner_uploads_use_insert_in_two_mib_read_content_and_lru_unavailable_id
         ids.push(id.clone());
         let prepared = PreparedUpload {
             file_name: format!("chunk-{i:02}.log"),
+            kind: desk_diagnose_core::conversation_attachment::ContentKind::Text,
             media_type: "text/plain".into(),
             content: two_mib.clone(),
             size_bytes: MAX_UPLOAD_BYTES as u64,
-            line_count: 1,
+            line_count: Some(1),
+            width: None,
+            height: None,
         };
         let record = attachment_record(
             &id,
@@ -645,6 +648,110 @@ async fn disk_orphan_cleanup_batches_rename_transactions_and_preserves_live_file
             .content,
         live_text.as_bytes()
     );
+
+    db.close().await.unwrap();
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[tokio::test]
+async fn list_images_excludes_owner_uploaded_images() {
+    use desk_diagnose_core::conversation_attachment::{
+        ContentKind,
+        upload::{PreparedUpload, attachment_record},
+    };
+    let directory =
+        std::env::temp_dir().join(format!("attachment-filter-test-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&directory).unwrap();
+    let url = crate::db::path_to_sqlite_url(&directory.join("test.db"));
+    let db = crate::config::test_support::Database::connect(&url)
+        .await
+        .unwrap();
+    crate::db::initialize_schema(&db).await.unwrap();
+    let scope = AgentScope {
+        granted: vec![],
+        expires_at: None,
+        policy_name: None,
+    };
+    let mut session = PersistedAgentSession::new("conv-filter", "owner", "device", 1, scope, "now");
+    session.adopt_client_metadata(Some("client-filter"), AgentSessionSurface::AiAgent);
+    agent_session::ActiveModel {
+        conversation_id: Set(session.conversation_id.clone()),
+        actor_id: Set(session.actor_id.clone()),
+        device_id: Set(session.device_id.clone()),
+        state_json: Set(session.encode_json_for_storage().unwrap()),
+        version: Set(session.version),
+        lease_token: Set(session.lease_token as i64),
+        created_at: Set(desk_agent_data_store::datetime::utc_now()),
+        updated_at: Set(desk_agent_data_store::datetime::utc_now()),
+        ..Default::default()
+    }
+    .insert(&db)
+    .await
+    .unwrap();
+
+    let tool_image = prepare_delivery(
+        &DeliveryIdentity {
+            conversation_id: "conv-filter",
+            actor_id: "owner",
+            device_id: "device",
+            message_id: "tool-img-msg",
+            tool_call_id: "call-shot",
+        },
+        vec![OutputPart {
+            name: "image".into(),
+            content: PartContent::ImageDataUrl("data:image/png;base64,AQID".into()),
+            source_truncated: false,
+        }],
+        2,
+    )
+    .unwrap();
+    let saved_tool = store_batch(&db, &session, &tool_image.attachments)
+        .await
+        .unwrap();
+
+    let png = vec![
+        0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, b'I', b'H', b'D',
+        b'R', 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00,
+    ];
+    let prepared = PreparedUpload {
+        file_name: "owner.png".into(),
+        kind: ContentKind::Image,
+        media_type: "image/png".into(),
+        size_bytes: png.len() as u64,
+        content: png,
+        line_count: None,
+        width: Some(1),
+        height: Some(1),
+    };
+    let owner_part = attachment_record(
+        "owner-upload-img",
+        &session.conversation_id,
+        "owner",
+        "device",
+        "msg-owner",
+        None,
+        &prepared,
+        1000,
+    )
+    .unwrap();
+    let txn = crate::db::begin_write(&db, agent_session::Entity)
+        .await
+        .unwrap();
+    insert_in(&txn, &session, &[owner_part]).await.unwrap();
+    txn.commit().await.unwrap();
+
+    let tool_images = list_images(&db, "conv-filter", "owner", None)
+        .await
+        .unwrap();
+    assert_eq!(tool_images.len(), 1);
+    assert_eq!(tool_images[0].attachment_id, saved_tool[0].attachment_id);
+
+    let owner_read = read(&db, "conv-filter", "owner", "owner-upload-img", false)
+        .await
+        .unwrap();
+    assert_eq!(owner_read.metadata.kind, ContentKind::Image);
+    assert!(owner_read.metadata.image_source.is_none());
 
     db.close().await.unwrap();
     std::fs::remove_dir_all(directory).unwrap();

@@ -56,12 +56,14 @@ export const AGENT_SECRET_ERROR_KEYS: ErrorCodeKeyMap = {
     [deskErrorCodeEnum.AI_SECRET_OVERLAP]: 'pages.agentError.aiSecretOverlap',
 };
 
-/** Owner conversation text file uploads: staging and admission. */
+/** Owner conversation uploads and device session upload verification. */
 export const AGENT_UPLOAD_ERROR_KEYS: ErrorCodeKeyMap = {
     [deskErrorCodeEnum.AI_UPLOAD_TOO_LARGE]: 'pages.agentError.aiUploadTooLarge',
     [deskErrorCodeEnum.AI_UPLOAD_UNSUPPORTED]: 'pages.agentError.aiUploadUnsupported',
     [deskErrorCodeEnum.AI_UPLOAD_LIMIT_REACHED]: 'pages.agentError.aiUploadLimitReached',
     [deskErrorCodeEnum.AI_UPLOAD_UNAVAILABLE]: 'pages.agentError.aiUploadUnavailable',
+    // Verify after OpenAPI regen: AI_DEVICE_UPLOAD_UNAVAILABLE is added to deskErrorCodeEnum.
+    [deskErrorCodeEnum.AI_DEVICE_UPLOAD_UNAVAILABLE]: 'pages.agentError.aiDeviceUploadUnavailable',
 };
 
 /** Client version gate (126 floor) and cluster access policy (127 deny rule). */

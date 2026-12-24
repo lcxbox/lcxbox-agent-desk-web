@@ -29,12 +29,24 @@ async fn stage_on(db: &DatabaseConnection, actor: &str, body: &UploadAgentFile) 
                 .insert_header(("Cache-Control", "no-store"))
                 .json(RestResponse::succeed_with_data(AgentUploadDto {
                     upload_id: staged.id,
+                    kind: match staged.kind {
+                        desk_diagnose_core::conversation_attachment::ContentKind::Image => "image",
+                        desk_diagnose_core::conversation_attachment::ContentKind::Text => "text",
+                        desk_diagnose_core::conversation_attachment::ContentKind::Json => "json",
+                    }
+                    .to_owned(),
                     file_name: staged.file_name,
                     media_type: staged.media_type,
                     size_bytes: staged.size_bytes,
                     line_count: staged.line_count,
+                    width: staged.width,
+                    height: staged.height,
                 }))
         }
+        Err(UploadStoreError::TooManyImages) => upload_failure(
+            DeskErrorCode::AI_UPLOAD_TOO_LARGE,
+            "At most 4 images may be attached to one message".into(),
+        ),
         Err(UploadStoreError::LimitReached) => upload_failure(
             DeskErrorCode::AI_UPLOAD_LIMIT_REACHED,
             "Too many pending uploaded files; send or remove existing files first".into(),
@@ -246,5 +258,148 @@ mod tests {
         )
         .await;
         assert_eq!(after_del["success"], true);
+    }
+
+    #[actix_web::test]
+    async fn upload_controller_stages_png_image_and_serves_only_images_from_image_route() {
+        use desk_diagnose_core::conversation_attachment::upload::{
+            PreparedUpload, attachment_record,
+        };
+        use sea_orm::{ActiveModelTrait, Set};
+
+        let dir = std::env::temp_dir().join(format!("upload-img-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let url = format!("sqlite://{}?mode=rwc", dir.join("test.db").display());
+        let db = crate::config::test_support::Database::connect(&url)
+            .await
+            .unwrap();
+        crate::db::initialize_schema(&db).await.unwrap();
+
+        let mut png = vec![
+            0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, // PNG signature
+            0x00, 0x00, 0x00, 0x0D, b'I', b'H', b'D', b'R', // IHDR length + type
+            0x00, 0x00, 0x00, 0x02, // width = 2
+            0x00, 0x00, 0x00, 0x01, // height = 1
+            0x08, 0x02, 0x00, 0x00, 0x00, // bit depth, color type, comp, filter, interlace
+            0x00, 0x00, 0x00, 0x00, // CRC placeholder
+        ];
+        let staged = read_json(
+            stage_on(
+                &db,
+                "1",
+                &UploadAgentFile {
+                    file_name: "shot.txt".into(),
+                    content_base64: STANDARD.encode(&png),
+                },
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(staged["success"], true);
+        assert_eq!(staged["data"]["kind"], "image");
+        assert_eq!(staged["data"]["media_type"], "image/png");
+        assert_eq!(staged["data"]["width"], 2);
+        assert_eq!(staged["data"]["height"], 1);
+        assert!(staged["data"]["line_count"].is_null());
+
+        let scope = desk_agent_protocol::AgentScope {
+            granted: vec![],
+            expires_at: None,
+            policy_name: None,
+        };
+        let mut session = desk_diagnose_core::session::PersistedAgentSession::new(
+            "conv-img-route",
+            "1",
+            "",
+            1,
+            scope,
+            "now",
+        );
+        session.adopt_client_metadata(
+            Some("client-img-route"),
+            desk_diagnose_core::session::AgentSessionSurface::AiAgent,
+        );
+        crate::entity::agent_session::ActiveModel {
+            conversation_id: Set(session.conversation_id.clone()),
+            actor_id: Set(session.actor_id.clone()),
+            device_id: Set(session.device_id.clone()),
+            state_json: Set(session.encode_json_for_storage().unwrap()),
+            version: Set(session.version),
+            lease_token: Set(session.lease_token as i64),
+            created_at: Set(desk_agent_data_store::datetime::utc_now()),
+            updated_at: Set(desk_agent_data_store::datetime::utc_now()),
+            ..Default::default()
+        }
+        .insert(&db)
+        .await
+        .unwrap();
+
+        let img_prepared = PreparedUpload {
+            file_name: "photo.png".into(),
+            kind: desk_diagnose_core::conversation_attachment::ContentKind::Image,
+            media_type: "image/png".into(),
+            size_bytes: png.len() as u64,
+            content: std::mem::take(&mut png),
+            line_count: None,
+            width: Some(2),
+            height: Some(1),
+        };
+        let img_record = attachment_record(
+            "owner-img-1",
+            &session.conversation_id,
+            "1",
+            "",
+            "msg-1",
+            None,
+            &img_prepared,
+            1000,
+        )
+        .unwrap();
+        let txt_prepared = PreparedUpload {
+            file_name: "note.txt".into(),
+            kind: desk_diagnose_core::conversation_attachment::ContentKind::Text,
+            media_type: "text/plain".into(),
+            content: b"hello".to_vec(),
+            size_bytes: 5,
+            line_count: Some(1),
+            width: None,
+            height: None,
+        };
+        let txt_record = attachment_record(
+            "owner-txt-1",
+            &session.conversation_id,
+            "1",
+            "",
+            "msg-1",
+            None,
+            &txt_prepared,
+            1001,
+        )
+        .unwrap();
+        let txn = crate::db::begin_write(&db, crate::entity::agent_session::Entity)
+            .await
+            .unwrap();
+        crate::agent_attachment_store::insert_in(&txn, &session, &[img_record, txt_record])
+            .await
+            .unwrap();
+        txn.commit().await.unwrap();
+
+        let img_resp =
+            super::super::images::read_image_on(&db, "1", "conv-img-route", "owner-img-1").await;
+        assert_eq!(img_resp.status(), actix_web::http::StatusCode::OK);
+        assert_eq!(
+            img_resp
+                .headers()
+                .get(actix_web::http::header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok()),
+            Some("image/png")
+        );
+
+        let txt_resp =
+            super::super::images::read_image_on(&db, "1", "conv-img-route", "owner-txt-1").await;
+        assert_eq!(txt_resp.status(), actix_web::http::StatusCode::NOT_FOUND);
+
+        db.close().await.unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

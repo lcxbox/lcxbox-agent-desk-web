@@ -18,10 +18,13 @@ async fn first_message_eight_uploads_replay_rollback_queue_and_retention() {
     for i in 0..8 {
         let prepared = PreparedUpload {
             file_name: format!("part-{i}.log"),
+            kind: desk_diagnose_core::conversation_attachment::ContentKind::Text,
             media_type: "text/plain".into(),
             content: big_content.clone(),
             size_bytes: MAX_UPLOAD_BYTES as u64,
-            line_count: 1,
+            line_count: Some(1),
+            width: None,
+            height: None,
         };
         let row = upload_store::stage(&db, &actor, &prepared, 10_000 + i as i64)
             .await
@@ -89,10 +92,13 @@ async fn first_message_eight_uploads_replay_rollback_queue_and_retention() {
     // Simulated insert_in failure rolls back both session creation and take_entered deletion.
     let small = PreparedUpload {
         file_name: "rollback.log".into(),
+        kind: desk_diagnose_core::conversation_attachment::ContentKind::Text,
         media_type: "text/plain".into(),
         content: b"rollback body\n".to_vec(),
         size_bytes: 14,
-        line_count: 1,
+        line_count: Some(1),
+        width: None,
+        height: None,
     };
     let staged_rb = upload_store::stage(&db, &actor, &small, 20_000)
         .await
@@ -255,4 +261,167 @@ async fn first_message_eight_uploads_replay_rollback_queue_and_retention() {
             .unwrap()
             .is_some()
     );
+}
+
+#[tokio::test]
+async fn device_uploads_validate_client_key_register_file_scope_replay_and_reapprove_after_revoke()
+{
+    use desk_agent_protocol::{
+        ai_agent::DeviceUploadInput,
+        computer_use::{ObjectKind, ObjectRef, VerifiedSessionFile},
+    };
+    use desk_diagnose_core::file_scope::{DirectoryConsentSource, DirectoryConsentState};
+
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("device-uploads.sqlite");
+    let db = file_db(&path).await;
+    let store = SignalAgentRunEventStore::new(db.clone());
+    let actor = owner_actor();
+    let device_id = "device-1";
+
+    let verified = |file_name: &str, size_bytes: u64, snap: &str| {
+        vec![
+            crate::agent_run_event_store::device_uploads::VerifiedDeviceUploadDir {
+                device_ref: device_id.into(),
+                device_id: device_id.into(),
+                canonical_path: "/home/user/Downloads/lcxbox-agent-sessions/client-devup-1".into(),
+                directory: ObjectRef {
+                    token: format!("tok-{snap}"),
+                    snapshot_id: snap.into(),
+                    object_kind: ObjectKind::Directory,
+                    expires_at: String::new(),
+                },
+                files: vec![VerifiedSessionFile {
+                    file_name: file_name.into(),
+                    size_bytes,
+                }],
+            },
+        ]
+    };
+
+    // Missing client_conversation_id is rejected (never falls back to run_id).
+    let mut missing_key = params("evt-du-nokey", "msg-du-nokey", "inspect archive");
+    missing_key.client_conversation_id = None;
+    missing_key.device_upload_inputs = vec![DeviceUploadInput {
+        device_ref: device_id.into(),
+        file_name: "dump.tar.gz".into(),
+    }];
+    missing_key.verified_device_uploads = verified("dump.tar.gz", 42_000, "snap-0");
+    let err = store.append_user_followup(&missing_key).await.unwrap_err();
+    assert_eq!(err.error_code, Some(DeskErrorCode::INVALID_PARAMS.code()));
+
+    // First turn adopts client metadata before file_scope_subject and approves directory.
+    let mut first = params("evt-du-1", "msg-du-1", "inspect archive");
+    first.run_id = "run-du-1".into();
+    first.client_conversation_id = Some("client-devup-1".into());
+    first.device_upload_inputs = vec![DeviceUploadInput {
+        device_ref: device_id.into(),
+        file_name: "dump.tar.gz".into(),
+    }];
+    first.verified_device_uploads = verified("dump.tar.gz", 42_000, "snap-1");
+    let ack = store.append_user_followup(&first).await.unwrap();
+    assert!(ack.newly_appended);
+
+    let session_row = agent_session::Entity::find()
+        .filter(agent_session::Column::ConversationId.eq(&first.run_id))
+        .one(&db)
+        .await
+        .unwrap()
+        .unwrap();
+    let session = PersistedAgentSession::decode_json(&session_row.state_json).unwrap();
+    assert_eq!(session.device_uploads.len(), 1);
+    assert_eq!(session.device_uploads[0].device_ref, device_id);
+    assert_eq!(session.device_uploads[0].file_name, "dump.tar.gz");
+    assert_eq!(session.device_uploads[0].size_bytes, 42_000);
+    let first_req_id = session.device_uploads[0].directory_request_id.clone();
+    assert_eq!(session.file_scope.records().len(), 1);
+    assert_eq!(
+        session.file_scope.records()[0].state,
+        DirectoryConsentState::Approved
+    );
+    assert_eq!(
+        session.file_scope.records()[0].proposal.source,
+        DirectoryConsentSource::OwnerSelection
+    );
+    let ui_refs = serde_json::to_value(&session.ui_references).unwrap();
+    assert!(ui_refs.to_string().contains(&first_req_id));
+
+    // Identical replay succeeds; mismatched device_uploads conflicts.
+    let replay = store.append_user_followup(&first).await.unwrap();
+    assert!(!replay.newly_appended);
+    let mut mismatch = first.clone();
+    mismatch.device_upload_inputs = vec![DeviceUploadInput {
+        device_ref: device_id.into(),
+        file_name: "other.bin".into(),
+    }];
+    assert!(store.append_user_followup(&mismatch).await.is_err());
+
+    // Revoking the approved directory and sending a new message appends a NEW
+    // Approved record while preserving the old Revoked audit record.
+    let session_store = crate::agent_session_store::SignalAgentSessionStore::new(db.clone())
+        .with_client_metadata(Some("client-devup-1".into()), AgentSessionSurface::AiAgent);
+    let subject = session
+        .file_scope_subject(&actor, device_id, &first.run_id)
+        .unwrap();
+    session_store
+        .update_file_scope(
+            &desk_diagnose_core::file_scope::transaction::FileScopeUpdate {
+                subject,
+                client_conversation_id: "client-devup-1".into(),
+                client_request_id: "revoke-du-1".into(),
+                expected_revision: session.file_scope.revision(),
+                mutation: desk_diagnose_core::file_scope::transaction::FileScopeMutation::Revoke {
+                    directory_request_id: first_req_id.clone(),
+                },
+            },
+            desk_agent_data_store::datetime::utc_now(),
+        )
+        .await
+        .unwrap();
+
+    let mut second = params("evt-du-2", "msg-du-2", "re-uploaded archive");
+    second.run_id = "run-du-1".into();
+    second.client_conversation_id = Some("client-devup-1".into());
+    second.device_upload_inputs = vec![DeviceUploadInput {
+        device_ref: device_id.into(),
+        file_name: "dump2.tar.gz".into(),
+    }];
+    second.verified_device_uploads = verified("dump2.tar.gz", 84_000, "snap-2");
+    let second_ack = store.append_user_followup(&second).await.unwrap();
+    assert!(second_ack.newly_appended);
+
+    let row_after = agent_session::Entity::find()
+        .filter(agent_session::Column::ConversationId.eq(&first.run_id))
+        .one(&db)
+        .await
+        .unwrap()
+        .unwrap();
+    let after = PersistedAgentSession::decode_json(&row_after.state_json).unwrap();
+    // `transaction::prepare` prunes revoked OwnerSelection records from live
+    // `file_scope.records()` once the immutable FileScopeUpdated audit event is written;
+    // the re-upload creates a fresh Approved record with a new request_id.
+    assert_eq!(after.file_scope.records().len(), 1);
+    assert_eq!(
+        after.file_scope.records()[0].state,
+        DirectoryConsentState::Approved
+    );
+    let second_req_id = &after.device_uploads[1].directory_request_id;
+    assert_ne!(second_req_id, &first_req_id);
+    assert_eq!(
+        &after.file_scope.records()[0].proposal.request_id,
+        second_req_id
+    );
+    let revoke_events = agent_run_event::Entity::find()
+        .filter(agent_run_event::Column::RunId.eq(&first.run_id))
+        .filter(agent_run_event::Column::Kind.eq("file_scope_updated"))
+        .all(&db)
+        .await
+        .unwrap();
+    assert!(
+        revoke_events
+            .iter()
+            .any(|ev| ev.payload_json.contains(&first_req_id))
+    );
+    let ui_refs_after = serde_json::to_value(&after.ui_references).unwrap();
+    assert!(ui_refs_after.to_string().contains(second_req_id));
 }

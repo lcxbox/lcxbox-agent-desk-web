@@ -83,6 +83,7 @@ use crate::model::settings::SharedSettings;
 /// sink (defaults to no-op) where auditing is not wired.
 pub struct LocalDeviceAgent {
     ui_ancestors: Option<desk_ipc_protocol::message::UiAncestorTuning>,
+    agent_session_upload_dir: Option<Option<String>>,
     settings: Option<Arc<SharedSettings>>,
     computer_use_broker: Arc<computer_use_broker::ComputerUseBroker>,
     audit: Arc<dyn AuditSink>,
@@ -95,6 +96,7 @@ impl Default for LocalDeviceAgent {
             computer_use_broker: Arc::new(computer_use_broker::ComputerUseBroker::new()),
             audit: Arc::new(NoopAuditSink),
             ui_ancestors: None,
+            agent_session_upload_dir: None,
         }
     }
 }
@@ -126,6 +128,7 @@ impl LocalDeviceAgent {
             computer_use_broker,
             audit: Arc::new(NoopAuditSink),
             ui_ancestors: None,
+            agent_session_upload_dir: None,
         }
     }
 
@@ -136,6 +139,13 @@ impl LocalDeviceAgent {
         tuning: desk_ipc_protocol::message::UiAncestorTuning,
     ) -> Self {
         self.ui_ancestors = Some(tuning);
+        self
+    }
+
+    /// Worker remote reads use the daemon's authoritative snapshot of
+    /// `agent_session_upload_dir` (including `None` for the default directory).
+    pub(crate) fn with_agent_session_upload_dir(mut self, dir: Option<String>) -> Self {
+        self.agent_session_upload_dir = Some(dir);
         self
     }
 
@@ -185,6 +195,7 @@ impl DeviceAgent for LocalDeviceAgent {
                 dispatch_read_context(
                     rc.kind,
                     self.ui_ancestors,
+                    self.agent_session_upload_dir.as_ref(),
                     self.settings.as_ref(),
                     Arc::clone(&self.computer_use_broker),
                     actor_id,
@@ -287,9 +298,11 @@ fn ensure_read_unexpired(read_expiry: Option<jiff::Timestamp>) -> Result<(), Age
 /// Dispatch a single read kind to its collector. `settings` is only consumed
 /// by screen capture; the other collectors are self-contained. `read_expiry`
 /// is the expiry of the approved read, when it has one.
+#[allow(clippy::too_many_arguments)]
 async fn dispatch_read_context(
     kind: ContextKind,
     ui_ancestors: Option<desk_ipc_protocol::message::UiAncestorTuning>,
+    agent_session_upload_dir: Option<&Option<String>>,
     settings: Option<&Arc<SharedSettings>>,
     computer_use_broker: Arc<computer_use_broker::ComputerUseBroker>,
     actor_id: String,
@@ -694,12 +707,30 @@ async fn dispatch_read_context(
         ContextKind::FileDirectoryResolve(params) => {
             // The file workspace is not Computer Use: resolving a directory
             // for approval does not depend on the local Computer Use ceiling.
-            if settings.is_none() {
+            let Some(settings) = settings else {
                 return Err(unsupported(
                     "directory resolution requires a session context",
                 ));
-            }
-            let output = file_reference_store::resolve_directory_request(params).await?;
+            };
+            let configured_root = if matches!(
+                params,
+                desk_agent_protocol::computer_use::FileDirectoryResolveParams::AgentSession { .. }
+            ) {
+                match agent_session_upload_dir {
+                    Some(snapshot) => snapshot.clone(),
+                    None => settings
+                        .read()
+                        .await
+                        .system
+                        .agent_session_upload_dir
+                        .clone(),
+                }
+            } else {
+                None
+            };
+            let output =
+                file_reference_store::resolve_directory_request_with_root(params, configured_root)
+                    .await?;
             Ok(OperationOutput::ReadContext(
                 ReadContextOutput::FileDirectoryResolve(output),
             ))

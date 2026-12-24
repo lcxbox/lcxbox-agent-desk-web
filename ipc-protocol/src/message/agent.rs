@@ -48,6 +48,8 @@ pub struct RemoteReadRequestPayload {
     pub request_id: String,
     pub envelope: desk_agent_protocol::ReadonlyAgentEnvelope,
     pub ui_ancestors: UiAncestorTuning,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_session_upload_dir: Option<String>,
 }
 
 /// What a session worker's remote read produced.

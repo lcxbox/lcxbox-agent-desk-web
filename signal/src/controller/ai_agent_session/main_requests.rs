@@ -74,6 +74,7 @@ pub async fn list_ai_agent_main_requests(
 )]
 #[post("/my/ai-agent-session/requests/steer")]
 pub async fn steer_ai_agent_main_request(
+    connection_map: web::Data<SharedConnectionMap>,
     body: web::Json<AiAgentMainRequestSteerBody>,
 ) -> Result<HttpResponse, DeskSignalError> {
     if !valid_id(&body.session) || !valid_id(&body.request_id) {
@@ -154,6 +155,53 @@ pub async fn steer_ai_agent_main_request(
         return Ok(not_accessible());
     };
     let ask = frozen.ask;
+    if !ask.upload_ids.is_empty() {
+        let has_images = desk_agent_data_store::upload_store::has_image_uploads(
+            &db,
+            &actor,
+            &ask.upload_ids,
+            Some(&body.request_id),
+        )
+        .await
+        .map_err(|error| {
+            DeskSignalError::new_custom_error(DeskErrorCode::SYSTEM_ERROR, &error.to_string())
+        })?;
+        if has_images {
+            let config = crate::model_provider::load(&db).await.map_err(|error| {
+                DeskSignalError::new_custom_error(DeskErrorCode::SYSTEM_ERROR, &error.to_string())
+            })?;
+            if !config.supports_image_input {
+                return Ok(HttpResponse::Ok().json(RestResponse::<()>::failed(
+                    DeskErrorCode::AI_MODEL_IMAGE_INPUT_UNSUPPORTED,
+                    "The selected AI model does not support image input.".into(),
+                )));
+            }
+        }
+    }
+    let verified_device_uploads = if !ask.device_uploads.is_empty() {
+        match crate::agent_run_event_store::device_uploads::verify_device_uploads(
+            &db,
+            connection_map.as_ref(),
+            &actor,
+            &frozen.device_id,
+            &ask.target_refs,
+            ask.conversation_id.as_deref(),
+            &ask.device_uploads,
+        )
+        .await
+        {
+            Ok(verified) => verified,
+            Err(error) => {
+                let code = error
+                    .error_code
+                    .map(DeskErrorCode::from_wire)
+                    .unwrap_or(DeskErrorCode::PRECONDITION_FAILED);
+                return Ok(HttpResponse::Ok().json(RestResponse::<()>::failed(code, error.message)));
+            }
+        }
+    } else {
+        Vec::new()
+    };
     let Ok(message) = model_bound_user_message(
         ask.client_message_id.clone(),
         ask.question,
@@ -180,6 +228,8 @@ pub async fn steer_ai_agent_main_request(
         entered_secret_refs: Vec::new(),
         upload_ids: ask.upload_ids,
         explicit_skills: ask.explicit_skills,
+        device_upload_inputs: ask.device_uploads,
+        verified_device_uploads,
     });
     let store = SignalAgentRunEventStore::new(db.clone());
     let admission = main_request::OwnerAdmission::Promote {

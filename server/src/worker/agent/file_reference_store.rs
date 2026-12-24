@@ -38,7 +38,7 @@ use desk_agent_protocol::computer_use::{
     DirectoryEntryProjection, FileContentReadOutput, FileContentReadParams,
     FileContentSearchOutput, FileContentSearchParams, FileDirectoryResolveParams,
     FileMetadataInspectOutput, FileMetadataInspectParams, FileMetadataProjection, ObjectKind,
-    ObjectRef,
+    ObjectRef, VerifiedSessionFile,
 };
 use desk_agent_protocol::{AgentError, AgentErrorKind};
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
@@ -262,14 +262,24 @@ pub(crate) mod work_directory;
 
 type DirectoryOutput = desk_agent_protocol::computer_use::FileDirectoryResolveOutput;
 
+#[cfg(test)]
 pub(super) async fn resolve_directory_request(
     target: FileDirectoryResolveParams,
 ) -> Result<DirectoryOutput, AgentError> {
-    let path = match &target {
+    resolve_directory_request_with_root(target, None).await
+}
+
+pub(super) async fn resolve_directory_request_with_root(
+    target: FileDirectoryResolveParams,
+    agent_session_upload_dir: Option<String>,
+) -> Result<DirectoryOutput, AgentError> {
+    use crate::worker::file_transfer_dispatcher::session_directory;
+
+    let (path, root_override) = match &target {
         FileDirectoryResolveParams::Path { path }
         | FileDirectoryResolveParams::CreationParent { path, .. } => {
             validate_directory_candidate(path)?;
-            PathBuf::from(path)
+            (PathBuf::from(path), None)
         }
         FileDirectoryResolveParams::Child {
             parent,
@@ -288,25 +298,62 @@ pub(super) async fn resolve_directory_request(
                     false,
                 ));
             }
-            Path::new(parent_path).join(name)
+            (Path::new(parent_path).join(name), None)
+        }
+        FileDirectoryResolveParams::AgentSession {
+            session_key,
+            expected_files,
+        } => {
+            session_directory::validate_session_key(session_key)
+                .map_err(|_| device_upload_unavailable("invalid agent session upload key"))?;
+            for name in expected_files {
+                session_directory::validate_leaf_file_name(name)
+                    .map_err(|_| device_upload_unavailable("invalid uploaded file name"))?;
+            }
+            let root_override =
+                session_directory::parse_root_override(agent_session_upload_dir.as_deref())
+                    .map_err(|e| {
+                        device_upload_unavailable(format!(
+                            "agent session upload directory is invalid: {e}"
+                        ))
+                    })?;
+            let path =
+                session_directory::resolve_session_path(root_override.as_deref(), session_key)
+                    .map_err(|e| {
+                        device_upload_unavailable(format!(
+                            "agent session upload directory is unavailable: {e}"
+                        ))
+                    })?;
+            (path, root_override)
         }
     };
     #[cfg(target_os = "macos")]
     if let Some((root, category)) = super::privacy_wait::protected_root(&path) {
         return super::privacy_wait::run(&root, category, move |access| {
-            resolve_directory_target(&target, &|step| {
+            resolve_directory_target_with_root(&target, root_override.as_deref(), &path, &|step| {
                 access.checkpoint(step == DirectoryStep::Issue)
             })
         })
         .await;
     }
-    #[cfg(not(target_os = "macos"))]
-    let _ = path;
-    super::run_blocking(move || resolve_directory_target(&target, &|_| Ok(()))).await?
+    super::run_blocking(move || {
+        resolve_directory_target_with_root(&target, root_override.as_deref(), &path, &|_| Ok(()))
+    })
+    .await?
 }
 
+#[cfg(test)]
 fn resolve_directory_target(
     target: &FileDirectoryResolveParams,
+    checkpoint: &dyn Fn(DirectoryStep) -> Result<(), AgentError>,
+) -> Result<DirectoryOutput, AgentError> {
+    resolve_directory_target_with_root(target, None, Path::new(""), checkpoint)
+}
+
+fn resolve_directory_target_with_root(
+    target: &FileDirectoryResolveParams,
+    root_override: Option<&Path>,
+    hint_path: &Path,
     checkpoint: &dyn Fn(DirectoryStep) -> Result<(), AgentError>,
 ) -> Result<DirectoryOutput, AgentError> {
     match target {
@@ -334,6 +381,113 @@ fn resolve_directory_target(
             let path = stored.path.join(name);
             finish_directory(&path, selected, Some(&stored.path), checkpoint)
         }
+        FileDirectoryResolveParams::AgentSession {
+            session_key,
+            expected_files,
+        } => resolve_agent_session_target(
+            root_override,
+            hint_path,
+            session_key,
+            expected_files,
+            checkpoint,
+        ),
+    }
+}
+
+fn resolve_agent_session_target(
+    root_override: Option<&Path>,
+    hint_path: &Path,
+    session_key: &str,
+    expected_files: &[String],
+    checkpoint: &dyn Fn(DirectoryStep) -> Result<(), AgentError>,
+) -> Result<DirectoryOutput, AgentError> {
+    use crate::worker::file_transfer_dispatcher::session_directory;
+
+    let canonical_dir =
+        session_directory::open_existing(root_override, session_key).map_err(|cause| {
+            directory_io_error(hint_path, cause, |cause| {
+                device_upload_unavailable(format!(
+                    "agent session upload directory is unavailable: {cause}"
+                ))
+            })
+        })?;
+    let selected = open_directory_candidate(&canonical_dir, checkpoint)?;
+    let (canonical, canonical_path, reopened) =
+        prepare_directory(&canonical_dir, selected, canonical_dir.parent(), checkpoint)?;
+    let mut verified_files = Vec::with_capacity(expected_files.len());
+    for file_name in expected_files {
+        let size_bytes = stat_regular_file_no_follow(&canonical, &reopened, file_name)?;
+        verified_files.push(VerifiedSessionFile {
+            file_name: file_name.clone(),
+            size_bytes,
+        });
+    }
+    checkpoint(DirectoryStep::Issue)?;
+    let directory = issue_opened(&canonical, reopened, Retention::Durable)?;
+    Ok(DirectoryOutput {
+        canonical_path,
+        directory,
+        verified_files,
+    })
+}
+
+fn stat_regular_file_no_follow(
+    dir_path: &Path,
+    dir_opened: &OpenedFile,
+    name: &str,
+) -> Result<u64, AgentError> {
+    let file_path = dir_path.join(name);
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        use std::os::fd::AsRawFd;
+        let _ = &file_path;
+        let c_name = std::ffi::CString::new(name)
+            .map_err(|_| device_upload_unavailable("invalid uploaded file name"))?;
+        let mut stat = std::mem::MaybeUninit::<libc::stat>::zeroed();
+        let rc = unsafe {
+            libc::fstatat(
+                dir_opened.handle.as_raw_fd(),
+                c_name.as_ptr(),
+                stat.as_mut_ptr(),
+                libc::AT_SYMLINK_NOFOLLOW,
+            )
+        };
+        if rc != 0 {
+            let cause = std::io::Error::last_os_error();
+            return Err(directory_io_error(&file_path, cause, |cause| {
+                device_upload_unavailable(format!("uploaded file is unavailable: {cause}"))
+            }));
+        }
+        let stat = unsafe { stat.assume_init() };
+        if (stat.st_mode & libc::S_IFMT) != libc::S_IFREG {
+            return Err(device_upload_unavailable(
+                "uploaded path is not a regular file",
+            ));
+        }
+        Ok(u64::try_from(stat.st_size).unwrap_or(0))
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        let _ = dir_opened;
+        let meta = std::fs::symlink_metadata(&file_path).map_err(|cause| {
+            device_upload_unavailable(format!("uploaded file is unavailable: {cause}"))
+        })?;
+        if meta.file_type().is_symlink() || !meta.is_file() {
+            return Err(device_upload_unavailable(
+                "uploaded path is not a regular file",
+            ));
+        }
+        Ok(meta.len())
+    }
+}
+
+fn device_upload_unavailable(message: impl Into<String>) -> AgentError {
+    AgentError {
+        kind: AgentErrorKind::InvalidInput,
+        message: message.into(),
+        retryable: false,
+        safe_for_model: true,
+        error_code: Some(desk_utils::error::DeskErrorCode::AI_DEVICE_UPLOAD_UNAVAILABLE.code()),
     }
 }
 
@@ -514,6 +668,7 @@ fn finish_directory(
     Ok(DirectoryOutput {
         canonical_path,
         directory,
+        verified_files: Vec::new(),
     })
 }
 
@@ -4557,6 +4712,83 @@ mod tests {
             "search wire={}",
             search_wire.len()
         );
+        configure_durable_artifact_store(None);
+    }
+
+    #[tokio::test]
+    // Serializes the process-global artifact store root across parallel test threads.
+    #[allow(clippy::await_holding_lock)]
+    async fn agent_session_resolve_verifies_existing_regular_files_without_creating_dirs() {
+        let _guard = file_store_test_lock();
+        let registry = tempfile::tempdir().unwrap();
+        configure_durable_artifact_store(Some(registry.path()));
+        let root_tmp = tempfile::tempdir().unwrap();
+        let root_str = root_tmp.path().to_string_lossy().into_owned();
+        let session_key = "chat-fedcba9876543210";
+        let unavailable = desk_utils::error::DeskErrorCode::AI_DEVICE_UPLOAD_UNAVAILABLE.code();
+
+        // Missing session directory fails without creating anything.
+        let missing = resolve_directory_request_with_root(
+            FileDirectoryResolveParams::AgentSession {
+                session_key: session_key.into(),
+                expected_files: vec!["report.csv".into()],
+            },
+            Some(root_str.clone()),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(missing.error_code, Some(unavailable));
+        assert!(!root_tmp.path().join(session_key).exists());
+
+        // Populate session directory with a regular file, a subdirectory, and (on Unix) a symlink.
+        let session_dir = root_tmp.path().join(session_key);
+        std::fs::create_dir(&session_dir).unwrap();
+        std::fs::write(session_dir.join("report.csv"), b"hello world").unwrap();
+        std::fs::create_dir(session_dir.join("subdir")).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(session_dir.join("report.csv"), session_dir.join("link.csv"))
+            .unwrap();
+
+        let resolved = resolve_directory_request_with_root(
+            FileDirectoryResolveParams::AgentSession {
+                session_key: session_key.into(),
+                expected_files: vec!["report.csv".into()],
+            },
+            Some(root_str.clone()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            PathBuf::from(&resolved.canonical_path),
+            std::fs::canonicalize(&session_dir).unwrap()
+        );
+        assert_eq!(
+            resolved.verified_files,
+            vec![VerifiedSessionFile {
+                file_name: "report.csv".into(),
+                size_bytes: 11,
+            }]
+        );
+
+        let mut bad_files = vec!["missing.bin", "subdir", "../escape"];
+        #[cfg(unix)]
+        bad_files.push("link.csv");
+        for bad in bad_files {
+            let err = resolve_directory_request_with_root(
+                FileDirectoryResolveParams::AgentSession {
+                    session_key: session_key.into(),
+                    expected_files: vec![bad.into()],
+                },
+                Some(root_str.clone()),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(
+                err.error_code,
+                Some(unavailable),
+                "expected AI_DEVICE_UPLOAD_UNAVAILABLE for {bad}"
+            );
+        }
         configure_durable_artifact_store(None);
     }
 }

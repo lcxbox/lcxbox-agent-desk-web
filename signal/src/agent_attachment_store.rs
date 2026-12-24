@@ -257,8 +257,12 @@ pub async fn list_images(
 
 fn image_filter(db: &DatabaseConnection) -> Result<sea_orm::sea_query::SimpleExpr, DbErr> {
     Ok(Expr::cust(match db.get_database_backend() {
-        DbBackend::Sqlite => "json_extract(metadata_json, '$.kind') = 'image'",
-        DbBackend::Postgres => "(metadata_json::jsonb ->> 'kind') = 'image'",
+        DbBackend::Sqlite => {
+            "json_extract(metadata_json, '$.kind') = 'image' AND json_extract(metadata_json, '$.source.origin') = 'tool_result'"
+        }
+        DbBackend::Postgres => {
+            "(metadata_json::jsonb ->> 'kind') = 'image' AND (metadata_json::jsonb -> 'source' ->> 'origin') = 'tool_result'"
+        }
         _ => return Err(invalid()),
     }))
 }

@@ -10,7 +10,7 @@ mod macos;
 #[cfg(windows)]
 mod windows;
 
-pub(super) fn current() -> io::Result<PathBuf> {
+pub(crate) fn path() -> io::Result<PathBuf> {
     #[cfg(target_os = "linux")]
     let directory = linux::current()?;
     #[cfg(target_os = "macos")]
@@ -29,6 +29,11 @@ pub(super) fn current() -> io::Result<PathBuf> {
             "downloads directory must be absolute",
         ));
     }
+    Ok(directory)
+}
+
+pub(super) fn current() -> io::Result<PathBuf> {
+    let directory = path()?;
     std::fs::create_dir_all(&directory)?;
     Ok(directory)
 }
