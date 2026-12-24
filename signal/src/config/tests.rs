@@ -367,7 +367,7 @@ async fn immediate_transaction_reserves_the_sqlite_writer_until_rollback() {
 
     let directory = tempfile::tempdir().unwrap();
     let file = directory.path().join("settings.db");
-    let url = format!("sqlite://{}?mode=rwc", file.display());
+    let url = crate::db::path_to_sqlite_url(&file);
     let db = test_support::Database::connect(url.clone()).await.unwrap();
     let mut options = sea_orm::ConnectOptions::new(url);
     options.max_connections(1);

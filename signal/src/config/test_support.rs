@@ -55,11 +55,34 @@ pub async fn context() -> Arc<ConfigContext> {
     .await
 }
 
+fn normalize_sqlite_url(url: &str) -> String {
+    let Some(rest) = url.strip_prefix("sqlite://") else {
+        return url.to_owned();
+    };
+    let (path, query) = match rest.split_once('?') {
+        Some((path, query)) => (path, Some(query)),
+        None => (rest, None),
+    };
+    let stripped = path.strip_prefix(r"\\?\").unwrap_or(path);
+    let normalized = stripped.replace('\\', "/");
+    match query {
+        Some(query) => format!("sqlite://{normalized}?{query}"),
+        None => format!("sqlite://{normalized}"),
+    }
+}
+
 pub struct Database;
 impl Database {
     pub async fn connect<C: Into<ConnectOptions>>(options: C) -> Result<DatabaseConnection, DbErr> {
-        let options = options.into();
-        let url = options.get_url().to_owned();
+        let mut options = options.into();
+        let raw_url = options.get_url().to_owned();
+        let url = normalize_sqlite_url(&raw_url);
+        if url != raw_url {
+            options = ConnectOptions::new(url.clone());
+        }
+        if url == "sqlite::memory:" && options.get_max_connections().is_none() {
+            options.max_connections(1);
+        }
         let is_file_sqlite = url.starts_with("sqlite://")
             && !url.contains(":memory:")
             && !url.contains("mode=memory");

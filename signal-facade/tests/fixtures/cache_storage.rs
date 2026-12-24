@@ -28,7 +28,12 @@ impl Saved {
     pub(super) async fn new(initial: PersistedAgentSession) -> Self {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("session.db");
-        let writer = Database::connect(format!("sqlite://{}?mode=rwc", path.display()))
+        let path_str = path.to_string_lossy();
+        let normalized = path_str
+            .strip_prefix(r"\\?\")
+            .unwrap_or(&path_str)
+            .replace('\\', "/");
+        let writer = Database::connect(format!("sqlite://{normalized}?mode=rwc"))
             .await
             .unwrap();
         let schema = Schema::new(writer.get_database_backend());
@@ -40,7 +45,7 @@ impl Saved {
             .exec(&writer)
             .await
             .unwrap();
-        let reader = Database::connect(format!("sqlite://{}?mode=ro", path.display()))
+        let reader = Database::connect(format!("sqlite://{normalized}?mode=ro"))
             .await
             .unwrap();
         Self {

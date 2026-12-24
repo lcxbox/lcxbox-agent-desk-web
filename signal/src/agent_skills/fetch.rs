@@ -66,12 +66,9 @@ mod tests {
     #[tokio::test]
     async fn staged_archive_lives_beside_sqlite_until_expiry() {
         let dir = tempfile::tempdir().unwrap();
-        let db = Database::connect(format!(
-            "sqlite://{}?mode=rwc",
-            dir.path().join("signal.db").display()
-        ))
-        .await
-        .unwrap();
+        let db = Database::connect(crate::db::path_to_sqlite_url(&dir.path().join("signal.db")))
+            .await
+            .unwrap();
         let backend = db.get_database_backend();
         db.execute(&Schema::new(backend).create_table_from_entity(entity::Entity))
             .await
