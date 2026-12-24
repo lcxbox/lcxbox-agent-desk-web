@@ -299,6 +299,18 @@ core-audio-types = "0.2"
 # the reviewed one-line bridge patch local until upstream ships the fix.
 apple-cf = { path = "vendor/apple-cf" }
 
+# Keep file/line backtraces and compiler remarks in dev builds without emitting
+# full CodeView/DWARF type and local-variable tables across 256 codegen units.
+# With full debuginfo (`debug = 2`), large host crates (such as
+# `lcxbox-agent-desk-manager` and `lcxbox-agent-desk-server`) duplicate
+# gigabytes of `.debug$T`/`.debug$S` sections across `.rcgu.o` members, pushing
+# `.rlib` archives past the 4 GiB archive limit on Windows MSVC (breaking
+# `llvm-nm` archive inspection) and slowing dev builds/linking. Override
+# temporarily with `CARGO_PROFILE_DEV_DEBUG=2` when full debugger locals are
+# needed.
+[profile.dev]
+debug = "line-tables-only"
+
 # Proof hashing dominates debug runs of the agent; this affects development builds only.
 [profile.dev.package.sha2]
 opt-level = 3
