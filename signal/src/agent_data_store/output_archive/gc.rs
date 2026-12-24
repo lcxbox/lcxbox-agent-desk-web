@@ -242,7 +242,6 @@ async fn collect_archive_on(
         .filter(archived::Column::Id.eq(stored.row.id))
         .filter(archived::Column::ActorId.eq(actor))
         .filter(archived::Column::PhysicalCallId.eq(&stored.row.physical_call_id))
-        .filter(archived::Column::ProofJson.eq(&stored.row.proof_json))
         .exec(db)
         .await?;
     if removed.rows_affected != 1 {

@@ -11,13 +11,15 @@ impl SignalAgentSessionStore {
     ) -> Result<bool, AgentError> {
         let Some(current) = agent_session::Entity::find_by_id(row.id)
             .filter(agent_session::Column::Version.eq(row.version))
-            .filter(agent_session::Column::StateJson.eq(&row.state_json))
             .one(&self.db)
             .await
             .map_err(|_| internal("reload lapsed agent session failed"))?
         else {
             return Ok(false);
         };
+        if current.state_json != row.state_json {
+            return Ok(false);
+        }
         let row = &current;
         let mut session = match PersistedAgentSession::decode_json(&row.state_json) {
             Ok(session) => session,
@@ -55,13 +57,15 @@ impl SignalAgentSessionStore {
             .map_err(|e| internal(format!("begin lapsed session transaction: {e}")))?;
         let Some(locked) = agent_session::Entity::find_by_id(row.id)
             .filter(agent_session::Column::Version.eq(row.version))
-            .filter(agent_session::Column::StateJson.eq(&row.state_json))
             .one(&txn)
             .await
             .map_err(|e| internal(format!("lock lapsed session: {e}")))?
         else {
             return Ok(false);
         };
+        if locked.state_json != row.state_json {
+            return Ok(false);
+        }
         if locked.lease_token != row.lease_token
             || locked
                 .lease_deadline

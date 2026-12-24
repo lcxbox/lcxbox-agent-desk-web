@@ -310,7 +310,6 @@ async fn capture_retrieval_consent_on<C: ConnectionTrait, H: ScheduleHostStores<
                 device: Some(&session.device_id),
                 version: Some(row.version),
                 lease_token: Some(row.lease_token),
-                state_json: Some(&row.state_json),
                 ..SessionGuard::any()
             },
         )

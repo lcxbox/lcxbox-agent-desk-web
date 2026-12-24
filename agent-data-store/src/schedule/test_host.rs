@@ -32,7 +32,6 @@ pub(crate) struct Guard {
     pub(crate) device: Option<String>,
     pub(crate) version: Option<i64>,
     pub(crate) lease_token: Option<i64>,
-    pub(crate) state_json: bool,
     pub(crate) org: OrgMode,
 }
 
@@ -127,7 +126,6 @@ fn guard(guard: &SessionGuard<'_>) -> Guard {
         device: guard.device.map(str::to_owned),
         version: guard.version,
         lease_token: guard.lease_token,
-        state_json: guard.state_json.is_some(),
         org: guard.org,
     }
 }

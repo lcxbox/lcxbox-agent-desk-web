@@ -39,7 +39,6 @@ pub(crate) fn retire_unsupported_for_expiry<'a>(
             .filter(agent_session::Column::DeviceId.eq(&candidate.device_id))
             .filter(agent_session::Column::Version.eq(candidate.version))
             .filter(agent_session::Column::LeaseToken.eq(candidate.lease_token))
-            .filter(agent_session::Column::StateJson.eq(&candidate.state_json))
             .filter(agent_session::Column::UpdatedAt.lt(cutoff))
             .filter(
                 sea_orm::Condition::any()
@@ -51,6 +50,9 @@ pub(crate) fn retire_unsupported_for_expiry<'a>(
         let Some(row) = current else {
             return Ok(false);
         };
+        if row.state_json != candidate.state_json {
+            return Ok(false);
+        }
         let child = crate::entity::agent_subagent::Entity::find()
             .filter(
                 crate::entity::agent_subagent::Column::ChildConversationId.eq(&row.conversation_id),

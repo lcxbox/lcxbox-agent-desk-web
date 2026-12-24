@@ -320,10 +320,6 @@ async fn prepare_call_set_on<C: ConnectionTrait>(
         .filter(
             native::Column::ContextConversationId.eq(Some(set.consumer_conversation_id.clone())),
         )
-        .filter(native::Column::DestinationJson.eq(row.destination_json))
-        .filter(native::Column::EnvelopeIdsJson.eq(row.envelope_ids_json))
-        .filter(native::Column::InputLineageJson.eq(row.input_lineage_json))
-        .filter(native::Column::InputSnapshotJson.eq(row.input_snapshot_json))
         .filter(native::Column::TotalBytes.eq(row.total_bytes))
         .exec(db)
         .await?;
@@ -544,13 +540,7 @@ pub(crate) async fn consume_projection_on<C: ConnectionTrait>(
         .filter(projection::Column::Id.eq(source.row.id))
         .filter(projection::Column::ActorId.eq(&source.row.actor_id))
         .filter(projection::Column::Revision.eq(source.row.revision))
-        .filter(projection::Column::RevokedAtMs.is_null())
-        .filter(projection::Column::ProofJson.eq(&source.row.proof_json));
-    update = if let Some(body) = &source.row.result_json {
-        update.filter(projection::Column::ResultJson.eq(body))
-    } else {
-        update.filter(projection::Column::ResultJson.is_null())
-    };
+        .filter(projection::Column::RevokedAtMs.is_null());
     update = if let Some(first) = source.row.first_consumed_at_ms {
         update.filter(projection::Column::FirstConsumedAtMs.eq(first))
     } else {

@@ -28,6 +28,8 @@ pub(crate) struct AgentSnapshot {
     pub capability_grants: Vec<CapabilityGrant>,
     pub goal: Option<desk_diagnose_core::goal::GoalRun>,
     pub pending_goal_open_request: Option<desk_diagnose_core::goal::GoalOpenRequest>,
+    pub conversation_schema_version: Option<i32>,
+    pub citation_source_device_ref: Option<String>,
 }
 
 impl SignalAgentSessionStore {
@@ -84,7 +86,12 @@ impl SignalAgentSessionStore {
         let reuse = match loaded {
             None => return Ok(None),
             Some(loaded) if loaded.is_current() => return Ok(Some(loaded.finish())),
-            Some(loaded) => (loaded.row.version, loaded.row.state_json, loaded.session),
+            Some(loaded) => (
+                loaded.row.version,
+                loaded.row.lease_token,
+                loaded.row.turn_state,
+                loaded.session,
+            ),
         };
 
         let txn = crate::db::begin_write(&self.db, crate::entity::agent_session::Entity)
@@ -99,7 +106,7 @@ impl SignalAgentSessionStore {
                 run,
                 actor,
                 device,
-                Some((reuse.0, reuse.1.as_str(), reuse.2)),
+                Some((reuse.0, reuse.1, reuse.2.as_str(), reuse.3)),
             )
             .await?
             else {
@@ -158,6 +165,13 @@ impl LoadedSnapshot {
     }
 
     fn finish(self) -> AgentSnapshot {
+        let conversation_schema_version = self.row.conversation_schema_version;
+        let citation_source_device_ref = self
+            .session
+            .agent_data
+            .as_ref()
+            .filter(|data| !data.temporary)
+            .map(|data| data.source_device_ref.clone());
         let mut snapshot = snapshot_from_session(self.row, self.session);
         snapshot.seq = self.seq;
         snapshot.subagents = self.subagents;
@@ -168,6 +182,8 @@ impl LoadedSnapshot {
             capability_grants: self.grants,
             goal: self.goal,
             pending_goal_open_request: self.pending_goal_open_request,
+            conversation_schema_version,
+            citation_source_device_ref,
         }
     }
 }
@@ -177,7 +193,7 @@ async fn load_snapshot_on(
     run: &str,
     actor: &str,
     device: &str,
-    reuse_session: Option<(i64, &str, PersistedAgentSession)>,
+    reuse_session: Option<(i64, i64, &str, PersistedAgentSession)>,
 ) -> Result<Option<LoadedSnapshot>, sea_orm::DbErr> {
     let Some(row) = agent_session::Entity::find()
         .filter(agent_session::Column::ConversationId.eq(run))
@@ -189,8 +205,10 @@ async fn load_snapshot_on(
         return Ok(None);
     };
     let session = match reuse_session {
-        Some((version, state_json, session))
-            if row.version == version && row.state_json == state_json =>
+        Some((version, lease_token, turn_state, session))
+            if row.version == version
+                && row.lease_token == lease_token
+                && row.turn_state == turn_state =>
         {
             session
         }
@@ -236,10 +254,12 @@ async fn load_snapshot_on(
         crate::agent_goal_open_store::pending_for_subject(txn, run, actor, device).await?;
     let input_reports =
         desk_agent_data_store::snapshot_input::reports::visible(txn, &session, now).await?;
+    // Every production write mutating `state_json` strictly advances `version`.
     let mut hasher = Sha256::new();
-    hasher.update((row.state_json.len() as u64).to_le_bytes());
-    hasher.update(row.state_json.as_bytes());
     hasher.update(row.version.to_le_bytes());
+    hasher.update(row.lease_token.to_le_bytes());
+    hasher.update((row.turn_state.len() as u64).to_le_bytes());
+    hasher.update(row.turn_state.as_bytes());
     serde_json::to_writer(
         DigestWriter(&mut hasher),
         &(

@@ -292,6 +292,7 @@ async fn citations_are_bound_to_the_actual_consumed_roots_in_the_original_answer
             &[(answer_id.clone(), text.clone(), output.clone())],
             jiff::Timestamp::now().as_millisecond() as u64,
             &AgentDataPolicy::default(),
+            None,
         )
         .await
         .unwrap();
@@ -313,6 +314,7 @@ async fn citations_are_bound_to_the_actual_consumed_roots_in_the_original_answer
                                 &answers,
                                 jiff::Timestamp::now().as_millisecond() as u64,
                                 &AgentDataPolicy::default(),
+                                None,
                             )
                             .await;
                             let _ = done.send(result);
@@ -350,6 +352,7 @@ async fn citations_are_bound_to_the_actual_consumed_roots_in_the_original_answer
                     &[(answer_id.clone(), body, envelope)],
                     jiff::Timestamp::now().as_millisecond() as u64,
                     &AgentDataPolicy::default(),
+                    None,
                 )
                 .await
                 .unwrap()

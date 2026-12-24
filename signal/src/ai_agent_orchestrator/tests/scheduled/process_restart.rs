@@ -85,7 +85,11 @@ async fn exercise_process(reconnect: bool) {
     let durable = tempfile::tempdir().unwrap();
     let database_url = format!(
         "sqlite://{}?mode=rwc",
-        durable.path().join("desk_signal.db").display()
+        durable
+            .path()
+            .join("desk_signal.db")
+            .to_string_lossy()
+            .replace('\\', "/")
     );
     let db = crate::config::test_support::Database::connect(&database_url)
         .await

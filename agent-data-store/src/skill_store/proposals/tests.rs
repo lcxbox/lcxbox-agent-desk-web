@@ -733,7 +733,10 @@ async fn a_proposal_saved_by_one_instance_is_decided_by_another() {
     let dir = tempfile::tempdir().unwrap();
     let url = format!(
         "sqlite://{}?mode=rwc",
-        dir.path().join("shared.db").display()
+        dir.path()
+            .join("shared.db")
+            .to_string_lossy()
+            .replace('\\', "/")
     );
     let first = db_at(&url).await;
     let second = Database::connect(&url).await.unwrap();

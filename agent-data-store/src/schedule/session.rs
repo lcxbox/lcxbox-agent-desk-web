@@ -86,7 +86,6 @@ pub struct SessionGuard<'a> {
     pub device: Option<&'a str>,
     pub version: Option<i64>,
     pub lease_token: Option<i64>,
-    pub state_json: Option<&'a str>,
     /// Adds `lease_deadline IS NULL`.
     pub lease_deadline_null: bool,
     pub org: OrgMode,
@@ -102,7 +101,6 @@ impl SessionGuard<'_> {
             device: None,
             version: None,
             lease_token: None,
-            state_json: None,
             lease_deadline_null: false,
             org: OrgMode::Any,
         }

@@ -385,7 +385,7 @@ impl SignalModelEgressStore {
         }
         txn.mark_phase("archive_prepared");
         let expected_sources = match &row.agent_source_set_json {
-            Some(raw) => model_egress_receipt::Column::AgentSourceSetJson.eq(raw.clone()),
+            Some(_) => model_egress_receipt::Column::AgentSourceSetJson.is_not_null(),
             None => model_egress_receipt::Column::AgentSourceSetJson.is_null(),
         };
         let expected_context = match &row.context_conversation_id {

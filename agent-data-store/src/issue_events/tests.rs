@@ -393,7 +393,11 @@ async fn sqlite_reopen_restores_the_original_snapshot_cursor_and_first_activatio
     let directory = tempfile::tempdir().unwrap();
     let url = format!(
         "sqlite://{}?mode=rwc",
-        directory.path().join("source.sqlite").display()
+        directory
+            .path()
+            .join("source.sqlite")
+            .to_string_lossy()
+            .replace('\\', "/")
     );
     let db = Database::connect(&url).await.unwrap();
     crate::entity::register_schema(sea_orm::SchemaBuilder::new(Schema::new(

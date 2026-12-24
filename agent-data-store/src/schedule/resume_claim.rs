@@ -543,7 +543,6 @@ async fn bind_continuation_session_on<C: ConnectionTrait, H: ScheduleHostStores<
                 device: Some(subject),
                 version: Some(row.version),
                 lease_token: Some(row.lease_token),
-                state_json: Some(&row.state_json),
                 lease_deadline_null: false,
                 org: OrgMode::Any,
             },

@@ -113,7 +113,11 @@ async fn exercise_with_restart(
         |directory| {
             format!(
                 "sqlite://{}?mode=rwc",
-                directory.path().join("schedule.sqlite").display()
+                directory
+                    .path()
+                    .join("schedule.sqlite")
+                    .to_string_lossy()
+                    .replace('\\', "/")
             )
         },
     );

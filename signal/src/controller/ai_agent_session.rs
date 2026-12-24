@@ -472,6 +472,8 @@ pub async fn get_ai_agent_session(
                 &mut command_tasks,
             )
             .await;
+            let conversation_schema_version = snapshot.conversation_schema_version;
+            let citation_source_device_ref = snapshot.citation_source_device_ref;
             let capability_grants = snapshot.capability_grants;
             let goal = snapshot.goal;
             let pending_goal_open_request = snapshot.pending_goal_open_request;
@@ -599,6 +601,18 @@ pub async fn get_ai_agent_session(
                     })
                     .collect()
             };
+            let citation_candidates: Vec<desk_diagnose_core::chat::ChatMessage> = snapshot
+                .messages
+                .iter()
+                .filter(|message| {
+                    message.role == desk_diagnose_core::chat::ChatRole::Assistant
+                        && message.text.contains("〔来源:")
+                        && message.data_envelope.as_ref().is_some_and(
+                            desk_diagnose_core::ai_agent::source_registry::is_native_output_policy_source,
+                        )
+                })
+                .cloned()
+                .collect();
             let mut message_page =
                 desk_signal_facade::controller::ai_agent_session::project_snapshot_message_window_with_devices(
                     snapshot.messages,
@@ -627,25 +641,38 @@ pub async fn get_ai_agent_session(
                     )
                 })
                 .collect::<Vec<_>>();
-            let citations = match crate::agent_data_store::load_citations_on(
-                &crate::db::get_db().read(),
-                &actor_id,
-                &session_id,
-                &answers,
-                u64::try_from(jiff::Timestamp::now().as_millisecond()).unwrap_or(0),
-                &agent_policy,
-            )
-            .await
-            {
-                Ok(value) => value,
-                Err(_) => {
-                    log::warn!("agent snapshot retained without optional citation metadata");
-                    for message in &mut message_page.messages {
-                        if message.role == "assistant" {
-                            message.citations_incomplete = true;
+            let needs_citations = answers
+                .iter()
+                .any(|(_, text, output)| output.is_some() || text.contains("〔来源:"));
+            let citations = if !needs_citations {
+                Default::default()
+            } else {
+                let repair = crate::agent_data_store::CitationRepairContext {
+                    conversation_schema_version,
+                    source_device_ref: citation_source_device_ref.as_deref(),
+                    messages: &citation_candidates,
+                };
+                match crate::agent_data_store::load_citations_on(
+                    &crate::db::get_db().read(),
+                    &actor_id,
+                    &session_id,
+                    &answers,
+                    u64::try_from(jiff::Timestamp::now().as_millisecond()).unwrap_or(0),
+                    &agent_policy,
+                    Some(repair),
+                )
+                .await
+                {
+                    Ok(value) => value,
+                    Err(_) => {
+                        log::warn!("agent snapshot retained without optional citation metadata");
+                        for message in &mut message_page.messages {
+                            if message.role == "assistant" {
+                                message.citations_incomplete = true;
+                            }
                         }
+                        Default::default()
                     }
-                    Default::default()
                 }
             };
             let message_page = message_page

@@ -2677,7 +2677,7 @@ mod tests {
     async fn file_db(path: &std::path::Path) -> DatabaseConnection {
         let db = crate::config::test_support::Database::connect(format!(
             "sqlite://{}?mode=rwc",
-            path.display()
+            path.to_string_lossy().replace('\\', "/")
         ))
         .await
         .unwrap();

@@ -56,9 +56,6 @@ fn guarded<Q: QueryFilter>(mut query: Q, guard: &SessionGuard<'_>) -> Q {
     if let Some(token) = guard.lease_token {
         query = query.filter(agent_session::Column::LeaseToken.eq(token));
     }
-    if let Some(state) = guard.state_json {
-        query = query.filter(agent_session::Column::StateJson.eq(state));
-    }
     if guard.lease_deadline_null {
         query = query.filter(agent_session::Column::LeaseDeadline.is_null());
     }

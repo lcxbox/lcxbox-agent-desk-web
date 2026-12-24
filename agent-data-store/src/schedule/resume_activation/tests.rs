@@ -81,7 +81,6 @@ async fn an_activation_receipt_writes_only_the_transcript_version_and_time() {
                     device: None,
                     version: Some(4),
                     lease_token: None,
-                    state_json: false,
                     org: OrgMode::Any,
                 },
                 Patch {
@@ -137,7 +136,6 @@ async fn the_source_requirement_lock_fences_the_exact_envelope() {
                     device: Some("device".into()),
                     version: Some(4),
                     lease_token: None,
-                    state_json: true,
                     org: OrgMode::Any,
                 },
             ),
