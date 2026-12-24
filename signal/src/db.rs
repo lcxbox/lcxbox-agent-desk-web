@@ -64,7 +64,7 @@ async fn reserve_writer<E: EntityTrait>(
 
 static DB_CONN: OnceCell<DatabaseConnection> = OnceCell::const_new();
 
-fn path_to_sqlite_url(path: &Path) -> String {
+pub(crate) fn path_to_sqlite_url(path: &Path) -> String {
     // let abs_path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
 
     let path_str = path.to_string_lossy();
@@ -1269,6 +1269,12 @@ mod tests {
             let _ = crate::agent_goal_store::waiting_device_candidates(&db, now_ms as u64, 8)
                 .await
                 .unwrap();
+            let subagent_store = crate::agent_subagent_store::SubAgentStore::new(db.clone());
+            let _ = subagent_store
+                .withdrawn_scheduled_source_candidates(0, 8)
+                .await
+                .unwrap();
+            let _ = subagent_store.mailbox_candidates(0, 8).await.unwrap();
             // Empty approval_trace table must short-circuit without acquiring the writer.
             trace_store.cleanup().await.unwrap();
         })

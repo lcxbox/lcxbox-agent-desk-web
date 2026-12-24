@@ -13,7 +13,7 @@ async fn local_attachments_are_durable_scoped_atomic_and_do_not_resurrect() {
     let directory =
         std::env::temp_dir().join(format!("attachment-store-test-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&directory).unwrap();
-    let url = format!("sqlite://{}?mode=rwc", directory.join("test.db").display());
+    let url = crate::db::path_to_sqlite_url(&directory.join("test.db"));
     let db = crate::config::test_support::Database::connect(&url)
         .await
         .unwrap();
@@ -269,7 +269,7 @@ async fn owner_uploads_use_insert_in_two_mib_read_content_and_lru_unavailable_id
     let directory =
         std::env::temp_dir().join(format!("attachment-upload-test-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&directory).unwrap();
-    let url = format!("sqlite://{}?mode=rwc", directory.join("test.db").display());
+    let url = crate::db::path_to_sqlite_url(&directory.join("test.db"));
     let db = crate::config::test_support::Database::connect(&url)
         .await
         .unwrap();
@@ -355,7 +355,7 @@ async fn cleanup_two_phase_crash_preserves_live_tombstones_and_drains_pending_de
     let directory =
         std::env::temp_dir().join(format!("attachment-two-phase-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&directory).unwrap();
-    let url = format!("sqlite://{}?mode=rwc", directory.join("test.db").display());
+    let url = crate::db::path_to_sqlite_url(&directory.join("test.db"));
     let db = crate::config::test_support::Database::connect(&url)
         .await
         .unwrap();
@@ -542,6 +542,108 @@ async fn cleanup_two_phase_crash_preserves_live_tombstones_and_drains_pending_de
         read(&db, "live-conv", "owner", &inserted[0].attachment_id, false)
             .await
             .is_ok()
+    );
+
+    db.close().await.unwrap();
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[tokio::test]
+async fn disk_orphan_cleanup_batches_rename_transactions_and_preserves_live_files() {
+    let directory = std::env::temp_dir().join(format!(
+        "attachment-store-batch-test-{}",
+        uuid::Uuid::new_v4()
+    ));
+    std::fs::create_dir_all(&directory).unwrap();
+    let url = crate::db::path_to_sqlite_url(&directory.join("test.db"));
+    let db = crate::config::test_support::Database::connect(&url)
+        .await
+        .unwrap();
+    let schema = Schema::new(db.get_database_backend());
+    db.execute(&schema.entity_table(agent_session::Entity))
+        .await
+        .unwrap();
+    db.execute(&schema.entity_table(crate::entity::agent_goal_run::Entity))
+        .await
+        .unwrap();
+    db.execute(&schema.entity_table(attachment::Entity))
+        .await
+        .unwrap();
+
+    let scope = AgentScope {
+        granted: vec![],
+        expires_at: None,
+        policy_name: None,
+    };
+    let mut session = PersistedAgentSession::new("batch-conv", "owner", "device", 1, scope, "now");
+    session.adopt_client_metadata(Some("client"), AgentSessionSurface::AiAgent);
+    agent_session::ActiveModel {
+        conversation_id: Set(session.conversation_id.clone()),
+        actor_id: Set(session.actor_id.clone()),
+        device_id: Set(session.device_id.clone()),
+        state_json: Set(session.encode_json_for_storage().unwrap()),
+        version: Set(session.version),
+        lease_token: Set(session.lease_token as i64),
+        created_at: Set(desk_agent_data_store::datetime::utc_now()),
+        updated_at: Set(desk_agent_data_store::datetime::utc_now()),
+        ..Default::default()
+    }
+    .insert(&db)
+    .await
+    .unwrap();
+
+    let live_text = "live-batch-content-".repeat(2000);
+    let prepared = prepare_delivery(
+        &DeliveryIdentity {
+            conversation_id: "batch-conv",
+            actor_id: "owner",
+            device_id: "device",
+            message_id: "m-live",
+            tool_call_id: "c-live",
+        },
+        vec![OutputPart {
+            name: "stdout".into(),
+            content: PartContent::Text(live_text.clone()),
+            source_truncated: false,
+        }],
+        1,
+    )
+    .unwrap();
+    let saved = store_batch(&db, &session, &prepared.attachments)
+        .await
+        .unwrap();
+
+    let root = content_root(&db).await.unwrap();
+    let mut orphan_keys = Vec::with_capacity(70);
+    for index in 0..70u8 {
+        let key = write_content(&root, &[index; 16]).await.unwrap();
+        orphan_keys.push(key);
+    }
+    let temporary = root.join(format!(".{}.99.tmp", uuid::Uuid::new_v4().simple()));
+    std::fs::write(&temporary, b"interrupted temporary write").unwrap();
+
+    cleanup(&db).await.unwrap();
+
+    for key in &orphan_keys {
+        assert!(
+            !content_path(&root, key).unwrap().exists(),
+            "orphan file {key} should be deleted"
+        );
+    }
+    assert!(!temporary.exists());
+    let pending_dir = root.join(".pending-delete");
+    if pending_dir.exists() {
+        assert!(
+            std::fs::read_dir(&pending_dir).unwrap().next().is_none(),
+            ".pending-delete should have no leftover files"
+        );
+    }
+    assert_eq!(
+        read(&db, "batch-conv", "owner", &saved[0].attachment_id, false)
+            .await
+            .unwrap()
+            .content,
+        live_text.as_bytes()
     );
 
     db.close().await.unwrap();

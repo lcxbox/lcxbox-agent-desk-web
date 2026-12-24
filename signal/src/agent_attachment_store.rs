@@ -786,56 +786,62 @@ async fn cleanup_disk_orphan_phase(
         return Ok(());
     }
 
-    // Hold the SQLite writer reservation to exclude concurrent `insert_in` staging
-    // while checking live DB references and moving orphans into `.pending-delete/`.
-    let moved_paths = {
-        let txn = crate::db::begin_write(db, attachment::Entity).await?;
-        let non_temp_keys: Vec<String> = candidates
-            .iter()
-            .filter_map(|(key, _, temp)| (!temp).then_some(key.clone()))
-            .collect();
-        let referenced: std::collections::HashSet<String> = if non_temp_keys.is_empty() {
-            std::collections::HashSet::new()
-        } else {
-            attachment::Entity::find()
-                .select_only()
-                .column(attachment::Column::ContentKey)
-                .filter(attachment::Column::ContentKey.is_in(non_temp_keys))
-                .into_tuple::<Option<String>>()
-                .all(&txn)
-                .await?
-                .into_iter()
-                .flatten()
-                .collect()
+    // Hold a short SQLite writer reservation per bounded batch to exclude concurrent
+    // `insert_in` staging while checking live DB references and moving orphans into
+    // `.pending-delete/`, limiting how long the single writer connection stays blocked.
+    const ORPHAN_RENAME_BATCH_SIZE: usize = 32;
+    let mut pending_dir_ready = false;
+    for batch in candidates.chunks(ORPHAN_RENAME_BATCH_SIZE) {
+        let moved_paths = {
+            let txn = crate::db::begin_write(db, attachment::Entity).await?;
+            let non_temp_keys: Vec<String> = batch
+                .iter()
+                .filter_map(|(key, _, temp)| (!temp).then_some(key.clone()))
+                .collect();
+            let referenced: std::collections::HashSet<String> = if non_temp_keys.is_empty() {
+                std::collections::HashSet::new()
+            } else {
+                attachment::Entity::find()
+                    .select_only()
+                    .column(attachment::Column::ContentKey)
+                    .filter(attachment::Column::ContentKey.is_in(non_temp_keys))
+                    .into_tuple::<Option<String>>()
+                    .all(&txn)
+                    .await?
+                    .into_iter()
+                    .flatten()
+                    .collect()
+            };
+
+            let mut moved = Vec::new();
+            for (key, path, temporary) in batch {
+                if !temporary && referenced.contains(key) {
+                    continue;
+                }
+                if !pending_dir_ready {
+                    tokio::fs::create_dir_all(&pending_dir)
+                        .await
+                        .map_err(|error| DbErr::Custom(error.to_string()))?;
+                    pending_dir_ready = true;
+                }
+                let dest = pending_dir.join(format!("{}.{}", key, uuid::Uuid::new_v4().simple()));
+                match tokio::fs::rename(path, &dest).await {
+                    Ok(()) => moved.push(dest),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(DbErr::Custom(error.to_string())),
+                }
+            }
+            txn.commit().await?;
+            moved
         };
 
-        let mut moved = Vec::new();
-        for (key, path, temporary) in candidates {
-            if !temporary && referenced.contains(&key) {
-                continue;
-            }
-            if moved.is_empty() {
-                tokio::fs::create_dir_all(&pending_dir)
-                    .await
-                    .map_err(|error| DbErr::Custom(error.to_string()))?;
-            }
-            let dest = pending_dir.join(format!("{}.{}", key, uuid::Uuid::new_v4().simple()));
-            match tokio::fs::rename(&path, &dest).await {
-                Ok(()) => moved.push(dest),
+        // Unlink moved files completely outside the write transaction before the next batch.
+        for path in moved_paths {
+            match tokio::fs::remove_file(path).await {
+                Ok(()) => {}
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                 Err(error) => return Err(DbErr::Custom(error.to_string())),
             }
-        }
-        txn.commit().await?;
-        moved
-    };
-
-    // Unlink moved files completely outside the write transaction.
-    for path in moved_paths {
-        match tokio::fs::remove_file(path).await {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(DbErr::Custom(error.to_string())),
         }
     }
     Ok(())

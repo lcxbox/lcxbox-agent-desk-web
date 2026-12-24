@@ -24,6 +24,7 @@ impl SubAgentStore {
                     .add(occurrence::Column::FailureAccounted.eq(true)),
             )
             .into_query();
+        let read_db = self.db.read();
         group_row::Entity::find()
             .filter(group_row::Column::Id.gt(after_id))
             .filter(group_row::Column::SourceScheduleId.is_not_null())
@@ -32,7 +33,7 @@ impl SubAgentStore {
             .filter(group_row::Column::SourceOccurrenceId.in_subquery(withdrawn))
             .order_by_asc(group_row::Column::Id)
             .limit(limit)
-            .all(&self.db)
+            .all(&read_db)
             .await
     }
 
