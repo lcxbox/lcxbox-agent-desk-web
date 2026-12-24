@@ -40,12 +40,18 @@ fn fixture() -> (SinkProjectionAudit, Vec<DataEnvelope>) {
 fn snapshot_round_trips_original_labels_without_body_and_hashes_all_metadata() {
     let (audit, inputs) = fixture();
     let snapshot = NativeModelInputSnapshot::capture(&audit, &inputs).unwrap();
-    let lineage = project_model_input_lineage(&audit, &inputs).unwrap();
+    let lineage = crate::model_egress::project_model_input_lineage(&audit, &inputs).unwrap();
     snapshot.validate(&audit, &lineage).unwrap();
     let encoded = serde_json::to_vec(&snapshot).unwrap();
     let decoded: NativeModelInputSnapshot = serde_json::from_slice(&encoded).unwrap();
     assert_eq!(decoded, snapshot);
-    assert_eq!(decoded.envelopes, inputs);
+    assert_eq!(
+        decoded.envelopes,
+        inputs
+            .iter()
+            .map(|e| crate::model_egress::NativeModelInputEntry::from_envelope(e).unwrap())
+            .collect::<Vec<_>>()
+    );
     assert_eq!(
         decoded.fingerprint().unwrap(),
         format!("{:x}", Sha256::digest(&encoded))
@@ -64,7 +70,7 @@ fn snapshot_round_trips_original_labels_without_body_and_hashes_all_metadata() {
 fn constraints_missing_from_thin_lineage_change_the_original_snapshot_fingerprint() {
     let (audit, inputs) = fixture();
     let original = NativeModelInputSnapshot::capture(&audit, &inputs).unwrap();
-    let lineage = project_model_input_lineage(&audit, &inputs).unwrap();
+    let lineage = crate::model_egress::project_model_input_lineage(&audit, &inputs).unwrap();
     for case in 0..7 {
         let mut changed = inputs.clone();
         match case {
@@ -97,7 +103,7 @@ fn constraints_missing_from_thin_lineage_change_the_original_snapshot_fingerprin
             },
         }
         assert_eq!(
-            project_model_input_lineage(&audit, &changed).unwrap(),
+            crate::model_egress::project_model_input_lineage(&audit, &changed).unwrap(),
             lineage
         );
         let snapshot = NativeModelInputSnapshot::capture(&audit, &changed).unwrap();
@@ -113,7 +119,7 @@ fn constraints_missing_from_thin_lineage_change_the_original_snapshot_fingerprin
 fn capture_rejects_a_different_sink_set_order_or_non_model_recipient() {
     let (audit, inputs) = fixture();
     let snapshot = NativeModelInputSnapshot::capture(&audit, &inputs).unwrap();
-    let lineage = project_model_input_lineage(&audit, &inputs).unwrap();
+    let lineage = crate::model_egress::project_model_input_lineage(&audit, &inputs).unwrap();
     for case in 0..5 {
         let mut changed = audit.clone();
         match case {
@@ -133,7 +139,12 @@ fn capture_rejects_a_different_sink_set_order_or_non_model_recipient() {
         assert!(snapshot.validate(&changed, &lineage).is_err());
     }
     let mut invalid = snapshot;
-    invalid.envelopes[0].allowed_destinations.clear();
+    match &mut invalid.envelopes[0] {
+        crate::model_egress::NativeModelInputEntry::Full(env) => env.allowed_destinations.clear(),
+        crate::model_egress::NativeModelInputEntry::ArchivedModelOutput(item) => {
+            item.allowed_destinations.clear()
+        }
+    }
     assert!(invalid.fingerprint().is_err());
 }
 

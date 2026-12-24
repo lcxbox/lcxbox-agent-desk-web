@@ -44,8 +44,8 @@ pub(crate) fn resolve_policy_on<'a>(
             }
         }
         for source in &sources {
-            if let Some(read) = read_inputs.get(&source.envelope_id)
-                && read != source
+            if let Some(read) = read_inputs.get(source.envelope_id())
+                && source.as_full() != Some(*read)
             {
                 return Err(AgentStoreError::Inaccessible);
             }
@@ -55,12 +55,12 @@ pub(crate) fn resolve_policy_on<'a>(
                 .iter()
                 .zip(&registration.leaves)
                 .filter_map(|(source, _)| {
-                    (!read_inputs.contains_key(&source.envelope_id)
+                    (!read_inputs.contains_key(source.envelope_id())
                         && is_native_output_policy_source(source))
                     .then_some(*source)
                 })
                 .collect();
-            let heads = desk_agent_data_store::output_store::find_heads_by_envelopes_on(
+            let heads = desk_agent_data_store::output_store::find_heads_by_entries_on(
                 db,
                 &root.source_set.consumer_conversation_id,
                 &native_sources,
@@ -83,11 +83,14 @@ pub(crate) fn resolve_policy_on<'a>(
             }
         }
         for (source, leaf) in sources.into_iter().zip(&registration.leaves) {
-            if read_inputs.contains_key(&source.envelope_id)
+            if read_inputs.contains_key(source.envelope_id())
                 || is_native_output_policy_source(source)
             {
                 continue;
             }
+            let Some(source) = source.as_full() else {
+                return Ok(None);
+            };
             let Some(leaf) = leaf else {
                 return Ok(None);
             };
@@ -218,7 +221,7 @@ pub(crate) fn citation_roots_on<'a, C: sea_orm::ConnectionTrait>(
                 .copied()
                 .filter(|source| is_native_output_policy_source(source))
                 .collect();
-            let heads = desk_agent_data_store::output_store::find_heads_by_envelopes_on(
+            let heads = desk_agent_data_store::output_store::find_heads_by_entries_on(
                 db,
                 &output.source_set.consumer_conversation_id,
                 &native_sources,
@@ -234,6 +237,9 @@ pub(crate) fn citation_roots_on<'a, C: sea_orm::ConnectionTrait>(
             }
         }
         for source in policy_sources {
+            let Some(source) = source.as_full() else {
+                continue;
+            };
             if source.provenance.source_provider_id == "agent-conversation-snapshot" {
                 match super::super::projection::load_conversation_snapshot_on(
                     db,

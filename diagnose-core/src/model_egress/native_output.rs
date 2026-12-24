@@ -17,17 +17,21 @@ use std::io::{self, Write};
 #[serde(deny_unknown_fields)]
 pub struct NativeModelOutputSources {
     pub evidence: NativeModelOutputEvidence,
-    pub inputs: Vec<ModelInputLineage>,
     pub input_snapshot: NativeModelInputSnapshot,
 }
 
 impl NativeModelOutputSources {
+    pub fn inputs(&self) -> Result<Vec<ModelInputLineage>, &'static str> {
+        self.input_snapshot.input_lineage()
+    }
+
     pub fn validate(&self, output: &DataEnvelope) -> Result<(), &'static str> {
         self.evidence.validate_sources(output)?;
-        let audit = self.input_snapshot.audit_with_lineage(&self.inputs)?;
+        let audit = self.input_snapshot.audit()?;
+        let inputs = self.input_snapshot.input_lineage()?;
         self.input_snapshot
             .validate_export_authorization(&self.evidence.model_export_authorization_id)?;
-        validate_model_output_lineage(&audit, &self.inputs, output)
+        validate_model_output_lineage(&audit, &inputs, output)
             .map_err(|_| "native output changed its complete original input set")?;
         if self.evidence.destination != self.input_snapshot.destination {
             return Err("native output replaced its original full input labels");
@@ -52,7 +56,7 @@ pub struct NativeModelOutputEvidence {
 
 impl NativeModelOutputEvidence {
     /// The host first verifies the original durable completed/accepted receipt
-    /// and its indexed output identity. This checks its full output label and
+    /// and its indexed output identity. This checks its output identity and
     /// lineage without treating a historical observation as a current grant.
     #[expect(
         clippy::too_many_arguments,
@@ -115,6 +119,9 @@ impl NativeModelOutputEvidence {
 
     fn validate_sources(&self, output: &DataEnvelope) -> Result<(), &'static str> {
         self.validate()?;
+        output
+            .validate()
+            .map_err(|_| "invalid native model output label")?;
         if self.output_envelope_id != output.envelope_id
             || output.content_sha256() != Some(self.output_digest_sha256.as_str())
             || !output.allowed_destinations.contains(&self.destination)
@@ -136,25 +143,42 @@ pub fn model_output_label_sha256(output: &DataEnvelope) -> Result<String, &'stat
 /// Hash bounded metadata while serializing; do not allocate an oversized JSON
 /// buffer merely to discover that it exceeds the lineage byte limit.
 pub fn sink_metadata_sha256<T: Serialize + ?Sized>(value: &T) -> Result<String, &'static str> {
-    sink_metadata_hash_and_size(value).map(|(hash, _)| hash)
-}
-
-/// Exact canonical JSON size under the same streaming metadata bound. This
-/// permits incremental DAG accounting without reserializing its growing prefix.
-pub fn sink_metadata_size<T: Serialize + ?Sized>(value: &T) -> Result<usize, &'static str> {
-    sink_metadata_hash_and_size(value).map(|(_, size)| size)
-}
-
-fn sink_metadata_hash_and_size<T: Serialize + ?Sized>(
-    value: &T,
-) -> Result<(String, usize), &'static str> {
     let mut writer = DigestWriter {
         hash: Sha256::new(),
         bytes: 0,
     };
     serde_json::to_writer(&mut writer, value)
         .map_err(|_| "native model lineage metadata exceeds its byte bound or is invalid")?;
-    Ok((format!("{:x}", writer.hash.finalize()), writer.bytes))
+    Ok(format!("{:x}", writer.hash.finalize()))
+}
+
+/// Exact canonical JSON size under the same streaming metadata bound without
+/// computing a cryptographic digest.
+pub fn sink_metadata_size<T: Serialize + ?Sized>(value: &T) -> Result<usize, &'static str> {
+    let mut writer = CountingWriter { bytes: 0 };
+    serde_json::to_writer(&mut writer, value)
+        .map_err(|_| "native model lineage metadata exceeds its byte bound or is invalid")?;
+    Ok(writer.bytes)
+}
+
+struct CountingWriter {
+    bytes: usize,
+}
+
+impl Write for CountingWriter {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.bytes = self
+            .bytes
+            .checked_add(bytes.len())
+            .filter(|value| *value <= MAX_SOURCE_LINEAGE_BYTES)
+            .ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidData, "model lineage metadata limit")
+            })?;
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 struct DigestWriter {
@@ -270,24 +294,18 @@ mod tests {
         )
         .unwrap();
         evidence.validate_sources(&output).unwrap();
-        for case in 0..4 {
+        for case in 0..3 {
             let mut changed = output.clone();
             match case {
-                0 => changed.sensitivity = Sensitivity::Public,
-                1 => changed.retention.expires_at_unix_ms = Some(1000),
-                2 => changed
-                    .allowed_destinations
-                    .push(DestinationIdentity::Model {
-                        connection_id: "another-gateway".into(),
-                        connection_revision: 1,
-                        model_id: "model".into(),
-                        profile_revision: 1,
-                    }),
-                _ => changed.provenance.source_object_id = Some("different-object".into()),
+                0 => changed.envelope_id = "different-output".into(),
+                1 => changed.allowed_destinations.clear(),
+                _ => {
+                    if let ContentRef::ImmutableBlob { sha256, .. } = &mut changed.content {
+                        *sha256 = "f".repeat(64);
+                    }
+                }
             }
-            assert_eq!(changed.envelope_id, output.envelope_id);
-            assert_eq!(changed.content, output.content);
-            assert!(evidence.validate_sources(&changed).is_err());
+            assert!(evidence.validate_sources(&changed).is_err(), "case {case}");
         }
         let mut changed = evidence;
         changed.completed_at_unix_ms = 9;
@@ -331,7 +349,6 @@ mod tests {
         .unwrap();
         let original = NativeModelOutputSources {
             evidence,
-            inputs,
             input_snapshot: snapshot,
         };
         original.validate(&output).unwrap();
@@ -342,15 +359,11 @@ mod tests {
 
     #[test]
     fn metadata_hash_matches_canonical_json_and_rejects_overflow_while_streaming() {
-        let (audit, inputs, output, _) = fixture();
+        let (audit, inputs, _output, _) = fixture();
         let encoded = serde_json::to_vec(&inputs).unwrap();
         assert_eq!(
             sink_metadata_sha256(&inputs).unwrap(),
             format!("{:x}", Sha256::digest(&encoded))
-        );
-        assert_eq!(
-            model_output_label_sha256(&output).unwrap(),
-            format!("{:x}", Sha256::digest(serde_json::to_vec(&output).unwrap()))
         );
         assert!(sink_metadata_sha256(&"x".repeat(MAX_SOURCE_LINEAGE_BYTES)).is_err());
         // Repeated transport entries are hashed in full rather than imposing a

@@ -2,7 +2,7 @@
 //! Missing native parent/reference proofs stay unresolved, never permissive.
 
 use super::*;
-use crate::model_egress::{NativeModelInputSnapshot, sink_metadata_sha256};
+use crate::model_egress::{NativeModelInputSnapshot, sink_metadata_size};
 use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -125,7 +125,7 @@ impl NativeInputPolicyRegistration {
                 return Err("native leaf policy dictionary changed");
             }
         }
-        sink_metadata_sha256(self)?;
+        sink_metadata_size(self)?;
         Ok(())
     }
 
@@ -239,37 +239,88 @@ fn registered_inputs(
     source_contract_revision: u64,
     policy_revision: u64,
 ) -> Result<Vec<Option<RegisteredSourcePolicy>>, &'static str> {
-    let mut sources = snapshot.policy_sources();
+    #[derive(Clone, Copy)]
+    enum SourceRef<'a> {
+        Entry(&'a crate::model_egress::NativeModelInputEntry),
+        Root(&'a DataEnvelope),
+    }
+    impl<'a> SourceRef<'a> {
+        fn full(&self) -> Option<&'a DataEnvelope> {
+            match self {
+                Self::Entry(entry) => entry.as_full(),
+                Self::Root(env) => Some(env),
+            }
+        }
+        fn envelope_id(&self) -> &'a str {
+            match self {
+                Self::Entry(entry) => entry.envelope_id(),
+                Self::Root(env) => &env.envelope_id,
+            }
+        }
+        fn matches_label(&self, other: &Self) -> bool {
+            match (self, other) {
+                (Self::Entry(a), Self::Entry(b)) => a == b,
+                (Self::Root(a), Self::Root(b)) => a == b,
+                (Self::Entry(a), Self::Root(b)) | (Self::Root(b), Self::Entry(a)) => {
+                    a.as_full().is_some_and(|env| env == *b)
+                }
+            }
+        }
+    }
+    let mut sources = snapshot
+        .policy_sources()
+        .into_iter()
+        .map(SourceRef::Entry)
+        .collect::<Vec<_>>();
     let inputs = sources.len();
-    sources.extend(snapshot.stored_roots.iter().map(|root| &root.label));
+    sources.extend(
+        snapshot
+            .stored_roots
+            .iter()
+            .map(|root| SourceRef::Root(&root.label)),
+    );
     if source_contract_revision != SOURCE_CONTRACT_REVISION {
         return Ok(vec![None; sources.len()]);
     }
     let mut entries = sources
         .iter()
-        .map(|source| registered_leaf(source, policy_revision, source_contract_revision))
+        .map(|source| match source.full() {
+            Some(env) => registered_leaf(env, policy_revision, source_contract_revision),
+            None => Ok(None),
+        })
         .collect::<Result<Vec<_>, _>>()?;
     let contracts = sources
         .iter()
         .map(|source| {
-            if native_control(source) {
+            let env = source.full()?;
+            if native_control(env) {
                 Some(RegisteredSourceContract::NativeControl)
             } else {
-                native_read(source)
+                native_read(env)
             }
         })
         .collect::<Vec<_>>();
-    let mut labels = BTreeMap::new();
+    let mut labels: BTreeMap<&str, (usize, SourceRef<'_>)> = BTreeMap::new();
     let projected = snapshot
         .envelopes
         .iter()
-        .map(Some)
+        .map(|entry| Some(SourceRef::Entry(entry)))
         .chain(std::iter::repeat_n(None, sources.len() - inputs));
     for (index, (original, projected)) in sources.iter().zip(projected).enumerate() {
-        for label in std::iter::once(*original).chain(projected) {
+        for label in [
+            Some(match original {
+                SourceRef::Entry(e) => SourceRef::Entry(e),
+                SourceRef::Root(r) => SourceRef::Root(r),
+            }),
+            projected,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            let id = label.envelope_id();
             if labels
-                .insert(label.envelope_id.as_str(), (index, label))
-                .is_some_and(|(_, old)| old != label)
+                .insert(id, (index, label))
+                .is_some_and(|(_, old)| !old.matches_label(&labels[id].1))
             {
                 return Err("native source parent has conflicting full labels");
             }
@@ -280,32 +331,57 @@ fn registered_inputs(
     // original read proof in the existing complete retention inspection.
     loop {
         let mut progress = false;
-        for (index, source) in sources.iter().enumerate() {
+        for (index, source_ref) in sources.iter().enumerate() {
             let Some(contract) = contracts[index].filter(|_| entries[index].is_none()) else {
+                continue;
+            };
+            let Some(source) = source_ref.full() else {
                 continue;
             };
             let parents = source
                 .provenance
                 .source_envelope_ids
                 .iter()
-                .map(|id| labels.get(id.as_str()).copied())
+                .map(|id| labels.get(id.as_str()).map(|(idx, r)| (*idx, r)))
                 .collect::<Option<Vec<_>>>();
             let Some(parents) = parents else {
                 continue;
             };
-            if parents.iter().any(|(parent_index, parent)| {
+            if parents.iter().any(|(parent_index, parent_ref)| {
                 if contracts[*parent_index].is_some() && entries[*parent_index].is_none() {
                     return true;
                 }
                 if contract != RegisteredSourceContract::NativeControl {
                     return false;
                 }
+                let Some(parent) = parent_ref.full() else {
+                    let Some(delivered) = snapshot.envelopes.get(*parent_index) else {
+                        return true;
+                    };
+                    return match parent_ref {
+                        SourceRef::Entry(entry) => {
+                            source.sensitivity < entry.sensitivity()
+                                || source.retention.most_restrictive(entry.retention())
+                                    != source.retention
+                                || source
+                                    .allowed_destinations
+                                    .iter()
+                                    .any(|destination| !delivered.allowed_destinations().contains(destination))
+                        }
+                        SourceRef::Root(_) => true,
+                    };
+                };
                 // A parent exported in this request reaches the model under its
                 // exported label; that label's destinations are the ones it has.
-                let delivered = snapshot.envelopes.get(*parent_index).unwrap_or(parent);
+                let delivered_destinations = snapshot
+                    .envelopes
+                    .get(*parent_index)
+                    .map_or(parent.allowed_destinations.as_slice(), |entry| {
+                        entry.allowed_destinations()
+                    });
                 source.sensitivity < parent.sensitivity
                     || source.retention.most_restrictive(parent.retention) != source.retention
-                    || source.allowed_destinations.iter().any(|destination| !delivered.allowed_destinations.contains(destination))
+                    || source.allowed_destinations.iter().any(|destination| !delivered_destinations.contains(destination))
                     || matches!(parent.content, ContentRef::EphemeralObservation { expires_at_unix_ms, .. }
                         if !source.retention.delete_with_run || source.retention.expires_at_unix_ms.is_none_or(|until| until > expires_at_unix_ms))
             }) { continue; }

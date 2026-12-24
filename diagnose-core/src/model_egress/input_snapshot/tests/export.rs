@@ -79,11 +79,12 @@ fn actual_authorizer_keeps_the_request_and_preserves_original_background_beneath
         original.envelope_id
     );
     let snapshot = authorized.input_snapshot().unwrap();
+    let expected_entry = NativeModelInputEntry::from_envelope(&original).unwrap();
     assert_eq!(snapshot.exports.len(), 1);
-    assert_eq!(snapshot.exports[0].source, original);
-    assert_eq!(snapshot.policy_sources(), vec![&original]);
+    assert_eq!(snapshot.exports[0].source, expected_entry);
+    assert_eq!(snapshot.policy_sources(), vec![&expected_entry]);
     assert_eq!(
-        snapshot.exports[0].source.provenance.source_envelope_ids,
+        snapshot.exports[0].source.source_envelope_ids(),
         ["original-background"]
     );
     snapshot
@@ -111,11 +112,26 @@ fn native_export_metadata_rejects_identity_content_constraint_and_recipient_repl
         let mut changed = snapshot.clone();
         match case {
             0 => changed.exports[0].source_message_id = "other-message".into(),
-            1 => changed.exports[0].source.retention.expires_at_unix_ms = Some(6000),
-            2 => changed.exports[0].source.sensitivity = Sensitivity::Secret,
-            3 => {
-                changed.exports[0].source.provenance.source_object_id = Some("other-object".into())
-            }
+            1 => match &mut changed.exports[0].source {
+                NativeModelInputEntry::Full(env) => env.retention.expires_at_unix_ms = Some(6000),
+                NativeModelInputEntry::ArchivedModelOutput(item) => {
+                    item.retention.expires_at_unix_ms = Some(6000)
+                }
+            },
+            2 => match &mut changed.exports[0].source {
+                NativeModelInputEntry::Full(env) => env.sensitivity = Sensitivity::Secret,
+                NativeModelInputEntry::ArchivedModelOutput(item) => {
+                    item.sensitivity = Sensitivity::Secret
+                }
+            },
+            3 => match &mut changed.exports[0].source {
+                NativeModelInputEntry::Full(env) => {
+                    env.provenance.source_object_id = Some("other-object".into())
+                }
+                NativeModelInputEntry::ArchivedModelOutput(item) => {
+                    item.source_object_id = Some("other-object".into())
+                }
+            },
             4 => changed.exports[0].transformation.input_envelope_ids.clear(),
             5 => {
                 changed.exports[0].transformation.output_envelope_id = "not-an-audited-input".into()

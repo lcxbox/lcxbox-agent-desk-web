@@ -1940,7 +1940,9 @@ async fn prepare_model_context(
                         entry.checkpoint.as_ref().map(|checkpoint| {
                             (
                                 checkpoint.v1().generation,
-                                &checkpoint.v1().covered_projection_sha256,
+                                &checkpoint.v1().covered_from_message_id,
+                                &checkpoint.v1().covered_through_message_id,
+                                checkpoint.v1().covered_message_count,
                             )
                         }),
                     )

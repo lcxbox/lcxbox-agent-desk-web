@@ -116,7 +116,7 @@ pub fn derive_visible_text_policy(
     if parents.is_empty() || revision == 0 {
         return Err("missing derived source policies");
     }
-    crate::model_egress::sink_metadata_sha256(parents)?;
+    crate::model_egress::sink_metadata_size(parents)?;
     for parent in parents {
         validate_policy(parent)?;
     }

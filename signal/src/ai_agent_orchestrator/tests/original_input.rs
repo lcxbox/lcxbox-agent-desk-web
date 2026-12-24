@@ -1890,6 +1890,31 @@ async fn run_selected_command(finish: SelectedCommandFinish) {
                                 .input_revision,
                             snapshot.input_revision + 1
                         );
+                        // Wait for the background resumed turn to converge (`Idle` or
+                        // `save_superseded_session`) before publishing the late receipt.
+                        let deadline =
+                            tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+                        loop {
+                            let row = crate::entity::agent_session::Entity::find()
+                                .one(&db)
+                                .await
+                                .unwrap()
+                                .unwrap();
+                            let state =
+                                desk_diagnose_core::session::PersistedAgentSession::decode_json(
+                                    &row.state_json,
+                                )
+                                .unwrap();
+                            if !state.turn_state.is_active() {
+                                break;
+                            }
+                            assert!(
+                                tokio::time::Instant::now() < deadline,
+                                "timed out waiting for superseded turn to settle: {:?}",
+                                state.turn_state
+                            );
+                            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                        }
                     }
                     crate::agent_exec_store::SignalAgentExecStore::new(db.clone())
                         .publish_once()

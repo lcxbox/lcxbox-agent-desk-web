@@ -188,7 +188,7 @@ async fn late_pin_insert_failure_rolls_back_native_acceptance_archive_and_quota_
 async fn missing_shared_items_fail_complete_reads_but_not_parent_heads() {
     let (store, parent, _) = chain("shared-item-change").await;
     let stored = item::Entity::find()
-        .filter(item::Column::Kind.eq(2))
+        .filter(item::Column::Kind.eq(1))
         .one(&store.db)
         .await
         .unwrap()
@@ -240,12 +240,15 @@ async fn repeated_items_are_stored_once_across_calls() {
         .await
         .unwrap()
         .unwrap();
+    let first_inputs = first.proof.sources.inputs().unwrap();
+    let second_inputs = second.proof.sources.inputs().unwrap();
     let distinct = first
         .proof
         .sources
-        .inputs
+        .input_snapshot
+        .envelopes
         .iter()
-        .chain(&second.proof.sources.inputs)
+        .chain(&second.proof.sources.input_snapshot.envelopes)
         .map(|input| serde_json::to_string(input).unwrap())
         .collect::<std::collections::BTreeSet<_>>();
     assert_eq!(
@@ -256,12 +259,12 @@ async fn repeated_items_are_stored_once_across_calls() {
             .unwrap() as usize,
         distinct.len()
     );
-    assert!(
-        !second
-            .row
-            .proof_json
-            .contains(&first.proof.sources.inputs[0].envelope_id)
+    assert_eq!(
+        first_inputs.len(),
+        first.proof.sources.input_snapshot.envelopes.len()
     );
+    assert!(!second.row.proof_json.contains(&first_inputs[0].envelope_id));
+    let _ = second_inputs;
 }
 
 #[tokio::test]
@@ -311,8 +314,6 @@ async fn acceptance_leaves_the_archive_as_the_only_copy_of_the_input_lists() {
         .unwrap()
         .unwrap();
     assert!(receipt.input_snapshot_json.is_empty());
-    assert!(receipt.input_lineage_json.is_empty());
-    assert!(receipt.envelope_ids_json.is_empty());
     let sources = SignalModelEgressStore::read_context_output_on(&store.db, "root", &parent)
         .await
         .unwrap();
@@ -580,7 +581,7 @@ async fn transaction_archive_reuse_rechecks_the_complete_original_row() {
 #[tokio::test]
 async fn accumulated_150_parents_keep_constant_sql_count_and_low_latency() {
     use desk_agent_data_store::output_store::ParentSummary;
-    use desk_diagnose_core::model_egress::{NativeModelInputSnapshot, model_output_label_sha256};
+    use desk_diagnose_core::model_egress::NativeModelInputSnapshot;
 
     fn statements_in(summary: &str) -> u64 {
         summary
@@ -617,7 +618,7 @@ async fn accumulated_150_parents_keep_constant_sql_count_and_low_latency() {
             *sha256 = format!("{:064x}", idx + 1000);
         }
         let digest = env.content_sha256().unwrap_or_default().to_owned();
-        let label = model_output_label_sha256(&env).unwrap();
+        let label = desk_diagnose_core::model_egress::model_output_label_sha256(&env).unwrap();
         let call_id = format!("call-150-{idx:03}");
         let summary = serde_json::to_string(&ParentSummary {
             source_contract_revision: template.proof.source_set.context.source_contract_revision,
@@ -632,8 +633,6 @@ async fn accumulated_150_parents_keep_constant_sql_count_and_low_latency() {
             model_call_ordinal: Set(1),
             state: Set(crate::model_egress_store::STATE_SUCCEEDED.into()),
             destination_json: Set("{}".into()),
-            envelope_ids_json: Set("[]".into()),
-            input_lineage_json: Set("[]".into()),
             input_snapshot_json: Set("{}".into()),
             total_bytes: Set(0),
             context_conversation_id: Set(Some("root".into())),
@@ -674,7 +673,12 @@ async fn accumulated_150_parents_keep_constant_sql_count_and_low_latency() {
 
     let snapshot = NativeModelInputSnapshot {
         destination: parent.allowed_destinations[0].clone(),
-        envelopes: parent_envelopes.clone(),
+        envelopes: parent_envelopes
+            .iter()
+            .map(|env| {
+                desk_diagnose_core::model_egress::NativeModelInputEntry::from_envelope(env).unwrap()
+            })
+            .collect(),
         exports: Vec::new(),
         stored_roots: Vec::new(),
         total_bytes: 0,

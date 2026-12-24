@@ -42,14 +42,13 @@ pub(crate) async fn input_policy_graph_on<C: ConnectionTrait>(
     let native_sources: Vec<_> = snapshot
         .policy_sources()
         .into_iter()
-        .filter(|source| is_native_output_policy_source(source) && seen.insert(&source.envelope_id))
+        .filter(|source| {
+            is_native_output_policy_source(source) && seen.insert(source.envelope_id())
+        })
         .collect();
-    let heads = output_store::find_heads_by_envelopes_on(
-        db,
-        &set.consumer_conversation_id,
-        &native_sources,
-    )
-    .await?;
+    let heads =
+        output_store::find_heads_by_entries_on(db, &set.consumer_conversation_id, &native_sources)
+            .await?;
     let mut verify_items = Vec::with_capacity(heads.len());
     for (source, parent) in native_sources.iter().zip(heads.iter()) {
         let Some(parent) = parent else {
@@ -400,9 +399,7 @@ async fn verify_native_on<C: ConnectionTrait>(
         &proof.output,
     )
     .map_err(AgentStoreError::Invalid)?;
-    if evidence != proof.sources.evidence
-        || decoded.inputs != proof.sources.inputs
-        || decoded.input_snapshot != proof.sources.input_snapshot
+    if evidence != proof.sources.evidence || decoded.input_snapshot != proof.sources.input_snapshot
     {
         return Err(AgentStoreError::Inaccessible);
     }

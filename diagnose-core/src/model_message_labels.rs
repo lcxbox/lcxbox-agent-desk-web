@@ -515,15 +515,16 @@ fn source_result_envelope(
 /// Reconstruct an original tool-result label from immutable projection metadata,
 /// without loading or retaining the old result body. This grants no source use.
 pub(crate) fn retained_agent_data_result(
-    parent: &DataEnvelope,
+    parent: &crate::model_egress::NativeModelInputEntry,
     source: &DataEnvelope,
     call_id: &str,
     tool_name: &str,
     episode_id: &str,
 ) -> Result<Option<DataEnvelope>, AgentError> {
     source.validate().map_err(|_| invalid_label())?;
-    source_result_identity(
-        &[parent, source],
+    let source_entry = crate::model_egress::NativeModelInputEntry::Full(Box::new(source.clone()));
+    source_result_identity_entries(
+        &[parent, &source_entry],
         call_id,
         source.content.size_bytes(),
         "agent-data-result",
@@ -535,15 +536,13 @@ pub(crate) fn retained_agent_data_result(
 /// The combined constraints of several inputs: their sorted distinct ids, the
 /// highest sensitivity, the most restrictive retention (counting ephemeral
 /// observation deadlines) and the destinations every input allows.
-struct MergedInputs<'a> {
-    by_id: std::collections::BTreeMap<&'a str, &'a DataEnvelope>,
-    source_envelope_ids: Vec<String>,
+struct MergedInputs {
     sensitivity: Sensitivity,
     retention: RetentionBoundary,
     allowed: BTreeSet<DestinationIdentity>,
 }
 
-fn merge_inputs<'a>(inputs: &[&'a DataEnvelope]) -> Result<MergedInputs<'a>, AgentError> {
+fn merge_inputs(inputs: &[&DataEnvelope]) -> Result<MergedInputs, AgentError> {
     let mut by_id = std::collections::BTreeMap::new();
     for input in inputs {
         if let Some(previous) = by_id.insert(input.envelope_id.as_str(), *input)
@@ -616,9 +615,8 @@ fn merge_inputs<'a>(inputs: &[&'a DataEnvelope]) -> Result<MergedInputs<'a>, Age
             })
             .collect();
     }
+    let _ = source_envelope_ids;
     Ok(MergedInputs {
-        by_id,
-        source_envelope_ids,
         sensitivity,
         retention,
         allowed,
@@ -636,24 +634,103 @@ fn source_result_identity(
     if inputs.is_empty() {
         return Ok(None);
     }
+    let wrapped = inputs
+        .iter()
+        .map(|input| crate::model_egress::NativeModelInputEntry::Full(Box::new((*input).clone())))
+        .collect::<Vec<_>>();
+    let refs = wrapped.iter().collect::<Vec<_>>();
+    source_result_identity_entries(&refs, call_id, size_bytes, provider, tool_name, object)
+}
+
+fn source_result_identity_entries(
+    inputs: &[&crate::model_egress::NativeModelInputEntry],
+    call_id: &str,
+    size_bytes: u64,
+    provider: &str,
+    tool_name: &str,
+    object: Option<&str>,
+) -> Result<Option<DataEnvelope>, AgentError> {
+    if inputs.is_empty() {
+        return Ok(None);
+    }
     for input in inputs {
         input.validate().map_err(|_| invalid_label())?;
     }
-    let MergedInputs {
-        by_id,
-        source_envelope_ids,
-        sensitivity,
-        retention,
-        allowed,
-    } = merge_inputs(inputs)?;
-    let identity = serde_json::to_vec(&(
-        provider,
-        tool_name,
-        object,
-        call_id,
-        by_id.values().collect::<Vec<_>>(),
-    ))
-    .map_err(|_| invalid_label())?;
+    let mut by_id = std::collections::BTreeMap::new();
+    for input in inputs {
+        if let Some(previous) = by_id.insert(input.envelope_id(), *input)
+            && previous != *input
+        {
+            return Err(invalid_label());
+        }
+    }
+    let mut source_envelope_ids = inputs
+        .iter()
+        .map(|input| input.envelope_id().to_owned())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect::<Vec<_>>();
+    if source_envelope_ids.len() > desk_agent_protocol::data_lineage::MAX_LINEAGE_ITEMS {
+        return Err(invalid_label());
+    }
+    source_envelope_ids.sort();
+    let sensitivity = inputs
+        .iter()
+        .map(|input| input.sensitivity())
+        .max()
+        .unwrap_or(Sensitivity::Sensitive);
+    let retention = inputs
+        .iter()
+        .skip(1)
+        .fold(inputs[0].effective_retention(), |current, input| {
+            current.most_restrictive(input.effective_retention())
+        });
+    let mut allowed = inputs[0]
+        .allowed_destinations()
+        .iter()
+        .cloned()
+        .collect::<BTreeSet<_>>();
+    let first = allowed.clone();
+    for input in inputs.iter().skip(1) {
+        let destinations = input
+            .allowed_destinations()
+            .iter()
+            .cloned()
+            .collect::<BTreeSet<_>>();
+        allowed = allowed.intersection(&destinations).cloned().collect();
+    }
+    if allowed.is_empty() {
+        allowed = first
+            .into_iter()
+            .filter(|destination| {
+                inputs.iter().skip(1).all(|input| {
+                    input
+                        .allowed_destinations()
+                        .iter()
+                        .any(|other| crate::model_egress::same_recipient(destination, other))
+                })
+            })
+            .collect();
+    }
+    // Bind stable short metadata only; never serialize nested source_envelope_ids.
+    let short_inputs = by_id
+        .values()
+        .map(|input| {
+            (
+                input.envelope_id(),
+                input.content_sha256(),
+                input.size_bytes(),
+                input.source_provider_id(),
+                input.source_tool_name(),
+                input.source_object_id(),
+                input.sensitivity(),
+                input.retention(),
+                input.allowed_destinations(),
+            )
+        })
+        .collect::<Vec<_>>();
+    let identity = serde_json::to_vec(&(provider, tool_name, object, call_id, short_inputs))
+        .map_err(|_| invalid_label())?;
     let envelope = DataEnvelope {
         schema_version: DATA_ENVELOPE_SCHEMA_VERSION,
         envelope_id: format!("source-result-{:x}", Sha256::digest(identity)),
@@ -973,9 +1050,11 @@ mod tests {
         )
         .unwrap()
         .unwrap();
+        let parent_entry =
+            crate::model_egress::NativeModelInputEntry::Full(Box::new(parent.clone()));
         assert_eq!(
             retained_agent_data_result(
-                &parent,
+                &parent_entry,
                 &read,
                 "read-call",
                 "search_memories",
@@ -1006,8 +1085,11 @@ mod tests {
                     }
                 }
             }
+            let producer_entry =
+                crate::model_egress::NativeModelInputEntry::Full(Box::new(producer));
             assert_ne!(
-                retained_agent_data_result(&producer, &projection, call, tool, episode).unwrap(),
+                retained_agent_data_result(&producer_entry, &projection, call, tool, episode)
+                    .unwrap(),
                 Some(original.clone()),
                 "case {case}"
             );

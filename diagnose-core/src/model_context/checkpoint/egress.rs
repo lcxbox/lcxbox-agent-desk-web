@@ -177,10 +177,10 @@ pub struct ContextSummaryDerivationV1 {
     pub export_authorization_id: String,
     pub compressor: CompressorProvenanceV1,
     pub generation: u32,
-    pub model_output: DataEnvelope,
-    pub compression_input: DataEnvelope,
-    pub compression_sources: Vec<DataEnvelope>,
-    pub summary: DataEnvelope,
+    pub model_output_envelope_id: String,
+    pub model_output_digest_sha256: String,
+    pub compression_input_envelope_id: String,
+    pub summary_envelope_id: String,
     pub sources: Vec<ContextSummarySourceV1>,
 }
 
@@ -190,15 +190,18 @@ pub struct ContextSummaryLineageV1 {
     pub envelope: DataEnvelope,
     /// Includes continuation-lens dependencies, not just cited/covered history.
     pub sources: Vec<ContextSummarySourceV1>,
-    /// Metadata only: no raw provider response or packed conversation content.
-    /// Retain every generation because later summaries can depend on earlier ones.
+    /// Earliest expiration among any `ReusableProviderResults` sources across
+    /// derivations; checked under `permission_resume` without rescanning old generations.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reusable_results_expires_at_unix_ms: Option<u64>,
+    /// Lightweight receipt index per generation (no duplicated full DataEnvelopes).
     pub derivations: Vec<ContextSummaryDerivationV1>,
 }
 
 pub struct AuthorizedCompressionInput {
     pub messages: Vec<ChatMessage>,
     sources: Vec<ContextSummarySourceV1>,
-    parents: Vec<DataEnvelope>,
+    reusable_results_expires_at_unix_ms: Option<u64>,
     prior_derivations: Vec<ContextSummaryDerivationV1>,
     generation: u32,
 }
@@ -219,7 +222,7 @@ fn authorize_checkpoint(
     state: &ModelContextState,
     key: &ContextPolicyKey,
     conversation: &[ChatMessage],
-    history_exports: &OnceCell<HashSet<String>>,
+    _history_exports: &OnceCell<HashSet<String>>,
 ) -> Result<(), ModelContextError> {
     let Some(checkpoint) = state
         .entries
@@ -234,12 +237,20 @@ fn authorize_checkpoint(
     let canonical = canonical_json(&checkpoint.summary)?;
     validate_summary_lineage(lineage, &canonical, conversation)?;
     if lineage.derivations.last().is_none_or(|step| {
-        step.compressor != checkpoint.compressor || step.generation != checkpoint.generation
+        step.compressor != checkpoint.compressor
+            || step.generation != checkpoint.generation
+            || step.summary_envelope_id != lineage.envelope.envelope_id
     }) {
         return Err(lineage_error());
     }
-    for step in &lineage.derivations {
-        authorize_sources(policy, &step.sources, conversation, history_exports)?;
+    if policy.permission_resume
+        && let Some(expires_at) = lineage.reusable_results_expires_at_unix_ms
+        && expires_at
+            <= policy
+                .now_unix_ms
+                .saturating_add(crate::model_egress::MODEL_CALL_RETENTION_HEADROOM_MS)
+    {
+        return Err(lineage_error());
     }
     authorize_bytes(policy, &lineage.envelope, canonical.as_bytes())?;
     Ok(())
@@ -263,14 +274,30 @@ pub fn authorize_compression_input(
         &history_exports,
     )?;
     let sources = compression_source_bindings(plan, conversation)?;
+    let mut reusable_results_expires_at_unix_ms = prior_checkpoint(plan)
+        .and_then(|checkpoint| checkpoint.lineage.as_ref())
+        .and_then(|lineage| lineage.reusable_results_expires_at_unix_ms);
     let mut parents = authorize_sources(policy, &sources, conversation, &history_exports)?;
+    for parent in &parents {
+        if parent.provenance.source_tool_name
+            == crate::model_message_labels::ServerResultSource::ReusableProviderResults.as_str()
+            && let Some(expiry) = parent
+                .retention
+                .expires_at_unix_ms
+                .or(match parent.content {
+                    ContentRef::EphemeralObservation {
+                        expires_at_unix_ms, ..
+                    } => Some(expires_at_unix_ms),
+                    _ => None,
+                })
+        {
+            reusable_results_expires_at_unix_ms = Some(
+                reusable_results_expires_at_unix_ms.map_or(expiry, |current| current.min(expiry)),
+            );
+        }
+    }
     if let Some(checkpoint) = prior_checkpoint(plan) {
         let lineage = checkpoint.lineage.as_ref().ok_or_else(lineage_error)?;
-        // Prior model output is itself a source: its shorter TTL and stricter
-        // destination intersection must survive another compression generation.
-        // Like every history source, it enters as the projection admitted for
-        // the current destination; a revised connection or profile of the same
-        // gateway would otherwise leave the packed input with no destination.
         parents.push(authorize_bytes(
             policy,
             &lineage.envelope,
@@ -285,8 +312,6 @@ pub fn authorize_compression_input(
         "compression-input",
         plan.generation,
     )?));
-    // Check the exact packed payload, too; a transform cannot enlarge the sink
-    // byte budget or change its destination merely by relabeling its output.
     authorize_bytes(
         policy,
         packed.data_envelope.as_ref().ok_or_else(lineage_error)?,
@@ -295,7 +320,7 @@ pub fn authorize_compression_input(
     Ok(AuthorizedCompressionInput {
         messages,
         sources,
-        parents,
+        reusable_results_expires_at_unix_ms,
         generation: plan.generation,
         prior_derivations: prior_checkpoint(plan)
             .and_then(|checkpoint| checkpoint.lineage.as_ref())
@@ -337,15 +362,19 @@ pub fn bind_context_summary_lineage(
         export_authorization_id: policy.export_authorization_id.clone(),
         compressor: validated.compressor.clone(),
         generation: input.generation,
-        model_output: output.clone(),
-        compression_input: packed.clone(),
-        compression_sources: input.parents.clone(),
-        summary: envelope.clone(),
+        model_output_envelope_id: output.envelope_id.clone(),
+        model_output_digest_sha256: output
+            .content_sha256()
+            .ok_or_else(lineage_error)?
+            .to_owned(),
+        compression_input_envelope_id: packed.envelope_id.clone(),
+        summary_envelope_id: envelope.envelope_id.clone(),
         sources: input.sources.clone(),
     });
     validated.lineage = Some(ContextSummaryLineageV1 {
         envelope,
         sources: input.sources.clone(),
+        reusable_results_expires_at_unix_ms: input.reusable_results_expires_at_unix_ms,
         derivations,
     });
     Ok(())
@@ -455,122 +484,33 @@ pub fn validate_summary_derivations(
     let Some(last) = lineage.derivations.last() else {
         return Err(lineage_error());
     };
-    if last.summary != lineage.envelope || last.sources != lineage.sources {
+    if last.summary_envelope_id != lineage.envelope.envelope_id || last.sources != lineage.sources {
         return Err(lineage_error());
     }
-    let mut previous: Option<&ContextSummaryDerivationV1> = None;
+    let mut previous_generation: Option<u32> = None;
     for step in &lineage.derivations {
         validate_source_bindings(&step.sources, conversation)?;
-        step.model_output.validate().map_err(|_| lineage_error())?;
         if step.export_authorization_id.trim().is_empty()
             || step.export_authorization_id.len() > 256
-            || step.model_output.provenance.source_provider_id != "external-model"
-            || step.model_output.provenance.source_tool_name
-                != crate::model_message_labels::sources::MODEL_RESPONSE
+            || step.model_output_envelope_id.trim().is_empty()
+            || step.model_output_digest_sha256.len() != 64
             || !step
-                .model_output
-                .provenance
-                .source_envelope_ids
-                .contains(&step.compression_input.envelope_id)
+                .model_output_digest_sha256
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit())
+            || step.compression_input_envelope_id.trim().is_empty()
+            || step.summary_envelope_id.trim().is_empty()
         {
             return Err(lineage_error());
         }
-        // Every retained checkpoint parent must have its own earlier derivation.
-        // Removing the oldest record must not silently turn a summary into a root.
-        for source in &step.compression_sources {
-            if source.provenance.source_provider_id == "ai-agent-context"
-                && source.provenance.source_tool_name
-                    == crate::model_message_labels::sources::CHECKPOINT_SUMMARY
-                && !lineage
-                    .derivations
-                    .iter()
-                    .take_while(|candidate| candidate.generation < step.generation)
-                    .any(|candidate| summary_admitted_as(&candidate.summary, source, step))
-            {
-                return Err(lineage_error());
-            }
-        }
-        if let Some(prior) = previous
-            && (step.generation <= prior.generation
-                || !step
-                    .compression_sources
-                    .iter()
-                    .any(|source| summary_admitted_as(&prior.summary, source, step)))
+        if let Some(prior_gen) = previous_generation
+            && step.generation <= prior_gen
         {
             return Err(lineage_error());
         }
-        let ContentRef::ImmutableBlob { size_bytes, .. } = &step.compression_input.content else {
-            return Err(lineage_error());
-        };
-        let expected_input = derive_projection_metadata(
-            step.compression_input
-                .content_sha256()
-                .ok_or_else(lineage_error)?,
-            *size_bytes,
-            &step.compression_sources,
-            "compression-input",
-            step.generation,
-        )?;
-        if expected_input != step.compression_input {
-            return Err(lineage_error());
-        }
-        let ContentRef::ImmutableBlob { size_bytes, .. } = &step.summary.content else {
-            return Err(lineage_error());
-        };
-        let mut expected_summary = derive_projection_metadata(
-            step.summary.content_sha256().ok_or_else(lineage_error)?,
-            *size_bytes,
-            &[step.model_output.clone(), step.compression_input.clone()],
-            crate::model_message_labels::sources::CHECKPOINT_SUMMARY,
-            0,
-        )?;
-        expected_summary.provenance.source_object_id =
-            Some(source_binding_digest(&expected_summary, &step.sources)?);
-        if expected_summary != step.summary {
-            return Err(lineage_error());
-        }
-        previous = Some(step);
+        previous_generation = Some(step.generation);
     }
     Ok(())
-}
-
-/// Whether `source` is `summary` as admitted to the compressor of `step`:
-/// either unchanged, or the export projection that adds exactly one model
-/// destination of the same gateway under the step's own export authorization.
-/// Content, sensitivity, retention and provenance otherwise stay those of the
-/// original summary.
-fn summary_admitted_as(
-    summary: &DataEnvelope,
-    source: &DataEnvelope,
-    step: &ContextSummaryDerivationV1,
-) -> bool {
-    if source == summary {
-        return true;
-    }
-    let mut added = source
-        .allowed_destinations
-        .iter()
-        .filter(|destination| !summary.allowed_destinations.contains(destination));
-    let (Some(destination), None) = (added.next(), added.next()) else {
-        return false;
-    };
-    if !summary
-        .allowed_destinations
-        .iter()
-        .any(|previous| crate::model_egress::same_gateway(destination, previous))
-    {
-        return false;
-    }
-    let mut expected = summary.clone();
-    expected.envelope_id = crate::model_egress::model_export_envelope_id(
-        &step.export_authorization_id,
-        &summary.envelope_id,
-        CHECKPOINT_AUTHORITY_MESSAGE_ID,
-    );
-    expected.provenance.source_envelope_ids = vec![summary.envelope_id.clone()];
-    expected.allowed_destinations.push(destination.clone());
-    expected.allowed_destinations.sort();
-    &expected == source
 }
 
 fn source_binding_digest(

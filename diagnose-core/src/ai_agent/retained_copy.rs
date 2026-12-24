@@ -78,7 +78,7 @@ impl OwnerHistoryReadValidation {
                     .ok_or("missing original read producer")?;
                 let mut producers = sources
                     .iter()
-                    .filter(|source| source.envelope_id == producer_id);
+                    .filter(|source| source.envelope_id() == producer_id);
                 let producer = producers
                     .next()
                     .ok_or("original read producer is absent from the native input")?;
@@ -106,7 +106,10 @@ impl OwnerHistoryReadValidation {
                 .ok_or("missing original read result identity")?
             }
         };
-        if !sources.contains(&&expected) {
+        if !sources
+            .iter()
+            .any(|source| source.as_full() == Some(&expected))
+        {
             return Err("consumed read changed its original full native input label");
         }
         Ok(Self {

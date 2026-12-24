@@ -225,20 +225,28 @@ impl FrozenIssueReply {
     }
 
     pub fn content_expires_at_unix_ms(&self) -> Option<u64> {
-        std::iter::once(&self.output)
-            .chain(self.native_sources.input_snapshot.envelopes.iter())
-            .flat_map(|envelope| {
-                let observation = match &envelope.content {
-                    desk_agent_protocol::data_lineage::ContentRef::EphemeralObservation {
-                        expires_at_unix_ms,
-                        ..
-                    } => Some(*expires_at_unix_ms),
-                    _ => None,
-                };
-                [envelope.retention.expires_at_unix_ms, observation]
-                    .into_iter()
-                    .flatten()
-            })
+        let output_expiry = match &self.output.content {
+            desk_agent_protocol::data_lineage::ContentRef::EphemeralObservation {
+                expires_at_unix_ms,
+                ..
+            } => self
+                .output
+                .retention
+                .expires_at_unix_ms
+                .map_or(Some(*expires_at_unix_ms), |r| {
+                    Some(r.min(*expires_at_unix_ms))
+                }),
+            _ => self.output.retention.expires_at_unix_ms,
+        };
+        output_expiry
+            .into_iter()
+            .chain(
+                self.native_sources
+                    .input_snapshot
+                    .envelopes
+                    .iter()
+                    .filter_map(|entry| entry.effective_retention().expires_at_unix_ms),
+            )
             .min()
     }
 

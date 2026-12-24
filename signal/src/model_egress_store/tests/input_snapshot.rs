@@ -95,7 +95,10 @@ async fn actual_authorizer_snapshot_records_original_export_sources_and_does_not
     let witnessed = SignalModelEgressStore::read_context_output_on(&db, "root", &candidate)
         .await
         .unwrap();
-    assert_eq!(witnessed.input_snapshot.exports[0].source, source);
+    assert_eq!(
+        witnessed.input_snapshot.exports[0].source,
+        desk_diagnose_core::model_egress::NativeModelInputEntry::from_envelope(&source).unwrap()
+    );
     witnessed.validate(&candidate).unwrap();
     let txn = crate::db::begin_write(&db, model_egress_receipt::Entity)
         .await
@@ -141,7 +144,16 @@ async fn dispatch_receipt_retains_exact_labels_and_its_digest_includes_original_
         .await
         .unwrap();
     let (_, lineage, snapshot) = receipt_inputs(&row).unwrap();
-    assert_eq!(snapshot.envelopes, original);
+    assert_eq!(
+        snapshot.envelopes,
+        original
+            .iter()
+            .map(
+                |e| desk_diagnose_core::model_egress::NativeModelInputEntry::from_envelope(e)
+                    .unwrap()
+            )
+            .collect::<Vec<_>>()
+    );
     assert_eq!(
         serde_json::from_str::<NativeModelInputSnapshot>(&row.input_snapshot_json).unwrap(),
         snapshot

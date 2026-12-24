@@ -3,7 +3,9 @@
 
 use super::*;
 use crate::issue_authority;
-use desk_agent_protocol::data_lineage::{DataEnvelope, DestinationIdentity};
+#[cfg(test)]
+use desk_agent_protocol::data_lineage::DataEnvelope;
+use desk_agent_protocol::data_lineage::DestinationIdentity;
 use desk_diagnose_core::{
     chat::ChatMessage,
     issue_authority::{IssueAdmission, IssueCommentSnapshot, is_issue_supplement_label},
@@ -55,7 +57,8 @@ pub async fn model_material_on(
 
 /// Called inside the physical dispatch and output acceptance transactions.
 /// Only the acceptance transaction may advance a comment's consumption state.
-pub async fn verify_model_material_on(
+#[cfg(test)]
+pub(crate) async fn verify_model_material_on(
     db: &impl ConnectionTrait,
     session: &PersistedAgentSession,
     destination: &DestinationIdentity,
@@ -63,8 +66,26 @@ pub async fn verify_model_material_on(
     now: i64,
     consume: bool,
 ) -> Result<(), AgentStoreError> {
+    let entries: Vec<_> = inputs
+        .iter()
+        .map(|env| {
+            desk_diagnose_core::model_egress::NativeModelInputEntry::Full(Box::new(env.clone()))
+        })
+        .collect();
+    verify_model_material_entries_on(db, session, destination, &entries, now, consume).await
+}
+
+pub async fn verify_model_material_entries_on(
+    db: &impl ConnectionTrait,
+    session: &PersistedAgentSession,
+    destination: &DestinationIdentity,
+    inputs: &[desk_diagnose_core::model_egress::NativeModelInputEntry],
+    now: i64,
+    consume: bool,
+) -> Result<(), AgentStoreError> {
     let labels = inputs
         .iter()
+        .filter_map(|input| input.as_full())
         .filter(|input| is_issue_supplement_label(input))
         .collect::<Vec<_>>();
     if labels.is_empty() {

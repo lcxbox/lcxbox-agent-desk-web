@@ -149,7 +149,6 @@ fn original_with_turn(
         statement_timezone: "UTC".into(),
         sources: NativeModelOutputSources {
             evidence,
-            inputs,
             input_snapshot,
         },
         input_policies,
@@ -458,7 +457,6 @@ fn a_tool_read_binds_the_actual_producer_result_label_and_original_consumed_call
         statement_timezone: "UTC".into(),
         sources: NativeModelOutputSources {
             evidence,
-            inputs,
             input_snapshot: snapshot,
         },
         input_policies,

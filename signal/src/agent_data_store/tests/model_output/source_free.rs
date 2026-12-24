@@ -219,8 +219,11 @@ async fn original_request_manifest_survives_actual_model_export_and_archives_ori
     let snapshot = &stored.proof.sources.input_snapshot;
     let original = request.messages[0].data_envelope.as_ref().unwrap();
     assert_eq!(snapshot.exports.len(), 1);
-    assert_eq!(&snapshot.exports[0].source, original);
-    assert_ne!(snapshot.envelopes[0].envelope_id, original.envelope_id);
+    assert_eq!(
+        snapshot.exports[0].source,
+        desk_diagnose_core::model_egress::NativeModelInputEntry::from_envelope(original).unwrap()
+    );
+    assert_ne!(snapshot.envelopes[0].envelope_id(), original.envelope_id);
     snapshot
         .validate_export_authorization("plain-export")
         .unwrap();

@@ -4475,14 +4475,14 @@ mod tests {
         assert!(
             inputs
                 .iter()
-                .any(|input| input.envelope_id == trace.compression_input.envelope_id)
+                .any(|input| input.envelope_id == trace.compression_input_envelope_id)
         );
         for case in 0..3 {
             let mut changed = trace.clone();
             match case {
                 0 => changed.compressor.provider_call_key = "a".repeat(64),
                 1 => changed.export_authorization_id = "another-export".into(),
-                _ => changed.model_output.envelope_id = "model-output-other".into(),
+                _ => changed.model_output_envelope_id = "model-output-other".into(),
             }
             assert!(
                 crate::model_egress_store::SignalModelEgressStore::read_compression_inputs_on(
@@ -4622,8 +4622,9 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(receipts.len(), 1);
-        let lineage: Vec<desk_diagnose_core::model_egress::ModelInputLineage> =
-            serde_json::from_str(&receipts[0].input_lineage_json).unwrap();
+        let snapshot: desk_diagnose_core::model_egress::NativeModelInputSnapshot =
+            serde_json::from_str(&receipts[0].input_snapshot_json).unwrap();
+        let lineage = snapshot.input_lineage().unwrap();
         assert_eq!(lineage.len(), 3);
         assert!(lineage[0].public_system_prompt);
         assert!(!lineage[1].public_system_prompt);
@@ -4712,11 +4713,11 @@ mod tests {
                     .contains(&input.envelope_id)
             );
         }
-        assert!(!receipts[0].input_lineage_json.contains("selected context"));
-        assert!(!receipts[0].input_lineage_json.contains("test-only-key"));
+        assert!(!receipts[0].input_snapshot_json.contains("selected context"));
+        assert!(!receipts[0].input_snapshot_json.contains("test-only-key"));
         assert!(
             !receipts[0]
-                .input_lineage_json
+                .input_snapshot_json
                 .contains(removed_attachment_marker)
         );
 
@@ -4731,12 +4732,7 @@ mod tests {
             receipts[0].state,
             crate::model_egress_store::STATE_SUCCEEDED
         );
-        assert_eq!(
-            serde_json::from_str::<Vec<String>>(&receipts[0].envelope_ids_json)
-                .unwrap()
-                .len(),
-            3
-        );
+        assert_eq!(snapshot.envelopes.len(), 3);
     }
 
     #[actix_web::test]

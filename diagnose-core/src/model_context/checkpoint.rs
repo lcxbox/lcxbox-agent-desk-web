@@ -54,7 +54,7 @@ pub struct ContextCheckpointV1 {
     pub covered_from_message_id: String,
     pub covered_through_message_id: String,
     pub summary_omitted_through_message_id: Option<String>,
-    pub covered_projection_sha256: String,
+    pub covered_message_count: u32,
     pub summary: ContextSummaryV1,
     pub summary_model_context_cost: u64,
     pub compressor: CompressorProvenanceV1,
@@ -358,7 +358,6 @@ pub struct CompressionPlan {
     pub policy_key: ContextPolicyKey,
     pub input: CompressionInputV1,
     pub input_canonical_json: String,
-    pub covered_projection_sha256: String,
     pub covered_from_message_id: String,
     pub covered_through_message_id: String,
     pub summary_omitted_through_message_id: Option<String>,
@@ -679,8 +678,6 @@ fn plan_model_context_inner(
         .iter()
         .position(|group| conversation[group.start].message_id == covered_from_message_id)
         .ok_or_else(|| ModelContextError::InvalidCheckpoint("covered start is missing".into()))?;
-    let full_covered_projection =
-        coverage_projection(conversation, &groups, covered_start, suffix_start)?;
 
     let display_summaries = crate::goal_projection::display_summary_ids(conversation);
     let must_keep = required_batch_start(conversation, &groups, floor, &display_summaries);
@@ -758,7 +755,6 @@ fn plan_model_context_inner(
             policy: policy.clone(),
             planning_options: options,
             policy_key,
-            covered_projection_sha256: sha256_hex(&canonical_bytes(&full_covered_projection)?),
             input: built.input,
             input_canonical_json: built.input_canonical_json,
             covered_from_message_id,
@@ -1228,7 +1224,7 @@ pub fn apply_validated_checkpoint(
         covered_from_message_id: plan.covered_from_message_id.clone(),
         covered_through_message_id: plan.covered_through_message_id.clone(),
         summary_omitted_through_message_id: plan.summary_omitted_through_message_id.clone(),
-        covered_projection_sha256: plan.covered_projection_sha256.clone(),
+        covered_message_count: plan.covered_message_count,
         summary: validated.summary,
         summary_model_context_cost: validated.summary_model_context_cost,
         compressor: validated.compressor,
@@ -1504,10 +1500,10 @@ pub(super) fn validate_checkpoint(
             "checkpoint coverage is not contiguous with floor".into(),
         ));
     }
-    let projection = coverage_projection(conversation, groups, start, through + 1)?;
-    if sha256_hex(&canonical_bytes(&projection)?) != checkpoint.covered_projection_sha256 {
+    let covered_range = &conversation[groups[start].start..groups[through].end];
+    if u32::try_from(covered_range.len()).ok() != Some(checkpoint.covered_message_count) {
         return Err(ModelContextError::InvalidCheckpoint(
-            "covered projection hash mismatch".into(),
+            "covered message count mismatch".into(),
         ));
     }
     let required_image_start = match &checkpoint.summary_omitted_through_message_id {
@@ -1527,14 +1523,13 @@ pub(super) fn validate_checkpoint(
         }
         None => start,
     };
-    let required_image_start_msg = groups[required_image_start].start - groups[start].start;
-    let allowed = conversation[groups[start].start..groups[through].end]
+    let allowed = covered_range
         .iter()
         .map(|message| message.message_id.as_str())
         .collect::<HashSet<_>>();
-    let omitted_images = projection[required_image_start_msg..]
+    let omitted_images = conversation[groups[required_image_start].start..groups[through].end]
         .iter()
-        .filter(|message| message.omitted_image.is_some())
+        .filter(|message| has_omitted_image(message))
         .map(|message| message.message_id.as_str())
         .collect::<HashSet<_>>();
     validate_summary_values(&checkpoint.summary, &allowed, &omitted_images)?;
@@ -1892,19 +1887,6 @@ pub(super) fn canonical_stored_message(
     Ok(canonical)
 }
 
-fn coverage_projection(
-    conversation: &[ChatMessage],
-    groups: &[MessageGroup],
-    start: usize,
-    end: usize,
-) -> Result<Vec<CompressionMessageV1>, ModelContextError> {
-    groups[start..end]
-        .iter()
-        .flat_map(|group| conversation[group.start..group.end].iter())
-        .map(|message| canonical_stored_message(message).map(|stored| project_message(&stored)))
-        .collect()
-}
-
 struct BuiltCompressionInput {
     input: CompressionInputV1,
     input_canonical_json: String,
@@ -2107,6 +2089,20 @@ fn build_compression_input_for_range(
         input_canonical_json,
         compression_request_cost,
     })
+}
+
+fn has_omitted_image(message: &ChatMessage) -> bool {
+    message.image_data_url.is_some()
+        || message
+            .text
+            .contains(crate::image_input::IMAGE_NOT_RETAINED_PLACEHOLDER)
+        || message.data_envelope.as_ref().is_some_and(|env| {
+            matches!(
+                &env.content,
+                desk_agent_protocol::data_lineage::ContentRef::Projection { projection, .. }
+                    if projection == "image-history"
+            )
+        })
 }
 
 fn project_message(message: &ChatMessage) -> CompressionMessageV1 {
@@ -3108,13 +3104,13 @@ mod tests {
         assert_eq!(third_plan.generation, 3);
         assert!(third_plan.input.prior_checkpoint.is_some());
 
-        // Change an already-covered generation-one message while leaving the
-        // generation-two delta untouched. The persisted generation-two
-        // checkpoint binds the cumulative covered projection, so reusing it
-        // against the changed history is rejected.
-        conversation[0].text.push_str("mutated");
+        // Changing the covered message count boundary must fail checkpoint validation.
+        let mut bad_count = state_two.clone();
+        if let Some(ContextCheckpoint::V1(cp)) = &mut bad_count.entries[0].checkpoint {
+            cp.covered_message_count += 1;
+        }
         assert!(matches!(
-            plan_model_context(&conversation, &state_two, &policy(), 9),
+            plan_model_context(&conversation, &bad_count, &policy(), 9),
             Err(ModelContextError::InvalidCheckpoint(_))
         ));
     }
@@ -3853,13 +3849,13 @@ mod tests {
         let mut ui_refs = crate::ui_references::UiReferenceState::default();
         ui_refs.observe(&conversation).unwrap();
         let mut plan = compression_plan(&conversation);
-        let before_sha = plan.covered_projection_sha256.clone();
+        let before_count = plan.covered_message_count;
         let before_json = plan.input_canonical_json.clone();
         assert!(before_json.contains("snap-1"));
         assert!(!before_json.contains("w1"));
         plan.project_with_ui_references(&conversation, &ui_refs)
             .unwrap();
-        assert_eq!(plan.covered_projection_sha256, before_sha);
+        assert_eq!(plan.covered_message_count, before_count);
         assert!(!plan.input_canonical_json.contains("snap-1"));
         let compressed_ui_msg = plan
             .input

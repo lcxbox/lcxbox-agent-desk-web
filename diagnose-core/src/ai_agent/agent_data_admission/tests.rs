@@ -106,7 +106,6 @@ impl Fixture {
         .unwrap();
         let sources = NativeModelOutputSources {
             evidence,
-            inputs,
             input_snapshot,
         };
         let mut producer = ChatMessage::agent_tool_calls(
@@ -317,14 +316,13 @@ fn matching_agent_state_cannot_hide_a_changed_persisted_producer_or_task() {
 fn native_output_must_be_accepted_in_the_same_context_before_the_durable_read_reservation() {
     let fixture = Fixture::new();
     let context = fixture.context();
-    for variant in 0..6 {
+    for variant in 0..5 {
         let mut changed = fixture.sources.clone();
         match variant {
             0 => changed.evidence.context_conversation_id = "another-root".into(),
             1 => changed.evidence.completed_at_unix_ms = 1001,
-            2 => changed.evidence.output_label_sha256 = "a".repeat(64),
-            3 => changed.inputs.clear(),
-            4 => {
+            2 => changed.input_snapshot.envelopes.clear(),
+            3 => {
                 changed.evidence.destination = DestinationIdentity::Model {
                     connection_id: "gateway".into(),
                     connection_revision: 1,

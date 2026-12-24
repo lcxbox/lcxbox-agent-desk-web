@@ -2517,12 +2517,15 @@ async fn current_goal_on(
         .filter(goal_row::Column::Status.is_not_in(["completed", "failed", "cancelled"]))
         .one(txn)
         .await?;
-    row.as_ref()
-        .map(|row| {
-            let goal = crate::agent_goal_store::decode(row)?;
-            Ok((goal.goal_id, goal.goal_revision, goal.deadline_unix_ms))
-        })
-        .transpose()
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let goal = crate::agent_goal_store::decode_boxed(&row)?;
+    Ok(Some((
+        goal.goal_id,
+        goal.goal_revision,
+        goal.deadline_unix_ms,
+    )))
 }
 
 #[allow(clippy::too_many_arguments)]

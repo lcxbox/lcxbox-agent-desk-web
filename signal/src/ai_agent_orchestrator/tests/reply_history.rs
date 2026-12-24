@@ -232,8 +232,8 @@ async fn scenario(stack_bytes: Option<usize>) {
                     .zip(&proof.input_policies.leaves)
                     .map(|(source, leaf)| {
                         (
-                            source.provenance.source_provider_id.clone(),
-                            source.provenance.source_tool_name.clone(),
+                            source.source_provider_id().to_owned(),
+                            source.source_tool_name().to_owned(),
                             leaf.as_ref().map(|value| value.contract),
                         )
                     })

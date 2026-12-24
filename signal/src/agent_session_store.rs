@@ -748,18 +748,15 @@ impl SignalAgentSessionStore {
         let new_version = old_version + 1;
         desk_diagnose_core::image_input::retain_latest_session_image(&mut session.conversation)
             .map_err(|error| internal(format!("invalid session image: {error}")))?;
-        let mut stored = session.clone();
-        desk_diagnose_core::image_input::strip_session_images(&mut stored.conversation);
-        stored.version = new_version;
-        let state_json = stored
-            .encode_json_for_storage()
+        let state_json = session
+            .encode_json_for_storage_with_version(new_version)
             .map_err(|error| internal(format!("encode agent session state: {error}")))?;
         let lease_deadline = session.turn_state.is_active().then_some(
             now + desk_agent_data_store::datetime::database_interval(
                 jiff::SignedDuration::from_secs(LEASE_TTL_SECS),
             ),
         );
-        let projection = AgentSessionProjection::from_session(&stored);
+        let projection = AgentSessionProjection::from_session(session);
         let result = apply_projection_to_update(
             agent_session::Entity::update_many()
                 .col_expr(agent_session::Column::StateJson, Expr::value(state_json))
@@ -955,14 +952,11 @@ impl SignalAgentSessionStore {
             let new_version = session.version + 1;
             desk_diagnose_core::image_input::retain_latest_session_image(&mut session.conversation)
                 .map_err(|error| internal(format!("invalid session image: {error}")))?;
-            let mut stored = session.clone();
             // Pixels persist separately as attachments. Keep the latest validated
             // image in the live turn for the next model step, but save only the
             // text projection and attachment references in session JSON.
-            desk_diagnose_core::image_input::strip_session_images(&mut stored.conversation);
-            stored.version = new_version;
-            let state_json = stored
-                .encode_json_for_storage()
+            let state_json = session
+                .encode_json_for_storage_with_version(new_version)
                 .map_err(|e| internal(format!("encode agent session state: {e}")))?;
             let lease_deadline = session.turn_state.is_active().then_some(
                 now + desk_agent_data_store::datetime::database_interval(
@@ -1969,11 +1963,9 @@ impl SessionSeam for SignalAgentSessionStore {
 
             let old_version = row.version;
             let new_version = old_version + 1;
-            let mut stored = current;
-            desk_diagnose_core::image_input::strip_session_images(&mut stored.conversation);
-            stored.version = new_version;
+            let stored = current;
             let state_json = stored
-                .encode_json_for_storage()
+                .encode_json_for_storage_with_version(new_version)
                 .map_err(|error| internal(format!("encode superseded session: {error}")))?;
             let projection = AgentSessionProjection::from_session(&stored);
             let result = apply_projection_to_update(

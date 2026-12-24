@@ -6,7 +6,7 @@ use super::super::{
     source::{derive_visible_text_policy, validate_policy},
 };
 use super::{NativeInputPolicyRegistration, SOURCE_CONTRACT_REVISION};
-use crate::model_egress::{NativeModelInputSnapshot, sink_metadata_sha256, sink_metadata_size};
+use crate::model_egress::{NativeModelInputEntry, NativeModelInputSnapshot, sink_metadata_size};
 use desk_agent_protocol::{
     ai_agent::source::{SourceUsePolicy, validate_source_id},
     data_lineage::{DataEnvelope, MAX_SOURCE_LINEAGE_BYTES},
@@ -81,7 +81,7 @@ impl NativeDerivedInputPolicy {
                 return Err("native parent policy changed its original contract");
             }
         }
-        sink_metadata_sha256(self)?;
+        sink_metadata_size(self)?;
         Ok(())
     }
 
@@ -92,11 +92,11 @@ impl NativeDerivedInputPolicy {
         Ok(())
     }
 
-    fn matches_label(&self, source: &DataEnvelope) -> Result<bool, &'static str> {
-        Ok(is_native_output_policy_source(source)
-            && self.output_envelope_id == source.envelope_id
+    fn matches_entry(&self, source: &NativeModelInputEntry) -> Result<bool, &'static str> {
+        Ok(source.is_native_output_policy_source()
+            && self.output_envelope_id == source.envelope_id()
             && source.content_sha256() == Some(self.output_digest_sha256.as_str())
-            && self.output_label_sha256 == sink_metadata_sha256(source)?)
+            && self.output_label_sha256 == source.output_label_sha256()?)
     }
 }
 
@@ -214,10 +214,10 @@ impl NativeInputPolicyGraph {
     ) -> Result<(), &'static str> {
         let parents = self.parent_index()?;
         for source in snapshot.policy_sources() {
-            if is_native_output_policy_source(source)
+            if source.is_native_output_policy_source()
                 && !parents
-                    .get(source.envelope_id.as_str())
-                    .map(|parent| parent.matches_label(source))
+                    .get(source.envelope_id())
+                    .map(|parent| parent.matches_entry(source))
                     .transpose()?
                     .unwrap_or(false)
             {
@@ -240,7 +240,7 @@ impl NativeInputPolicyGraph {
         {
             return Err("native policy changed its root snapshot");
         }
-        sink_metadata_sha256(self)?;
+        sink_metadata_size(self)?;
         let mut complete = registration.source_contract_revision == SOURCE_CONTRACT_REVISION;
         if complete {
             registration.validate_registered_leaves(snapshot)?;
@@ -259,9 +259,9 @@ impl NativeInputPolicyGraph {
             .into_iter()
             .zip(&registration.leaves)
         {
-            let parent = parents.get(source.envelope_id.as_str());
+            let parent = parents.get(source.envelope_id());
             if let Some(parent) = parent {
-                if !parent.matches_label(source)? {
+                if !parent.matches_entry(source)? {
                     return Err("native parent changed the original full label");
                 }
                 used.insert(parent.output_envelope_id.as_str());
@@ -318,7 +318,11 @@ impl NativeInputPolicyGraph {
 
 /// Summary, child, review and agent-data transformations have separate
 /// native contracts and cannot be guessed to be ordinary model outputs.
-pub fn is_native_output_policy_source(source: &DataEnvelope) -> bool {
+pub fn is_native_output_policy_source(source: &NativeModelInputEntry) -> bool {
+    source.is_native_output_policy_source()
+}
+
+pub fn is_native_output_policy_source_envelope(source: &DataEnvelope) -> bool {
     source.provenance.source_provider_id == "external-model"
         && source.provenance.source_tool_name
             == crate::model_message_labels::sources::MODEL_RESPONSE

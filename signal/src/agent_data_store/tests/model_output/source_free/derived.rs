@@ -208,7 +208,13 @@ async fn followup_archive_preserves_original_policy_through_actual_exports_and_a
                 .input_snapshot
                 .exports
                 .iter()
-                .any(|export| export.source == parent)
+                .any(|export| {
+                    export.source
+                        == desk_diagnose_core::model_egress::NativeModelInputEntry::from_envelope(
+                            &parent,
+                        )
+                        .unwrap()
+                })
         );
         assert!(
             stored

@@ -128,7 +128,7 @@ pub(crate) fn validate_on<'a>(
         }
         crate::issue_connections::check_work_on(db, &prepared.session, false, now as i64).await?;
         desk_diagnose_core::future::boxed(|| {
-            desk_agent_data_store::issue_events::supplements::verify_model_material_on(
+            desk_agent_data_store::issue_events::supplements::verify_model_material_entries_on(
                 db,
                 &prepared.session,
                 &decoded.audit.destination,
@@ -175,7 +175,6 @@ pub(crate) async fn archive_on<'a>(
     .map_err(AgentStoreError::Invalid)?;
     let sources = desk_diagnose_core::model_egress::NativeModelOutputSources {
         evidence,
-        inputs: decoded.inputs.clone(),
         input_snapshot: decoded.input_snapshot.clone(),
     };
     let input_policies =

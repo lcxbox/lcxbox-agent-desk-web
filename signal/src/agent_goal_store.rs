@@ -69,8 +69,9 @@ fn project(goal: &GoalRun) -> Result<goal_row::ActiveModel, DbErr> {
     })
 }
 
-pub(crate) fn decode(row: &goal_row::Model) -> Result<GoalRun, DbErr> {
-    let goal: GoalRun = serde_json::from_str(&row.state_json).map_err(|_| invalid())?;
+#[inline(never)]
+pub(crate) fn decode_boxed(row: &goal_row::Model) -> Result<Box<GoalRun>, DbErr> {
+    let goal: Box<GoalRun> = serde_json::from_str(&row.state_json).map_err(|_| invalid())?;
     goal.validate().map_err(|_| invalid())?;
     if row.goal_id != goal.goal_id
         || row.conversation_id != goal.conversation_id
@@ -90,6 +91,10 @@ pub(crate) fn decode(row: &goal_row::Model) -> Result<GoalRun, DbErr> {
         return Err(invalid());
     }
     Ok(goal)
+}
+
+pub(crate) fn decode(row: &goal_row::Model) -> Result<GoalRun, DbErr> {
+    decode_boxed(row).map(|goal| *goal)
 }
 
 pub(crate) async fn load_completed_on(

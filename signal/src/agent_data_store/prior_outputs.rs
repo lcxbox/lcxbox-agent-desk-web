@@ -19,7 +19,7 @@ pub(crate) fn validate_on<'a, C: ConnectionTrait + crate::config::ConfigConnecti
             .into_iter()
             .filter(|source| is_native_output_policy_source(source))
             .collect();
-        let heads = desk_agent_data_store::output_store::find_heads_by_envelopes_on(
+        let heads = desk_agent_data_store::output_store::find_heads_by_entries_on(
             db,
             &session.conversation_id,
             &native_sources,

@@ -375,7 +375,7 @@ impl AgentModelDataManifest {
                 selected.insert(envelope.envelope_id.clone());
             }
         }
-        crate::model_egress::sink_metadata_sha256(&labels)?;
+        crate::model_egress::sink_metadata_size(&labels)?;
         if selected.len() > crate::sink_authorizer::MAX_SINK_BYTES
             || self.selected_envelopes.len() != selected.len()
         {

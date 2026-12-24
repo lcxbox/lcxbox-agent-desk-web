@@ -608,7 +608,7 @@ pub async fn get_ai_agent_session(
                     message.role == desk_diagnose_core::chat::ChatRole::Assistant
                         && message.text.contains("〔来源:")
                         && message.data_envelope.as_ref().is_some_and(
-                            desk_diagnose_core::ai_agent::source_registry::is_native_output_policy_source,
+                            desk_diagnose_core::ai_agent::source_registry::is_native_output_policy_source_envelope,
                         )
                 })
                 .cloned()

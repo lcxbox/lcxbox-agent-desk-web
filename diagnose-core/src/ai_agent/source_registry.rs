@@ -17,7 +17,7 @@ pub use snapshot::{NativeInputLeafPolicy, NativeInputPolicyRegistration};
 mod derived;
 pub use derived::{
     NativeDerivedInputPolicy, NativeInputPolicyGraph, NativeInputPolicyGraphBuilder,
-    is_native_output_policy_source,
+    is_native_output_policy_source, is_native_output_policy_source_envelope,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -67,7 +67,6 @@ pub struct RegisteredSourcePolicy {
     pub source_contract_revision: u64,
     pub contract: RegisteredSourceContract,
     pub envelope_id: String,
-    pub label_sha256: String,
     pub policy: SourceUsePolicy,
 }
 
@@ -222,7 +221,6 @@ fn registration(
         source_contract_revision: original_contract_revision,
         contract,
         envelope_id: envelope.envelope_id.clone(),
-        label_sha256: crate::model_egress::sink_metadata_sha256(envelope)?,
         policy,
     })
 }

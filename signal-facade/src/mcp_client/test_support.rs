@@ -613,7 +613,6 @@ pub fn reply_artifact_for(
         output,
         NativeModelOutputSources {
             evidence,
-            inputs,
             input_snapshot: snapshot,
         },
         comment_tool_signature,

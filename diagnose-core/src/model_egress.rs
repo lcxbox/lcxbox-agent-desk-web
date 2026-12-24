@@ -26,12 +26,15 @@ pub(crate) use lineage::is_public_system_prompt;
 mod input_snapshot;
 mod issue_reply;
 mod native_output;
-pub use input_snapshot::{NativeModelInputExport, NativeModelInputSnapshot};
+pub use input_snapshot::{
+    ModelOutputInputRef, NativeModelInputEntry, NativeModelInputExport, NativeModelInputSnapshot,
+};
 pub use issue_reply::authorize_issue_delivery;
 pub(crate) use issue_reply::validate_issue_reply_messages;
 pub use lineage::{
     InvalidModelInputLineage, ModelInputLineage, is_audited_public_system_prompt,
-    model_output_message_envelope, project_model_input_lineage, validate_model_input_lineage,
+    model_output_message_envelope, project_model_input_lineage,
+    project_model_input_lineage_entries, validate_model_input_lineage,
     validate_model_output_lineage,
 };
 pub use native_output::{
@@ -338,11 +341,14 @@ impl ModelEgressPolicy {
                 let (mut exported, transformation) =
                     authorize_export(&source, &exported_id, &authorization, self.now_unix_ms)
                         .map_err(ModelEgressError::Sink)?;
-                input_exports.push(NativeModelInputExport {
-                    source_message_id: message.message_id.clone(),
-                    source: source.clone(),
-                    transformation: transformation.clone(),
-                });
+                input_exports.push(
+                    NativeModelInputExport::from_envelope(
+                        message.message_id.clone(),
+                        &source,
+                        transformation.clone(),
+                    )
+                    .map_err(|error| ModelEgressError::InvalidDerivedEnvelope(error.into()))?,
+                );
                 // Persist the identity-preserving export edge in the projected
                 // label; the original source retains its own ancestry.
                 exported.provenance.source_envelope_ids = transformation.input_envelope_ids;
@@ -504,6 +510,13 @@ impl ModelEgressPolicy {
             .map_err(|error| ModelEgressError::InvalidDerivedEnvelope(error.to_string()))?;
         Ok(envelope)
     }
+}
+
+pub(crate) fn entry_expires_by(entry: &NativeModelInputEntry, cutoff_unix_ms: u64) -> bool {
+    entry
+        .effective_retention()
+        .expires_at_unix_ms
+        .is_some_and(|expiry| expiry <= cutoff_unix_ms)
 }
 
 pub(crate) fn envelope_expires_by(envelope: &DataEnvelope, cutoff_unix_ms: u64) -> bool {
@@ -1050,7 +1063,6 @@ mod tests {
         .unwrap();
         let proof = NativeModelOutputSources {
             evidence,
-            inputs,
             input_snapshot: snapshot,
         };
         authorize_issue_delivery(&issue, &proof, &output, &turn.text, 300).unwrap();

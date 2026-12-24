@@ -59,6 +59,18 @@ impl ToolView {
     pub(crate) fn native(&self) -> bool {
         self.projection.is_some()
     }
+
+    pub(crate) fn source(&self) -> &crate::replay::SourceContextKey {
+        &self.source
+    }
+
+    pub(crate) fn response_id(&self) -> &str {
+        &self.response_id
+    }
+
+    pub(crate) fn baseline(&self) -> &str {
+        &self.baseline
+    }
 }
 
 /// Budget owned by the model response that produced a pending load call.

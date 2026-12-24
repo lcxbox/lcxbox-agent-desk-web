@@ -388,7 +388,7 @@ async fn load_conversation_history_refuses_1_byte_reservation_and_accepts_exact_
                     covered_from_message_id: "u1".into(),
                     covered_through_message_id: "u1".into(),
                     summary_omitted_through_message_id: None,
-                    covered_projection_sha256: "0".repeat(64),
+                    covered_message_count: 1,
                     summary: crate::model_context::ContextSummaryV1::default(),
                     summary_model_context_cost: 0,
                     compressor: crate::model_context::CompressorProvenanceV1::for_call(
@@ -598,7 +598,7 @@ async fn history_page_reports_accurate_remaining_calls_across_surfaces() {
                     covered_from_message_id: "u1".into(),
                     covered_through_message_id: "u1".into(),
                     summary_omitted_through_message_id: None,
-                    covered_projection_sha256: "0".repeat(64),
+                    covered_message_count: 1,
                     summary: crate::model_context::ContextSummaryV1::default(),
                     summary_model_context_cost: 0,
                     compressor: crate::model_context::CompressorProvenanceV1::for_call(

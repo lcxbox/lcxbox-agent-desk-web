@@ -676,155 +676,230 @@ async fn validate_review_subject_on(
             request_id,
             item_id,
         } => {
-            let request = session
-                .permission_requests
-                .iter()
-                .find(|request| {
-                    request.request_id == *request_id
-                        && request.input_revision == authority.input_revision
-                        && request.state
-                            == desk_diagnose_core::dynamic_run::PermissionRequestState::Pending
-                        && request.items.iter().any(|item| item.item_id == *item_id)
-                })
-                .ok_or_else(|| invalid())?;
-            crate::agent_approval_store::check_permission_target_on(txn, session, request).await?;
+            desk_diagnose_core::future::boxed(|| {
+                validate_permission_item_subject_on(txn, authority, session, request_id, item_id)
+            })
+            .await
         }
         ApprovalSource::GoalProposal { request_id } => {
-            if session_row
-                .lease_deadline
-                .is_some_and(|deadline| deadline.timestamp_millis() > now_ms)
-            {
-                return Err(invalid());
-            }
-            let row = review_row::Entity::find()
-                .filter(review_row::Column::CandidateId.eq(&authority.candidate_id))
-                .one(txn)
-                .await?
-                .ok_or_else(|| invalid())?;
-            crate::agent_approval_store::validate_goal_source_on(
-                txn,
-                session,
-                request_id,
-                &row.action_sha256,
-                now_ms as u64,
-            )
-            .await?;
+            desk_diagnose_core::future::boxed(|| {
+                validate_goal_proposal_subject_on(
+                    txn,
+                    authority,
+                    session_row,
+                    session,
+                    request_id,
+                    now_ms,
+                )
+            })
+            .await
         }
         ApprovalSource::DirectoryProposal { request_id } => {
-            let record = desk_diagnose_core::directory_review::pending(session, request_id)
-                .map_err(|_| invalid())?;
-            let row = review_row::Entity::find()
-                .filter(review_row::Column::CandidateId.eq(&authority.candidate_id))
-                .one(txn)
-                .await?
-                .ok_or_else(|| invalid())?;
-            use sha2::Digest;
-            if row.action_sha256
-                != format!(
-                    "{:x}",
-                    sha2::Sha256::digest(
-                        desk_diagnose_core::directory_review::action(session, record).as_bytes()
-                    )
+            desk_diagnose_core::future::boxed(|| {
+                validate_directory_proposal_subject_on(
+                    txn,
+                    authority,
+                    session_row,
+                    session,
+                    request_id,
                 )
-            {
-                return Err(invalid());
-            }
-            // The requesting turn ended paused on the request; `pending`
-            // checked that, and the token proves no turn was claimed since.
-            if Some(session.lease_token) != authority.source_planning_lease_token
-                || u64::try_from(session_row.lease_token).ok()
-                    != authority.source_planning_lease_token
-            {
-                return Err(invalid());
-            }
+            })
+            .await
         }
         ApprovalSource::ScheduleProposal { .. } | ApprovalSource::SkillProposal { .. } => {
-            let reference = authority.source.proposal_ref().ok_or_else(invalid)?;
-            let proposal = crate::schedule_store::review_proposal_on(txn, session, &reference)
-                .await
-                .map_err(|_| invalid())?
-                .ok_or_else(|| invalid())?;
-            proposal
-                .pending(session, now_ms as u64)
-                .map_err(|_| invalid())?;
-            let row = review_row::Entity::find()
-                .filter(review_row::Column::CandidateId.eq(&authority.candidate_id))
-                .one(txn)
-                .await?
-                .ok_or_else(|| invalid())?;
-            use sha2::Digest;
-            let action = proposal.action(session).map_err(|_| invalid())?;
-            // The proposing turn ended paused on the proposal; `pending`
-            // checked that, and the token proves no turn was claimed since.
-            if row.action_sha256 != format!("{:x}", sha2::Sha256::digest(action.as_bytes()))
-                || Some(session.lease_token) != authority.source_planning_lease_token
-                || u64::try_from(session_row.lease_token).ok()
-                    != authority.source_planning_lease_token
-            {
-                return Err(invalid());
-            }
+            desk_diagnose_core::future::boxed(|| {
+                validate_proposal_subject_on(txn, authority, session_row, session, now_ms)
+            })
+            .await
         }
         ApprovalSource::ConcreteCall { call_id, grant_id } => {
-            if !session.turn_state.is_active()
-                || Some(session.lease_token) != authority.source_planning_lease_token
-                || u64::try_from(session_row.lease_token).ok()
-                    != authority.source_planning_lease_token
-                || session_row
-                    .lease_deadline
-                    .is_none_or(|deadline| deadline.timestamp_millis() <= now_ms)
-            {
-                return Err(invalid());
-            }
-            let work = crate::entity::agent_action_item::Entity::find()
-                .filter(crate::entity::agent_action_item::Column::ActionRequestId.eq(call_id))
-                .filter(
-                    crate::entity::agent_action_item::Column::ConversationId
-                        .eq(&authority.conversation_id),
+            desk_diagnose_core::future::boxed(|| {
+                validate_concrete_call_subject_on(
+                    txn,
+                    authority,
+                    session_row,
+                    session,
+                    call_id,
+                    grant_id,
+                    now_ms,
                 )
-                .filter(crate::entity::agent_action_item::Column::ActorId.eq(&authority.actor_id))
-                .one(txn)
-                .await?
-                .ok_or_else(|| invalid())?;
-            if work.status != crate::capability_grant_store::CAPABILITY_WORK_PREPARED
-                || work.target_device_id != authority.review_device_id
-                || session.current_turn_id.as_deref() != Some(work.turn_id.as_str())
-            {
-                return Err(invalid());
-            }
-            let stored = crate::entity::agent_capability_grant::Entity::find()
-                .filter(crate::entity::agent_capability_grant::Column::GrantId.eq(grant_id))
-                .filter(
-                    crate::entity::agent_capability_grant::Column::RunId
-                        .eq(&authority.conversation_id),
-                )
-                .filter(
-                    crate::entity::agent_capability_grant::Column::ActorId.eq(&authority.actor_id),
-                )
-                .one(txn)
-                .await?
-                .ok_or_else(|| invalid())?;
-            if stored.status != crate::capability_grant_store::GRANT_STATUS_ACTIVE {
-                return Err(invalid());
-            }
-            let grant = crate::capability_grant_store::decode_grant(&stored)?;
-            if grant.actor_id != authority.actor_id
-                || grant.run_id != authority.conversation_id
-                || grant.target_device_id != authority.review_device_id
-                || grant.revoked_at_unix_ms.is_some()
-            {
-                return Err(invalid());
-            }
-            crate::agent_approval_store::current_grant_parent_on(
-                txn,
-                session,
-                &grant,
-                now_ms as u64,
-            )
-            .await?;
+            })
+            .await
         }
-
-        _ => return Err(invalid()),
+        _ => Err(invalid()),
     }
+}
+
+async fn validate_permission_item_subject_on(
+    txn: &DatabaseTransaction,
+    authority: &ReviewCallAuthority,
+    session: &PersistedAgentSession,
+    request_id: &str,
+    item_id: &str,
+) -> Result<(), DbErr> {
+    let request = session
+        .permission_requests
+        .iter()
+        .find(|request| {
+            request.request_id == request_id
+                && request.input_revision == authority.input_revision
+                && request.state == desk_diagnose_core::dynamic_run::PermissionRequestState::Pending
+                && request.items.iter().any(|item| item.item_id == item_id)
+        })
+        .ok_or_else(|| invalid())?;
+    crate::agent_approval_store::check_permission_target_on(txn, session, request).await
+}
+
+async fn validate_goal_proposal_subject_on(
+    txn: &DatabaseTransaction,
+    authority: &ReviewCallAuthority,
+    session_row: &session_row::Model,
+    session: &PersistedAgentSession,
+    request_id: &str,
+    now_ms: i64,
+) -> Result<(), DbErr> {
+    if session_row
+        .lease_deadline
+        .is_some_and(|deadline| deadline.timestamp_millis() > now_ms)
+    {
+        return Err(invalid());
+    }
+    let row = review_row::Entity::find()
+        .filter(review_row::Column::CandidateId.eq(&authority.candidate_id))
+        .one(txn)
+        .await?
+        .ok_or_else(|| invalid())?;
+    crate::agent_approval_store::validate_goal_source_on(
+        txn,
+        session,
+        request_id,
+        &row.action_sha256,
+        now_ms as u64,
+    )
+    .await
+}
+
+async fn validate_directory_proposal_subject_on(
+    txn: &DatabaseTransaction,
+    authority: &ReviewCallAuthority,
+    session_row: &session_row::Model,
+    session: &PersistedAgentSession,
+    request_id: &str,
+) -> Result<(), DbErr> {
+    let record = desk_diagnose_core::directory_review::pending(session, request_id)
+        .map_err(|_| invalid())?;
+    let row = review_row::Entity::find()
+        .filter(review_row::Column::CandidateId.eq(&authority.candidate_id))
+        .one(txn)
+        .await?
+        .ok_or_else(|| invalid())?;
+    use sha2::Digest;
+    if row.action_sha256
+        != format!(
+            "{:x}",
+            sha2::Sha256::digest(
+                desk_diagnose_core::directory_review::action(session, record).as_bytes()
+            )
+        )
+    {
+        return Err(invalid());
+    }
+    // The requesting turn ended paused on the request; `pending`
+    // checked that, and the token proves no turn was claimed since.
+    if Some(session.lease_token) != authority.source_planning_lease_token
+        || u64::try_from(session_row.lease_token).ok() != authority.source_planning_lease_token
+    {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+async fn validate_proposal_subject_on(
+    txn: &DatabaseTransaction,
+    authority: &ReviewCallAuthority,
+    session_row: &session_row::Model,
+    session: &PersistedAgentSession,
+    now_ms: i64,
+) -> Result<(), DbErr> {
+    let reference = authority.source.proposal_ref().ok_or_else(invalid)?;
+    let proposal = crate::schedule_store::review_proposal_on(txn, session, &reference)
+        .await
+        .map_err(|_| invalid())?
+        .ok_or_else(|| invalid())?;
+    proposal
+        .pending(session, now_ms as u64)
+        .map_err(|_| invalid())?;
+    let row = review_row::Entity::find()
+        .filter(review_row::Column::CandidateId.eq(&authority.candidate_id))
+        .one(txn)
+        .await?
+        .ok_or_else(|| invalid())?;
+    use sha2::Digest;
+    let action = proposal.action(session).map_err(|_| invalid())?;
+    // The proposing turn ended paused on the proposal; `pending`
+    // checked that, and the token proves no turn was claimed since.
+    if row.action_sha256 != format!("{:x}", sha2::Sha256::digest(action.as_bytes()))
+        || Some(session.lease_token) != authority.source_planning_lease_token
+        || u64::try_from(session_row.lease_token).ok() != authority.source_planning_lease_token
+    {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+async fn validate_concrete_call_subject_on(
+    txn: &DatabaseTransaction,
+    authority: &ReviewCallAuthority,
+    session_row: &session_row::Model,
+    session: &PersistedAgentSession,
+    call_id: &str,
+    grant_id: &str,
+    now_ms: i64,
+) -> Result<(), DbErr> {
+    if !session.turn_state.is_active()
+        || Some(session.lease_token) != authority.source_planning_lease_token
+        || u64::try_from(session_row.lease_token).ok() != authority.source_planning_lease_token
+        || session_row
+            .lease_deadline
+            .is_none_or(|deadline| deadline.timestamp_millis() <= now_ms)
+    {
+        return Err(invalid());
+    }
+    let work = crate::entity::agent_action_item::Entity::find()
+        .filter(crate::entity::agent_action_item::Column::ActionRequestId.eq(call_id))
+        .filter(
+            crate::entity::agent_action_item::Column::ConversationId.eq(&authority.conversation_id),
+        )
+        .filter(crate::entity::agent_action_item::Column::ActorId.eq(&authority.actor_id))
+        .one(txn)
+        .await?
+        .ok_or_else(|| invalid())?;
+    if work.status != crate::capability_grant_store::CAPABILITY_WORK_PREPARED
+        || work.target_device_id != authority.review_device_id
+        || session.current_turn_id.as_deref() != Some(work.turn_id.as_str())
+    {
+        return Err(invalid());
+    }
+    let stored = crate::entity::agent_capability_grant::Entity::find()
+        .filter(crate::entity::agent_capability_grant::Column::GrantId.eq(grant_id))
+        .filter(crate::entity::agent_capability_grant::Column::RunId.eq(&authority.conversation_id))
+        .filter(crate::entity::agent_capability_grant::Column::ActorId.eq(&authority.actor_id))
+        .one(txn)
+        .await?
+        .ok_or_else(|| invalid())?;
+    if stored.status != crate::capability_grant_store::GRANT_STATUS_ACTIVE {
+        return Err(invalid());
+    }
+    let grant = crate::capability_grant_store::decode_grant(&stored)?;
+    if grant.actor_id != authority.actor_id
+        || grant.run_id != authority.conversation_id
+        || grant.target_device_id != authority.review_device_id
+        || grant.revoked_at_unix_ms.is_some()
+    {
+        return Err(invalid());
+    }
+    crate::agent_approval_store::current_grant_parent_on(txn, session, &grant, now_ms as u64)
+        .await?;
     Ok(())
 }
 

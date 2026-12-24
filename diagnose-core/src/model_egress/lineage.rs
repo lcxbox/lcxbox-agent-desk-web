@@ -29,13 +29,44 @@ pub fn project_model_input_lineage(
         if !input.allowed_destinations.contains(&audit.destination) {
             return Err(InvalidModelInputLineage);
         }
+        let source_envelope_ids =
+            if crate::ai_agent::source_registry::is_native_output_policy_source_envelope(input)
+                && input.content_sha256().is_some()
+            {
+                Vec::new()
+            } else {
+                input.provenance.source_envelope_ids.clone()
+            };
         entries.push(ModelInputLineage {
             envelope_id: input.envelope_id.clone(),
             size_bytes: input.content.size_bytes(),
             source_provider_id: input.provenance.source_provider_id.clone(),
             source_tool_name: input.provenance.source_tool_name.clone(),
-            source_envelope_ids: input.provenance.source_envelope_ids.clone(),
+            source_envelope_ids,
             public_system_prompt: is_public_system_prompt(input),
+        });
+    }
+    validate_model_input_lineage(audit, &entries)?;
+    Ok(entries)
+}
+
+pub fn project_model_input_lineage_entries(
+    audit: &SinkProjectionAudit,
+    inputs: &[NativeModelInputEntry],
+) -> Result<Vec<ModelInputLineage>, InvalidModelInputLineage> {
+    let mut entries = Vec::with_capacity(inputs.len());
+    for input in inputs {
+        input.validate().map_err(|_| InvalidModelInputLineage)?;
+        if !input.allowed_destinations().contains(&audit.destination) {
+            return Err(InvalidModelInputLineage);
+        }
+        entries.push(ModelInputLineage {
+            envelope_id: input.envelope_id().to_owned(),
+            size_bytes: input.size_bytes(),
+            source_provider_id: input.source_provider_id().to_owned(),
+            source_tool_name: input.source_tool_name().to_owned(),
+            source_envelope_ids: input.source_envelope_ids().to_vec(),
+            public_system_prompt: input.as_full().is_some_and(is_public_system_prompt),
         });
     }
     validate_model_input_lineage(audit, &entries)?;

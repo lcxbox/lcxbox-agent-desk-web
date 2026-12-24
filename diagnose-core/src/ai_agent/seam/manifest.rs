@@ -124,7 +124,7 @@ impl AgentModelDataManifest {
                 }
             }
         }
-        crate::model_egress::sink_metadata_sha256(&selected)?;
+        crate::model_egress::sink_metadata_size(&selected)?;
         let manifest = Self {
             actor_id: session.actor_id.clone(),
             conversation_id: session.conversation_id.clone(),

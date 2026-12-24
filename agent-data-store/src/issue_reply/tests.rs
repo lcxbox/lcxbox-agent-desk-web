@@ -185,7 +185,6 @@ fn artifact_for_origin(
         output,
         NativeModelOutputSources {
             evidence,
-            inputs,
             input_snapshot: snapshot,
         },
         "b".repeat(64),

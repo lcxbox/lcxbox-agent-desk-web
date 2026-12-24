@@ -32,7 +32,12 @@ async fn archived_output_preserves_original_input_and_provenance_without_respons
     assert_eq!(stored.proof.statement_timezone, "UTC");
     assert_eq!(
         stored.proof.sources.input_snapshot.envelopes,
-        vec![proof.source_envelope.clone()]
+        vec![
+            desk_diagnose_core::model_egress::NativeModelInputEntry::from_envelope(
+                &proof.source_envelope
+            )
+            .unwrap()
+        ]
     );
     stored.proof.sources.validate(&candidate).unwrap();
     assert!(
@@ -78,15 +83,14 @@ async fn archived_output_preserves_original_input_and_provenance_without_respons
         .map(|grant| *grant.proof)
         .collect::<Vec<_>>();
     stored.proof.validate_grants(&grants).unwrap();
-    for field in 0..7 {
+    for field in 0..6 {
         let mut changed = stored.proof.as_ref().clone();
         match field {
             0 => changed.actor_input_seq += 1,
             1 => changed.input_revision += 1,
-            2 => changed.sources.inputs.clear(),
-            3 => changed.output.retention.delete_with_run = false,
-            4 => changed.sources.input_snapshot.envelopes.clear(),
-            5 => changed.input_policies.leaves.clear(),
+            2 => changed.output.retention.delete_with_run = false,
+            3 => changed.sources.input_snapshot.envelopes.clear(),
+            4 => changed.input_policies.leaves.clear(),
             _ => changed.source_set.context.source_contract_revision += 1,
         }
         assert!(changed.validate().is_err(), "field {field}");

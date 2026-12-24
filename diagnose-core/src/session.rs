@@ -26,6 +26,7 @@ pub mod management;
 pub mod steering;
 pub mod stop;
 pub mod task_control_recovery;
+mod wire;
 pub use executions::{BackgroundExecution, UnknownExecution};
 
 use std::collections::HashSet;
@@ -41,7 +42,7 @@ use crate::context_attachment::{
 use crate::model_context::{ContextNotice, MAX_CONTEXT_NOTICES, ModelContextState};
 use crate::replay::{ReplayDisposition, ReplayUnavailableReason};
 
-pub const CONVERSATION_SCHEMA_VERSION: u16 = 69;
+pub const CONVERSATION_SCHEMA_VERSION: u16 = 70;
 /// Opaque replay is bounded independently from visible transcript text.
 pub const MAX_REPLAY_ENVELOPE_BYTES: usize = 256 * 1024;
 pub const MAX_SESSION_REPLAY_BYTES: usize = 2 * 1024 * 1024;
@@ -673,7 +674,7 @@ pub struct PendingModelEvent {
 
 /// One agent conversation + session, in the shape the manager persists (and the
 /// Direct runtime keeps in memory).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PersistedAgentSession {
     /// Trusted identity retained independently of model-visible history.
     pub agent_role: crate::subagent::AgentRole,
@@ -686,46 +687,35 @@ pub struct PersistedAgentSession {
     /// kept until an owner input, goal start or goal reply is admitted. A
     /// queue or goal resume keeps it, so a service exiting after the stop
     /// continues only a request the owner made after it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stopped_at: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub main_coordination: Option<MainCoordinationLease>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub steering: Option<Box<steering::SteeringRound>>,
-    #[serde(default)]
     pub steering_phase: i64,
     /// Keep the approval group as the steering anchor until its resume turn ends.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     steering_permission_id: Option<String>,
     pub adjustment_budget_group_id: Option<String>,
     /// The work occupying a workbench's coordination slot. The work's native
     /// turn owns the lease and releases the slot as soon as it settles.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub coordinating_work: Option<String>,
     /// A main conversation's source context: the delegation group whose
     /// budget pays for its calls and under which it assigns tasks.
     pub delegation_group_id: Option<String>,
     /// The turn ended waiting for subagent updates or, in a subagent, for
     /// one of its devices.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subagent_wait: Option<crate::subagent::wait::SubAgentWait>,
     /// Presentation preference only; never used as execution authority.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub response_locale: Option<String>,
     pub conversation_id: String,
     /// Validated client continuation intent. The storage key remains the
     /// subject-namespaced `conversation_id`; this value exists so an authorized
     /// history viewer can resume a selected conversation.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_conversation_id: Option<String>,
     /// User-facing surface that created this session.
-    #[serde(default)]
     pub surface: AgentSessionSurface,
     /// Version of persisted conversation/replay/context semantics. Fresh
     /// sessions always write the current schema version. Older versions are
     /// not executed, so raise this only for an incompatible semantic change:
     /// an added `#[serde(default)]` field or a removed field stays compatible.
-    #[serde(default)]
     pub conversation_schema_version: u16,
     pub conversation: Vec<crate::chat::ChatMessage>,
     /// Owner-uploaded text attachments bound to user messages in this session.
@@ -736,58 +726,37 @@ pub struct PersistedAgentSession {
     pub ui_references: crate::ui_references::UiReferenceState,
     /// Bounded per-handle delivery evidence from the latest model request,
     /// persisted across approval pause and resume.
-    #[serde(
-        default,
-        skip_serializing_if = "crate::result_candidates::DeliveredHandles::is_empty"
-    )]
     pub(crate) delivered_handles: crate::result_candidates::DeliveredHandles,
     /// Calls from the last tool batch whose names were absent from its request.
     /// Approval can change current authority but cannot make those calls eligible.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) unadvertised_call_ids: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) tool_views: Vec<crate::native_tools::ToolView>,
     pub thinking_prefix: crate::thinking_context::ThinkingPrefixState,
     pub latest_model_context: Option<crate::thinking_context::ProviderContextObservation>,
     /// Bounded state owned by the current AI Agent user-input epoch.
     /// Permission, dispatch, work and receipt facts remain independent durable
     /// state and are not deleted when this state resets.
-    #[serde(default)]
     pub focus_epoch: crate::focus_epoch::FocusEpochState,
     /// Bounded, names-only working set for the current AI Agent input
     /// revision. Descriptors and authority are deliberately not persisted here.
-    #[serde(default)]
     pub capability_disclosure: crate::capability_disclosure::CapabilityDisclosureState,
     pub model_context_state: ModelContextState,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_usage_basis: Option<crate::context_usage::ContextUsageBasis>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "crate::prompt_cache::deserialize_observation"
-    )]
     pub cache_projection: Option<crate::prompt_cache::WireObservation>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub context_notices: Vec<ContextNotice>,
     /// User-selected context metadata and opaque ContentRefs. Raw file,
     /// terminal, Office, UI and screen bytes never enter session JSON.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub context_attachments: Vec<ContextAttachment>,
     /// First-party packages captured by the native load_skill tool, outside history.
-    #[serde(default)]
     pub skills: crate::skills::SkillState,
     /// Owner directory consent is durable security state, never model context.
-    #[serde(default)]
     pub file_scope: crate::file_scope::SessionFileScope,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub work_directory: Option<Box<crate::work_directory::Intent>>,
     /// Bounded metadata for screen pixels shown to the model/owner. Live preview
     /// bytes are stripped from every storage projection.
-    #[serde(default)]
     pub visual_evidence: Vec<desk_agent_protocol::visual_evidence::VisualEvidenceFrame>,
     /// Present after the model receives a screenshot and cleared only by a
     /// later agent step's fresh semantic/screen observation.
-    #[serde(default)]
     pub pending_visual_verification: Option<crate::visual_evidence::VisualVerificationFence>,
 
     // ---- Persistent security subject (validated each follow-up; never rebinds) ----
@@ -795,7 +764,6 @@ pub struct PersistedAgentSession {
     pub device_id: String,
     /// Device references admitted with the current agent input. These are
     /// a ceiling on device selection, independent of the turn's policy scope.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     agent_request_targets: Option<Box<AgentRequestTargets>>,
     pub scheduled_request:
         Option<Box<crate::ai_agent::scheduled_retrieval::ScheduledRequestBinding>>,
@@ -804,7 +772,6 @@ pub struct PersistedAgentSession {
     pub scheduled_owner_group_id: Option<String>,
     /// Whether the conversation served the owner's own request before a
     /// scheduled run's first claim; the binding's release restores it.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub scheduled_owner_request: bool,
     /// Authorization anchor. A change is detected at turn boundaries (recompute)
     /// and mid-turn (narrow-only intersection); see [`Self::begin_turn`].
@@ -821,105 +788,81 @@ pub struct PersistedAgentSession {
     /// What caused the current turn to be claimed. Adopted from the claim at each
     /// turn boundary, so it always reflects the in-progress turn (never a stale
     /// carry-over). Gates whether the turn may start new mutations.
-    #[serde(default)]
     pub trigger_origin: TriggerOrigin,
     /// The current request is the owner's own input. Its continuations keep
     /// it; a scheduled, goal, issue or delegated request clears it.
-    #[serde(default)]
     owner_request: bool,
     /// Whether this conversation may use the no-review approval mode, fixed
     /// when the conversation is created: a run of a scheduled task the
     /// approval AI approved cannot, and a child takes its main conversation's.
-    #[serde(default)]
     no_review_eligible: bool,
     /// The automation chain the current turn belongs to: the id of the user turn
     /// that began it. Reset to the claiming turn's id on a `User` claim; preserved
     /// on an `ExecCompletion` claim, so one chain keeps one id. A pending entry
     /// whose `chain_id` no longer equals this has been superseded by a newer user
     /// turn and is stale.
-    #[serde(default)]
     pub chain_id: String,
     /// Automation turns already spent on the current chain, reset with the chain on
     /// a `User` claim. Bounds a self-driving chain together with the configured
     /// per-chain cap.
-    #[serde(default)]
     pub automation_turns_used: u32,
     /// The demand that owns repeated-review accounting, stable over automatic resumes.
     pub review_request_turn_id: String,
     /// A direct call paused for its own approval. It has no result yet and is
     /// not reported as unclosed: nothing is running for it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub awaiting_permission: Option<Box<AwaitingPermission>>,
     /// The paused call released by its approval resume; the loop dispatches it
     /// before calling the model. From release on it is an ordinary open call.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub released_permission_call: Option<Box<AwaitingPermission>>,
     /// Set by a resume claim's release and consumed by the `begin_turn` of the
     /// same claim, so that `begin_turn` settles only a release left over from
     /// an earlier turn. Never persisted.
-    #[serde(skip)]
     pub released_in_claim: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_control_connection_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub current_request_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub current_turn_id: Option<String>,
 
     // ---- The two orthogonal machines ----
     pub turn_state: TurnState,
     /// Owner-visible terminal failure, never part of provider conversation input.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terminal_error: Option<desk_agent_protocol::AgentError>,
     /// Exact permission pause returned by this turn, never an authorization.
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub terminal_permission_request_id: Option<String>,
     /// Request the last turn paused on until an AI or owner decision; not a
     /// permission grant. See [`crate::proposal_review::DecisionPause`].
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decision_pause: Option<crate::proposal_review::DecisionPause>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner_question: Option<Box<crate::owner_question::OwnerQuestionWait>>,
     pub execution_state: ExecutionState,
     /// The most recent manual disposition. It is not execution authority and is
     /// retained separately from the provider outcome and model-visible transcript.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub manual_outcome_disposition: Option<ManualOutcomeDisposition>,
 
     /// Completed background results the model has not yet reacted to — the
     /// automation executor's durable work-list. Empty unless the automation gate
     /// added an entry on delivery; drained as the model reacts, so a session with
     /// automation off never accumulates any. See [`PendingAutoTrigger`].
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pending_auto_triggers: Vec<PendingAutoTrigger>,
     /// Delivered subagent notifications, goal wake events, and wait resolutions
     /// that have not yet been delivered to or acknowledged by the model.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pending_model_events: Vec<PendingModelEvent>,
 
     // ---- Dynamic run input ledger projection (Stage 2) ----
     /// Latest durably accepted input sequence for this run, including the initial
     /// delegated requirement and explicit child-task adjustments.
-    #[serde(default)]
     pub latest_input_seq: u64,
     /// Revision fence advanced whenever a user follow-up is durably committed.
-    #[serde(default)]
     pub input_revision: u64,
     /// Highest input sequence included in a successfully persisted model
     /// result. It may never exceed `latest_input_seq`.
-    #[serde(default)]
     pub handled_input_seq: u64,
     /// Highest append-only run event sequence allocated for this run.
-    #[serde(default)]
     pub last_event_seq: u64,
     /// Model-maintained, user-correctable UX projection. This is intentionally
     /// absent from authorization and execution-state decisions.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task_status_projection: Option<crate::dynamic_run::TaskStatusProjection>,
     /// Bounded user-facing permission requests proposed by the model. These are
     /// not grants and are never consulted by tool dispatch. A newer user input
     /// moves unresolved requests to NeedsRevalidation before it is committed.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub permission_requests: Vec<crate::dynamic_run::PermissionRequest>,
     /// Per-item decision metadata; the immutable event holds the detailed
     /// rationale. This projection lets the loop distinguish a partial denial
@@ -928,7 +871,6 @@ pub struct PersistedAgentSession {
     /// Exemption decisions of command calls that run without approval. Each
     /// is written before its call's dispatch save and belongs to a still
     /// unclosed call; storage drops it in the save that records the result.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub command_exemptions: Vec<crate::command_confirmation::CommandExemption>,
 
     /// Lease fencing token. Rotated on every claim (and on lease takeover during
@@ -939,7 +881,6 @@ pub struct PersistedAgentSession {
     /// token has since rotated, so it can never overwrite the new owner's work.
     ///
     /// [`SessionSeam::save`]: crate::seam::SessionSeam::save
-    #[serde(default)]
     pub lease_token: u64,
 
     // ---- Counting: turn-level (circuit breaker) + lifetime (audit / budget) ----
@@ -1265,6 +1206,176 @@ impl PersistedAgentSession {
         }
     }
 
+    /// Actively tombstone opaque replay payloads that are covered by every
+    /// persisted policy checkpoint and fall outside every hard protection set.
+    ///
+    /// This is deliberately separate from `replay_evictions` so `protocol_replay_fits`
+    /// only evaluates the 2 MiB storage ceiling. Call only at rollback-protected
+    /// commit boundaries (`apply_checkpoint`, `phases::save_response`).
+    #[inline(never)]
+    pub fn prune_redundant_replay_dispositions(&mut self) -> usize {
+        if self.surface != AgentSessionSurface::AiAgent {
+            return 0;
+        }
+        let entries = &self.model_context_state.entries;
+        if entries.is_empty() || entries.len() >= crate::model_context::MAX_CONTEXT_POLICY_ENTRIES {
+            return 0;
+        }
+        // Fail closed unless EVERY tracked policy entry has a checkpoint with preserve_history.
+        let mut ranges: Vec<(usize, usize)> = Vec::with_capacity(entries.len());
+        let mut active_source_keys: HashSet<&crate::replay::SourceContextKey> = HashSet::new();
+        let mut unconsumed_ids: HashSet<&str> = HashSet::new();
+        for entry in entries {
+            let Some(cp) = entry
+                .checkpoint
+                .as_ref()
+                .map(crate::model_context::ContextCheckpoint::v1)
+            else {
+                return 0;
+            };
+            if !cp.creation_policy.preserve_history {
+                return 0;
+            }
+            let Some(from_idx) = self
+                .conversation
+                .iter()
+                .position(|m| m.message_id == cp.covered_from_message_id)
+            else {
+                return 0;
+            };
+            let Some(through_idx) = self
+                .conversation
+                .iter()
+                .position(|m| m.message_id == cp.covered_through_message_id)
+            else {
+                return 0;
+            };
+            if from_idx > through_idx {
+                return 0;
+            }
+            ranges.push((from_idx, through_idx));
+            active_source_keys.insert(&cp.creation_policy.source_context_key);
+            for id in &cp.unconsumed_tool_result_ids {
+                unconsumed_ids.insert(id.as_str());
+            }
+        }
+        // Intersection of all checkpoint coverage ranges.
+        let mut common_start = 0usize;
+        let mut common_end = usize::MAX;
+        for (start, end) in ranges {
+            common_start = common_start.max(start);
+            common_end = common_end.min(end);
+        }
+        if common_start > common_end {
+            return 0;
+        }
+        // Any `tool_view` protects its response message, baseline anchor, and entire suffix.
+        let mut protected_ids: HashSet<String> = HashSet::new();
+        for view in &self.tool_views {
+            active_source_keys.insert(view.source());
+            protected_ids.insert(view.baseline().to_owned());
+            if let Some(view_idx) = self
+                .conversation
+                .iter()
+                .position(|m| m.message_id == view.response_id())
+                && view_idx <= common_end
+            {
+                if view_idx == 0 {
+                    return 0;
+                }
+                common_end = view_idx - 1;
+            }
+        }
+        if common_start > common_end {
+            return 0;
+        }
+
+        // Collect hard-protected message IDs.
+        let protected = crate::thinking_context::protected_replay_ids(self);
+        let open_calls = unclosed_tool_call_ids(&self.conversation);
+        for id in &open_calls {
+            if let Some(issuer) = self.issuing_message_id(id) {
+                protected_ids.insert(issuer.to_owned());
+            }
+        }
+        if let Some(paused) = &self.awaiting_permission
+            && !paused.issuing_message_id.is_empty()
+        {
+            protected_ids.insert(paused.issuing_message_id.clone());
+        }
+        if let Some(released) = &self.released_permission_call
+            && !released.issuing_message_id.is_empty()
+        {
+            protected_ids.insert(released.issuing_message_id.clone());
+        }
+        for id in unconsumed_ids {
+            protected_ids.insert(id.to_owned());
+            if let Some(tool_msg) = self.conversation.iter().find(|m| m.message_id == id)
+                && let Some(call_id) = tool_msg.tool_call_id.as_deref()
+                && let Some(issuer) = self.issuing_message_id(call_id)
+            {
+                protected_ids.insert(issuer.to_owned());
+            }
+        }
+
+        // Check Anthropic protected signed thinking predecessor chain.
+        let mut chain_protected = std::collections::BTreeSet::new();
+        for id in &protected {
+            chain_protected.insert(id.clone());
+        }
+        for id in &protected_ids {
+            chain_protected.insert(id.clone());
+        }
+        let protection = crate::model_context::ContextProtectionSet {
+            protected_message_ids: chain_protected,
+            protected_tool_call_ids: open_calls.into_iter().collect(),
+        };
+        if crate::thinking_context::thinking_chain_blocks_release(self, &protection, None) {
+            return 0;
+        }
+
+        let mut pruned_indices = Vec::new();
+        for index in common_start..=common_end.min(self.conversation.len().saturating_sub(1)) {
+            let message = &self.conversation[index];
+            let Some(ReplayDisposition::Present { envelope }) = &message.replay_disposition else {
+                continue;
+            };
+            // Never evict DeepSeek / OpenAI Chat reasoning_content replays.
+            if envelope.codec == crate::replay::ReplayCodec::OpenAiReasoningContent {
+                continue;
+            }
+            // Fail closed if the replay's source_context_key is not tracked by an active policy.
+            if !active_source_keys.contains(&envelope.source_context_key) {
+                continue;
+            }
+            if protected.contains(&message.message_id)
+                || protected_ids.contains(&message.message_id)
+                || crate::native_tools::replay_needed(self, index)
+            {
+                continue;
+            }
+            pruned_indices.push(index);
+        }
+
+        let mut pruned_count = 0usize;
+        for index in pruned_indices {
+            let message = &mut self.conversation[index];
+            let source_context_key = message
+                .replay_disposition
+                .as_ref()
+                .and_then(ReplayDisposition::source_context_key)
+                .cloned();
+            message.replay_disposition = Some(ReplayDisposition::Unavailable {
+                source_context_key,
+                reason: ReplayUnavailableReason::EvictedByStorageLimit,
+            });
+            self.thinking_prefix.bindings.remove(&message.message_id);
+            self.thinking_prefix.invalidated.remove(&message.message_id);
+            pruned_count += 1;
+        }
+        pruned_count
+    }
+
     /// Aliases that must survive pruning: those named by recorded calls and
     /// those of the current memory facts shown to the model.
     /// Registers aliases for the history and the stored checkpoint facts.
@@ -1332,23 +1443,25 @@ impl PersistedAgentSession {
     }
 
     pub(crate) fn protected_references(&self) -> std::collections::BTreeSet<String> {
-        let mut protected = self
-            .ui_references
-            .retained_call_aliases(&self.conversation, &self.permission_requests);
+        self.protected_references_with_ui(&self.ui_references)
+    }
+
+    pub(crate) fn protected_references_with_ui(
+        &self,
+        ui_references: &crate::ui_references::UiReferenceState,
+    ) -> std::collections::BTreeSet<String> {
+        let mut protected =
+            ui_references.retained_call_aliases(&self.conversation, &self.permission_requests);
+        protected.extend(ui_references.message_aliases(self.model_context_state.result_aliases()));
         protected.extend(
-            self.ui_references
-                .message_aliases(self.model_context_state.result_aliases()),
+            ui_references.message_aliases(self.model_context_state.checkpoint_message_ids()),
         );
         protected.extend(
-            self.ui_references
-                .message_aliases(self.model_context_state.checkpoint_message_ids()),
-        );
-        protected.extend(
-            self.ui_references
+            ui_references
                 .message_aliases(self.model_context_state.checkpoint_boundary_message_ids()),
         );
         protected.extend(
-            self.ui_references.message_aliases(
+            ui_references.message_aliases(
                 self.conversation
                     .iter()
                     .filter(|m| crate::permission_resume::is_anchor_candidate(m))
@@ -1357,7 +1470,7 @@ impl PersistedAgentSession {
         );
         if !self.owner_uploads.is_empty() {
             protected.extend(
-                self.ui_references.attachment_aliases(
+                ui_references.attachment_aliases(
                     self.owner_uploads
                         .iter()
                         .map(|upload| upload.attachment_id.as_str()),
@@ -1366,7 +1479,7 @@ impl PersistedAgentSession {
         }
         if !self.pending_model_events.is_empty() || !self.pending_auto_triggers.is_empty() {
             protected.extend(
-                self.ui_references.message_aliases(
+                ui_references.message_aliases(
                     self.pending_model_events
                         .iter()
                         .map(|event| event.message_id.as_str())
@@ -1380,7 +1493,7 @@ impl PersistedAgentSession {
         }
         if let Some(data) = &self.agent_data {
             protected.extend(
-                self.ui_references.record_aliases(
+                ui_references.record_aliases(
                     "memory_id",
                     data.current_memories
                         .iter()
@@ -1394,49 +1507,19 @@ impl PersistedAgentSession {
     /// Build a non-destructive durable projection. Provider image data is kept
     /// in the live in-memory turn for the next model call, but never enters the
     /// database/SQLite JSON at an intermediate save or crash boundary.
+    #[inline(never)]
     pub fn encode_json_for_storage(&self) -> Result<String, serde_json::Error> {
-        let mut projection = self.clone();
-        if projection.agent_role.subagent().is_some() {
-            projection
-                .ui_references
-                .observe_evidence(&projection.conversation)
-                .map_err(|error| <serde_json::Error as serde::ser::Error>::custom(error.message))?;
-        }
-        projection
-            .ui_references
-            .observe_file_history(&projection.conversation, &projection.file_scope)
-            .map_err(|error| <serde_json::Error as serde::ser::Error>::custom(error.message))?;
-        let sources = projection
-            .conversation
-            .iter()
-            .map(|message| message.message_id.clone())
-            .collect();
-        let protected = projection.protected_references();
-        projection
-            .ui_references
-            .retain_sources(&sources, &protected);
-        projection
-            .thinking_prefix
-            .bindings
-            .retain(|id, _| sources.contains(id));
-        projection
-            .thinking_prefix
-            .invalidated
-            .retain(|id| sources.contains(id));
-        projection.enforce_replay_storage_limits();
-        // A call's exemption record leaves storage with the save that records
-        // the call's result.
-        if !projection.command_exemptions.is_empty() {
-            let open = unclosed_tool_call_ids(&projection.conversation);
-            let exemptions = std::mem::take(&mut projection.command_exemptions);
-            projection.command_exemptions = exemptions
-                .into_iter()
-                .filter(|record| projection.exemption_is_open(record, &open))
-                .collect();
-        }
-        crate::image_input::strip_session_images(&mut projection.conversation);
-        crate::visual_evidence::strip_previews(&mut projection.visual_evidence);
-        serde_json::to_string(&projection)
+        self.encode_json_for_storage_with_version(self.version)
+    }
+
+    /// Same zero-clone durable projection as [`Self::encode_json_for_storage`],
+    /// substituting `version` without cloning the session in host save paths.
+    #[inline(never)]
+    pub fn encode_json_for_storage_with_version(
+        &self,
+        version: i64,
+    ) -> Result<String, serde_json::Error> {
+        wire::encode_storage(self, version)
     }
 
     /// Decode the persisted envelope with an explicit legacy-v0 upgrade. Unknown
@@ -1461,9 +1544,9 @@ impl PersistedAgentSession {
             has_visual_verification,
             ..
         } = envelope;
-        // Decode the typed session directly from JSON. Deserializing the owned
-        // Value adds large nested visitor frames to approval/execution polls.
-        let session: Box<Self> = serde_json::from_str(input)?;
+        // Decode the typed session in two non-inlined phases so serde's visitor
+        // frame is popped before `PersistedAgentSession` is constructed/hydrated.
+        let session = wire::decode_boxed_json_wire(input)?;
         if session.main_coordination.as_ref().is_some_and(|lease| {
             session.surface != AgentSessionSurface::AiAgent
                 || !session.agent_role.is_main()

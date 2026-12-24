@@ -111,7 +111,7 @@ pub(crate) fn load_on<'a, C: ConnectionTrait>(
             let Some(output) = message
                 .data_envelope
                 .as_ref()
-                .filter(|output| is_native_output_policy_source(output))
+                .filter(|output| is_native_output_policy_source_envelope(output))
             else {
                 continue;
             };

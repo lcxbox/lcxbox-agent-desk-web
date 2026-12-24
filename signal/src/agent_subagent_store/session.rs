@@ -55,21 +55,18 @@ pub(crate) async fn write_child_session_on(
     now: sea_orm::prelude::DateTimeUtc,
 ) -> Result<i64, DbErr> {
     let version = session.version.checked_add(1).ok_or_else(|| invalid())?;
-    let mut stored = session.clone();
-    desk_diagnose_core::image_input::retain_latest_session_image(&mut stored.conversation)
-        .map_err(|_| invalid())?;
-    desk_diagnose_core::image_input::strip_session_images(&mut stored.conversation);
-    stored.version = version;
     let deadline = session.turn_state.is_active().then_some(
         now + desk_agent_data_store::datetime::database_interval(jiff::SignedDuration::from_secs(
             90,
         )),
     );
-    let projection = crate::agent_session_store::AgentSessionProjection::from_session(&stored);
+    let projection = crate::agent_session_store::AgentSessionProjection::from_session(session);
     let changed = crate::agent_session_store::apply_projection_to_update(
         session_row::Entity::update_many()
             .set(session_row::ActiveModel {
-                state_json: Set(stored.encode_json_for_storage().map_err(|_| invalid())?),
+                state_json: Set(session
+                    .encode_json_for_storage_with_version(version)
+                    .map_err(|_| invalid())?),
                 version: Set(version),
                 lease_deadline: Set(deadline),
                 updated_at: Set(now),

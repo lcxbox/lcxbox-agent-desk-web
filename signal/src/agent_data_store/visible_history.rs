@@ -17,7 +17,7 @@ use desk_diagnose_core::{
         data_access::eligible_origin,
         output_archive::ArchivedAgentOutput,
         source::{HistoryCapture, HistorySourceDirectory},
-        source_registry::is_native_output_policy_source,
+        source_registry::is_native_output_policy_source_envelope,
     },
     chat::{ChatMessage, ChatRole},
     session::PersistedAgentSession,
@@ -321,7 +321,7 @@ pub(crate) async fn prepare_reusing_on<'a>(
         let Some(output) = message
             .data_envelope
             .as_ref()
-            .filter(|label| is_native_output_policy_source(label))
+            .filter(|label| is_native_output_policy_source_envelope(label))
         else {
             continue;
         };

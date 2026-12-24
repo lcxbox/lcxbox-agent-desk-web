@@ -3021,6 +3021,7 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                             sink.on_answer_committed(&turn.text);
                             return Ok(Some(LoopOutcome::DecisionRequested { pause }));
                         }
+                        staged.prune_redundant_replay_dispositions();
                         deps.session_seam.save_response(&mut staged, &seen).await?;
                         std::mem::swap(session, &mut staged);
                         drop(staged);

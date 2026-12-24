@@ -67,7 +67,7 @@ pub fn authorize_issue_delivery(
         .validate(output)
         .map_err(|error| ModelEgressError::InvalidDerivedEnvelope(error.into()))?;
     let inputs = &sources.input_snapshot.envelopes;
-    if !matches!(inputs.as_slice(), [instruction, _, ..]
+    if !matches!(inputs.as_slice(), [NativeModelInputEntry::Full(instruction), _, ..]
         if is_issue_reply_instruction(instruction) && is_public_system_prompt(instruction))
     {
         return Err(ModelEgressError::InvalidPolicy(
@@ -75,12 +75,12 @@ pub fn authorize_issue_delivery(
         ));
     }
     for input in inputs {
-        if !input.allowed_destinations.contains(issue) {
+        if !input.allowed_destinations().contains(issue) {
             return Err(ModelEgressError::Sink(
                 SinkAuthorizationError::DestinationNotAllowed,
             ));
         }
-        if envelope_expires_by(input, now_unix_ms) {
+        if entry_expires_by(input, now_unix_ms) {
             return Err(ModelEgressError::Sink(
                 SinkAuthorizationError::ExpiredEnvelope,
             ));

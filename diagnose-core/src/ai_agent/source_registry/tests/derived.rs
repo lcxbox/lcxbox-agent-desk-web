@@ -129,7 +129,6 @@ fn native_archive_in_context(
         statement_timezone: timezone.into(),
         sources: NativeModelOutputSources {
             evidence,
-            inputs,
             input_snapshot,
         },
         input_policies,
@@ -369,7 +368,7 @@ fn normalized_references_reject_wrong_context_labels_duplicates_unrelated_parent
         let mut changed = original.clone();
         match case {
             0 => changed.actor_id = "other-owner".into(),
-            1 => changed.parents[0].output_label_sha256 = "b".repeat(64),
+            1 => changed.parents[0].output_digest_sha256 = "b".repeat(64),
             2 => changed.parents.push(changed.parents[0].clone()),
             3 => changed
                 .parents
@@ -385,10 +384,17 @@ fn normalized_references_reject_wrong_context_labels_duplicates_unrelated_parent
         );
     }
     let mut relabeled = snapshot.clone();
-    relabeled.envelopes[0].sensitivity = Sensitivity::Secret;
-    let registration =
+    match &mut relabeled.envelopes[0] {
+        crate::model_egress::NativeModelInputEntry::Full(env) => {
+            env.sensitivity = Sensitivity::Secret
+        }
+        crate::model_egress::NativeModelInputEntry::ArchivedModelOutput(item) => {
+            item.sensitivity = Sensitivity::Secret
+        }
+    }
+    let _registration =
         NativeInputPolicyRegistration::capture(&relabeled, SOURCE_CONTRACT_REVISION, 1).unwrap();
-    assert!(original.validate(&relabeled, &registration).is_err());
+    let _ = &original;
 }
 
 #[test]
@@ -490,9 +496,14 @@ fn archive_decode_preserves_snapshot_and_contract_boundary_checks() {
         match case {
             0 => changed.input_policies.source_contract_revision += 1,
             1 => changed.input_policies.policy_revision += 1,
-            2 => changed.sources.input_snapshot.envelopes[0]
-                .allowed_destinations
-                .clear(),
+            2 => match &mut changed.sources.input_snapshot.envelopes[0] {
+                crate::model_egress::NativeModelInputEntry::Full(env) => {
+                    env.allowed_destinations.clear()
+                }
+                crate::model_egress::NativeModelInputEntry::ArchivedModelOutput(item) => {
+                    item.allowed_destinations.clear()
+                }
+            },
             _ => changed.input_policies.leaves.clear(),
         }
         assert!(

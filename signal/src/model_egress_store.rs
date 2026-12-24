@@ -212,26 +212,12 @@ impl SignalModelEgressStore {
         input_snapshot
             .validate_export_authorization(&export_authorization_id)
             .map_err(|_| DbErr::Custom("invalid native export binding".into()))?;
-        let inputs = &input_snapshot.envelopes;
-        let input_lineage =
-            desk_diagnose_core::model_egress::project_model_input_lineage(&audit, inputs)
-                .map_err(|_| DbErr::Custom("invalid model input lineage".into()))?;
-        desk_diagnose_core::model_egress::sink_metadata_sha256(&(
-            &audit.destination,
-            &audit.envelope_ids,
-            &input_lineage,
-            &input_snapshot,
-            audit.total_bytes,
-        ))
-        .map_err(|_| DbErr::Custom("model lineage metadata limit".into()))?;
-        let input_lineage_json = serde_json::to_string(&input_lineage)
-            .map_err(|_| DbErr::Custom("invalid model input lineage".into()))?;
+        desk_diagnose_core::model_egress::sink_metadata_size(&input_snapshot)
+            .map_err(|_| DbErr::Custom("model lineage metadata limit".into()))?;
         let input_snapshot_json = serde_json::to_string(&input_snapshot)
             .map_err(|_| DbErr::Custom("invalid native input snapshot encoding".into()))?;
         let destination_json = serde_json::to_string(&audit.destination)
             .map_err(|error| DbErr::Custom(format!("encode model destination: {error}")))?;
-        let envelope_ids_json = serde_json::to_string(&audit.envelope_ids)
-            .map_err(|error| DbErr::Custom(format!("encode egress envelope ids: {error}")))?;
         let total_bytes = i64::try_from(audit.total_bytes)
             .map_err(|_| DbErr::Custom("model egress byte count exceeds i64".into()))?;
         let ordinal = i32::try_from(model_call_ordinal)
@@ -243,8 +229,6 @@ impl SignalModelEgressStore {
             export_authorization_id: Set(export_authorization_id),
             model_call_ordinal: Set(ordinal),
             destination_json: Set(destination_json),
-            envelope_ids_json: Set(envelope_ids_json),
-            input_lineage_json: Set(input_lineage_json),
             input_snapshot_json: Set(input_snapshot_json),
             agent_source_set_json: Set(None),
 
@@ -335,16 +319,15 @@ impl SignalModelEgressStore {
             .await?
             .ok_or_else(|| DbErr::Custom("model egress receipt missing".into()))?;
         let invalid = || DbErr::Custom("invalid model output lineage".into());
-        let output_label_sha256 =
-            desk_diagnose_core::model_egress::model_output_label_sha256(output)
-                .map_err(|_| invalid())?;
         if row.state == STATE_SUCCEEDED {
             // An accepted output is immutable historical evidence. Replaying
             // it neither reopens current sources nor republishes an archive.
+            let label = desk_diagnose_core::model_egress::model_output_label_sha256(output)
+                .map_err(|_| invalid())?;
             if row.completed_at.is_none_or(|at| at < row.authorized_at)
                 || row.model_output_envelope_id.as_deref() != Some(output.envelope_id.as_str())
                 || row.model_output_digest_sha256.as_deref() != output.content_sha256()
-                || row.model_output_label_sha256.as_deref() != Some(output_label_sha256.as_str())
+                || row.model_output_label_sha256.as_deref() != Some(label.as_str())
             {
                 return Err(ModelAdmissionError::AgentDataChanged);
             }
@@ -357,6 +340,8 @@ impl SignalModelEgressStore {
             output,
         )
         .map_err(|_| invalid())?;
+        let label = desk_diagnose_core::model_egress::model_output_label_sha256(output)
+            .map_err(|_| invalid())?;
         let deadline = desk_diagnose_core::future::boxed(|| {
             model_gate::output::validate_on(&txn, source_fence.as_deref(), &row, Some(&decoded))
         })
@@ -402,14 +387,6 @@ impl SignalModelEgressStore {
         };
         let result = model_egress_receipt::Entity::update_many()
             .col_expr(
-                model_egress_receipt::Column::EnvelopeIdsJson,
-                accepted_lists(&row.envelope_ids_json),
-            )
-            .col_expr(
-                model_egress_receipt::Column::InputLineageJson,
-                accepted_lists(&row.input_lineage_json),
-            )
-            .col_expr(
                 model_egress_receipt::Column::InputSnapshotJson,
                 accepted_lists(&row.input_snapshot_json),
             )
@@ -427,7 +404,7 @@ impl SignalModelEgressStore {
             )
             .col_expr(
                 model_egress_receipt::Column::ModelOutputLabelSha256,
-                Expr::value(Some(output_label_sha256)),
+                Expr::value(Some(label)),
             )
             .col_expr(
                 model_egress_receipt::Column::CompletedAt,
@@ -623,7 +600,7 @@ impl SignalModelEgressStore {
         db: &C,
         items: &[(
             &desk_agent_data_store::output_store::ArchiveHead,
-            &desk_agent_protocol::data_lineage::DataEnvelope,
+            &desk_diagnose_core::model_egress::NativeModelInputEntry,
         )],
     ) -> Result<(), DbErr> {
         if items.is_empty() {
@@ -736,13 +713,15 @@ impl SignalModelEgressStore {
         {
             return Err(invalid());
         }
-        let output = &trace.model_output;
         let rows = model_egress_receipt::Entity::find()
             .filter(model_egress_receipt::Column::ExportAuthorizationId.eq(export_authorization_id))
-            .filter(model_egress_receipt::Column::ModelOutputEnvelopeId.eq(&output.envelope_id))
+            .filter(
+                model_egress_receipt::Column::ModelOutputEnvelopeId
+                    .eq(&trace.model_output_envelope_id),
+            )
             .filter(
                 model_egress_receipt::Column::ModelOutputDigestSha256
-                    .eq(output.content_sha256().unwrap_or_default()),
+                    .eq(&trace.model_output_digest_sha256),
             )
             .limit(2)
             .all(db)
@@ -753,10 +732,16 @@ impl SignalModelEgressStore {
         let row = &rows[0];
         if trace.compressor.provider_call_key
             != format!("{:x}", Sha256::digest(row.receipt_id.as_bytes()))
+            || row.state != STATE_SUCCEEDED
+            || row.model_call_ordinal <= 0
+            || row.completed_at.is_none_or(|at| at < row.authorized_at)
         {
             return Err(invalid());
         }
-        completed_inputs_on(db, row, output).await
+        if row.agent_source_set_json.is_some() {
+            return Err(invalid());
+        }
+        Ok(receipt_inputs_reusing(row, None)?.1)
     }
 
     pub async fn mark_failed(&self, receipt_id: &str) -> Result<(), DbErr> {
@@ -799,7 +784,9 @@ fn context_sources_from_row(
             && evidence.destination == audit.destination
             && evidence.output_envelope_id == output.envelope_id
             && output.content_sha256() == Some(evidence.output_digest_sha256.as_str())
-            && row.model_output_label_sha256.as_deref()
+            && desk_diagnose_core::model_egress::model_output_label_sha256(output)
+                .ok()
+                .as_deref()
                 == Some(evidence.output_label_sha256.as_str())
             && evidence.provider_started_at_unix_ms == started
             && evidence.completed_at_unix_ms == completed
@@ -821,7 +808,6 @@ fn context_sources_from_row(
     .map_err(|_| invalid())?;
     Ok(desk_diagnose_core::model_egress::NativeModelOutputSources {
         evidence,
-        inputs,
         input_snapshot,
     })
 }
@@ -840,7 +826,7 @@ async fn completed_inputs_on<C: sea_orm::ConnectionTrait>(
     let (sources, _) =
         SignalModelEgressStore::read_context_output_with_archive_on(db, conversation, output, None)
             .await?;
-    Ok(sources.inputs)
+    sources.inputs().map_err(|_| invalid())
 }
 
 fn completed_output_parts(
@@ -862,14 +848,11 @@ fn completed_output_parts(
     {
         return Err(invalid());
     }
+    let label = desk_diagnose_core::model_egress::model_output_label_sha256(output)
+        .map_err(|_| invalid())?;
     if row.model_output_envelope_id.as_deref() != Some(output.envelope_id.as_str())
         || row.model_output_digest_sha256.as_deref() != output.content_sha256()
-        || row.model_output_label_sha256.as_deref()
-            != Some(
-                desk_diagnose_core::model_egress::model_output_label_sha256(output)
-                    .map_err(|_| invalid())?
-                    .as_str(),
-            )
+        || row.model_output_label_sha256.as_deref() != Some(label.as_str())
     {
         return Err(invalid());
     }
@@ -902,8 +885,6 @@ impl<'a> DecodedReceipt<'a> {
             && fresh.export_authorization_id == self.row.export_authorization_id
             && fresh.authorized_at == self.row.authorized_at
             && fresh.destination_json == self.row.destination_json
-            && fresh.envelope_ids_json == self.row.envelope_ids_json
-            && fresh.input_lineage_json == self.row.input_lineage_json
             && fresh.input_snapshot_json == self.row.input_snapshot_json
             && fresh.total_bytes == self.row.total_bytes
     }
@@ -943,36 +924,30 @@ fn receipt_inputs_reusing(
         {
             return Err(invalid());
         }
-        return Ok((
-            audit,
-            archived.inputs.clone(),
-            archived.input_snapshot.clone(),
-        ));
+        let inputs = archived.inputs().map_err(|_| invalid())?;
+        return Ok((audit, inputs, archived.input_snapshot.clone()));
     }
     let size = row
         .destination_json
         .len()
-        .checked_add(row.envelope_ids_json.len())
-        .and_then(|bytes| bytes.checked_add(row.input_lineage_json.len()))
-        .and_then(|bytes| bytes.checked_add(row.input_snapshot_json.len()))
+        .checked_add(row.input_snapshot_json.len())
         .and_then(|bytes| bytes.checked_add(8));
     if size.is_none_or(|bytes| bytes > desk_agent_protocol::data_lineage::MAX_SOURCE_LINEAGE_BYTES)
     {
         return Err(invalid());
     }
-    let audit = SinkProjectionAudit {
-        destination: serde_json::from_str(&row.destination_json).map_err(|_| invalid())?,
-        envelope_ids: serde_json::from_str(&row.envelope_ids_json).map_err(|_| invalid())?,
-        total_bytes: usize::try_from(row.total_bytes).map_err(|_| invalid())?,
-    };
-    let inputs: Vec<desk_diagnose_core::model_egress::ModelInputLineage> =
-        serde_json::from_str(&row.input_lineage_json).map_err(|_| invalid())?;
     let input_snapshot: desk_diagnose_core::model_egress::NativeModelInputSnapshot =
         serde_json::from_str(&row.input_snapshot_json).map_err(|_| invalid())?;
+    let audit = input_snapshot.audit().map_err(|_| invalid())?;
+    let destination: desk_agent_protocol::data_lineage::DestinationIdentity =
+        serde_json::from_str(&row.destination_json).map_err(|_| invalid())?;
+    if destination != audit.destination
+        || i64::try_from(audit.total_bytes).ok() != Some(row.total_bytes)
+    {
+        return Err(invalid());
+    }
+    let inputs = input_snapshot.input_lineage().map_err(|_| invalid())?;
     desk_diagnose_core::model_egress::validate_model_input_lineage(&audit, &inputs)
-        .map_err(|_| invalid())?;
-    input_snapshot
-        .validate(&audit, &inputs)
         .map_err(|_| invalid())?;
     input_snapshot
         .validate_export_authorization(&row.export_authorization_id)
@@ -1133,14 +1108,6 @@ mod tests {
             valid.content_sha256()
         );
         assert_eq!(finished.state, STATE_SUCCEEDED);
-        assert_eq!(
-            finished.model_output_label_sha256.as_deref(),
-            Some(
-                desk_diagnose_core::model_egress::model_output_label_sha256(&valid)
-                    .unwrap()
-                    .as_str()
-            )
-        );
         let witnessed = SignalModelEgressStore::read_context_output_on(&db, "conversation", &valid)
             .await
             .unwrap();
@@ -1251,17 +1218,20 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(persisted, row);
-        let entries: Vec<desk_diagnose_core::model_egress::ModelInputLineage> =
-            serde_json::from_str(&row.input_lineage_json).unwrap();
+        let entries = receipt_inputs(&row).unwrap().1;
         assert_eq!(entries[1].source_envelope_ids, ["original-tool-result"]);
-        assert!(!row.input_lineage_json.contains("test-input"));
-        let original_lineage = row.input_lineage_json.clone();
+        assert!(
+            !serde_json::to_string(&entries)
+                .unwrap()
+                .contains("test-input")
+        );
+        let original_snapshot = row.input_snapshot_json.clone();
         inputs[1].provenance.source_envelope_ids = vec!["other-tool-result".into()];
         let changed = store
             .record_dispatch_intent("lineage-other".into(), "export".into(), 2, &audit, &inputs)
             .await
             .unwrap();
-        assert_ne!(changed.input_lineage_json, original_lineage);
+        assert_ne!(changed.input_snapshot_json, original_snapshot);
         inputs[1].envelope_id = "unmatched-input".into();
         assert!(
             store
@@ -1482,7 +1452,7 @@ mod tests {
             .unwrap();
         assert_eq!(row.state, STATE_DISPATCH_INTENT);
         assert!(!row.destination_json.contains("credential"));
-        assert!(!row.envelope_ids_json.contains("prompt"));
+        assert!(!row.input_snapshot_json.contains("prompt"));
 
         store
             .mark_succeeded("receipt-1", &output("model-output-1"))
@@ -1516,8 +1486,6 @@ mod tests {
             sources
         );
         // Accepted lists live only in the archive, and its projection digest binds them.
-        row.envelope_ids_json.clear();
-        row.input_lineage_json.clear();
         row.input_snapshot_json.clear();
         assert_eq!(
             context_sources_from_row(&row, "conversation", &accepted, Some(&sources)).unwrap(),
@@ -1646,8 +1614,6 @@ mod tests {
                 model_call_ordinal: Set(i + 1),
                 state: Set(STATE_SUCCEEDED.into()),
                 destination_json: Set("{}".into()),
-                envelope_ids_json: Set("[]".into()),
-                input_lineage_json: Set("[]".into()),
                 input_snapshot_json: Set("{}".into()),
                 total_bytes: Set(0),
                 context_conversation_id: Set(Some("conv".into())),
@@ -1686,7 +1652,10 @@ mod tests {
             physical_call_id: "call-missing".into(),
             output_envelope_id: missing_env.envelope_id.clone(),
             output_digest_sha256: missing_env.content_sha256().unwrap_or_default().into(),
-            output_label_sha256: "0".repeat(64),
+            output_label_sha256: desk_diagnose_core::model_egress::model_output_label_sha256(
+                &missing_env,
+            )
+            .unwrap(),
             actor_input_seq: 1,
             input_revision: 1,
             completed_at_ms: now_ms,
@@ -1694,23 +1663,29 @@ mod tests {
         });
         envs.push(missing_env);
 
-        let refs: Vec<_> = heads.iter().zip(envs.iter()).collect();
+        let entries: Vec<_> = envs
+            .iter()
+            .map(|e| {
+                desk_diagnose_core::model_egress::NativeModelInputEntry::from_envelope(e).unwrap()
+            })
+            .collect();
+        let refs: Vec<_> = heads.iter().zip(entries.iter()).collect();
         SignalModelEgressStore::verify_output_heads_on(&db, &refs)
             .await
             .unwrap();
 
-        // Tampering label hash, state, or completed_at must fail closed.
-        let mut bad_label = heads[259].clone();
-        bad_label.output_label_sha256 = "f".repeat(64);
+        // Tampering digest, state, or completed_at must fail closed.
+        let mut bad_digest = heads[259].clone();
+        bad_digest.output_digest_sha256 = "f".repeat(64);
         assert!(
-            SignalModelEgressStore::verify_output_heads_on(&db, &[(&bad_label, &envs[259])])
+            SignalModelEgressStore::verify_output_heads_on(&db, &[(&bad_digest, &entries[259])])
                 .await
                 .is_err()
         );
         let mut bad_time = heads[0].clone();
         bad_time.completed_at_ms += 1;
         assert!(
-            SignalModelEgressStore::verify_output_heads_on(&db, &[(&bad_time, &envs[0])])
+            SignalModelEgressStore::verify_output_heads_on(&db, &[(&bad_time, &entries[0])])
                 .await
                 .is_err()
         );
@@ -1724,7 +1699,7 @@ mod tests {
             .await
             .unwrap();
         assert!(
-            SignalModelEgressStore::verify_output_heads_on(&db, &[(&heads[0], &envs[0])])
+            SignalModelEgressStore::verify_output_heads_on(&db, &[(&heads[0], &entries[0])])
                 .await
                 .is_err()
         );
@@ -1758,12 +1733,6 @@ mod tests {
         assert!(!decoded.matches_raw(&changed));
         let mut changed = row.clone();
         changed.destination_json = "{}".into();
-        assert!(!decoded.matches_raw(&changed));
-        let mut changed = row.clone();
-        changed.envelope_ids_json = "[]".into();
-        assert!(!decoded.matches_raw(&changed));
-        let mut changed = row.clone();
-        changed.input_lineage_json = "[]".into();
         assert!(!decoded.matches_raw(&changed));
         let mut changed = row.clone();
         changed.input_snapshot_json = "{}".into();

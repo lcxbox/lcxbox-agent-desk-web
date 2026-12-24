@@ -133,7 +133,9 @@ async fn write_on(
                     && m.purpose == MemoryUsePurpose::BodyRead
             });
         }
-        for label in &labels {
+        let full_labels: Vec<&desk_agent_protocol::data_lineage::DataEnvelope> =
+            labels.iter().filter_map(|label| label.as_full()).collect();
+        for label in &full_labels {
             if label.provenance.source_provider_id == "agent-conversation-snapshot" {
                 let read = super::projection::load_conversation_snapshot_on(
                     db,
@@ -236,6 +238,8 @@ async fn write_on(
 
     let mut originals: Vec<shared::sources::MemorySourceRows> = Vec::new();
     let mut retained = Vec::new();
+    let full_labels: Vec<&desk_agent_protocol::data_lineage::DataEnvelope> =
+        labels.iter().filter_map(|label| label.as_full()).collect();
     for reference in refs {
         if originals
             .iter()
@@ -247,7 +251,7 @@ async fn write_on(
             db,
             context,
             &reference,
-            &labels,
+            &full_labels,
             fence.observed_version(&reference.id),
             &state,
         )

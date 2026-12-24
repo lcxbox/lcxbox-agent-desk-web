@@ -2,7 +2,7 @@
 //! This contains no answer/tool body and grants no source access or native I/O.
 
 use super::native_export::{AgentDataExportAuthorization, AgentNativeSourceSet};
-use crate::model_egress::{NativeModelOutputSources, sink_metadata_sha256};
+use crate::model_egress::{NativeModelOutputSources, sink_metadata_size};
 use desk_agent_protocol::data_lineage::DataEnvelope;
 use serde::{Deserialize, Serialize};
 
@@ -52,8 +52,8 @@ impl ArchivedAgentOutput {
         }) {
             return Err("archived native output has an invalid causal parent");
         }
-        self.source_set
-            .validate_input_lineage(&self.sources.inputs)?;
+        let inputs = self.sources.inputs()?;
+        self.source_set.validate_input_lineage(&inputs)?;
         let evidence = &self.sources.evidence;
         if evidence.physical_call_id != self.source_set.physical_call_id
             || evidence.context_conversation_id != self.source_set.consumer_conversation_id
@@ -77,7 +77,7 @@ impl ArchivedAgentOutput {
         {
             return Err("invalid archived agent output bindings");
         }
-        sink_metadata_sha256(self)?;
+        sink_metadata_size(self)?;
         Ok(())
     }
 
@@ -94,11 +94,6 @@ impl ArchivedAgentOutput {
             return Err("archived agent output changed its original owner input");
         }
         Ok(())
-    }
-
-    /// Hash an already validated archive without repeating its structural checks.
-    pub fn fingerprint(&self) -> Result<String, &'static str> {
-        sink_metadata_sha256(self)
     }
 
     pub fn decode(raw: &str) -> Result<Self, &'static str> {

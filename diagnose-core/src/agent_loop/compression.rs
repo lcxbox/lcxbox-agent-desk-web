@@ -150,7 +150,7 @@ pub(super) async fn apply_checkpoint(
                 &plan.policy.source_context_key,
                 &plan.covered_from_message_id,
                 &plan.covered_through_message_id,
-                &plan.covered_projection_sha256,
+                plan.covered_message_count,
                 &plan.summary_omitted_through_message_id,
             ))
             .map_err(|_| crate::subagent::invalid("compression identity cannot be encoded"))?
@@ -568,6 +568,7 @@ pub(super) async fn apply_checkpoint(
     let previous_references = session.ui_references.clone();
     let previous_conversation = session.conversation.clone();
     let previous_disclosure = session.capability_disclosure.clone();
+    let previous_thinking_prefix = session.thinking_prefix.clone();
     let covered_from = plan.covered_from_message_id.clone();
     let covered_through = plan.covered_through_message_id.clone();
     session.model_context_state = next_state;
@@ -577,6 +578,7 @@ pub(super) async fn apply_checkpoint(
             &covered_from,
             &covered_through,
         )?;
+        session.prune_redundant_replay_dispositions();
         session
             .ui_references
             .register_message_ids(session.model_context_state.checkpoint_message_ids())?;
@@ -605,6 +607,7 @@ pub(super) async fn apply_checkpoint(
         session.ui_references = previous_references;
         session.conversation = previous_conversation;
         session.capability_disclosure = previous_disclosure;
+        session.thinking_prefix = previous_thinking_prefix;
         return Err(error);
     }
     if let Some(observation) = &mut session.latest_model_context {
@@ -624,6 +627,7 @@ pub(super) async fn apply_checkpoint(
         session.latest_model_context = previous_observation;
         session.conversation = previous_conversation;
         session.capability_disclosure = previous_disclosure;
+        session.thinking_prefix = previous_thinking_prefix;
         return Err(report_context_compression_failure(
             deps.model,
             FailureKind::StaleContext,

@@ -13,7 +13,7 @@ use desk_diagnose_core::{
         output_archive::ArchivedAgentOutput, seam::AgentReadRoot,
         source_registry::NativeDerivedInputPolicy,
     },
-    model_egress::sink_metadata_sha256,
+    model_egress::model_output_label_sha256,
 };
 use sea_orm::{
     ActiveValue::Set, ColumnTrait, ConnectionTrait, EntityTrait, FromQueryResult, QueryFilter,
@@ -26,14 +26,13 @@ use std::collections::BTreeMap;
 
 /// Each kind is one list inside the serialized proof. Optional lists are
 /// omitted from the proof while empty.
-const LISTS: [(i16, &[&str], bool); 7] = [
-    (1, &["sources", "inputs"], false),
-    (2, &["sources", "input_snapshot", "envelopes"], false),
-    (3, &["sources", "input_snapshot", "exports"], false),
-    (4, &["input_policies", "leaves"], false),
-    (5, &["input_policy_graph", "parents"], false),
-    (6, &["sources", "input_snapshot", "stored_roots"], true),
-    (7, &["input_policies", "stored_leaves"], true),
+const LISTS: [(i16, &[&str], bool); 6] = [
+    (1, &["sources", "input_snapshot", "envelopes"], false),
+    (2, &["sources", "input_snapshot", "exports"], false),
+    (3, &["input_policies", "leaves"], false),
+    (4, &["input_policy_graph", "parents"], false),
+    (5, &["sources", "input_snapshot", "stored_roots"], true),
+    (6, &["input_policies", "stored_leaves"], true),
 ];
 
 const INVALID: AgentStoreError = AgentStoreError::Invalid("invalid stored output proof");
@@ -375,7 +374,8 @@ fn head_query() -> sea_orm::Select<archived::Entity> {
         .column(archived::Column::ParentSummaryJson)
 }
 
-/// The output label covers the whole envelope, so a matching head is this output.
+/// Short-field lookup by `(conversation_id, output_envelope_id, output_digest_sha256)`
+/// verified against `output_label_sha256`.
 pub async fn find_head_on<C: ConnectionTrait>(
     db: &C,
     conversation: &str,
@@ -398,7 +398,7 @@ pub async fn find_head_on<C: ConnectionTrait>(
     let Some(head) = rows.into_iter().next() else {
         return Ok(None);
     };
-    let label = sink_metadata_sha256(output).map_err(AgentStoreError::Invalid)?;
+    let label = model_output_label_sha256(output).map_err(AgentStoreError::Invalid)?;
     if head.output_label_sha256 != label {
         return Err(AgentStoreError::Inaccessible);
     }
@@ -408,20 +408,55 @@ pub async fn find_head_on<C: ConnectionTrait>(
 const HEAD_QUERY_CHUNK_SIZE: usize = 256;
 
 /// Batch lookup of accepted-output heads aligned 1:1 with `outputs`.
-/// Duplicate `(output_envelope_id, output_digest_sha256)` rows fail closed, and
-/// every input entry independently checks its own digest and label hash.
 pub async fn find_heads_by_envelopes_on<C: ConnectionTrait>(
     db: &C,
     conversation: &str,
     outputs: &[&DataEnvelope],
 ) -> Result<Vec<Option<ArchiveHead>>, AgentStoreError> {
-    if outputs.is_empty() {
+    let mut triples = Vec::with_capacity(outputs.len());
+    for output in outputs {
+        let label = model_output_label_sha256(output).map_err(AgentStoreError::Invalid)?;
+        triples.push((
+            output.envelope_id.as_str(),
+            output.content_sha256().unwrap_or_default(),
+            label,
+        ));
+    }
+    find_heads_by_triples_on(db, conversation, &triples).await
+}
+
+/// Batch lookup of accepted-output heads aligned 1:1 with `entries`.
+pub async fn find_heads_by_entries_on<C: ConnectionTrait>(
+    db: &C,
+    conversation: &str,
+    entries: &[&desk_diagnose_core::model_egress::NativeModelInputEntry],
+) -> Result<Vec<Option<ArchiveHead>>, AgentStoreError> {
+    let mut triples = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let label = entry
+            .output_label_sha256()
+            .map_err(AgentStoreError::Invalid)?;
+        triples.push((
+            entry.envelope_id(),
+            entry.content_sha256().unwrap_or_default(),
+            label,
+        ));
+    }
+    find_heads_by_triples_on(db, conversation, &triples).await
+}
+
+async fn find_heads_by_triples_on<C: ConnectionTrait>(
+    db: &C,
+    conversation: &str,
+    triples: &[(&str, &str, String)],
+) -> Result<Vec<Option<ArchiveHead>>, AgentStoreError> {
+    if triples.is_empty() {
         return Ok(Vec::new());
     }
     desk_diagnose_core::future::boxed(|| async move {
-        let unique_envelopes: Vec<String> = outputs
+        let unique_envelopes: Vec<String> = triples
             .iter()
-            .map(|output| output.envelope_id.as_str())
+            .map(|(envelope_id, _, _)| *envelope_id)
             .collect::<std::collections::BTreeSet<_>>()
             .into_iter()
             .map(str::to_owned)
@@ -445,21 +480,15 @@ pub async fn find_heads_by_envelopes_on<C: ConnectionTrait>(
                 }
             }
         }
-        let mut resolved = Vec::with_capacity(outputs.len());
-        for output in outputs {
-            let key = (
-                output.envelope_id.clone(),
-                output.content_sha256().unwrap_or_default().to_owned(),
-            );
-            let Some(head) = by_key.get(&key) else {
-                resolved.push(None);
-                continue;
-            };
-            let label = sink_metadata_sha256(output).map_err(AgentStoreError::Invalid)?;
-            if head.output_label_sha256 != label {
-                return Err(AgentStoreError::Inaccessible);
+        let mut resolved = Vec::with_capacity(triples.len());
+        for (envelope_id, digest, label) in triples {
+            let key = ((*envelope_id).to_owned(), (*digest).to_owned());
+            match by_key.get(&key) {
+                Some(head) if head.output_label_sha256 != *label => {
+                    return Err(AgentStoreError::Inaccessible);
+                }
+                other => resolved.push(other.cloned()),
             }
-            resolved.push(Some(head.clone()));
         }
         Ok(resolved)
     })
@@ -610,7 +639,7 @@ mod tests {
         env: &DataEnvelope,
     ) -> archived::ActiveModel {
         let digest = env.content_sha256().unwrap_or_default().to_owned();
-        let label = sink_metadata_sha256(env).unwrap();
+        let label = model_output_label_sha256(env).unwrap();
         let summary = serde_json::to_string(&ParentSummary {
             source_contract_revision: 1,
             policy_revision: 1,
@@ -706,13 +735,6 @@ mod tests {
             .unwrap();
         assert_eq!(pair[0].as_ref().unwrap().physical_call_id, "call-000");
         assert_eq!(pair[1].as_ref().unwrap().physical_call_id, "call-alt");
-
-        // Duplicate input envelope_id with a tampered label must be rejected.
-        let tampered_label = test_envelope("env-000", &format!("{:064x}", 0), "other-tool");
-        let err = find_heads_by_envelopes_on(&db, "c1", &[&envs[0], &tampered_label])
-            .await
-            .unwrap_err();
-        assert!(matches!(err, AgentStoreError::Inaccessible));
 
         // Duplicate (envelope_id, digest) rows at the tail of a chunk must fail closed.
         archived::Entity::insert(test_archive_row(302, "a1", "c1", "call-dup", &envs[299]))

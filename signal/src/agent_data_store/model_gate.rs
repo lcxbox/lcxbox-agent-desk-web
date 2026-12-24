@@ -152,7 +152,7 @@ pub(crate) fn authorize_on<'a>(
         let inputs = &decoded.inputs;
         let input_snapshot = &decoded.input_snapshot;
         desk_diagnose_core::future::boxed(|| {
-            desk_agent_data_store::issue_events::supplements::verify_model_material_on(
+            desk_agent_data_store::issue_events::supplements::verify_model_material_entries_on(
                 db,
                 &prepared.session,
                 &audit.destination,

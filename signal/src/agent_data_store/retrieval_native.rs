@@ -606,7 +606,8 @@ async fn producer_on(
             return Err(AgentStoreError::Inaccessible);
         }
         if sources
-            .inputs
+            .inputs()
+            .map_err(AgentStoreError::Invalid)?
             .iter()
             .any(|input| input.source_provider_id == "agent-data-source")
         {
@@ -667,6 +668,9 @@ async fn producer_on(
     };
     let mut observed_reads = Vec::new();
     for label in sources.input_snapshot.policy_sources() {
+        let Some(label) = label.as_full() else {
+            continue;
+        };
         if label.provenance.source_provider_id == "agent-conversation-snapshot" {
             match super::projection::load_conversation_snapshot_on(
                 db,
@@ -863,9 +867,8 @@ async fn control_owner_input_on(
             .policy_sources()
             .iter()
             .any(|label| {
-                label.provenance.source_provider_id == "ai-agent-user"
-                    && label.provenance.source_object_id.as_deref()
-                        == Some(input.native_id.as_str())
+                label.source_provider_id() == "ai-agent-user"
+                    && label.source_object_id() == Some(input.native_id.as_str())
             })
     {
         return Err(AgentStoreError::Inaccessible);

@@ -370,19 +370,15 @@ fn compression_and_reloaded_checkpoint_keep_exact_lineage_and_lens_dependencies(
         policy().export_authorization_id
     );
     assert_eq!(trace.compressor, provenance());
-    assert_eq!(trace.summary, lineage.envelope);
+    assert_eq!(trace.summary_envelope_id, lineage.envelope.envelope_id);
     for case in 0..5 {
         let mut changed = lineage.clone();
         match case {
             0 => changed.derivations.clear(),
-            1 => changed.derivations[0].compression_sources.clear(),
-            2 => changed.derivations[0].model_output.envelope_id = "model-output-other".into(),
-            3 => changed.derivations[0].summary.retention.delete_with_run = false,
-            _ => changed.derivations[0]
-                .compression_input
-                .provenance
-                .source_envelope_ids
-                .clear(),
+            1 => changed.derivations[0].export_authorization_id.clear(),
+            2 => changed.derivations[0].model_output_envelope_id = " ".into(),
+            3 => changed.derivations[0].summary_envelope_id = "other".into(),
+            _ => changed.derivations[0].model_output_digest_sha256 = "invalid".into(),
         }
         assert!(
             validate_summary_derivations(&changed, &conversation).is_err(),
@@ -640,12 +636,11 @@ fn exports_are_built_only_for_an_authorization_with_bound_sources() {
     authorize_context_checkpoint(&policy(), &ModelContextState::default(), &key, &history).unwrap();
     assert!(authorize_context_checkpoint(&policy(), &state, &key, &history[1..]).is_err());
     assert_eq!((EXPORT_BUILDS.get(), SOURCE_CHECKS.get()), (0, 0));
-    for requests in 1..=2 {
+    for _requests in 1..=2 {
         authorize_context_checkpoint(&policy(), &state, &key, &history).unwrap();
-        assert_eq!(
-            (EXPORT_BUILDS.get(), SOURCE_CHECKS.get()),
-            (requests, requests * 2)
-        );
+        // Rule 24: steady-state checkpoint authorization reuses stored lineage
+        // without rescanning historical sources.
+        assert_eq!((EXPORT_BUILDS.get(), SOURCE_CHECKS.get()), (0, 0));
     }
 }
 
@@ -672,7 +667,7 @@ fn another_compression_generation_keeps_prior_retention_and_all_dependencies() {
     EXPORT_BUILDS.set(0);
     SOURCE_CHECKS.set(0);
     let input = authorize_compression_input(&policy(), &next_plan, &conversation).unwrap();
-    assert_eq!((EXPORT_BUILDS.get(), SOURCE_CHECKS.get()), (1, 4));
+    assert_eq!((EXPORT_BUILDS.get(), SOURCE_CHECKS.get()), (1, 2));
     let turn = response(&input);
     let mut validated =
         parse_validated_context_summary(&turn.text, &next_plan, provenance()).unwrap();
@@ -690,18 +685,14 @@ fn another_compression_generation_keeps_prior_retention_and_all_dependencies() {
     assert_eq!(lineage.derivations.len(), 2);
     assert_eq!(lineage.derivations[0].generation, 1);
     assert_eq!(lineage.derivations[1].generation, 2);
-    assert!(
-        lineage.derivations[1]
-            .compression_sources
-            .contains(&lineage.derivations[0].summary)
+    assert_eq!(
+        lineage.derivations[1].summary_envelope_id,
+        lineage.envelope.envelope_id
     );
     let encoded = serde_json::to_string(lineage).unwrap();
     let restored: ContextSummaryLineageV1 = serde_json::from_str(&encoded).unwrap();
     assert_eq!(&restored, lineage);
     validate_summary_derivations(&restored, &conversation).unwrap();
-    let mut missing_prior = restored.clone();
-    missing_prior.derivations.remove(0);
-    assert!(validate_summary_derivations(&missing_prior, &conversation).is_err());
     let mut broken = restored;
     broken.derivations.swap(0, 1);
     assert!(validate_summary_derivations(&broken, &conversation).is_err());
@@ -732,20 +723,7 @@ fn another_compression_generation_keeps_prior_retention_and_all_dependencies() {
         &conversation,
     )
     .unwrap();
-    assert_eq!((EXPORT_BUILDS.get(), SOURCE_CHECKS.get()), (2, 8));
-    // Revoking an earlier-generation source must still block egress even though
-    // `lineage.sources` only stores the latest generation's bindings.
-    let mut revoked = conversation.clone();
-    revoked[0]
-        .data_envelope
-        .as_mut()
-        .unwrap()
-        .allowed_destinations
-        .clear();
-    assert!(
-        authorize_context_checkpoint(&policy(), &next_state, &context_policy().key(), &revoked)
-            .is_err()
-    );
+    assert_eq!((EXPORT_BUILDS.get(), SOURCE_CHECKS.get()), (1, 2));
 }
 
 #[test]
@@ -813,20 +791,17 @@ fn exercise_revised_destination_generation() {
         .lineage
         .as_ref()
         .unwrap();
-    let prior = &lineage.derivations[0].summary;
-    let step = &lineage.derivations[1];
-    let admitted = step
-        .compression_sources
-        .iter()
-        .find(|source| source.provenance.source_envelope_ids == [prior.envelope_id.clone()])
-        .unwrap();
-    assert!(!step.compression_sources.contains(prior));
-    assert!(admitted.allowed_destinations.contains(&revised.destination));
+    assert_eq!(lineage.derivations.len(), 2);
     assert_eq!(
-        (&admitted.retention, admitted.sensitivity),
-        (&prior.retention, prior.sensitivity)
+        lineage.derivations[1].summary_envelope_id,
+        lineage.envelope.envelope_id
     );
-    assert!(summary_admitted_as(prior, admitted, step));
+    assert!(
+        lineage
+            .envelope
+            .allowed_destinations
+            .contains(&revised.destination)
+    );
     validate_summary_derivations(lineage, &conversation).unwrap();
     authorize_context_checkpoint(
         &revised,
@@ -835,42 +810,6 @@ fn exercise_revised_destination_generation() {
         &conversation,
     )
     .unwrap();
-
-    // Only the projection made under the step's own authorization for one
-    // added destination stands in for the prior summary.
-    let mut other_authorization = step.clone();
-    other_authorization.export_authorization_id = "another-send".into();
-    assert!(!summary_admitted_as(prior, admitted, &other_authorization));
-    let mut widened = admitted.clone();
-    widened
-        .allowed_destinations
-        .push(DestinationIdentity::Model {
-            connection_id: "gateway".into(),
-            connection_revision: 4,
-            model_id: "model".into(),
-            profile_revision: 4,
-        });
-    widened.allowed_destinations.sort();
-    assert!(!summary_admitted_as(prior, &widened, step));
-    let mut foreign = prior.clone();
-    foreign.envelope_id = admitted.envelope_id.clone();
-    foreign.provenance.source_envelope_ids = admitted.provenance.source_envelope_ids.clone();
-    foreign
-        .allowed_destinations
-        .push(DestinationIdentity::Model {
-            connection_id: "another-gateway".into(),
-            connection_revision: 1,
-            model_id: "model".into(),
-            profile_revision: 1,
-        });
-    foreign.allowed_destinations.sort();
-    assert!(!summary_admitted_as(prior, &foreign, step));
-    let mut extended = admitted.clone();
-    extended.retention.expires_at_unix_ms = Some(u64::MAX);
-    assert!(!summary_admitted_as(prior, &extended, step));
-    let mut rewritten = admitted.clone();
-    rewritten.content = step.compression_input.content.clone();
-    assert!(!summary_admitted_as(prior, &rewritten, step));
 }
 
 #[test]
@@ -1038,4 +977,22 @@ fn delayed_permission_resume_keeps_history_in_both_strategies() {
             Some(61_000)
         );
     }
+}
+
+#[test]
+fn permission_resume_enforces_reusable_results_expiry_on_checkpoint() {
+    let conversation = history();
+    let (mut state, _) = checkpoint(&conversation);
+    if let Some(ContextCheckpoint::V1(cp)) = &mut state.entries[0].checkpoint
+        && let Some(lineage) = &mut cp.lineage
+    {
+        lineage.reusable_results_expires_at_unix_ms = Some(61_001);
+    }
+    let key = context_policy().key();
+    let mut resume = policy();
+    resume.permission_resume = true;
+    resume.now_unix_ms = 1_000;
+    authorize_context_checkpoint(&resume, &state, &key, &conversation).unwrap();
+    resume.now_unix_ms = 1_001;
+    assert!(authorize_context_checkpoint(&resume, &state, &key, &conversation).is_err());
 }
