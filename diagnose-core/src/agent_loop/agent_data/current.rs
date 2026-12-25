@@ -14,19 +14,44 @@ use crate::{
 };
 use desk_agent_protocol::ai_agent::memory::MemoryUsePurpose;
 
+#[cfg(test)]
 pub(in crate::agent_loop) async fn prepare(
     deps: &LoopDeps<'_>,
     session: &mut PersistedAgentSession,
     request: &mut ModelRequest,
     turn_id: &str,
 ) -> Result<usize, AgentError> {
+    let (bytes, _) = prepare_with_prepared(deps, session, request, turn_id, None).await?;
+    Ok(bytes)
+}
+
+pub(in crate::agent_loop) async fn prepare_with_prepared(
+    deps: &LoopDeps<'_>,
+    session: &mut PersistedAgentSession,
+    request: &mut ModelRequest,
+    turn_id: &str,
+    baseline_hint: Option<crate::model_preparation::ModelRequestPreparation>,
+) -> Result<
+    (
+        usize,
+        Option<crate::model_preparation::ModelRequestPreparation>,
+    ),
+    AgentError,
+> {
+    let has_current_memory = request.messages.iter().any(current_memory::is_projection);
+    let can_reuse_baseline = !has_current_memory && request.agent_data.is_none();
+    let reusable_baseline = if can_reuse_baseline {
+        baseline_hint
+    } else {
+        None
+    };
     if request.use_case != crate::model_profile::ModelUseCase::Agent
         || request.compression_identity.is_some()
         || deps.model.command_completion_event_id().is_some()
         || !eligible_origin(session)
         || deps.session_seam.memory().is_none()
     {
-        return Ok(0);
+        return Ok((0, reusable_baseline));
     }
     if request.context_conversation_id.as_deref() != Some(session.conversation_id.as_str()) {
         return Err(changed(
@@ -50,21 +75,27 @@ pub(in crate::agent_loop) async fn prepare(
             .retain(|message| !current_memory::is_projection(message));
         request.preparation = None;
         request.agent_data = None;
-        return Ok(0);
+        return Ok((0, reusable_baseline));
     }
     let mut base = Box::new(request.clone());
     base.messages
         .retain(|message| !current_memory::is_projection(message));
     base.preparation = None;
     base.agent_data = None;
-    let Some(baseline) = request
-        .timing
-        .measure("memory_prepare", || deps.model.prepare_request(&base))?
-    else {
-        // An optional read cannot consume unmeasured provider context. The
-        // original request keeps its existing projection and budget contracts.
-        omit(deps, session, request, base).await?;
-        return Ok(0);
+    let baseline = match reusable_baseline {
+        Some(prepared) => prepared,
+        None => match request
+            .timing
+            .measure("memory_prepare", || deps.model.prepare_request(&base))?
+        {
+            Some(prepared) => prepared,
+            None => {
+                // An optional read cannot consume unmeasured provider context. The
+                // original request keeps its existing projection and budget contracts.
+                omit(deps, session, request, base).await?;
+                return Ok((0, None));
+            }
+        },
     };
     baseline.require_fit()?;
     let available = baseline
@@ -78,7 +109,7 @@ pub(in crate::agent_loop) async fn prepare(
         .min(summary_cap);
     if maximum == 0 {
         omit(deps, session, request, base).await?;
-        return Ok(0);
+        return Ok((0, Some(baseline)));
     }
     let policy = deps
         .model
@@ -123,7 +154,7 @@ pub(in crate::agent_loop) async fn prepare(
         )?;
         let Some(message) = &projected.message else {
             omit(deps, session, request, base).await?;
-            return Ok(0);
+            return Ok((0, Some(baseline)));
         };
         let mut candidate = base.clone();
         let mut at = usize::from(
@@ -187,15 +218,18 @@ pub(in crate::agent_loop) async fn prepare(
             let _save = request.timing.scope("save");
             deps.session_seam.save(session).await?;
         }
+        let refs_same = request.ui_references.as_ref() == Some(&session.ui_references);
         *request = *candidate;
         // The request copied the alias table before these facts registered.
         if request.ui_references.is_some() {
             request.ui_references = Some(session.ui_references.clone());
         }
-        return Ok(after.context_bytes.saturating_sub(baseline.context_bytes));
+        let added = after.context_bytes.saturating_sub(baseline.context_bytes);
+        let reusable_after = (!registered && refs_same).then_some(after);
+        return Ok((added, reusable_after));
     }
     omit(deps, session, request, base).await?;
-    Ok(0)
+    Ok((0, Some(baseline)))
 }
 
 async fn omit(

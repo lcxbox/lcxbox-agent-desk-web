@@ -3315,9 +3315,16 @@ impl PersistedAgentSession {
                 protection.protect_message(placeholder_message_id);
             }
         }
-        for action in self.execution_state.tasks() {
+        let active_task_ids: std::collections::HashSet<&str> = self
+            .execution_state
+            .tasks()
+            .into_iter()
+            .map(|action| action.action_request_id.as_str())
+            .collect();
+        if !active_task_ids.is_empty() {
             for message in &self.conversation {
-                if message.background_task_id.as_deref() == Some(action.action_request_id.as_str())
+                if let Some(task_id) = message.background_task_id.as_deref()
+                    && active_task_ids.contains(task_id)
                 {
                     protection.protect_message(message.message_id.clone());
                     if let Some(tool_call_id) = &message.tool_call_id {

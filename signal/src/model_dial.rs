@@ -409,6 +409,28 @@ impl SignalModelSeam {
         &self,
         request: &ModelRequest,
         sink: &mut dyn TurnSink,
+        permit: crate::model_admission::ModelPermit,
+        agent_data_deadline: Option<u64>,
+    ) -> Result<(ModelTurn, Option<AgentError>), AgentError> {
+        let context = request.observation.clone().or_else(|| {
+            self.observation_context(
+                request.use_case,
+                desk_diagnose_core::model_observability::Origin::Unknown,
+            )
+        });
+        let mut preflight =
+            desk_diagnose_core::model_observability::PreflightObservation::new(context);
+        let prepared = self.prepare_dispatch(request, Some(&mut preflight))?;
+        preflight.bind(None);
+        self.call_for_settlement_prepared(request, prepared, sink, permit, agent_data_deadline)
+            .await
+    }
+
+    pub(crate) async fn call_for_settlement_prepared(
+        &self,
+        request: &ModelRequest,
+        prepared: PreparedWireDispatch,
+        sink: &mut dyn TurnSink,
         _permit: crate::model_admission::ModelPermit,
         agent_data_deadline: Option<u64>,
     ) -> Result<(ModelTurn, Option<AgentError>), AgentError> {
@@ -433,7 +455,7 @@ impl SignalModelSeam {
             biased;
             _ = self.cancel.cancelled() => Err(cancelled()),
 
-            result = desk_diagnose_core::future::boxed(|| self.call_uncancelled(request, sink, &mut observation, agent_data_deadline)) => {
+            result = desk_diagnose_core::future::boxed(|| self.call_prepared_uncancelled(request, prepared, sink, &mut observation, agent_data_deadline)) => {
                 if self.cancel.is_cancelled() { Err(cancelled()) } else { result }
             },
         };
@@ -462,22 +484,21 @@ impl SignalModelSeam {
         result
     }
 
-    async fn call_uncancelled(
+    /// Validate, project, encode and measure a model request once before
+    /// writing an egress receipt so both receipt checks and wire send reuse
+    /// the exact same payload bytes.
+    pub(crate) fn prepare_dispatch(
         &self,
         request: &ModelRequest,
-        sink: &mut dyn TurnSink,
-        observation: &mut Option<desk_diagnose_core::model_observability::RequestObservation>,
-        agent_data_deadline: Option<u64>,
-    ) -> Result<(ModelTurn, Option<AgentError>), AgentError> {
-        use futures_util::StreamExt;
+        preflight: Option<&mut desk_diagnose_core::model_observability::PreflightObservation>,
+    ) -> Result<PreparedWireDispatch, AgentError> {
         self.retry_after_unix_ms.set(None);
-
+        let mut preflight = preflight;
         let requirements = ModelRequirements::for_messages(&request.messages);
         if !self.capabilities.satisfies(requirements) {
-            if let Some(observation) = observation {
-                observation.not_started(
+            if let Some(preflight) = preflight.as_deref_mut() {
+                preflight.reason(
                     desk_diagnose_core::model_observability::NotStartedReason::RequestValidation,
-                    jiff::Timestamp::now().as_millisecond(),
                 );
             }
             return Err(AgentError {
@@ -497,10 +518,9 @@ impl SignalModelSeam {
                 .flat_map(|message| message.image_data_urls.iter().map(String::as_str)),
         )
         .map_err(|error| {
-            if let Some(observation) = observation {
-                observation.not_started(
+            if let Some(preflight) = preflight.as_deref_mut() {
+                preflight.reason(
                     desk_diagnose_core::model_observability::NotStartedReason::RequestValidation,
-                    jiff::Timestamp::now().as_millisecond(),
                 );
             }
             AgentError {
@@ -511,7 +531,6 @@ impl SignalModelSeam {
                 error_code: None,
             }
         })?;
-
         // The actix-tls resolver short-circuits an IP-literal host before the custom
         // `SsrfResolver` runs, so judge a literal target here, before the dial (a
         // domain is deferred to the resolver, authoritative against DNS rebinding).
@@ -522,14 +541,66 @@ impl SignalModelSeam {
             configured_enforce_public_tls(),
         )
         .map_err(|e| {
-            if let Some(observation) = observation {
-                observation.not_started(
-                    desk_diagnose_core::model_observability::NotStartedReason::Policy,
-                    jiff::Timestamp::now().as_millisecond(),
-                );
+            if let Some(preflight) = preflight.as_deref_mut() {
+                preflight.reason(desk_diagnose_core::model_observability::NotStartedReason::Policy);
             }
             config_error(format!("model request failed: {e}"))
         })?;
+        let projected = self.projected_body(request).inspect_err(|_| {
+            if let Some(preflight) = preflight.as_deref_mut() {
+                preflight.reason(
+                    desk_diagnose_core::model_observability::NotStartedReason::RequestValidation,
+                );
+            }
+        })?;
+        let max_context_bytes = self.profile.max_context_bytes().map_err(|error| {
+            if let Some(preflight) = preflight.as_deref_mut() {
+                preflight.reason(
+                    desk_diagnose_core::model_observability::NotStartedReason::RequestValidation,
+                );
+            }
+            config_error(error.to_string())
+        })?;
+        let (measurement, body_bytes) =
+            desk_diagnose_core::model_preparation::ModelRequestPreparation::verify_send_and_encode(
+                &projected.body,
+                request,
+                max_context_bytes,
+            )
+            .inspect_err(|_| {
+                if let Some(preflight) = preflight {
+                    preflight.reason(
+                        desk_diagnose_core::model_observability::NotStartedReason::RequestValidation,
+                    );
+                }
+            })?;
+        let output_limit = self
+            .profile
+            .output_limit_field
+            .read_positive(&projected.body)
+            .ok()
+            .and_then(|limit| u64::try_from(limit.get()).ok());
+        let rendered_token_units = measurement
+            .rendered_input_token_upper_bound
+            .zip(output_limit)
+            .and_then(|(input, output)| input.checked_add(output));
+        Ok(PreparedWireDispatch {
+            projected,
+            body_bytes,
+            rendered_token_units,
+        })
+    }
+
+    async fn call_prepared_uncancelled(
+        &self,
+        request: &ModelRequest,
+        prepared: PreparedWireDispatch,
+        sink: &mut dyn TurnSink,
+        observation: &mut Option<desk_diagnose_core::model_observability::RequestObservation>,
+        agent_data_deadline: Option<u64>,
+    ) -> Result<(ModelTurn, Option<AgentError>), AgentError> {
+        use futures_util::StreamExt;
+        self.retry_after_unix_ms.set(None);
 
         // Guard the outbound dial with the transport resolver: every resolved IP is
         // validated just before connecting (authoritative anti-rebinding check),
@@ -549,20 +620,9 @@ impl SignalModelSeam {
             .connector(tcp)
             .timeout(std::time::Duration::from_secs(CONNECT_TIMEOUT_SECS));
         // Native trust-store access can block for seconds on macOS. Plain HTTP
-        // gateways need no certificates; keep the guarded resolver for both.
+        // gateways need no certificates; HTTPS reuses the process-wide config.
         if self.base_url.scheme_is_tls() {
-            let mut root_store = rustls::RootCertStore::empty();
-            for cert in rustls_native_certs::load_native_certs().certs {
-                let _ = root_store.add(cert);
-            }
-            let tls = rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(
-                rustls::crypto::ring::default_provider(),
-            ))
-            .with_safe_default_protocol_versions()
-            .expect("ring provider supports the default TLS protocol versions")
-            .with_root_certificates(std::sync::Arc::new(root_store))
-            .with_no_client_auth();
-            connector = connector.rustls_0_23(std::sync::Arc::new(tls));
+            connector = connector.rustls_0_23(shared_tls_config());
         }
         let client = awc::Client::builder()
             .disable_redirects()
@@ -575,18 +635,17 @@ impl SignalModelSeam {
             request.tools.len()
         );
         request.timing.step("wire");
-        let ProjectedBody {
-            body,
-            thinking_prefix,
-            mut cache_projection,
-        } = self.projected_body(request).inspect_err(|_| {
-            if let Some(observation) = observation {
-                observation.not_started(
-                    desk_diagnose_core::model_observability::NotStartedReason::RequestValidation,
-                    jiff::Timestamp::now().as_millisecond(),
-                );
-            }
-        })?;
+        let PreparedWireDispatch {
+            projected:
+                ProjectedBody {
+                    body,
+                    thinking_prefix,
+                    mut cache_projection,
+                },
+            body_bytes,
+            rendered_token_units: _,
+        } = prepared;
+        let request_bytes_len = body_bytes.len() as u64;
         let mut http = client
             .post(self.endpoint())
             .timeout(std::time::Duration::from_secs(REQUEST_TIMEOUT_SECS));
@@ -621,13 +680,6 @@ impl SignalModelSeam {
                 }
             })?;
         }
-        desk_diagnose_core::model_preparation::ModelRequestPreparation::verify_send(
-            &body,
-            request,
-            self.profile
-                .max_context_bytes()
-                .map_err(|error| config_error(error.to_string()))?,
-        )?;
         let seen_tasks = sent_subagent_tasks(request, &body);
         desk_diagnose_core::schedule::model_admission::check_agent_data_deadline(
             agent_data_deadline,
@@ -659,7 +711,7 @@ impl SignalModelSeam {
         let mut response = http
             .insert_header(("Content-Type", "application/json"))
             .insert_header(("Accept", "text/event-stream"))
-            .send_json(&body)
+            .send_body(body_bytes)
             .await
             .map_err(|e| {
                 if let Some(observation) = observation {
@@ -890,8 +942,7 @@ impl SignalModelSeam {
             context.cleared_thinking_turns = None;
             context.cleared_input_tokens = None;
         }
-        context.request_bytes =
-            Some(serde_json::to_vec(&body).map_or(0, |bytes| bytes.len()) as u64);
+        context.request_bytes = Some(request_bytes_len);
         turn.provider_meta.context_observation = Some(context);
         turn.provider_meta.thinking_prefix = thinking_prefix;
         turn.provider_meta.cache_projection = cache_projection;
@@ -962,10 +1013,10 @@ impl SignalModelSeam {
         Ok(projection.observed(request, self.api_key.as_bytes(), &self.source_context_key))
     }
 
-    /// Account the exact immutable body that `call_uncancelled` will send.
-    pub(crate) fn task_request_budget(
+    /// Account the exact immutable body that `call_prepared_uncancelled` will send.
+    pub(crate) fn scheduled_budget_from_dispatch(
         &self,
-        request: &ModelRequest,
+        prepared: &PreparedWireDispatch,
     ) -> Result<(String, u64), AgentError> {
         use sha2::{Digest, Sha256};
         if self.cancel.is_cancelled() {
@@ -973,34 +1024,45 @@ impl SignalModelSeam {
                 "scheduled model calls require an active request",
             ));
         }
-        // Compression shares MeteredModel's unique call ordinal, audited egress
-        // and occurrence budget. It must reserve the fully rendered request just
-        // like an ordinary model turn; failure leaves that reservation charged.
-        let body = self.build_body(request)?;
-        let output = self
-            .profile
-            .output_limit_field
-            .read_positive(&body)
-            .map_err(|_| config_error("invalid scheduled model output limit"))?
-            .get();
-        let units = desk_diagnose_core::schedule::model_usage::image_request_reservation(
-            &body,
-            u64::try_from(output).map_err(|_| config_error("invalid output limit"))?,
-            request
-                .messages
-                .iter()
-                .flat_map(|message| message.image_data_urls.iter().map(String::as_str)),
-        )
-        .ok_or_else(|| config_error("scheduled model budget overflow"))?;
+        let units = prepared
+            .rendered_token_units
+            .ok_or_else(|| config_error("scheduled model budget overflow"))?;
         let encoded = serde_json::to_vec(&(
             self.source_context_key.as_str(),
             self.connection_revision,
             self.profile.profile_revision,
-            body,
+            &prepared.projected.body,
         ))
         .map_err(|_| config_error("invalid scheduled request"))?;
         Ok((format!("{:x}", Sha256::digest(&encoded)), units))
     }
+}
+
+pub(crate) struct PreparedWireDispatch {
+    pub(crate) projected: ProjectedBody,
+    pub(crate) body_bytes: Vec<u8>,
+    pub(crate) rendered_token_units: Option<u64>,
+}
+
+/// Process-wide TLS configuration holding only read-only OS root certificates
+/// and the pinned `ring` crypto provider. Trust-store updates require restart.
+pub(crate) fn shared_tls_config() -> std::sync::Arc<rustls::ClientConfig> {
+    static TLS_CONFIG: std::sync::OnceLock<std::sync::Arc<rustls::ClientConfig>> =
+        std::sync::OnceLock::new();
+    std::sync::Arc::clone(TLS_CONFIG.get_or_init(|| {
+        let mut root_store = rustls::RootCertStore::empty();
+        for cert in rustls_native_certs::load_native_certs().certs {
+            let _ = root_store.add(cert);
+        }
+        let tls = rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .expect("ring provider supports the default TLS protocol versions")
+        .with_root_certificates(std::sync::Arc::new(root_store))
+        .with_no_client_auth();
+        std::sync::Arc::new(tls)
+    }))
 }
 
 fn non_empty(value: Option<&str>) -> Option<String> {
@@ -1094,21 +1156,53 @@ impl ModelSeam for SignalModelSeam {
         &self,
         request: &ModelRequest,
     ) -> Result<Option<u64>, AgentError> {
-        let (_, units) = self.task_request_budget(request)?;
+        if self.cancel.is_cancelled() {
+            return Err(config_error(
+                "scheduled model calls require an active request",
+            ));
+        }
+        if let Some(prepared) = request.preparation.as_deref()
+            && let Some(bound) = prepared.rendered_input_token_upper_bound
+            && prepared.require_fit().is_ok()
+            && prepared.source_message_ids.len() == request.messages.len()
+            && prepared
+                .source_message_ids
+                .iter()
+                .zip(&request.messages)
+                .all(|(id, message)| id == &message.message_id)
+        {
+            let effective = resolve_effective_output_limit(
+                request.use_case,
+                self.profile.runtime_max_output_tokens,
+                request.caller_output_hard_cap,
+            )
+            .map_err(|error| config_error(error.to_string()))?;
+            let output =
+                u64::try_from(effective.get()).map_err(|_| config_error("invalid output limit"))?;
+            if bound.checked_add(output).is_some() {
+                return Ok(Some(bound));
+            }
+        }
         let body = self.build_body(request)?;
         let output = self
             .profile
             .output_limit_field
             .read_positive(&body)
-            .map_err(|_| config_error("invalid model output limit"))?
+            .map_err(|_| config_error("invalid scheduled model output limit"))?
             .get();
-        Ok(Some(
-            units
-                .checked_sub(
-                    u64::try_from(output).map_err(|_| config_error("invalid output limit"))?,
-                )
-                .ok_or_else(|| config_error("model input budget overflow"))?,
-        ))
+        let output_u64 = u64::try_from(output).map_err(|_| config_error("invalid output limit"))?;
+        let units = desk_diagnose_core::schedule::model_usage::image_request_reservation(
+            &body,
+            output_u64,
+            request
+                .messages
+                .iter()
+                .flat_map(|message| message.image_data_urls.iter().map(String::as_str)),
+        )
+        .ok_or_else(|| config_error("model input budget overflow"))?;
+        Ok(Some(units.checked_sub(output_u64).ok_or_else(|| {
+            config_error("model input budget overflow")
+        })?))
     }
     fn retry_after_unix_ms(&self) -> Option<u64> {
         self.retry_after_unix_ms.get()
@@ -5412,5 +5506,12 @@ mod tests {
                 "redirect target must never be contacted for {protocol:?}"
             );
         }
+    }
+
+    #[test]
+    fn shared_tls_config_reuses_same_arc_instance() {
+        let first = shared_tls_config();
+        let second = shared_tls_config();
+        assert!(std::sync::Arc::ptr_eq(&first, &second));
     }
 }

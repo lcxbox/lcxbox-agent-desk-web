@@ -11,9 +11,10 @@ use desk_agent_protocol::{AgentError, AgentErrorKind, exec::ExecSnapshotRoot};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+#[cfg(test)]
+use crate::seam::ModelRequest;
 use crate::{
     chat::{ChatMessage, ChatRole, ToolCall},
-    seam::ModelRequest,
     session::PersistedAgentSession,
     ui_references::UiReferenceState,
 };
@@ -52,6 +53,7 @@ impl DeliveredHandles {
 
     /// Projects `request` inside its own stack frame and extracts every handle
     /// that actually reached the model.
+    #[cfg(test)]
     #[inline(never)]
     pub(crate) fn from_request(request: &ModelRequest, references: &UiReferenceState) -> Self {
         let projected = crate::ui_model_ids::project_request(request);
@@ -61,6 +63,7 @@ impl DeliveredHandles {
     /// Merges handles observed in `request` onto existing delivered handles,
     /// retaining prior pre-compaction delivery evidence (with original
     /// `DeliveredSource`) within `MAX_DELIVERED_HANDLES`.
+    #[cfg(test)]
     #[inline(never)]
     pub(crate) fn merge_from_request(
         &mut self,
@@ -68,6 +71,21 @@ impl DeliveredHandles {
         references: &UiReferenceState,
     ) {
         let observed = Self::from_request(request, references);
+        self.merge_observed(observed);
+    }
+
+    /// Merges handles observed in already-projected messages without repeating
+    /// `ui_model_ids::project_request`.
+    pub(crate) fn merge_from_projected_messages(
+        &mut self,
+        messages: &[ChatMessage],
+        references: &UiReferenceState,
+    ) {
+        let observed = Self::from_projected_messages(messages, references);
+        self.merge_observed(observed);
+    }
+
+    fn merge_observed(&mut self, observed: Self) {
         if self.entries.is_empty() {
             *self = observed;
             return;
@@ -1178,5 +1196,22 @@ mod tests {
                 .description
                 .contains(r#"OR {directory: "dN", relative_path: "path/to/file"}"#)
         );
+    }
+
+    #[test]
+    fn merge_from_projected_messages_matches_merge_from_request() {
+        let (s, _, _, _) = session_with_two_listed_files();
+        let mut req = ModelRequest::text_only(
+            s.conversation.clone(),
+            crate::prompt::ResponseFormatSpec::None,
+        );
+        req.ui_references = Some(s.ui_references.clone());
+        let projected = crate::ui_model_ids::project_request(&req);
+        let mut by_request = DeliveredHandles::default();
+        by_request.merge_from_request(&req, &s.ui_references);
+        let mut by_projected = DeliveredHandles::default();
+        by_projected.merge_from_projected_messages(&projected.messages, &s.ui_references);
+        assert_eq!(by_projected, by_request);
+        assert!(!by_projected.is_empty());
     }
 }

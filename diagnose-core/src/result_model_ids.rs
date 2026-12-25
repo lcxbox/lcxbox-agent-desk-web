@@ -26,34 +26,114 @@ pub struct ResultLocator {
     pub web_source_ordinals: Vec<(String, String)>,
 }
 
+pub(crate) struct LocatorIndex<'a> {
+    by_message_id: std::collections::HashMap<&'a str, &'a ResultLocator>,
+    unique_by_call_id: std::collections::HashMap<&'a str, Option<&'a ResultLocator>>,
+}
+
+impl<'a> LocatorIndex<'a> {
+    pub(crate) fn new(locators: &'a [ResultLocator]) -> Self {
+        let mut by_message_id = std::collections::HashMap::with_capacity(locators.len());
+        let mut unique_by_call_id: std::collections::HashMap<&'a str, Option<&'a ResultLocator>> =
+            std::collections::HashMap::with_capacity(locators.len());
+        for locator in locators {
+            by_message_id.insert(locator.message_id.as_str(), locator);
+            unique_by_call_id
+                .entry(locator.call_id.as_str())
+                .and_modify(|slot| {
+                    if let Some(first) = *slot
+                        && first.message_id != locator.message_id
+                    {
+                        *slot = None;
+                    }
+                })
+                .or_insert(Some(locator));
+        }
+        Self {
+            by_message_id,
+            unique_by_call_id,
+        }
+    }
+
+    pub(crate) fn by_message_id(&self, id: &str) -> Option<&'a ResultLocator> {
+        self.by_message_id.get(id).copied()
+    }
+
+    pub(crate) fn unique_by_call_id(&self, call: &str) -> Option<&'a ResultLocator> {
+        self.unique_by_call_id.get(call).copied().flatten()
+    }
+
+    pub(crate) fn message_id(&self, call: &str) -> Option<&'a str> {
+        self.unique_by_call_id(call)
+            .map(|source| source.message_id.as_str())
+    }
+}
+
 pub fn locators(history: &[ChatMessage]) -> Vec<ResultLocator> {
     let registry = crate::ai_agent::ai_agent_provider_registry();
+    let mut calls_by_id: std::collections::HashMap<&str, Option<&ToolCallRef>> =
+        std::collections::HashMap::new();
+    for message in history {
+        if message.role != ChatRole::Assistant {
+            continue;
+        }
+        for call in &message.tool_calls {
+            calls_by_id
+                .entry(call.id.as_str())
+                .and_modify(|slot| *slot = None)
+                .or_insert(Some(call));
+        }
+    }
     history
         .iter()
         .filter_map(|message| {
             if !matches!(message.role, ChatRole::Tool | ChatRole::UntrustedOutput) {
                 return None;
             }
+            let call_id = message.tool_call_id.as_deref()?;
+            let call = calls_by_id.get(call_id).copied().flatten()?;
             let source = message.trusted_tool_result();
-            let call = verified_call(history, message, 0, &registry)?;
-            let value = serde_json::from_str::<Value>(&source.text).ok();
-            let web_source_ordinals = value
-                .as_ref()
-                .and_then(|v| v["results"].as_array())
-                .map(|entries| {
-                    entries
-                        .iter()
-                        .filter_map(web_source)
-                        .map(|source| {
-                            (
-                                web_source_key(&source),
-                                web_source_ordinal(entries, &source)
-                                    .expect("source in original result"),
-                            )
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
+            let envelope = source.data_envelope.as_ref()?;
+            let capability = registry.capability_for_tool(&call.name)?;
+            let provider = registry.provider_for_capability(&capability.wire.capability_id)?;
+            if envelope.validate().is_err()
+                || crate::model_egress::envelope_expires_by(envelope, 0)
+                || envelope.provenance.source_tool_name != call.name
+                || envelope.provenance.source_provider_id != provider.wire.provider_id
+            {
+                return None;
+            }
+            let might_have_web = source.text.contains("\"results\"");
+            let might_have_handoff = source.text.contains("\"handoff_id\"");
+            let value = (might_have_web || might_have_handoff)
+                .then(|| serde_json::from_str::<Value>(&source.text).ok())
+                .flatten();
+            let web_source_ordinals = if might_have_web {
+                value
+                    .as_ref()
+                    .and_then(|v| v["results"].as_array())
+                    .map(|entries| {
+                        entries
+                            .iter()
+                            .filter_map(web_source)
+                            .map(|source| {
+                                (
+                                    web_source_key(&source),
+                                    web_source_ordinal(entries, &source)
+                                        .expect("source in original result"),
+                                )
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            let handoff_id = if might_have_handoff {
+                value.as_ref().and_then(handoff).map(|v| v.handoff_id)
+            } else {
+                None
+            };
             Some(ResultLocator {
                 replay: Default::default(),
                 message_id: message.message_id.clone(),
@@ -71,19 +151,11 @@ pub fn locators(history: &[ChatMessage]) -> Vec<ResultLocator> {
                     call,
                 ),
                 review_evidence: None,
-                handoff_id: value.as_ref().and_then(handoff).map(|v| v.handoff_id),
+                handoff_id,
                 web_source_ordinals,
             })
         })
         .collect()
-}
-
-fn message_id<'a>(locators: &'a [ResultLocator], call: &str) -> Option<&'a str> {
-    let mut matches = locators.iter().filter(|source| source.call_id == call);
-    let first = matches.next()?;
-    matches
-        .all(|source| source.message_id == first.message_id)
-        .then_some(first.message_id.as_str())
 }
 
 fn invalid(detail: &str) -> AgentError {
@@ -499,6 +571,11 @@ pub(crate) fn resolve(
 }
 
 pub(crate) fn project_arguments(tool: &str, value: &mut Value, locators: &[ResultLocator]) {
+    let index = LocatorIndex::new(locators);
+    project_arguments_indexed(tool, value, &index);
+}
+
+pub(crate) fn project_arguments_indexed(tool: &str, value: &mut Value, index: &LocatorIndex<'_>) {
     crate::file_model_input::project_arguments(tool, value);
     if !supports(tool) {
         return;
@@ -509,12 +586,7 @@ pub(crate) fn project_arguments(tool: &str, value: &mut Value, locators: &[Resul
     if tool == "create_word_report"
         && let Some(call) = object.remove("web_search_call_id")
     {
-        let source = call.as_str().and_then(|call| {
-            let id = message_id(locators, call)?;
-            locators
-                .iter()
-                .find(|source| source.call_id == call && source.message_id == id)
-        });
+        let source = call.as_str().and_then(|call| index.unique_by_call_id(call));
         let selected = object.remove("web_sources").and_then(|sources| {
             sources
                 .as_array()?
@@ -541,15 +613,15 @@ pub(crate) fn project_arguments(tool: &str, value: &mut Value, locators: &[Resul
             | crate::provider_preflight::text_file::DELETE_TEXT_TOOL
     ) && let Some(call) = object.remove("file_result_call_id")
     {
-        let id = call.as_str().and_then(|call| message_id(locators, call));
+        let id = call.as_str().and_then(|call| index.message_id(call));
         object.insert("file_version_id".into(), json!(id));
         object.remove("expected_sha256");
     }
     let _ = visit_file_selectors(value, &mut |id| {
         if let Some(call) = id.as_str() {
-            if let Some(native) = message_id(locators, call) {
+            if let Some(native) = index.message_id(call) {
                 *id = json!(native);
-            } else if !locators.iter().any(|source| source.message_id == call)
+            } else if index.by_message_id(call).is_none()
                 && !crate::native_ids::is(crate::native_ids::Kind::Message, call)
             {
                 *id = Value::Null;

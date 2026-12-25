@@ -943,3 +943,50 @@ fn compact_command_preserves_outcome_and_opaque_streams() {
     assert_eq!(reduced["terminal"], "{\"exit_code\":1}");
     assert_eq!(reduced["truncated"], true);
 }
+
+#[test]
+fn locators_reject_duplicate_call_ids() {
+    let a1 = ChatMessage::agent_tool_calls(
+        "a1",
+        "",
+        vec![ToolCallRef {
+            id: "dup-call".into(),
+            name: "read_text_file".into(),
+            arguments_json: "{}".into(),
+        }],
+    );
+    let a2 = ChatMessage::agent_tool_calls(
+        "a2",
+        "",
+        vec![ToolCallRef {
+            id: "dup-call".into(),
+            name: "read_text_file".into(),
+            arguments_json: "{}".into(),
+        }],
+    );
+    let mut r = ChatMessage::tool_result("r1", "dup-call", "{}");
+    r.tool_status = Some(desk_agent_protocol::agent_event::ToolStatus::Completed);
+    r.data_envelope = Some(desk_agent_protocol::data_lineage::DataEnvelope {
+        schema_version: desk_agent_protocol::data_lineage::DATA_ENVELOPE_SCHEMA_VERSION,
+        envelope_id: "env-dup".into(),
+        content: desk_agent_protocol::data_lineage::ContentRef::ImmutableBlob {
+            blob_id: "blob-dup".into(),
+            sha256: "0".repeat(64),
+            size_bytes: 2,
+            media_type: "application/json".into(),
+        },
+        provenance: desk_agent_protocol::data_lineage::DataProvenance {
+            source_provider_id: "desktop".into(),
+            source_tool_name: "read_text_file".into(),
+            source_object_id: None,
+            source_envelope_ids: vec![],
+        },
+        sensitivity: desk_agent_protocol::data_lineage::Sensitivity::Sensitive,
+        retention: desk_agent_protocol::data_lineage::RetentionBoundary {
+            expires_at_unix_ms: None,
+            delete_with_run: true,
+        },
+        allowed_destinations: vec![],
+    });
+    assert!(super::locators(&[a1, a2, r]).is_empty());
+}

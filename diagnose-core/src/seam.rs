@@ -674,6 +674,13 @@ pub trait ModelSeam {
     /// replace the stable compression error selected by the loop.
     async fn audit_context_compression(&self, _outcome: ContextCompressionAuditOutcome) {}
 
+    /// Whether the host consumes [`ModelRequestProjectionMetrics`]. Hosts that
+    /// discard metrics unless debug logging is active return `false` to skip
+    /// computing serialized message/session byte counts.
+    fn collects_projection_metrics(&self) -> bool {
+        true
+    }
+
     /// Observe the bounded, content-free shape of an agent request. The callback
     /// must be fail-open and must never attach user or tool content to telemetry.
     fn on_model_request_projected(&self, _metrics: ModelRequestProjectionMetrics) {}

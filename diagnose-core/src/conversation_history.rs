@@ -145,7 +145,7 @@ pub fn conversation_history_tool_registry() -> Vec<RegisteredTool> {
                     "file_index":{"type":"boolean"},
                     "file":{"type":"string","description":"Restrict file_index to a file alias."},
                     "cursor":{"type":"string"},
-                    "field":{"type":"string","enum":["body","stdout","stderr","entries","matches","nodes"]},
+                    "field":{"type":"string","enum":["body","stdout","stderr","terminal","entries","matches","nodes"]},
                     "query":{"type":"string","description":"Only on a selected field. Mutually exclusive with file line windows."},
                     "regex":{"type":"boolean"},
                     "case_sensitive":{"type":"boolean"},

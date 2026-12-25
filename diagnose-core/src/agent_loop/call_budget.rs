@@ -149,33 +149,121 @@ fn prepare_model_budget(
     }
     // The reserved output bound must also constrain the actual provider request.
     request.caller_output_hard_cap = Some(output_cap);
-    let format = match &request.response_format {
-        crate::prompt::ResponseFormatSpec::None => serde_json::json!({"type": "none"}),
-        crate::prompt::ResponseFormatSpec::JsonObject => serde_json::json!({"type": "json_object"}),
-        crate::prompt::ResponseFormatSpec::JsonSchema { name, schema } => {
-            serde_json::json!({"type": "json_schema", "name": name, "schema": schema})
+    let has_images = request
+        .messages
+        .iter()
+        .any(|message| !message.image_data_urls.is_empty());
+    let (digest, total) = if has_images {
+        let format = match &request.response_format {
+            crate::prompt::ResponseFormatSpec::None => serde_json::json!({"type": "none"}),
+            crate::prompt::ResponseFormatSpec::JsonObject => {
+                serde_json::json!({"type": "json_object"})
+            }
+            crate::prompt::ResponseFormatSpec::JsonSchema { name, schema } => {
+                serde_json::json!({"type": "json_schema", "name": name, "schema": schema})
+            }
+        };
+        let neutral = serde_json::json!({
+            "messages": request.messages, "tools": request.tools, "tool_choice": request.tool_choice,
+            "image_input": request.tool_requirements.image_input, "response_format": format,
+            "use_case": format!("{:?}", request.use_case), "output_cap": request.caller_output_hard_cap,
+            "previous_cache_projection": request.previous_cache_projection,
+            "result_views":request.result_locators.iter().filter(|l|l.replay!=crate::model_context::tool_history::Replay::Full).map(|l|(&l.message_id,&l.replay)).collect::<Vec<_>>(),
+        });
+        let bytes = serde_json::to_vec(&neutral)
+            .map_err(|_| crate::subagent::invalid("model budget request cannot be serialized"))?;
+        let total = crate::schedule::model_usage::image_request_reservation(
+            &neutral,
+            output_cap as u64,
+            request
+                .messages
+                .iter()
+                .flat_map(|message| message.image_data_urls.iter().map(String::as_str)),
+        )
+        .ok_or_else(|| crate::subagent::invalid("model budget arithmetic overflow"))?;
+        (format!("{:x}", Sha256::digest(&bytes)), total)
+    } else {
+        #[derive(serde::Serialize)]
+        #[serde(tag = "type", rename_all = "snake_case")]
+        enum NeutralFormat<'a> {
+            None,
+            JsonObject,
+            JsonSchema {
+                name: &'a str,
+                schema: &'a serde_json::Value,
+            },
         }
+        #[derive(serde::Serialize)]
+        struct NeutralRequest<'a> {
+            image_input: bool,
+            messages: &'a [crate::chat::ChatMessage],
+            output_cap: Option<i64>,
+            previous_cache_projection: Option<&'a crate::prompt_cache::WireObservation>,
+            response_format: NeutralFormat<'a>,
+            result_views: Vec<(&'a str, &'a crate::model_context::tool_history::Replay)>,
+            tool_choice: crate::chat::ToolChoice,
+            tools: &'a [crate::chat::ToolSpec],
+            use_case: String,
+        }
+        struct Sha256Writer {
+            hasher: Sha256,
+            len: usize,
+        }
+        impl std::io::Write for Sha256Writer {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.len = self.len.checked_add(buf.len()).ok_or_else(|| {
+                    std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        "model budget arithmetic overflow",
+                    )
+                })?;
+                self.hasher.update(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let response_format = match &request.response_format {
+            crate::prompt::ResponseFormatSpec::None => NeutralFormat::None,
+            crate::prompt::ResponseFormatSpec::JsonObject => NeutralFormat::JsonObject,
+            crate::prompt::ResponseFormatSpec::JsonSchema { name, schema } => {
+                NeutralFormat::JsonSchema { name, schema }
+            }
+        };
+        let neutral = NeutralRequest {
+            image_input: request.tool_requirements.image_input,
+            messages: &request.messages,
+            output_cap: request.caller_output_hard_cap,
+            previous_cache_projection: request.previous_cache_projection.as_ref(),
+            response_format,
+            result_views: request
+                .result_locators
+                .iter()
+                .filter(|l| l.replay != crate::model_context::tool_history::Replay::Full)
+                .map(|l| (l.message_id.as_str(), &l.replay))
+                .collect(),
+            tool_choice: request.tool_choice,
+            tools: &request.tools,
+            use_case: format!("{:?}", request.use_case),
+        };
+        let mut writer = Sha256Writer {
+            hasher: Sha256::new(),
+            len: 0,
+        };
+        serde_json::to_writer(&mut writer, &neutral)
+            .map_err(|_| crate::subagent::invalid("model budget request cannot be serialized"))?;
+        let frames = 1u64
+            .checked_add(u64::try_from(request.messages.len()).unwrap_or(u64::MAX))
+            .and_then(|sum| sum.checked_add(u64::try_from(request.tools.len()).unwrap_or(u64::MAX)))
+            .ok_or_else(|| crate::subagent::invalid("model budget arithmetic overflow"))?;
+        let total = u64::try_from(writer.len)
+            .ok()
+            .and_then(|len| len.checked_add(frames.checked_mul(1024)?))
+            .and_then(|sum| sum.checked_add(output_cap as u64))
+            .ok_or_else(|| crate::subagent::invalid("model budget arithmetic overflow"))?;
+        (format!("{:x}", writer.hasher.finalize()), total)
     };
-    let neutral = serde_json::json!({
-        "messages": request.messages, "tools": request.tools, "tool_choice": request.tool_choice,
-        "image_input": request.tool_requirements.image_input, "response_format": format,
-        "use_case": format!("{:?}", request.use_case), "output_cap": request.caller_output_hard_cap,
-        "previous_cache_projection": request.previous_cache_projection,
-        "result_views":request.result_locators.iter().filter(|l|l.replay!=crate::model_context::tool_history::Replay::Full).map(|l|(&l.message_id,&l.replay)).collect::<Vec<_>>(),
-    });
-    let bytes = serde_json::to_vec(&neutral)
-        .map_err(|_| crate::subagent::invalid("model budget request cannot be serialized"))?;
-    // Reserve provider frame overhead and validated image allowance as well as
-    // the neutral text. The actual rendered body is checked again before send.
-    let total = crate::schedule::model_usage::image_request_reservation(
-        &neutral,
-        output_cap as u64,
-        request
-            .messages
-            .iter()
-            .flat_map(|message| message.image_data_urls.iter().map(String::as_str)),
-    )
-    .ok_or_else(|| crate::subagent::invalid("model budget arithmetic overflow"))?;
     let upper = GoalUsage {
         input_tokens: total
             .checked_sub(output_cap as u64)
@@ -185,7 +273,7 @@ fn prepare_model_budget(
         active_time_ms: 600_000,
         ..GoalUsage::default()
     };
-    Ok((format!("{:x}", Sha256::digest(&bytes)), upper))
+    Ok((digest, upper))
 }
 
 fn known_model_usage(
@@ -318,5 +406,21 @@ mod tests {
         assert_eq!(actual.model_calls, 1);
         assert_eq!(actual.active_time_ms, 7);
         assert_eq!(known_model_usage(&Err(exhausted()), 7), None);
+    }
+
+    #[test]
+    fn streaming_text_budget_matches_text_reservation_and_is_deterministic() {
+        let mut req = ModelRequest::text_only(
+            vec![ChatMessage::text("m1", ChatRole::User, "hello world")],
+            crate::prompt::ResponseFormatSpec::None,
+        );
+        let (d1, u1) = prepare_model_budget(&mut req, 512).unwrap();
+        let mut req2 = req.clone();
+        req2.caller_output_hard_cap = None;
+        let (d2, u2) = prepare_model_budget(&mut req2, 512).unwrap();
+        assert_eq!(d1, d2);
+        assert_eq!(u1, u2);
+        assert_eq!(u1.output_tokens, 512);
+        assert!(u1.input_tokens > 2048);
     }
 }

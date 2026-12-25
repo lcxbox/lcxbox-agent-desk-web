@@ -1,14 +1,7 @@
 //! Token accounting for normalized, trusted terminal provider usage.
 use crate::chat::TokenUsage;
 
-/// Conservative reservation for a text-only, fully rendered provider request.
-/// Include schemas, JSON escaping and per-frame provider formatting rather than
-/// assuming four characters per token. Provider receipts settle the reservation;
-/// an unexpected overrun remains charged and prevents further task dispatch.
-pub fn text_request_reservation(body: &serde_json::Value, output_limit: u64) -> Option<u64> {
-    if output_limit == 0 {
-        return None;
-    }
+fn frame_overhead_tokens(body: &serde_json::Value) -> Option<u64> {
     let frames = ["messages", "tools", "input"]
         .into_iter()
         .try_fold(1u64, |sum, key| {
@@ -21,10 +14,52 @@ pub fn text_request_reservation(body: &serde_json::Value, output_limit: u64) -> 
                 .ok()?,
             )
         })?;
-    u64::try_from(serde_json::to_vec(body).ok()?.len())
+    frames.checked_mul(1024)
+}
+
+/// Conservative input-only upper bound computed from an already serialized wire
+/// body so callers avoid re-encoding the request JSON.
+pub fn input_token_upper_bound_with_bytes<'a>(
+    body: &serde_json::Value,
+    rendered_bytes: &[u8],
+    urls: impl IntoIterator<Item = &'a str>,
+) -> Option<u64> {
+    const IMAGE_TOKEN_ALLOWANCE: u64 = 32_768;
+    let urls: Vec<_> = urls.into_iter().collect();
+    let base = u64::try_from(rendered_bytes.len())
         .ok()?
-        .checked_add(frames.checked_mul(1024)?)?
-        .checked_add(output_limit)
+        .checked_add(frame_overhead_tokens(body)?)?;
+    if urls.is_empty() {
+        return Some(base);
+    }
+    let images = crate::image_input::validate_image_request(urls.iter().copied()).ok()?;
+    let rendered = std::str::from_utf8(rendered_bytes).ok()?;
+    let encoded_bytes = urls.iter().try_fold(0u64, |total, url| {
+        let (_, payload) = url.split_once(',')?;
+        // Only subtract actual rendered pixel payloads. Provider formatting and
+        // unknown image representations remain fully charged as rendered bytes.
+        if !rendered.contains(payload) {
+            return None;
+        }
+        total.checked_add(u64::try_from(payload.len()).ok()?)
+    })?;
+    base.checked_sub(encoded_bytes)?.checked_add(
+        u64::try_from(images.len())
+            .ok()?
+            .checked_mul(IMAGE_TOKEN_ALLOWANCE)?,
+    )
+}
+
+/// Conservative reservation for a text-only, fully rendered provider request.
+/// Include schemas, JSON escaping and per-frame provider formatting rather than
+/// assuming four characters per token. Provider receipts settle the reservation;
+/// an unexpected overrun remains charged and prevents further task dispatch.
+pub fn text_request_reservation(body: &serde_json::Value, output_limit: u64) -> Option<u64> {
+    if output_limit == 0 {
+        return None;
+    }
+    let bytes = serde_json::to_vec(body).ok()?;
+    input_token_upper_bound_with_bytes(body, &bytes, std::iter::empty())?.checked_add(output_limit)
 }
 
 /// Scheduling reservation policy, not a claim about a provider's vision tokenizer.
@@ -36,26 +71,11 @@ pub fn image_request_reservation<'a>(
     output_limit: u64,
     urls: impl IntoIterator<Item = &'a str>,
 ) -> Option<u64> {
-    const IMAGE_TOKEN_ALLOWANCE: u64 = 32_768;
-    let urls: Vec<_> = urls.into_iter().collect();
-    let images = crate::image_input::validate_image_request(urls.iter().copied()).ok()?;
-    let rendered = serde_json::to_string(body).ok()?;
-    let encoded_bytes = urls.iter().try_fold(0u64, |total, url| {
-        let (_, payload) = url.split_once(',')?;
-        // Only subtract actual rendered pixel payloads. Provider formatting and
-        // unknown image representations remain fully charged as rendered bytes.
-        if !rendered.contains(payload) {
-            return None;
-        }
-        total.checked_add(u64::try_from(payload.len()).ok()?)
-    })?;
-    text_request_reservation(body, output_limit)?
-        .checked_sub(encoded_bytes)?
-        .checked_add(
-            u64::try_from(images.len())
-                .ok()?
-                .checked_mul(IMAGE_TOKEN_ALLOWANCE)?,
-        )
+    if output_limit == 0 {
+        return None;
+    }
+    let bytes = serde_json::to_vec(body).ok()?;
+    input_token_upper_bound_with_bytes(body, &bytes, urls)?.checked_add(output_limit)
 }
 
 /// Missing primary usage, negative counters or an unrepresentable ledger total
@@ -90,6 +110,14 @@ mod tests {
         assert_eq!(
             text_request_reservation(&body, 200),
             Some(bytes + 3072 + 200)
+        );
+        assert_eq!(
+            input_token_upper_bound_with_bytes(
+                &body,
+                &serde_json::to_vec(&body).unwrap(),
+                std::iter::empty(),
+            ),
+            Some(bytes + 3072)
         );
         assert_eq!(text_request_reservation(&body, 0), None);
         assert_eq!(text_request_reservation(&body, u64::MAX), None);

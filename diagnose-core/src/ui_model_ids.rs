@@ -989,22 +989,20 @@ fn project_with_visibility(
         request.result_locators.clone()
     };
     request.result_locators = locators.clone();
+    let locator_index = crate::result_model_ids::LocatorIndex::new(&locators);
     let mut deliveries = crate::model_context::tool_history::projections(&request);
     for locator in &mut request.result_locators {
-        if matches!(
-            locator.replay,
-            crate::model_context::tool_history::Replay::UiReceipt(_)
-        ) && !deliveries.contains_key(&locator.message_id)
-        {
+        if locator.replay.needs_history() && !deliveries.contains_key(&locator.message_id) {
             locator.replay = crate::model_context::tool_history::Replay::Full;
         }
     }
     for message in &mut request.messages {
         message.sent_model_output = None;
-        project_model_message(
+        project_model_message_indexed(
             message,
             request.ui_references.as_ref(),
             &locators,
+            &locator_index,
             request.use_case,
         );
     }
@@ -1047,7 +1045,7 @@ fn project_with_visibility(
         }
         if request.use_case == crate::model_profile::ModelUseCase::Agent {
             if let Some(refs) = request.ui_references.as_ref()
-                && let Some(l) = locators.iter().find(|l| l.message_id == message.message_id)
+                && let Some(l) = locator_index.by_message_id(&message.message_id)
             {
                 crate::model_context::ui_latest::project(message, &l.replay, refs);
             }
@@ -1161,11 +1159,15 @@ pub(crate) fn project_single_tool_message_for_model(
 /// Messages currently in `None` or `Preview*` are promoted to frozen
 /// `Identical | Projected`; already-frozen messages are skipped.
 #[inline(never)]
-pub(crate) fn extract_first_sent_tool_outputs(
+pub(crate) fn collect_first_sent_projection<'a>(
     request: &crate::seam::ModelRequest,
     sent_message_ids: &std::collections::HashSet<String>,
-    conversation: &[ChatMessage],
-) -> (Vec<(String, crate::chat::SentModelOutput)>, VisibleUi) {
+    conversation: &'a [ChatMessage],
+) -> (
+    crate::seam::ModelRequest,
+    Vec<(&'a str, &'a str)>,
+    VisibleUi,
+) {
     let mut visible = VisibleUi::new();
     let mut targets: Vec<(&str, &str)> = Vec::new();
     for message in conversation {
@@ -1185,17 +1187,31 @@ pub(crate) fn extract_first_sent_tool_outputs(
             targets.push((message.message_id.as_str(), message.text.as_str()));
         }
     }
+    let projected = if targets.is_empty() {
+        project_request(request)
+    } else {
+        project_with_visibility(request, &mut visible)
+    };
+    (projected, targets, visible)
+}
+
+#[inline(never)]
+pub(crate) fn finish_first_sent_tool_outputs(
+    projected: &crate::seam::ModelRequest,
+    targets: Vec<(&str, &str)>,
+    visible: VisibleUi,
+) -> (Vec<(String, crate::chat::SentModelOutput)>, VisibleUi) {
     if targets.is_empty() {
         return (Vec::new(), visible);
     }
-    let projected = project_with_visibility(request, &mut visible);
+    let msg_by_id: std::collections::HashMap<&str, &ChatMessage> = projected
+        .messages
+        .iter()
+        .map(|message| (message.message_id.as_str(), message))
+        .collect();
     let mut extracted = Vec::with_capacity(targets.len());
     for (message_id, raw_text) in targets {
-        let Some(model_message) = projected
-            .messages
-            .iter()
-            .find(|message| message.message_id == message_id)
-        else {
+        let Some(&model_message) = msg_by_id.get(message_id) else {
             continue;
         };
         let frozen = if model_message.text == raw_text {
@@ -1206,6 +1222,18 @@ pub(crate) fn extract_first_sent_tool_outputs(
         extracted.push((message_id.to_owned(), frozen));
     }
     (extracted, visible)
+}
+
+#[cfg(test)]
+#[inline(never)]
+pub(crate) fn extract_first_sent_tool_outputs(
+    request: &crate::seam::ModelRequest,
+    sent_message_ids: &std::collections::HashSet<String>,
+    conversation: &[ChatMessage],
+) -> (Vec<(String, crate::chat::SentModelOutput)>, VisibleUi) {
+    let (projected, targets, visible) =
+        collect_first_sent_projection(request, sent_message_ids, conversation);
+    finish_first_sent_tool_outputs(&projected, targets, visible)
 }
 
 /// The host's durable approval step is not a model tool exchange. Only
@@ -1354,12 +1382,23 @@ pub(crate) fn project_model_message(
     locators: &[crate::result_model_ids::ResultLocator],
     use_case: crate::model_profile::ModelUseCase,
 ) {
+    let locator_index = crate::result_model_ids::LocatorIndex::new(locators);
+    project_model_message_indexed(message, references, locators, &locator_index, use_case);
+}
+
+pub(crate) fn project_model_message_indexed(
+    message: &mut ChatMessage,
+    references: Option<&crate::ui_references::UiReferenceState>,
+    locators: &[crate::result_model_ids::ResultLocator],
+    locator_index: &crate::result_model_ids::LocatorIndex<'_>,
+    use_case: crate::model_profile::ModelUseCase,
+) {
     // Lifecycle evidence is for selecting the view, never a model attribute.
     message.ui_retirements.clear();
     if use_case == crate::model_profile::ModelUseCase::Approval {
         project_review_message(message, references, locators);
     }
-    let locator = locators.iter().find(|l| l.message_id == message.message_id);
+    let locator = locator_index.by_message_id(&message.message_id);
     project_result_view(message, references, locator);
     if use_case == crate::model_profile::ModelUseCase::ContextCompression {
         crate::ui_model_tree::compression_nodes(message, references);
@@ -1375,7 +1414,11 @@ pub(crate) fn project_model_message(
                 references.alias_conversation_arguments(&call.name, &mut value);
                 references.alias_device_arguments(&call.name, &mut value);
             }
-            project_arguments(&call.name, &mut value, locators);
+            crate::result_model_ids::project_arguments_indexed(
+                &call.name,
+                &mut value,
+                locator_index,
+            );
             crate::file_model_input::project_handles(&call.name, &mut value, references);
             if let Some(references) = references {
                 references.alias_result_ids(&mut value);

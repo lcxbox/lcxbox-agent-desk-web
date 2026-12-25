@@ -1157,3 +1157,40 @@ fn large_current_memory_context_assembly_fits_one_and_two_mib_stacks() {
             .unwrap();
     }
 }
+
+#[tokio::test]
+async fn prepare_with_prepared_reuses_baseline_hint_and_invalidates_on_new_memory_aliases() {
+    let (mut session, store, model, mut request) = fixture(Mode::Valid, false);
+    let tools = Tools;
+    let clock = || "1970-01-01T00:00:01Z".into();
+    let deps = deps(&store, &model, &tools, &clock);
+    request.ui_references = Some(session.ui_references.clone());
+    // When automatic memory has no eligible scope (completion), `baseline_hint` passes through.
+    let hint = model.prepare_request(&request).unwrap().unwrap();
+    let mut no_scope_session = session.clone();
+    no_scope_session
+        .agent_data
+        .as_mut()
+        .unwrap()
+        .memory_access_scope = None;
+    let (added_none, reused_none) = prepare_with_prepared(
+        &deps,
+        &mut no_scope_session,
+        &mut request.clone(),
+        "turn",
+        Some(hint.clone()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(added_none, 0);
+    assert_eq!(reused_none, Some(hint.clone()));
+
+    // When injecting memory registers new `memory_id` aliases, `added` is still
+    // accurately reported while `reusable_after` is invalidated (`None`).
+    let (added_new, reused_new) =
+        prepare_with_prepared(&deps, &mut session, &mut request, "turn", Some(hint))
+            .await
+            .unwrap();
+    assert!(added_new > 0);
+    assert!(reused_new.is_none());
+}

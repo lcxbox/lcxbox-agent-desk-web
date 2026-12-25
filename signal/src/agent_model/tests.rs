@@ -191,11 +191,30 @@ async fn publication_gateway_keeps_the_exact_original_issue_proof() {
     );
     let prepared = model.prepare_request(&request).unwrap().unwrap();
     prepared.require_fit().unwrap();
-    assert!(
+    let fallback_bound = model
+        .model_input_token_upper_bound(&request)
+        .unwrap()
+        .unwrap();
+    let mut with_prepared = request.clone();
+    with_prepared.preparation = Some(Box::new(prepared.clone()));
+    let fast_bound = model
+        .model_input_token_upper_bound(&with_prepared)
+        .unwrap()
+        .unwrap();
+    assert_eq!(fast_bound, fallback_bound);
+    let mut mismatched = with_prepared.clone();
+    mismatched
+        .preparation
+        .as_mut()
+        .unwrap()
+        .source_message_ids
+        .push("stale-message".into());
+    assert_eq!(
         model
-            .model_input_token_upper_bound(&request)
+            .model_input_token_upper_bound(&mismatched)
             .unwrap()
-            .is_some()
+            .unwrap(),
+        fallback_bound
     );
     let turn = model
         .call(request, &mut desk_diagnose_core::seam::NullTurnSink)

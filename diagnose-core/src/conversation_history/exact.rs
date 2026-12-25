@@ -95,7 +95,7 @@ impl Exact {
                     ));
                 }
             }
-            ("exec_command", "stdout" | "stderr") if !range => {
+            ("exec_command", "stdout" | "stderr" | "terminal") if !range => {
                 chunks.push((
                     1,
                     find(&value, field)
@@ -407,7 +407,22 @@ pub(crate) fn load(
                         .unwrap_or(false),
                 );
             }
-            find(&v, "truncated").and_then(Value::as_bool)
+            if input.field.as_deref() == Some("terminal") {
+                return Some(
+                    find(&v, "truncated")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false),
+                );
+            }
+            find(&v, "truncated").and_then(Value::as_bool).or_else(|| {
+                (a.source_tool_name == "list_applications")
+                    .then(|| {
+                        find(&v, "enumeration_complete")
+                            .and_then(Value::as_bool)
+                            .map(|complete| !complete)
+                    })
+                    .flatten()
+            })
         });
     if input.field.is_none()
         && let Some(layout) = layout
@@ -583,5 +598,16 @@ mod tests {
         window.start_line = Some(5);
         window.max_lines = Some(4);
         assert!(window.select("read_text_file", &raw, None).is_err());
+    }
+
+    #[test]
+    fn exact_terminal_field_selects_pty_output_stream() {
+        let pty = json!({"started": true, "exit_code": 0, "terminal": "hello pty\nline 2\n", "truncated": true}).to_string();
+        let select = Exact {
+            field: Some("terminal".into()),
+            ..Default::default()
+        };
+        let out = select.select("exec_command", &pty, None).unwrap();
+        assert_eq!(out, "hello pty\nline 2\n");
     }
 }

@@ -13,6 +13,9 @@ pub struct ModelRequestPreparation {
     pub tool_definitions_bytes: usize,
     pub body_sha256: String,
     pub source_message_ids: Vec<String>,
+    /// Conservative input-only token upper bound derived from the exact same
+    /// serialized wire body during [`Self::measure_and_encode`].
+    pub rendered_input_token_upper_bound: Option<u64>,
 }
 
 impl ModelRequestPreparation {
@@ -21,9 +24,27 @@ impl ModelRequestPreparation {
         request: &ModelRequest,
         maximum_context_bytes: usize,
     ) -> Result<Self, AgentError> {
+        let (prepared, _) = Self::measure_and_encode(body, request, maximum_context_bytes)?;
+        Ok(prepared)
+    }
+
+    pub fn measure_and_encode(
+        body: &Value,
+        request: &ModelRequest,
+        maximum_context_bytes: usize,
+    ) -> Result<(Self, Vec<u8>), AgentError> {
         let bytes = serde_json::to_vec(body)
             .map_err(|_| invalid("The model request could not be encoded"))?;
-        Ok(Self {
+        let rendered_input_token_upper_bound =
+            crate::schedule::model_usage::input_token_upper_bound_with_bytes(
+                body,
+                &bytes,
+                request
+                    .messages
+                    .iter()
+                    .flat_map(|message| message.image_data_urls.iter().map(String::as_str)),
+            );
+        let prepared = Self {
             context_bytes: crate::prompt_cache::wire_context_bytes(body),
             total_bytes: bytes.len(),
             maximum_context_bytes,
@@ -51,7 +72,9 @@ impl ModelRequestPreparation {
                 .iter()
                 .map(|message| message.message_id.clone())
                 .collect(),
-        })
+            rendered_input_token_upper_bound,
+        };
+        Ok((prepared, bytes))
     }
 
     pub fn require_fit(&self) -> Result<(), AgentError> {
@@ -69,8 +92,18 @@ impl ModelRequestPreparation {
         request: &ModelRequest,
         maximum: usize,
     ) -> Result<(), AgentError> {
-        let actual = Self::measure(body, request, maximum)?;
-        actual.verify_request(request)
+        Self::verify_send_and_encode(body, request, maximum)?;
+        Ok(())
+    }
+
+    pub fn verify_send_and_encode(
+        body: &Value,
+        request: &ModelRequest,
+        maximum: usize,
+    ) -> Result<(Self, Vec<u8>), AgentError> {
+        let (actual, bytes) = Self::measure_and_encode(body, request, maximum)?;
+        actual.verify_request(request)?;
+        Ok((actual, bytes))
     }
 
     pub fn verify_request(&self, request: &ModelRequest) -> Result<(), AgentError> {
@@ -210,8 +243,14 @@ mod responses_tests {
             (stats.search_definitions, stats.search_added, stats.deferred),
             (Some(1), Some(1), None)
         );
-        ModelRequestPreparation::verify_send(&body, &request, size).unwrap();
+        let (encoded_prep, encoded_bytes) =
+            ModelRequestPreparation::verify_send_and_encode(&body, &request, size).unwrap();
+        assert_eq!(encoded_bytes, serde_json::to_vec(&body).unwrap());
+        assert_eq!(
+            encoded_prep.rendered_input_token_upper_bound,
+            Some(size as u64 + 5 * 1024)
+        );
         body["input"][2]["content"] = json!("changed!");
-        assert!(ModelRequestPreparation::verify_send(&body, &request, size).is_err());
+        assert!(ModelRequestPreparation::verify_send_and_encode(&body, &request, size).is_err());
     }
 }

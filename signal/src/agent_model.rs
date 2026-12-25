@@ -172,6 +172,10 @@ impl ModelSeam for MeteredModel {
         );
     }
 
+    fn collects_projection_metrics(&self) -> bool {
+        log::log_enabled!(log::Level::Debug)
+    }
+
     fn on_model_request_projected(
         &self,
         metrics: desk_diagnose_core::seam::ModelRequestProjectionMetrics,
@@ -252,9 +256,9 @@ impl ModelSeam for MeteredModel {
             error.agent_error()
         })?);
         authorized.request.timing.step("verify");
-        if let Some(prepared) = self.inner.prepare_request(&authorized.request)? {
-            prepared.verify_request(&authorized.request)?;
-        }
+        let prepared_dispatch = self
+            .inner
+            .prepare_dispatch(&authorized.request, Some(&mut preflight))?;
         authorized.request.timing.step("identity");
         let model_call_ordinal = self
             .model_call_ordinal
@@ -288,8 +292,14 @@ impl ModelSeam for MeteredModel {
         let egress_store = crate::model_egress_store::SignalModelEgressStore::new(self.db.clone());
         preflight.reason(desk_diagnose_core::model_observability::NotStartedReason::Unknown);
         let dispatch = desk_diagnose_core::future::boxed(|| async {
-            self.record_dispatch(&authorized, model_call_ordinal, ordinary_receipt_id, &policy.export_authorization_id)
-                .await
+            self.record_dispatch(
+                &authorized,
+                &prepared_dispatch,
+                model_call_ordinal,
+                ordinary_receipt_id,
+                &policy.export_authorization_id,
+            )
+            .await
         })
         .await
         .map_err(|error| {
@@ -327,8 +337,9 @@ impl ModelSeam for MeteredModel {
             tokio::select! {
                 biased;
                 result=self.inner
-                .call_for_settlement(
+                .call_for_settlement_prepared(
                     &authorized.request,
+                    prepared_dispatch,
                     sink,
                     permit,
                     dispatch.agent_data_deadline,

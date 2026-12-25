@@ -25,6 +25,7 @@ pub(super) struct LoopState<M> {
     /// acknowledged once every result of the group is saved.
     pub deferred_acks: Vec<String>,
     pub pending_wait_ends: crate::model_observability::permission::PendingWaitEnds,
+    pub last_policy_key: Option<crate::model_context::ContextPolicyKey>,
 }
 
 enum PhaseResult<F> {
@@ -1680,8 +1681,8 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
             overhead_request.custom_redaction = custom_redaction.clone();
             overhead_request.known_secrets = known_secrets.clone();
             overhead_request.ui_references = Some(session.ui_references.clone());
-            overhead_request.result_locators =
-                crate::result_model_ids::locators(&session.model_conversation());
+            let result_locators = crate::result_model_ids::locators(&session.model_conversation());
+            overhead_request.result_locators = result_locators.clone();
             let overhead_request = crate::ui_model_ids::project_request(&overhead_request);
             let tool_spec_bytes = serde_json::to_vec(&overhead_request.tools)
                 .map_err(|_| {
@@ -1750,49 +1751,81 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
             if session.observe_references()? {
                 deps.session_seam.save(session).await?;
             }
-            let result_locators = crate::result_model_ids::locators(&session.model_conversation());
             let display = crate::goal_projection::display_summary_ids(&session.conversation);
-            for source in &mut session.conversation {
-                if display.contains(&source.message_id) {
-                    source.prepared_context_cost.0 = Some(crate::trim::PreparedMessageCost {
-                        bytes: 0,
-                        replay_bytes: 0,
-                    });
-                    continue;
-                }
-                let mut projected = source.clone();
-                projected.prepared_context_cost.0 = None;
-                crate::ui_model_ids::project_model_message(
-                    &mut projected,
-                    Some(&session.ui_references),
-                    &result_locators,
-                    crate::model_profile::ModelUseCase::Agent,
-                );
-                projected.redact_credentials(&custom_redaction, &known_secrets);
-                if crate::ui_model_tree::format(&mut projected, Some(&session.ui_references)) {
-                    crate::ui_model_ids::project_call_facts(&mut projected);
-                    session.ui_references.label_evidence(&mut projected);
-                }
-                crate::thinking_context::project_replay(
-                    &mut projected,
-                    pinned_context.reasoning_contract,
-                );
-                crate::thinking_context::project_response_replay(
-                    &mut projected,
-                    pinned_context.reasoning_contract,
-                    Some(&pinned_context.source_context_key),
-                    search,
-                );
-                if pinned_context.anthropic_prefix_binding {
-                    crate::thinking_context::project_known_invalid(
+            let cost_start = {
+                let policy_key = pinned_context.key();
+                session
+                    .model_context_state
+                    .entries
+                    .iter()
+                    .find(|entry| entry.policy_key == policy_key)
+                    .and_then(|entry| entry.checkpoint.as_ref())
+                    .and_then(|cp| {
+                        let through = cp.v1().covered_through_message_id.as_str();
+                        let mut pos = session
+                            .conversation
+                            .iter()
+                            .position(|m| m.message_id == through)?;
+                        while pos > 0
+                            && matches!(
+                                session.conversation[pos].role,
+                                ChatRole::Tool | ChatRole::UntrustedOutput
+                            )
+                        {
+                            pos -= 1;
+                        }
+                        let prefix_ready = session.conversation[..pos].iter().all(|m| {
+                            display.contains(&m.message_id) || m.prepared_context_cost.0.is_some()
+                        });
+                        prefix_ready.then_some(pos)
+                    })
+                    .unwrap_or(0)
+            };
+            {
+                let locator_index = crate::result_model_ids::LocatorIndex::new(&result_locators);
+                for source in &mut session.conversation[cost_start..] {
+                    if display.contains(&source.message_id) {
+                        source.prepared_context_cost.0 = Some(crate::trim::PreparedMessageCost {
+                            bytes: 0,
+                            replay_bytes: 0,
+                        });
+                        continue;
+                    }
+                    let mut projected = source.clone();
+                    projected.prepared_context_cost.0 = None;
+                    crate::ui_model_ids::project_model_message_indexed(
                         &mut projected,
-                        &session.thinking_prefix,
+                        Some(&session.ui_references),
+                        &result_locators,
+                        &locator_index,
+                        crate::model_profile::ModelUseCase::Agent,
                     );
+                    projected.redact_credentials(&custom_redaction, &known_secrets);
+                    if crate::ui_model_tree::format(&mut projected, Some(&session.ui_references)) {
+                        crate::ui_model_ids::project_call_facts(&mut projected);
+                        session.ui_references.label_evidence(&mut projected);
+                    }
+                    crate::thinking_context::project_replay(
+                        &mut projected,
+                        pinned_context.reasoning_contract,
+                    );
+                    crate::thinking_context::project_response_replay(
+                        &mut projected,
+                        pinned_context.reasoning_contract,
+                        Some(&pinned_context.source_context_key),
+                        search,
+                    );
+                    if pinned_context.anthropic_prefix_binding {
+                        crate::thinking_context::project_known_invalid(
+                            &mut projected,
+                            &session.thinking_prefix,
+                        );
+                    }
+                    source.prepared_context_cost.0 = Some(crate::trim::PreparedMessageCost {
+                        bytes: crate::trim::model_context_cost(&projected),
+                        replay_bytes: crate::trim::model_replay_cost(&projected),
+                    });
                 }
-                source.prepared_context_cost.0 = Some(crate::trim::PreparedMessageCost {
-                    bytes: crate::trim::model_context_cost(&projected),
-                    replay_bytes: crate::trim::model_replay_cost(&projected),
-                });
             }
             crate::conversation_attachment::model_read::validate_pending_reads(
                 deps.session_seam,
@@ -1983,7 +2016,7 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                 context_conversation_id: Some(session.conversation_id.clone()),
                 pinned_source_context_key: Some(pinned_context.source_context_key.clone()),
                 ui_references: Some(session.ui_references.clone()),
-                result_locators: crate::result_model_ids::locators(&session.model_conversation()),
+                result_locators,
                 previous_cache_projection: if deps.model.command_completion_event_id().is_none() {
                     session.cache_projection.clone()
                 } else {
@@ -2028,45 +2061,49 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                     .await?
                 };
                 request.timing.step("context");
-                let context_view = match crate::future::boxed(|| {
-                    prepare_model_context(
-                        deps,
-                        session,
-                        turn_id,
-                        &mut history_policy,
-                        &mut state.compression_attempted,
-                        &mut state.pressure_release_step,
-                        if goal_control_only || adjustment {
-                            None
-                        } else if deps
-                            .max_steps_per_turn
-                            .saturating_sub(session.current_turn_steps)
-                            < 2
-                            || crate::focus_epoch::MAX_FOCUS_EPOCH_STEPS
-                                .saturating_sub(session.focus_epoch.steps_used)
+                let (context_view, prepared_assembled, prepared_baseline) =
+                    match crate::future::boxed(|| {
+                        prepare_model_context(
+                            deps,
+                            session,
+                            turn_id,
+                            &mut history_policy,
+                            &mut state.compression_attempted,
+                            &mut state.pressure_release_step,
+                            if goal_control_only || adjustment {
+                                None
+                            } else if deps
+                                .max_steps_per_turn
+                                .saturating_sub(session.current_turn_steps)
                                 < 2
-                        {
-                            Some(0)
-                        } else {
-                            Some(state.repeats.remaining(
-                                crate::conversation_history::LOAD_CONVERSATION_HISTORY_TOOL_NAME,
-                                deps.max_same_tool_per_turn,
-                            ))
-                        },
-                        &request,
-                        &unavailable_attachment_ids,
-                        sink,
-                    )
-                })
-                .await
-                {
-                    Ok(Some(view)) => view,
-                    Ok(None) => {
-                        _observation_preflight.bind(None);
-                        return Ok(PhaseResult::Complete(None));
-                    }
-                    Err(error) => return Err(error),
-                };
+                                || crate::focus_epoch::MAX_FOCUS_EPOCH_STEPS
+                                    .saturating_sub(session.focus_epoch.steps_used)
+                                    < 2
+                            {
+                                Some(0)
+                            } else {
+                                Some(state.repeats.remaining(
+                                    crate::conversation_history::LOAD_CONVERSATION_HISTORY_TOOL_NAME,
+                                    deps.max_same_tool_per_turn,
+                                ))
+                            },
+                            &request,
+                            &unavailable_attachment_ids,
+                            sink,
+                        )
+                    })
+                    .await
+                    {
+                        Ok(Some(prepared)) => {
+                            state.last_policy_key = Some(prepared.view.policy_key.clone());
+                            (prepared.view, prepared.assembled, prepared.preparation)
+                        }
+                        Ok(None) => {
+                            _observation_preflight.bind(None);
+                            return Ok(PhaseResult::Complete(None));
+                        }
+                        Err(error) => return Err(error),
+                    };
                 request.timing.step("project");
                 // Both checkpoints and inline historical receipts require recall.
                 let adopted_checkpoint = context_view
@@ -2112,11 +2149,13 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                     let _save = request.timing.scope("save");
                     deps.session_seam.save(session).await?;
                 }
-                request.ui_references = Some(session.ui_references.clone());
                 let mut removed_latest_input_bytes = 0usize;
                 let mut added_work_state_bytes = 0usize;
                 let mut work_state_message_id: Option<String> = None;
                 let mut shown_pending_event_ids: Vec<String> = Vec::new();
+                let mut reused_preparation: Option<
+                    crate::model_preparation::ModelRequestPreparation,
+                > = None;
                 if deps.model.command_completion_event_id().is_none() {
                     let pre_latest_inputs: Vec<ChatMessage> = request
                         .messages
@@ -2124,21 +2163,39 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                         .filter(|message| message.message_id.starts_with("runtime-latest-input-"))
                         .cloned()
                         .collect();
-                    let now_ms = if session.surface == AgentSessionSurface::AiAgent {
-                        current_unix_ms(deps.clock)?
-                    } else {
-                        0
-                    };
-                    let assembled = assemble_context_request(
-                        &request,
-                        &context_view,
-                        session,
-                        active_cp.as_ref(),
-                        &session.ui_references,
-                        &unavailable_attachment_ids,
-                        now_ms,
-                        history_policy.history_context_bytes(),
-                    )?;
+                    let can_reuse_assembled = !alias_changed
+                        && active_cp.is_none()
+                        && prepared_assembled.as_ref().is_some_and(|assembled| {
+                            assembled.request.tools.len() == request.tools.len()
+                                && assembled
+                                    .request
+                                    .tools
+                                    .iter()
+                                    .zip(&request.tools)
+                                    .all(|(a, b)| a.name == b.name)
+                        });
+                    let assembled =
+                        if can_reuse_assembled && let Some(assembled) = prepared_assembled {
+                            reused_preparation = prepared_baseline;
+                            assembled
+                        } else {
+                            request.ui_references = Some(session.ui_references.clone());
+                            let now_ms = if session.surface == AgentSessionSurface::AiAgent {
+                                current_unix_ms(deps.clock)?
+                            } else {
+                                0
+                            };
+                            assemble_context_request(
+                                &request,
+                                &context_view,
+                                session,
+                                active_cp.as_ref(),
+                                &session.ui_references,
+                                &unavailable_attachment_ids,
+                                now_ms,
+                                history_policy.history_context_bytes(),
+                            )?
+                        };
                     request = assembled.request;
                     work_state_message_id = assembled.work_state_message_id;
                     shown_pending_event_ids = assembled.shown_pending_event_ids;
@@ -2173,17 +2230,27 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                         );
                         added_work_state_bytes = crate::trim::model_context_cost(&projected);
                     }
+                } else {
+                    request.ui_references = Some(session.ui_references.clone());
                 }
                 request.timing.step("memory");
-                let current_memory_bytes = crate::future::boxed(|| {
-                    agent_data::current::prepare(deps, session, &mut request, turn_id)
+                let (current_memory_bytes, mut reused_preparation) = crate::future::boxed(|| {
+                    agent_data::current::prepare_with_prepared(
+                        deps,
+                        session,
+                        &mut request,
+                        turn_id,
+                        reused_preparation,
+                    )
                 })
                 .await?;
                 request.timing.step("finalize");
                 // Current memory preparation may have reloaded the committed alias
                 // table. Keep candidate aliases private until this reply is saved.
-                if let Some(refs) = &mut request.ui_references {
-                    refs.register_message_ids(context_view.tools.aliases())?;
+                if let Some(refs) = &mut request.ui_references
+                    && refs.register_message_ids(context_view.tools.aliases())?
+                {
+                    reused_preparation = None;
                 }
                 let mut usage_policy = history_policy.clone();
                 usage_policy.request_overhead_bytes = usage_policy
@@ -2224,11 +2291,17 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                             decision,
                         ))));
                     }
+                    if !delivery.delivered_ids.is_empty() {
+                        reused_preparation = None;
+                    }
                     delivered_owner_image_ids = delivery.delivered_ids;
                 }
-                let preparation = request
-                    .timing
-                    .measure("final", || deps.model.prepare_request(&request))?;
+                let preparation = match reused_preparation {
+                    Some(prepared) => Some(prepared),
+                    None => request
+                        .timing
+                        .measure("final", || deps.model.prepare_request(&request))?,
+                };
                 if let Some(prepared) = &preparation {
                     prepared.require_fit()?;
                 }
@@ -2255,16 +2328,24 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                 );
                 let recalled_history_ids =
                     collect_recalled_history_ids(&request.messages, &request_message_ids);
-                let accepted_tools = crate::model_context::tool_history::Accepted::capture(
-                    &session.model_context_state,
-                    &history_policy.key(),
-                    &request,
-                    &request_message_ids,
-                );
-                let sent_tool_outputs = crate::ui_model_ids::extract_first_sent_tool_outputs(
-                    &request,
-                    &request_message_ids,
-                    &session.conversation,
+                let (projected_for_capture, first_sent_targets, first_sent_visible) =
+                    crate::ui_model_ids::collect_first_sent_projection(
+                        &request,
+                        &request_message_ids,
+                        &session.conversation,
+                    );
+                let accepted_tools =
+                    crate::model_context::tool_history::Accepted::capture_with_projected(
+                        &session.model_context_state,
+                        &history_policy.key(),
+                        &request,
+                        &request_message_ids,
+                        &projected_for_capture,
+                    );
+                let sent_tool_outputs = crate::ui_model_ids::finish_first_sent_tool_outputs(
+                    &projected_for_capture,
+                    first_sent_targets,
+                    first_sent_visible,
                 );
                 let sent_tool_outputs =
                     (!sent_tool_outputs.0.is_empty()).then(|| Box::new(sent_tool_outputs));
@@ -2278,16 +2359,21 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                 };
                 let request_projection = if deps.model.command_completion_event_id().is_none() {
                     let mut handles = session.delivered_handles.clone();
-                    handles.merge_from_request(&request, &session.ui_references);
+                    handles.merge_from_projected_messages(
+                        &projected_for_capture.messages,
+                        &session.ui_references,
+                    );
+                    let session_message_ids: std::collections::HashSet<&str> = session
+                        .conversation
+                        .iter()
+                        .map(|source| source.message_id.as_str())
+                        .collect();
                     let projected_history = request
                         .messages
                         .iter()
                         .filter(|message| {
                             request_message_ids.contains(&message.message_id)
-                                && (session
-                                    .conversation
-                                    .iter()
-                                    .any(|source| source.message_id == message.message_id)
+                                && (session_message_ids.contains(message.message_id.as_str())
                                     || message.role == ChatRole::ContextSummary)
                         })
                         .cloned()
@@ -2332,85 +2418,104 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                     None
                 };
                 request.preparation = preparation.map(Box::new);
-                let catalog_metrics = deps.capability_catalog_metrics.unwrap_or_default();
-                deps.model
-                    .on_model_request_projected(crate::seam::ModelRequestProjectionMetrics {
-                        static_instruction_bytes: request
-                            .messages
-                            .first()
-                            .map_or(0, |message| message.text.len() as u64),
-                        runtime_context_bytes: request
-                            .messages
-                            .iter()
-                            .position(crate::runtime_context::is_runtime)
-                            .map_or(0, |start| {
-                                request.messages[start..]
-                                    .iter()
-                                    .map(|message| crate::trim::model_context_cost(message) as u64)
-                                    .sum()
-                            }),
-                        definition_revision: session.capability_disclosure.definition_revision,
-                        message_count: u64::try_from(request.messages.len()).unwrap_or(u64::MAX),
-                        message_json_bytes: u64::try_from(
-                            serde_json::to_vec(&request.messages)
-                                .expect("model request messages are serializable")
-                                .len(),
-                        )
-                        .unwrap_or(u64::MAX),
-                        advertised_tool_count: u64::try_from(request.tools.len())
+                if deps.model.collects_projection_metrics() {
+                    fn json_len<T: serde::Serialize>(value: &T) -> u64 {
+                        struct CountingWriter(usize);
+                        impl std::io::Write for CountingWriter {
+                            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                                self.0 = self.0.saturating_add(buf.len());
+                                Ok(buf.len())
+                            }
+                            fn flush(&mut self) -> std::io::Result<()> {
+                                Ok(())
+                            }
+                        }
+                        let mut writer = CountingWriter(0);
+                        serde_json::to_writer(&mut writer, value)
+                            .expect("projection metrics value is serializable");
+                        u64::try_from(writer.0).unwrap_or(u64::MAX)
+                    }
+                    let catalog_metrics = deps.capability_catalog_metrics.unwrap_or_default();
+                    deps.model.on_model_request_projected(
+                        crate::seam::ModelRequestProjectionMetrics {
+                            static_instruction_bytes: request
+                                .messages
+                                .first()
+                                .map_or(0, |message| message.text.len() as u64),
+                            runtime_context_bytes: request
+                                .messages
+                                .iter()
+                                .position(crate::runtime_context::is_runtime)
+                                .map_or(0, |start| {
+                                    request.messages[start..]
+                                        .iter()
+                                        .map(|message| {
+                                            crate::trim::model_context_cost(message) as u64
+                                        })
+                                        .sum()
+                                }),
+                            definition_revision: session.capability_disclosure.definition_revision,
+                            message_count: u64::try_from(request.messages.len())
+                                .unwrap_or(u64::MAX),
+                            message_json_bytes: json_len(&request.messages),
+                            advertised_tool_count: u64::try_from(request.tools.len())
+                                .unwrap_or(u64::MAX),
+                            advertised_tool_json_bytes: u64::try_from(actual_tool_spec_bytes)
+                                .unwrap_or(u64::MAX),
+                            capability_registry_count: catalog_metrics.registry_count,
+                            runtime_ready_count: catalog_metrics.runtime_ready_count,
+                            permission_candidate_count: u64::try_from(permission_candidates.len())
+                                .unwrap_or(u64::MAX),
+                            capability_catalog_utf8_bytes: catalog_metrics.catalog_utf8_bytes,
+                            capability_index_utf8_bytes: disclosure_projection.as_ref().map_or(
+                                0,
+                                |projection| {
+                                    u64::try_from(projection.index_utf8_bytes).unwrap_or(u64::MAX)
+                                },
+                            ),
+                            loaded_capability_detail_utf8_bytes: disclosure_projection
+                                .as_ref()
+                                .map_or(0, |projection| {
+                                    u64::try_from(projection.detail_utf8_bytes).unwrap_or(u64::MAX)
+                                }),
+                            loaded_capability_count: u64::try_from(
+                                session.capability_disclosure.loaded_tool_names.len(),
+                            )
                             .unwrap_or(u64::MAX),
-                        advertised_tool_json_bytes: u64::try_from(actual_tool_spec_bytes)
+                            authorized_provider_tool_count: u64::try_from(
+                                raw_provider_exposed.len(),
+                            )
                             .unwrap_or(u64::MAX),
-                        capability_registry_count: catalog_metrics.registry_count,
-                        runtime_ready_count: catalog_metrics.runtime_ready_count,
-                        permission_candidate_count: u64::try_from(permission_candidates.len())
+                            conversation_message_count: u64::try_from(
+                                session.total_message_count(),
+                            )
                             .unwrap_or(u64::MAX),
-                        capability_catalog_utf8_bytes: catalog_metrics.catalog_utf8_bytes,
-                        capability_index_utf8_bytes: disclosure_projection.as_ref().map_or(
-                            0,
-                            |projection| {
-                                u64::try_from(projection.index_utf8_bytes).unwrap_or(u64::MAX)
-                            },
-                        ),
-                        loaded_capability_detail_utf8_bytes: disclosure_projection.as_ref().map_or(
-                            0,
-                            |projection| {
-                                u64::try_from(projection.detail_utf8_bytes).unwrap_or(u64::MAX)
-                            },
-                        ),
-                        loaded_capability_count: u64::try_from(
-                            session.capability_disclosure.loaded_tool_names.len(),
-                        )
-                        .unwrap_or(u64::MAX),
-                        authorized_provider_tool_count: u64::try_from(raw_provider_exposed.len())
+                            session_snapshot_json_bytes: json_len(session),
+                            context_attachment_count: u64::try_from(
+                                session.context_attachments.len(),
+                            )
                             .unwrap_or(u64::MAX),
-                        conversation_message_count: u64::try_from(session.total_message_count())
+                            task_status_item_count: session
+                                .task_status_projection
+                                .as_ref()
+                                .map_or(0, |value| {
+                                    u64::try_from(value.items.len()).unwrap_or(u64::MAX)
+                                }),
+                            permission_request_count: u64::try_from(
+                                session.permission_requests.len(),
+                            )
                             .unwrap_or(u64::MAX),
-                        session_snapshot_json_bytes: u64::try_from(
-                            serde_json::to_vec(session)
-                                .expect("agent session snapshot is serializable")
-                                .len(),
-                        )
-                        .unwrap_or(u64::MAX),
-                        context_attachment_count: u64::try_from(session.context_attachments.len())
+                            pending_work_trigger_count: u64::try_from(
+                                session.pending_auto_triggers.len(),
+                            )
                             .unwrap_or(u64::MAX),
-                        task_status_item_count: session
-                            .task_status_projection
-                            .as_ref()
-                            .map_or(0, |value| {
-                                u64::try_from(value.items.len()).unwrap_or(u64::MAX)
-                            }),
-                        permission_request_count: u64::try_from(session.permission_requests.len())
-                            .unwrap_or(u64::MAX),
-                        pending_work_trigger_count: u64::try_from(
-                            session.pending_auto_triggers.len(),
-                        )
-                        .unwrap_or(u64::MAX),
-                        unresolved_execution_fact_count: u64::from(!matches!(
-                            session.execution_state,
-                            ExecutionState::None
-                        )),
-                    });
+                            unresolved_execution_fact_count: u64::from(!matches!(
+                                session.execution_state,
+                                ExecutionState::None
+                            )),
+                        },
+                    );
+                }
 
                 request.timing.step("revision");
                 if let Some(current_input_revision) = deps

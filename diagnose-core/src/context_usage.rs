@@ -101,18 +101,20 @@ impl ContextUsageBasis {
         policy: &PinnedContextPolicy,
         archived_message_count: usize,
     ) -> Self {
-        let ids: std::collections::HashSet<_> =
-            history.iter().map(|m| m.message_id.as_str()).collect();
+        let mut history_by_id: std::collections::HashMap<&str, &ChatMessage> =
+            std::collections::HashMap::with_capacity(history.len());
+        for source in history {
+            history_by_id
+                .entry(source.message_id.as_str())
+                .or_insert(source);
+        }
+        let mut retained_ids = Vec::new();
         let mut retained_costs = Vec::new();
         let mut retained_is_tool = Vec::new();
-        for m in projected
-            .iter()
-            .filter(|m| ids.contains(m.message_id.as_str()))
-        {
-            if let Some(source) = history
-                .iter()
-                .find(|source| source.message_id == m.message_id)
-            {
+        let mut synthetic_bytes = 0usize;
+        for m in projected {
+            if let Some(&source) = history_by_id.get(m.message_id.as_str()) {
+                retained_ids.push(m.message_id.clone());
                 retained_costs.push((
                     m.message_id.clone(),
                     source_digest(source),
@@ -122,24 +124,18 @@ impl ContextUsageBasis {
                 retained_is_tool.push(
                     source.role == crate::chat::ChatRole::Tool || !source.tool_calls.is_empty(),
                 );
+            } else {
+                synthetic_bytes = synthetic_bytes.saturating_add(model_context_cost(m));
             }
         }
         Self {
             wire_snapshot: None,
             limit_bytes: policy.history_context_bytes(),
             request_budget: None,
-            retained_ids: projected
-                .iter()
-                .filter(|m| ids.contains(m.message_id.as_str()))
-                .map(|m| m.message_id.clone())
-                .collect(),
+            retained_ids,
             retained_costs,
             retained_is_tool,
-            synthetic_bytes: projected
-                .iter()
-                .filter(|m| !ids.contains(m.message_id.as_str()))
-                .map(model_context_cost)
-                .sum(),
+            synthetic_bytes,
             observed_len: archived_message_count.saturating_add(history.len()),
             observed_tail_id: history.last().map(|m| m.message_id.clone()),
         }

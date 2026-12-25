@@ -58,6 +58,7 @@ impl MeteredModel {
     pub(super) async fn record_dispatch(
         &self,
         authorized: &AuthorizedModelRequest,
+        prepared_dispatch: &crate::model_dial::PreparedWireDispatch,
         ordinal: u64,
         ordinary_id: String,
         export_authorization_id: &str,
@@ -66,10 +67,7 @@ impl MeteredModel {
         timing.step("snapshot");
         let input_snapshot = authorized.input_snapshot().map_err(|_| denied())?;
         if let Some(reservation) = authorized.request.delegation_call.as_ref() {
-            let (_, units) = self
-                .inner
-                .task_request_budget(&authorized.request)
-                .map_err(|_| denied())?;
+            let units = prepared_dispatch.rendered_token_units.ok_or_else(denied)?;
             if !reservation.permits_rendered_tokens(units) {
                 return Err(ModelAdmissionError::BudgetExceeded);
             }
@@ -155,7 +153,7 @@ impl MeteredModel {
         desk_diagnose_core::future::boxed(|| async { task.validate_target().await }).await?;
         let (digest, units) = self
             .inner
-            .task_request_budget(&authorized.request)
+            .scheduled_budget_from_dispatch(prepared_dispatch)
             .map_err(|_| denied())?;
         timing.step("db_begin");
         let txn = desk_diagnose_core::future::boxed(|| async {

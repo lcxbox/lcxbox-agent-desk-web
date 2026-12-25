@@ -165,6 +165,10 @@ impl ModelSeam for MeteredSignalModel {
         self.inner.context_policy(requirements).await
     }
 
+    fn collects_projection_metrics(&self) -> bool {
+        log::log_enabled!(log::Level::Debug)
+    }
+
     fn on_model_request_projected(
         &self,
         metrics: desk_diagnose_core::seam::ModelRequestProjectionMetrics,
@@ -310,6 +314,10 @@ impl ModelSeam for CompletionModel {
             had_code_fence,
             detail,
         );
+    }
+
+    fn collects_projection_metrics(&self) -> bool {
+        self.inner.collects_projection_metrics()
     }
 
     fn on_model_request_projected(

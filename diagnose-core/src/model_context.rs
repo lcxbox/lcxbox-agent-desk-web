@@ -15,6 +15,8 @@ mod checkpoint;
 pub use checkpoint::*;
 
 pub const MODEL_CONTEXT_STATE_SCHEMA_VERSION: u16 = 6;
+pub(crate) mod exec_latest;
+pub(crate) mod file_latest;
 pub mod tool_history;
 pub(crate) mod ui_latest;
 pub const CONTEXT_STRATEGY_SCHEMA_VERSION: u16 = 1;

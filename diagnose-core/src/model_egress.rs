@@ -176,20 +176,32 @@ impl ModelEgressPolicy {
     /// A persisted receipt remains readable by the model that requested the
     /// exact tool call. This does not authorize another device invocation.
     pub(crate) fn history_export_ids(&self, messages: &[ChatMessage]) -> HashSet<String> {
-        messages
-            .iter()
-            .enumerate()
-            .filter_map(|(index, message)| {
-                let source = message.data_envelope.as_ref()?;
-                let authority = issuing_call_label(&messages[..index], message)?;
-                (authority.validate().is_ok()
-                    && self.has_gateway_authority(authority)
-                    && source.validate().is_ok()
-                    && (source.allowed_destinations.is_empty()
-                        || self.has_gateway_authority(source)))
-                .then(|| message.message_id.clone())
-            })
-            .collect()
+        let mut issuing_envelopes: std::collections::HashMap<(&str, &str), Option<&DataEnvelope>> =
+            std::collections::HashMap::new();
+        let mut exports = HashSet::new();
+        for message in messages {
+            if is_provider_output(message)
+                && let Some(source) = message.data_envelope.as_ref()
+                && let Some(call_id) = message.tool_call_id.as_deref()
+                && let Some(&Some(authority)) =
+                    issuing_envelopes.get(&(call_id, source.provenance.source_tool_name.as_str()))
+                && authority.validate().is_ok()
+                && self.has_gateway_authority(authority)
+                && source.validate().is_ok()
+                && (source.allowed_destinations.is_empty() || self.has_gateway_authority(source))
+            {
+                exports.insert(message.message_id.clone());
+            }
+            if message.role == ChatRole::Assistant {
+                let parent_envelope = message.data_envelope.as_ref();
+                for call in &message.tool_calls {
+                    issuing_envelopes
+                        .entry((call.id.as_str(), call.name.as_str()))
+                        .or_insert(parent_envelope);
+                }
+            }
+        }
+        exports
     }
 
     pub(crate) fn retained_history_ids(&self, messages: &[ChatMessage]) -> HashSet<String> {
@@ -2612,5 +2624,141 @@ mod tests {
         let authorized = policy(&[]).authorize_request(with_history).unwrap();
         assert_eq!(authorized.request.messages.len(), 1);
         assert_eq!(authorized.request.messages[0].message_id, "late-completion");
+    }
+
+    #[test]
+    fn history_export_ids_checks_only_earlier_and_keeps_first_assistant() {
+        let mut first = ChatMessage::agent_tool_calls(
+            "a1",
+            "",
+            vec![crate::chat::ToolCallRef {
+                id: "dup".into(),
+                name: "exec_command".into(),
+                arguments_json: "{}".into(),
+            }],
+        );
+        first.data_envelope = Some(envelope(
+            "env-first",
+            "model-response",
+            crate::model_egress::message_content_bytes(&first)
+                .unwrap()
+                .as_slice(),
+            Sensitivity::UserContent,
+            vec![destination()],
+        ));
+        let mut second = ChatMessage::agent_tool_calls(
+            "a2",
+            "",
+            vec![crate::chat::ToolCallRef {
+                id: "dup".into(),
+                name: "exec_command".into(),
+                arguments_json: "{}".into(),
+            }],
+        );
+        let other_dest = DestinationIdentity::Model {
+            connection_id: "other-gateway".into(),
+            connection_revision: 1,
+            model_id: "other".into(),
+            profile_revision: 1,
+        };
+        second.data_envelope = Some(envelope(
+            "env-second",
+            "model-response",
+            crate::model_egress::message_content_bytes(&second)
+                .unwrap()
+                .as_slice(),
+            Sensitivity::UserContent,
+            vec![other_dest],
+        ));
+        let mut out = ChatMessage::tool_result("r1", "dup", "ok");
+        out.data_envelope = Some(envelope(
+            "env-r1",
+            "exec_command",
+            b"ok",
+            Sensitivity::Sensitive,
+            vec![],
+        ));
+        // Result before assistant is never authorized.
+        assert!(
+            !policy(&[])
+                .history_export_ids(&[out.clone(), first.clone()])
+                .contains("r1")
+        );
+        // Result after both assistants uses the first assistant's gateway authority.
+        assert!(
+            policy(&[])
+                .history_export_ids(&[first.clone(), second.clone(), out.clone()])
+                .contains("r1")
+        );
+        // When the first matching assistant lacks an envelope, a later one must not grant export.
+        let mut no_env = first;
+        no_env.data_envelope = None;
+        let mut authorized_second = second;
+        authorized_second.data_envelope = Some(envelope(
+            "env-second-ok",
+            "model-response",
+            crate::model_egress::message_content_bytes(&authorized_second)
+                .unwrap()
+                .as_slice(),
+            Sensitivity::UserContent,
+            vec![destination()],
+        ));
+        assert!(
+            !policy(&[])
+                .history_export_ids(&[no_env, authorized_second, out])
+                .contains("r1")
+        );
+    }
+
+    #[test]
+    #[ignore]
+    fn long_conversation_perf_smoke_50_vs_500() {
+        let build = |turns: usize| {
+            let mut msgs = Vec::with_capacity(turns * 2);
+            for i in 0..turns {
+                let cid = format!("c-{i}");
+                let mut a = ChatMessage::agent_tool_calls(
+                    format!("a-{i}"),
+                    "",
+                    vec![crate::chat::ToolCallRef {
+                        id: cid.clone(),
+                        name: "exec_command".into(),
+                        arguments_json: "{}".into(),
+                    }],
+                );
+                a.data_envelope = Some(envelope(
+                    &format!("ae-{i}"),
+                    "model-response",
+                    crate::model_egress::message_content_bytes(&a)
+                        .unwrap()
+                        .as_slice(),
+                    Sensitivity::UserContent,
+                    vec![destination()],
+                ));
+                let mut r = ChatMessage::tool_result(format!("r-{i}"), cid, "ok");
+                r.data_envelope = Some(envelope(
+                    &format!("re-{i}"),
+                    "exec_command",
+                    b"ok",
+                    Sensitivity::Sensitive,
+                    vec![],
+                ));
+                msgs.push(a);
+                msgs.push(r);
+            }
+            msgs
+        };
+        let short = build(25);
+        let long = build(250);
+        let p = policy(&[]);
+        let t0 = std::time::Instant::now();
+        let _ = crate::result_model_ids::locators(&short);
+        let _ = p.history_export_ids(&short);
+        let d_short = t0.elapsed();
+        let t1 = std::time::Instant::now();
+        let _ = crate::result_model_ids::locators(&long);
+        let _ = p.history_export_ids(&long);
+        let d_long = t1.elapsed();
+        eprintln!("locators+history_export_ids: N=50 {d_short:?}, N=500 {d_long:?}");
     }
 }

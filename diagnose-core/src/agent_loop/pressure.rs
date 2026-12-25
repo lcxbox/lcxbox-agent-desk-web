@@ -43,6 +43,13 @@ fn quota(session: &crate::session::PersistedAgentSession, history_calls: u32) ->
     (calls, available)
 }
 
+pub(super) struct PreparedFit {
+    pub plan: ContextBuildPlan,
+    pub assembled: Option<AssembledContextRequest>,
+    pub preparation: Option<crate::model_preparation::ModelRequestPreparation>,
+}
+
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 #[inline(never)]
 pub(super) fn try_fit(
@@ -55,6 +62,31 @@ pub(super) fn try_fit(
     unavailable: &std::collections::BTreeSet<String>,
     history_calls: Option<u32>,
 ) -> Result<Option<ContextBuildPlan>, AgentError> {
+    Ok(try_fit_with_prepared(
+        deps,
+        session,
+        state,
+        policy,
+        template,
+        protection,
+        unavailable,
+        history_calls,
+    )?
+    .map(|fit| fit.plan))
+}
+
+#[allow(clippy::too_many_arguments)]
+#[inline(never)]
+pub(super) fn try_fit_with_prepared(
+    deps: &LoopDeps<'_>,
+    session: &crate::session::PersistedAgentSession,
+    state: &ModelContextState,
+    policy: &PinnedContextPolicy,
+    template: &ModelRequest,
+    protection: &ContextProtectionSet,
+    unavailable: &std::collections::BTreeSet<String>,
+    history_calls: Option<u32>,
+) -> Result<Option<PreparedFit>, AgentError> {
     if template.result_locators.is_empty() {
         return Ok(None);
     }
@@ -76,6 +108,16 @@ pub(super) fn try_fit(
         .conversation
         .iter()
         .any(|m| model_context::tool_history::name(m) == Some("inspect_desktop_ui"));
+    let has_file = session
+        .conversation
+        .iter()
+        .any(|m| model_context::tool_history::name(m) == Some("read_text_file"));
+    let has_exec = can_shorten
+        && session
+            .conversation
+            .iter()
+            .any(|m| model_context::tool_history::name(m) == Some("exec_command"));
+    let has_file_or_exec = (can_shorten && has_file) || has_exec;
     if !can_shorten
         && !has_ui
         && !template
@@ -94,7 +136,13 @@ pub(super) fn try_fit(
     ) else {
         return Ok(None);
     };
-    let mut replacements = if has_ui {
+    let had_history_tool = ready.view.tools.needs_history()
+        || ready
+            .view
+            .messages
+            .iter()
+            .any(|m| m.role == ChatRole::ContextSummary);
+    let mut replacements: Vec<model_context::file_latest::ActiveReplacement> = if has_ui {
         model_context::ui_latest::select(
             &mut ready.view,
             template,
@@ -103,34 +151,73 @@ pub(super) fn try_fit(
             &session.ui_references,
             can_shorten,
         )
+        .into_iter()
+        .map(|change| model_context::file_latest::ActiveReplacement {
+            old: change.old,
+            successor: change.successor,
+            expanded: change.expanded,
+            original: change.original,
+            next: Replay::UiReceipt(change.reason),
+        })
+        .collect()
     } else {
         Vec::new()
     };
+    if has_file_or_exec {
+        replacements.extend(model_context::file_latest::select(
+            &mut ready.view,
+            template,
+            policy,
+            protection,
+            &session.ui_references,
+            can_shorten,
+        ));
+        replacements.extend(model_context::exec_latest::select(
+            &mut ready.view,
+            template,
+            policy,
+            protection,
+            &session.ui_references,
+            can_shorten,
+        ));
+    }
+    let introduced_history_tool = !had_history_tool && ready.view.tools.needs_history();
+    if introduced_history_tool {
+        for change in &mut replacements {
+            change.expanded = true;
+        }
+    }
     let checkpoint = ready.next_state.checkpoint_for_key(&ready.view.policy_key);
     let now = if session.surface == crate::session::AgentSessionSurface::AiAgent {
         current_unix_ms(deps.clock)?
     } else {
         0
     };
-    let build = |view: &model_context::ModelContextView| -> Result<Box<ModelRequest>, AgentError> {
-        let mut request = assemble_context_request(
-            template,
-            view,
-            session,
-            checkpoint,
-            &session.ui_references,
-            unavailable,
-            now,
-            policy.history_context_bytes(),
-        )?
-        .request;
-        sync_projection(&mut request, deps.registry, view, history_calls.is_some());
-        Ok(request)
-    };
-    let mut request = build(&ready.view)?;
+    let build =
+        |view: &model_context::ModelContextView| -> Result<AssembledContextRequest, AgentError> {
+            let mut assembled = assemble_context_request(
+                template,
+                view,
+                session,
+                checkpoint,
+                &session.ui_references,
+                unavailable,
+                now,
+                policy.history_context_bytes(),
+            )?;
+            sync_projection(
+                &mut assembled.request,
+                deps.registry,
+                view,
+                history_calls.is_some(),
+            );
+            Ok(assembled)
+        };
+    let mut assembled = build(&ready.view)?;
     if !can_shorten
         && !has_ui
-        && !request.result_locators.iter().any(|l| {
+        && !has_file_or_exec
+        && !assembled.request.result_locators.iter().any(|l| {
             matches!(
                 l.replay,
                 model_context::tool_history::Replay::FileOverlap(_)
@@ -144,34 +231,51 @@ pub(super) fn try_fit(
             .timing
             .measure("candidate", || deps.model.prepare_request(candidate))
     };
-    let Some(mut measured) = measure(&request)? else {
+    let Some(mut measured) = measure(&assembled.request)? else {
         return Ok(None);
     };
-    // Prove that a usable tree reached this projection, not just a locator.
+    // Prove that a usable successor reached this projection, not just a locator.
     if !replacements.is_empty() {
-        let projected = crate::ui_model_ids::project_request(&request);
+        let projected = crate::ui_model_ids::project_request(&assembled.request);
+        let projected_by_id: std::collections::HashMap<&str, &crate::chat::ChatMessage> = projected
+            .messages
+            .iter()
+            .map(|m| (m.message_id.as_str(), m))
+            .collect();
+        let projected_replay: std::collections::HashMap<&str, &Replay> = projected
+            .result_locators
+            .iter()
+            .map(|l| (l.message_id.as_str(), &l.replay))
+            .collect();
         let mut restored = false;
         for change in &mut replacements {
-            let shown = projected
-                .messages
-                .iter()
-                .find(|m| m.message_id == change.successor);
+            let shown = projected_by_id.get(change.successor.as_str()).copied();
+            let replay_ok = projected_replay
+                .get(change.successor.as_str())
+                .is_some_and(|r| {
+                    matches!(
+                        r,
+                        Replay::Full | Replay::Observation | Replay::FileOverlap(_)
+                    )
+                });
+            let is_ui = matches!(change.next, Replay::UiReceipt(_));
+            let ui_text_ok = !is_ui
+                || shown.is_some_and(|message| {
+                    message.text.lines().last() != Some(crate::ui_model_tree::UNAVAILABLE)
+                });
             let current = &mut ready.view.tools.active.get_mut(&change.old).unwrap().replay;
             if let Some(message) = shown
                 && measured.source_message_ids.contains(&change.successor)
-                && projected.result_locators.iter().any(|l| {
-                    l.message_id == change.successor
-                        && matches!(l.replay, Replay::Full | Replay::Observation)
-                })
-                && message.text.lines().last() != Some(crate::ui_model_tree::UNAVAILABLE)
+                && replay_ok
+                && ui_text_ok
             {
-                if change.reason == UiReceiptReason::Superseded
+                if matches!(change.next, Replay::UiReceipt(UiReceiptReason::Superseded))
                     && crate::ui_model_tree::display_truncated(&message.text)
                 {
                     // A shorter rendering proves a new query, not complete coverage.
-                    change.reason = UiReceiptReason::RootRequeried;
+                    change.next = Replay::UiReceipt(UiReceiptReason::RootRequeried);
                     change.expanded = true;
-                    *current = Replay::UiReceipt(change.reason);
+                    *current = change.next.clone();
                     restored = true;
                 }
             } else {
@@ -180,8 +284,8 @@ pub(super) fn try_fit(
             }
         }
         if restored {
-            request = build(&ready.view)?;
-            let Some(next) = measure(&request)? else {
+            assembled = build(&ready.view)?;
+            let Some(next) = measure(&assembled.request)? else {
                 return Ok(None);
             };
             measured = next;
@@ -194,7 +298,7 @@ pub(super) fn try_fit(
             change.expanded
                 && matches!(
                     ready.view.tools.active[&change.old].replay,
-                    model_context::tool_history::Replay::UiReceipt(_)
+                    Replay::UiReceipt(_) | Replay::Superseded(_)
                 )
         })
         .collect::<Vec<_>>();
@@ -203,22 +307,34 @@ pub(super) fn try_fit(
             ready.view.tools.active.get_mut(&change.old).unwrap().replay = change.original.clone();
         }
         let baseline = build(&ready.view)?;
-        let Some(full) = measure(&baseline)? else {
+        let Some(full) = measure(&baseline.request)? else {
             return Ok(None);
         };
         if full.context_bytes <= measured.context_bytes {
-            request = baseline;
+            assembled = baseline;
             measured = full;
         } else {
             for change in expanded {
-                ready.view.tools.active.get_mut(&change.old).unwrap().replay =
-                    Replay::UiReceipt(change.reason);
+                ready.view.tools.active.get_mut(&change.old).unwrap().replay = change.next.clone();
             }
         }
     }
+    // Clear any `FileOverlap` reference pointing at a base that settled as
+    // superseded/omitted after delivery checks and baseline rollbacks.
+    if model_context::tool_history::clear_retired_overlap_bases(&mut ready.view.tools.active) {
+        assembled = build(&ready.view)?;
+        let Some(next) = measure(&assembled.request)? else {
+            return Ok(None);
+        };
+        measured = next;
+    }
     let limit = measured.maximum_context_bytes;
     if measured.context_bytes <= limit {
-        return Ok(Some(ContextBuildPlan::Ready(ready)));
+        return Ok(Some(PreparedFit {
+            plan: ContextBuildPlan::Ready(ready),
+            assembled: Some(assembled),
+            preparation: Some(measured),
+        }));
     }
     if !can_shorten {
         return Ok(None);
@@ -226,7 +342,7 @@ pub(super) fn try_fit(
     let Some(candidates) = Candidates::collect(
         &ready.view,
         &session.ui_references,
-        &request,
+        &assembled.request,
         policy,
         protection,
         &session.native_context_protection_set(),
@@ -238,16 +354,22 @@ pub(super) fn try_fit(
     let (changed, more) =
         candidates.shorten(history, measured.context_bytes.saturating_sub(target));
     if changed > 0 {
-        let Some(next) = measure(build(&ready.view)?.as_ref())? else {
+        assembled = build(&ready.view)?;
+        let Some(next) = measure(&assembled.request)? else {
             return Ok(None);
         };
         measured = next;
         if measured.context_bytes <= limit {
-            return Ok(Some(ContextBuildPlan::Ready(ready)));
+            return Ok(Some(PreparedFit {
+                plan: ContextBuildPlan::Ready(ready),
+                assembled: Some(assembled),
+                preparation: Some(measured),
+            }));
         }
     }
     let slack = if more {
         candidates.shorten(&mut ready.view.tools, usize::MAX);
+        model_context::tool_history::clear_retired_overlap_bases(&mut ready.view.tools.active);
         0
     } else {
         let slack = 12288;
@@ -262,12 +384,18 @@ pub(super) fn try_fit(
         ) {
             return Ok(None);
         }
+        model_context::tool_history::clear_retired_overlap_bases(&mut ready.view.tools.active);
         slack
     };
-    if let Some(next) = measure(build(&ready.view)?.as_ref())?
+    assembled = build(&ready.view)?;
+    if let Some(next) = measure(&assembled.request)?
         && next.context_bytes <= limit.saturating_sub(slack)
     {
-        return Ok(Some(ContextBuildPlan::Ready(ready)));
+        return Ok(Some(PreparedFit {
+            plan: ContextBuildPlan::Ready(ready),
+            assembled: Some(assembled),
+            preparation: Some(next),
+        }));
     }
     Ok(None)
 }
