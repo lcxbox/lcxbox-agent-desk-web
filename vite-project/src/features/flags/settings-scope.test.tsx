@@ -1,4 +1,3 @@
-import { BudgetPolicySettings } from '@/features/schedules/budget-policy-settings';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { createMemoryRouter, Link, RouterProvider } from 'react-router-dom';
 import { useState } from 'react';
@@ -33,14 +32,24 @@ it('retains edits on cancel and discards only after confirmation', async () => {
     expect(changed).toHaveBeenLastCalledWith(false);
 });
 
-it('guards invalid edits in an existing policy editor until restored or saved', async () => {
+function PolicyForm() {
+    const [initial, setInitial] = useState('4');
+    const [value, setValue] = useState('4');
+    const parsed = Number(value);
+    const valid = value.trim() !== '' && Number.isInteger(parsed) && parsed >= 1;
+    const dirty = value !== initial;
+    useSettingsDraft(dirty);
+    return <div>
+        <input aria-label="Limit" type="number" value={value} onChange={e => setValue(e.target.value)} />
+        <button disabled={!valid || !dirty} onClick={() => setInitial(value)}>Save</button>
+    </div>;
+}
+
+it('guards invalid edits in a policy editor until restored or saved', async () => {
     const changed = vi.fn();
-    const maximum = { max_runs_per_utc_day: 8, max_calls_per_run: 4, max_model_tokens_per_run: 1000, max_runtime_seconds: 60 };
-    const config = { maximum, revision: 1, schema_version: 1 };
-    const update = vi.fn(async () => ({ ...config, revision: 2, maximum: { ...maximum, max_calls_per_run: 5 } }));
     const router = createMemoryRouter([
         { path: '/', element: <SettingsScope onDirtyChange={changed}>
-            <BudgetPolicySettings load={async () => config} update={update} /><Link to="/away">Leave</Link>
+            <PolicyForm /><Link to="/away">Leave</Link>
         </SettingsScope> },
         { path: '/away', element: <div>Outside</div> },
     ]);
@@ -58,7 +67,7 @@ it('guards invalid edits in an existing policy editor until restored or saved', 
     expect(changed).toHaveBeenLastCalledWith(true);
     fireEvent.click(screen.getByText('Save'));
     await waitFor(() => expect(changed).toHaveBeenLastCalledWith(false));
-    expect(update).toHaveBeenCalledWith(1, { ...maximum, max_calls_per_run: 5 });
+    expect(field).toHaveValue(5);
     fireEvent.click(screen.getByText('Leave'));
     expect(await screen.findByText('Outside')).toBeVisible();
 });

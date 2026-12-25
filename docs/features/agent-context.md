@@ -76,7 +76,7 @@ Within that conversation and until revoked, other paths, query parameters, HTTP/
 
 Web pages keep headings, paragraphs, lists, tables, code blocks and links (as absolute URLs), drop navigation, scripts and other non-content parts, and prefer the text in `<main>` or `<article>`. Public PDF, Markdown and plain-text files can be read as well. Common non-UTF-8 encodings such as GBK and Shift_JIS are decoded by the declared character set.
 
-Each read returns at most the configured amount of text (128 KiB by default; an administrator can set it from 16 KiB to 1 MiB under **Web page read limit**); text beyond the limit is left out and marked as truncated. A PDF may be at most 16 MiB and only its first 200 pages are read; PDFs that need an opening password cannot be read, and scanned PDFs may have no text.
+Each read returns at most the configured amount of text (128 KiB by default; an administrator can set it from 16 KiB to 1 MiB under **Settings → Advanced settings** (`/system/flags#web_research_policy.max_fetch_bytes`)); text beyond the limit is left out and marked as truncated. A PDF may be at most 16 MiB and only its first 200 pages are read; PDFs that need an opening password cannot be read, and scanned PDFs may have no text.
 
 The fetcher reads bounded public text and checks connection addresses and redirects. Redirects within the approved host are allowed; redirects to another host return an error. Local/private addresses, URL credentials and other schemes are unavailable. Returned content is treated as external source material.
 

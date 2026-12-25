@@ -1,4 +1,3 @@
-import { SettingsScope } from './settings-scope';
 import { getSettingsCatalog, queryHostFlags, updateHostFlags } from '@/services/clients';
 import { useGetCurrentUser } from '@/services/hooks/userController/useGetCurrentUser';
 import { useQueryServerInfo } from '@/services/hooks/systemController/useQueryServerInfo';
@@ -121,6 +120,6 @@ export default function HostFlags() {
     const user = useGetCurrentUser().data?.data;
     const mode = useQueryServerInfo().data?.data?.startup_mode;
     if (!mode || !user || user.target_connection_id != null) return null;
-    return <SettingsScope><SettingsExplorer resolve={resolveHost} labelFor={labelFor} scope="local" identity={`local:${user.user_id ?? user.name}:${mode}`}
-        load={(custom, signal) => getSettingsCatalog(custom ? { view: 'customized' } : {}, { signal })} /></SettingsScope>;
+    return <SettingsExplorer resolve={resolveHost} labelFor={labelFor} scope="local" identity={`local:${user.user_id ?? user.name}:${mode}`}
+        load={(custom, signal) => getSettingsCatalog(custom ? { view: 'customized' } : {}, { signal })} />;
 }

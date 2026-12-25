@@ -336,7 +336,7 @@ export function DeskConnectionSettings() {
     if (!settingsResponse?.data) return <Button variant="outline" onClick={() => void refetchSettings()}>{t("settings.choice.retry")}</Button>
 
     return (
-        <div className="container mx-auto max-w-4xl py-8">
+        <div className="w-full mx-auto max-w-4xl px-6 py-6">
             {dialog}
             <div className="mb-8">
                 <PageTitle className="text-3xl font-bold tracking-tight">{t('pages.deskConnection.title')}</PageTitle>

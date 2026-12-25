@@ -131,7 +131,7 @@ export function SecuritySettings() {
     ]
 
     return (
-        <div className="container mx-auto max-w-4xl py-8">
+        <div className="w-full mx-auto max-w-4xl px-6 py-6">
             <div className="mb-8">
                 <PageTitle className="text-3xl font-bold tracking-tight">{t('pages.system.security.title')}</PageTitle>
                 <p className="text-muted-foreground">

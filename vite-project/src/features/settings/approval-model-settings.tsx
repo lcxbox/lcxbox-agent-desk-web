@@ -550,7 +550,7 @@ export function ApprovalModelSettings() {
 
     if (loading) return <div className="flex justify-center p-8"><Loader2 className="h-8 w-8 animate-spin" aria-label={t('common.loading')} /></div>;
     const currentApiKeySet = selectedProfile ? selectedProfile.api_key_set : (config?.api_key_set ?? false);
-    return <div className="container mx-auto max-w-4xl space-y-6 px-4 py-8">
+    return <div className="w-full mx-auto max-w-4xl space-y-6 px-6 py-6">
         <div>
             <PageTitle className="text-3xl font-bold">{t('pages.approvalModel.title')}</PageTitle>
             <p className="mt-2 text-muted-foreground">{t('pages.approvalModel.description')}</p>

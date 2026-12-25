@@ -122,12 +122,10 @@ describe("route crumb metadata", () => {
         expect(crumbKeys(path)).toEqual(keys)
     })
 
-    // Same keys as the matching cards on the settings overview.
     it.each([
         ["settings", "menu.settings.system"],
         ["log", "menu.settings.log"],
         ["turn", "menu.settings.turn"],
-        ["turn-client", "menu.settings.turnClient"],
         ["signal-token", "menu.settings.signalToken"],
         ["device-codes", "menu.settings.deviceCode"],
         ["desk-connection", "menu.settings.deskConnection"],
@@ -136,18 +134,11 @@ describe("route crumb metadata", () => {
         ["virtual-display", "menu.settings.virtualDisplay"],
         ["ai-model", "menu.settings.aiModel"],
         ["approval-model", "pages.approvalModel.title"],
-        ["model-metrics-settings", "modelMetrics.settingsTitle"],
         ["web-search", "pages.webSearch.title"],
         ["issue-connections", "pages.issueConnections.title"],
         ["agent-skills", "pages.agentSkills.platform.title"],
-        ["schedule-budget", "schedules.policy.title"],
-        ["subagent-policy", "pages.aiAgent.subagentPolicyTitle"],
-        ["automation-policy", "pages.aiAgent.automationPolicyTitle"],
-        ["web-research-policy", "pages.aiAgent.webResearchPolicyTitle"],
-        ["goal-budget", "pages.aiAgent.goalBudgetPolicyTitle"],
-        ["terminal-completion", "pages.terminalCompletion.title"],
-        ["context-management", "pages.contextManagement.title"],
         ["redaction-rules", "pages.redactionRules.title"],
+        ["flags", "flags.title"],
     ])("/system/%s ends on %s", (path, key) => {
         expect(crumbKeys(`/system/${path}`)).toEqual(["menu.settings", key])
     })
@@ -163,15 +154,15 @@ describe("route crumb metadata", () => {
             }
         }
         walk(layoutRoute.children!, "", [])
-        // The root index only redirects; `/app` is the scaffold demo page.
-        const named = leaves.filter((leaf) => leaf.path !== "/" && leaf.path !== "/app")
+        // The root and `/system` indexes only redirect; `/app` is the scaffold demo page.
+        const named = leaves.filter((leaf) => leaf.path !== "/" && leaf.path !== "/system" && leaf.path !== "/app")
 
-        expect(named.length).toBeGreaterThan(40)
+        expect(named.length).toBeGreaterThan(30)
         for (const leaf of named) {
             const keys = crumbKeys(leaf.path)
             expect(keys.length, leaf.path).toBeGreaterThan(0)
-            // Only the settings and usage overviews end on their parent's crumb.
-            const expected = leaf.own.length > 0 ? leaf.own : ["/system", "/usage"].includes(leaf.path) ? leaf.parent : []
+            // Only the usage overview ends on its parent's crumb.
+            const expected = leaf.own.length > 0 ? leaf.own : leaf.path === "/usage" ? leaf.parent : []
             expect(expected.length, leaf.path).toBeGreaterThan(0)
             expect(keys.at(-1), leaf.path).toBe(expected.at(-1)!.titleKey)
         }
@@ -188,7 +179,7 @@ describe("route crumb metadata", () => {
         walk(router.routes as RouteNode[])
         keys.add("menu.breadcrumb")
 
-        expect(keys.size).toBeGreaterThan(40)
+        expect(keys.size).toBeGreaterThan(30)
         for (const key of keys) {
             expect(zhKeys[key], `zh-CN ${key}`).toBeTruthy()
             expect(enKeys[key], `en-US ${key}`).toBeTruthy()
@@ -212,7 +203,7 @@ describe("ShellBreadcrumb", () => {
         ["/ai-agent/memories", [zhKeys["pages.aiAgent.title"], zhKeys["pages.aiAgent.memory.title"]], "/ai-agent"],
         ["/schedules", [zhKeys["pages.aiAgent.title"], zhKeys["schedules.title"]], "/ai-agent"],
         ["/model-metrics", ["用量统计", zhKeys["modelMetrics.title"]], "/usage"],
-        ["/system/turn", ["设置", "TURN 设置"], "/system"],
+        ["/system/turn", ["设置", "TURN 设置"], "/system/settings"],
         ["/usage/retention", ["用量统计", "数据保留"], "/usage"],
     ])("%s shows its parent chain", async (path, expected, href) => {
         const { i18n } = await renderAt(path)
@@ -221,7 +212,7 @@ describe("ShellBreadcrumb", () => {
         expect(within(shellNav(i18n)).getAllByText((_, element) => element?.getAttribute("aria-current") === "page")).toHaveLength(1)
     })
 
-    it.each(["/system", "/usage"])("shows the %s overview once, as the current page", async (path) => {
+    it.each(["/usage"])("shows the %s overview once, as the current page", async (path) => {
         const { i18n } = await renderAt(path)
         expect(crumbItems(i18n)).toHaveLength(1)
         expect(shellNav(i18n).querySelector("a[href]")).toBeNull()
@@ -232,11 +223,11 @@ describe("ShellBreadcrumb", () => {
         expect(crumbItems(i18n)).toHaveLength(0)
     })
 
-    it("returns to the overview from a parent crumb", async () => {
+    it("returns to the default settings page from a parent crumb", async () => {
         const { i18n, memoryRouter } = await renderAt("/system/turn")
         fireEvent.click(within(shellNav(i18n)).getByText("设置"))
-        expect(memoryRouter.state.location.pathname).toBe("/system")
-        expect(labels(i18n)).toEqual(["设置"])
+        expect(memoryRouter.state.location.pathname).toBe("/system/settings")
+        expect(labels(i18n)).toEqual(["设置", "系统设置"])
     })
 
     it("follows language changes for every segment", async () => {
@@ -260,7 +251,7 @@ describe("ShellBreadcrumb", () => {
         await act(() => desk.memoryRouter.navigate("/usage/retention"))
         expect(parentHref(desk.i18n, "用量统计")).toBeNull()
         await act(() => desk.memoryRouter.navigate("/system/turn"))
-        expect(parentHref(desk.i18n, "设置")).toBe("/system")
+        expect(parentHref(desk.i18n, "设置")).toBe("/system/settings")
     })
 
     it("links nothing until the server mode is known, then matches the sidebar", async () => {
@@ -274,11 +265,11 @@ describe("ShellBreadcrumb", () => {
         queries.startupMode = "desk-server"
         pending.rerender()
         const urls = pending.result.current.navItems.map((item) => item.url)
-        expect(urls).toContain("/system")
+        expect(urls).toContain("/system/settings")
         expect(urls).not.toContain("/usage")
 
         await act(() => memoryRouter.navigate("/system/turn?ready"))
-        expect(parentHref(i18n, "设置")).toBe("/system")
+        expect(parentHref(i18n, "设置")).toBe("/system/settings")
         await act(() => memoryRouter.navigate("/usage/retention"))
         expect(parentHref(i18n, "用量统计")).toBeNull()
     })

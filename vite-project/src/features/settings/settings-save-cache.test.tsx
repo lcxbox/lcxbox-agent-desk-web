@@ -10,7 +10,6 @@ import type { ComponentType } from 'react'
 import type { AxiosResponse } from 'axios'
 import { axiosInstance } from '@/lib/kubb-client'
 import { LogSettings } from './log-settings'
-import { TurnClientSettingsPage } from './turn-client-settings'
 import { AiPolicySettings } from './ai-policy-settings'
 import { SystemSettings } from './system-settings'
 import { DeskConnectionSettings } from './desk-connection-settings'
@@ -50,15 +49,6 @@ const scenarios: Scenario[] = [
         edit: () => change('Log Retention Days', '14'),
         assertSaved: () => expect(screen.getByLabelText('Log Retention Days')).toHaveValue(14),
         patch: { log_retention_days: 14 },
-    },
-    {
-        name: 'TURN client settings', component: TurnClientSettingsPage, url: url('turn-client'),
-        edit: () => {
-            fireEvent.keyDown(screen.getByRole('combobox'), { key: 'ArrowDown' })
-            fireEvent.click(screen.getByRole('option', { name: 'STUN (P2P)' }))
-        },
-        assertSaved: () => expect(screen.getByRole('combobox')).toHaveTextContent('STUN (P2P)'),
-        patch: { traversal_mode: 'stun' },
     },
     {
         name: 'AI execution policy', component: AiPolicySettings, url: url('ai-policy'),
@@ -110,7 +100,6 @@ beforeEach(() => {
         [url()]: { port: 8081, enable_ipv6: true, auto_start: false, listen_addr_ipv4: '0.0.0.0', listen_addr_ipv6: '::', host_access_indicator_enabled: true, display_name: null, auto_start_supported: true },
         [url('outbound')]: { manager_enabled: true, require_secure_signaling: true, signaling_revision: "boot:0", manager_revision: "boot:0", manager_token_configured: false, signaling_token_configured: false },
         [url('log')]: { log_level: 'info', traceback: true, log_retention_days: 7, log_cleanup_threshold_percent: 90, log_cleanup_interval_hours: 12 },
-        [url('turn-client')]: { traversal_mode: 'turn' },
         [url('ai-policy')]: { exec_enabled: true, max_concurrent_executions: 4, max_command_runtime_seconds: 600, exec_pty_enabled: true, interactive_elevation_enabled: false, exec_pty_supported: true, interactive_elevation_supported: false },
         [url('collection-policy')]: { allow_logs: false, allow_screen: true },
         [url('ai-agent')]: { enabled: true, revision: '1' },

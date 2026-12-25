@@ -655,7 +655,7 @@ function ProviderEditor({
     }
 
     return (
-        <div className="container mx-auto max-w-4xl space-y-6 py-8">
+        <div className="w-full mx-auto max-w-4xl space-y-6 px-6 py-6">
             <div>
                 <PageTitle className="text-3xl font-bold tracking-tight">{t("pages.aiModel.settings.title")}</PageTitle>
                 <p className="text-muted-foreground">

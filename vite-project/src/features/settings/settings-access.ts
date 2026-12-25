@@ -15,11 +15,18 @@ export function canOpenSetting(info: ServerInfo, page: string) {
         case "virtual-display":
             return info.platform === "windows" && mode !== "signaling"
         case "desk-connection":
-        case "turn-client":
         case "security":
             return mode !== "signaling"
-        default:
-            // The remaining settings are hosted by the co-located signal service.
+        case "signal-token":
+        case "device-codes":
+        case "ai-model":
+        case "approval-model":
+        case "web-search":
+        case "issue-connections":
+        case "agent-skills":
+        case "redaction-rules":
             return mode !== "desk-server"
+        default:
+            return false
     }
 }

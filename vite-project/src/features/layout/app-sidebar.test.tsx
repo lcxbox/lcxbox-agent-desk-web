@@ -7,11 +7,14 @@ vi.mock("react-i18next", () =>
 )
 vi.mock("@/components/ui/sidebar", () => {
     const Wrapper = ({ children }: { children?: React.ReactNode }) => <div>{children}</div>
-    const MenuButton = ({ asChild, children, ...props }: {
+    const MenuButton = ({ asChild, children, isActive, ...props }: {
         asChild?: boolean
+        isActive?: boolean
         children?: React.ReactNode
         [key: string]: unknown
-    }) => asChild ? children : <button {...props}>{children}</button>
+    }) => asChild
+        ? <div data-active={isActive ? "true" : "false"}>{children}</div>
+        : <button data-active={isActive ? "true" : "false"} {...props}>{children}</button>
     return {
         Sidebar: Wrapper,
         SidebarContent: Wrapper,
@@ -64,8 +67,9 @@ vi.mock("@/services/hooks/authController/useLogoutAccount", () => ({
 const clearAllGrants = vi.hoisted(() => vi.fn())
 vi.mock("@/features/desk/session-grant", () => ({ clearAllGrants }))
 vi.mock("@/hooks/use-toast", () => ({ useToast: () => ({ toast: vi.fn() }) }))
+const mockBuildNavItems = vi.hoisted(() => vi.fn(() => [] as unknown[]))
 vi.mock("@/features/layout/sidebar-nav", () => ({
-    buildNavItems: () => [],
+    buildNavItems: mockBuildNavItems,
     startupModeLabel: () => "Default",
 }))
 
@@ -87,6 +91,20 @@ describe("AppSidebar logout", () => {
     beforeEach(() => {
         logout.mockReset()
         clearAllGrants.mockReset()
+        mockBuildNavItems.mockReturnValue([])
+    })
+
+    it("marks the settings sidebar entry active on /system/* sub-routes", () => {
+        mockBuildNavItems.mockReturnValue([
+            { title: "menu.settings", url: "/system/settings", icon: () => null },
+        ])
+        render(
+            <MemoryRouter initialEntries={["/system/turn"]}>
+                <AppSidebar />
+            </MemoryRouter>,
+        )
+        const link = screen.getByRole("link", { name: "Settings" })
+        expect(link.closest("[data-active]")).toHaveAttribute("data-active", "true")
     })
 
     it("waits for server logout, guards re-entry, then navigates", async () => {

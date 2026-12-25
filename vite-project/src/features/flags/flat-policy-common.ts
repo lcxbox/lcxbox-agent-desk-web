@@ -1,7 +1,7 @@
 import type { TFunction } from 'i18next';
 import { type PolicyClients, unwrap } from './flat-policy-client';
-import type { AgentDataPolicy } from '@/services/types';
-import type { Fields, FlatField, FlatSource, Resolver, Value } from './flat-types';
+import { type AgentDataPolicy, deskErrorCodeEnum } from '@/services/types';
+import { type Fields, type FlatField, FlatInputError, type FlatSource, type Resolver, type Value } from './flat-types';
 import { ALL_FIELDS, readPath, writePath } from './flat-policy-limits';
 import { policyLists } from './flat-policy-lists';
 import {
@@ -70,17 +70,40 @@ export function numeric(value: number | null, min: number, max: number,
     return { kind: 'number', value, required: true, min, max, step: 1, save: next => save(Number(next)) };
 }
 
-function policyData(api: PolicyClients): FlatSource {
+function extractPolicyError(error: unknown): FlatInputError | undefined {
+    if (!error || typeof error !== 'object') return undefined;
+    const data = 'data' in error ? (error as { data?: { issues?: { level?: string; message?: string }[] } }).data : undefined;
+    const issues = Array.isArray(data?.issues) ? data.issues : [];
+    const messages = issues
+        .filter(item => item?.level === 'error' && typeof item.message === 'string' && item.message.trim())
+        .map(item => item.message!.trim());
+    if (messages.length) return new FlatInputError(messages.join(' '));
+    const code = 'code' in error ? (error as { code?: unknown }).code : undefined;
+    const message = 'message' in error ? (error as { message?: unknown }).message : undefined;
+    if (code === deskErrorCodeEnum.INVALID_PARAMS && typeof message === 'string' && message.trim()) {
+        return new FlatInputError(message.trim());
+    }
+    return undefined;
+}
+
+function policyData(api: PolicyClients, t: TFunction): FlatSource {
     return { id: 'agent-data', async load(signal) {
         const { policy, issues } = unwrap(await api.getAgentDataPolicy({ signal }));
         const fields: Fields = {};
-        for (const { path, min, max } of ALL_FIELDS) {
-            const issue = issues?.find(item => item.fields.includes(path));
+        for (const { path, min, max, hintKey } of ALL_FIELDS) {
+            const matched = (issues ?? []).filter(item => item.fields.includes(path));
+            const hints = [
+                hintKey ? t(hintKey) : undefined,
+                ...matched.map(item => item.message?.trim()).filter(Boolean),
+            ].filter(Boolean);
             fields['agent_data_policy.' + path] = {
                 ...numeric(readPath(policy, path) ?? null, min, max, next => api.updateAgentDataPolicy({
                     expected_revision: policy.revision, policy: writePath(policy, path, next) as AgentDataPolicy,
-                }).then(unwrap)),
-                invalid: issue?.level === 'error',
+                }).then(unwrap).catch(error => {
+                    throw extractPolicyError(error) ?? error;
+                })),
+                hint: hints.length ? hints.join(' · ') : undefined,
+                invalid: matched.some(item => item.level === 'error'),
             };
         }
         return fields;
@@ -133,6 +156,7 @@ function goal(api: PolicyClients, t: TFunction): FlatSource {
             fields['goal_budget_policy.limits.' + snake(key)] = {
                 kind: 'number', value: value === null ? null : value / scale, min: 1, max,
                 defaultLabel: t('pages.aiAgent.goalBudgetDisabled'),
+                hint: t('pages.aiAgent.goalBudgetUnlimitedHint'),
                 save: next => api.updateGoalBudgetPolicy({ ...base,
                     limits: { ...limits, [key]: next === null ? null : Number(next) * scale },
                 }).then(unwrap),
@@ -186,16 +210,22 @@ function trace(api: PolicyClients): FlatSource {
     } };
 }
 
-function context(api: PolicyClients): FlatSource {
+function context(api: PolicyClients, t: TFunction): FlatSource {
     return { id: 'context', async load(signal) {
         const { revision, summaryMaxOutputTokens, compressionHistoryTargetPercent } =
             unwrap(await api.getContextManagement({ signal }));
         const base = { expectedRevision: revision, summaryMaxOutputTokens, compressionHistoryTargetPercent };
         return {
-            'context_management.summary_max_output_tokens': numeric(summaryMaxOutputTokens, 1, 0xffff_ffff,
-                v => api.updateContextManagement({ ...base, summaryMaxOutputTokens: v }).then(unwrap)),
-            'context_management.compression_history_target_percent': numeric(compressionHistoryTargetPercent, 1, 99,
-                v => api.updateContextManagement({ ...base, compressionHistoryTargetPercent: v }).then(unwrap)),
+            'context_management.summary_max_output_tokens': {
+                ...numeric(summaryMaxOutputTokens, 1, 0xffff_ffff,
+                    v => api.updateContextManagement({ ...base, summaryMaxOutputTokens: v }).then(unwrap)),
+                hint: [t('pages.contextManagement.outputHint'), t('pages.contextManagement.warning')].join(' '),
+            },
+            'context_management.compression_history_target_percent': {
+                ...numeric(compressionHistoryTargetPercent, 1, 99,
+                    v => api.updateContextManagement({ ...base, compressionHistoryTargetPercent: v }).then(unwrap)),
+                hint: t('pages.contextManagement.historyTargetHint'),
+            },
         };
     } };
 }
@@ -238,9 +268,9 @@ export function automation(value: Automation, save: (next: Automation) => Promis
 export function createPolicySource(api: PolicyClients, manager: boolean): Resolver {
     return ({ key }, { t }) => {
         switch (key.split('.')[0]) {
-            case 'agent_data_policy': return policyData(api);
+            case 'agent_data_policy': return policyData(api, t);
             case 'model_metrics': return metrics(api, t);
-            case 'context_management': return context(api);
+            case 'context_management': return context(api, t);
             case 'schedule_budget_policy': return schedule(api);
             case 'subagent_policy': return subagent(api);
             case 'goal_budget_policy': return goal(api, t);

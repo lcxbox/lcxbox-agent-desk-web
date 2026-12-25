@@ -2,7 +2,8 @@ import { expect, it, vi } from 'vitest';
 import * as api from '@/services/clients';
 import * as user from '../desk/agent-data-api';
 import { policyLabel, policySource } from './flat-policy';
-import type { FlatContext, Item } from './flat-types';
+import { deskErrorCodeEnum } from '@/services/types';
+import { FlatInputError, type FlatContext, type Item } from './flat-types';
 
 vi.mock('@/services/clients', () => ({
     getWebSearch: vi.fn(), updateWebSearch: vi.fn(),
@@ -66,12 +67,36 @@ it('preserves connection refs and hidden credentials, and separates explicit cle
 
 it('updates one nested limit without mutating the live policy or dropping siblings', async () => {
     const policy = { revision: 4, limits: { retrieval: { episode: { read_calls: 1, read_bytes: 1000 } } } };
-    vi.mocked(api.getAgentDataPolicy).mockResolvedValue(ok({ policy, issues: [] }));
-    vi.mocked(api.updateAgentDataPolicy).mockResolvedValue(ok({}));
+    vi.mocked(api.getAgentDataPolicy).mockResolvedValue(ok({
+        policy,
+        issues: [{ level: 'warning', code: 'x', fields: ['limits.retrieval.episode.read_calls'], message: 'Clamped to runtime cap' }],
+    }));
+    vi.mocked(api.updateAgentDataPolicy).mockRejectedValueOnce({
+        code: 1,
+        message: 'Validation failed',
+        data: { issues: [{ level: 'error', code: 'response_too_small', fields: ['limits.retrieval.episode.response_bytes'], message: 'Response limit is too small' }] },
+    });
     const key = 'agent_data_policy.limits.retrieval.episode.read_calls';
     const rows = await fields(key);
     expect(Object.keys(rows)).toHaveLength(65);
-    await rows[key].save!(0, confirm);
+    expect(rows[key].hint).toContain('Clamped to runtime cap');
+    expect(rows['agent_data_policy.memory_idle_ttl_days'].hint).toBe('pages.aiAgentDataPolicy.fields.memoryIdleTtlDaysHint');
+    await expect(rows[key].save!(0, confirm)).rejects.toThrow('Response limit is too small');
+    vi.mocked(api.updateAgentDataPolicy).mockRejectedValueOnce({
+        code: deskErrorCodeEnum.INVALID_PARAMS,
+        message: 'Bad field value',
+    });
+    await expect(rows[key].save!(0, confirm)).rejects.toSatisfy(
+        (error: unknown) => error instanceof FlatInputError && error.message === 'Bad field value',
+    );
+    // Non-error issues and unknown error codes must not be promoted to FlatInputError.
+    const internal = new Error('Internal database detail');
+    Object.assign(internal, {
+        code: deskErrorCodeEnum.SYSTEM_ERROR,
+        data: { issues: [{ level: 'warning', code: 'w', fields: [], message: 'Non-fatal warning' }] },
+    });
+    vi.mocked(api.updateAgentDataPolicy).mockRejectedValueOnce(internal);
+    await expect(rows[key].save!(0, confirm)).rejects.toBe(internal);
     expect(api.updateAgentDataPolicy).toHaveBeenCalledWith({ expected_revision: 4,
         policy: { revision: 4, limits: { retrieval: { episode: { read_calls: 0, read_bytes: 1000 } } } } });
     expect(policy.limits.retrieval.episode.read_calls).toBe(1);

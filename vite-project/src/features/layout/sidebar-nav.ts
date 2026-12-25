@@ -69,7 +69,7 @@ export function buildNavItems({
         items.push({ title: "menu.usage", url: "/usage", icon: BarChart3 })
     }
 
-    items.push({ title: "menu.settings", url: "/system", icon: Settings })
+    items.push({ title: "menu.settings", url: "/system/settings", icon: Settings })
 
     return items
 }

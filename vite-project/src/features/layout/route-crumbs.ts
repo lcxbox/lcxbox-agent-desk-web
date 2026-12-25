@@ -19,7 +19,7 @@ export type CrumbHandle = { crumbs: Crumb[] }
 
 export const DESK_CRUMB: Crumb = { titleKey: "menu.desk", to: "/desk/list" }
 export const AI_AGENT_CRUMB: Crumb = { titleKey: "pages.aiAgent.title", to: "/ai-agent" }
-export const SETTINGS_CRUMB: Crumb = { titleKey: "menu.settings", to: "/system" }
+export const SETTINGS_CRUMB: Crumb = { titleKey: "menu.settings", to: "/system/settings" }
 export const USAGE_CRUMB: Crumb = { titleKey: "menu.usage", to: "/usage" }
 
 export function crumbs(...items: Crumb[]): CrumbHandle {

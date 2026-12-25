@@ -231,7 +231,7 @@ export function DeviceCodeList() {
     }
 
     return (
-        <div className="container mx-auto max-w-5xl py-8">
+        <div className="w-full mx-auto max-w-5xl px-6 py-6">
             <div className="mb-8 flex items-center justify-between">
                 <div>
                     <PageTitle className="text-3xl font-bold tracking-tight">{t('pages.deviceCodeList.title')}</PageTitle>

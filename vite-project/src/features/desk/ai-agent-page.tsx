@@ -97,7 +97,7 @@ import {
     useAiAgentObservation,
 } from './use-ai-agent-observation';
 import { useAiAgentChat } from './use-ai-agent-chat';
-import { fetchGoalBudgetPolicy, type GoalBudgetPolicy } from '../settings/goal-budget-policy-settings';
+import { fetchGoalBudgetPolicy, type GoalBudgetPolicy } from './goal-budget-policy';
 import { SessionTargetDialog } from './session-target-selection';
 import { useAiAgentCapabilities } from './use-ai-agent-capabilities';
 import { AgentCapabilityList } from './agent-capability-list';

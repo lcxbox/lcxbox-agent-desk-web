@@ -241,8 +241,8 @@ OSS 的 AI 网关、审批网关、搜索和策略配置与主机设置保存在
 | `[context_management]` | `schema_version`、`revision`、`summary_max_output_tokens`、`compression_history_target_percent`（1–99，默认 50） |
 | `[redaction]` | `revision`、`rules`：追加的凭据识别规则，每条为 `{ kind, pattern }`（正则表达式）或 `{ kind, field }`（字段名），最多 64 条；默认为空。规则无效时拒绝加载。可在 **设置 → 凭据识别规则** 修改，规则与检查见[凭据不发给模型](/zh/security/ai-security-model#credential-redaction) |
 | `[subagent_policy.limits]` | `maxSubagentsPerRoot` 为每个主会话可保留的子智能体数，1 到 32，默认 2。`activationModelCalls` 与 `activationToolCalls` 为子智能体每收到一个任务或一条消息后可用的模型调用与工具调用次数，默认 1000 与 2000 |
-| `[automation_policy]` | `schemaVersion`、`revision`、`autoTriggerEnabled`（后台命令或任务的结果返回后是否自动继续，默认 `true`；为 `false` 时结果仍写入对话，不再自动继续）、`maxAutoTurnsPerChain`（一次请求最多自动继续的次数，`1–500`，默认 100）。可在 **设置 → 自动续跑** 修改 |
-| `[web_research_policy]` | `schemaVersion`、`revision`、`maxFetchBytes`（单次读取网页或文档时返回给智能体的文本字节数上限，16 KiB–1 MiB，默认 128 KiB；超过时截断）。可在 **设置 → 网页读取上限** 修改 |
+| `[automation_policy]` | `schemaVersion`、`revision`、`autoTriggerEnabled`（后台命令或任务的结果返回后是否自动继续，默认 `true`；为 `false` 时结果仍写入对话，不再自动继续）、`maxAutoTurnsPerChain`（一次请求最多自动继续的次数，`1–500`，默认 100）。可在 **设置 → 高级设置**（`/system/flags#automation_policy.auto_trigger_enabled`）修改 |
+| `[web_research_policy]` | `schemaVersion`、`revision`、`maxFetchBytes`（单次读取网页或文档时返回给智能体的文本字节数上限，16 KiB–1 MiB，默认 128 KiB；超过时截断）。可在 **设置 → 高级设置**（`/system/flags#web_research_policy.max_fetch_bytes`）修改 |
 | `[goal_budget_policy]` | `schemaVersion`、`deviceUnavailableMaxMs`（毫秒，不可禁用）；`[goal_budget_policy.limits]` 包含 `activeTimeMs`（毫秒，最多 7 天）、`deadlineMs`（毫秒）、`modelTokens`（默认及上限 10,000,000）、`modelCalls`（默认 1,000，最多 10,000）、`toolCalls`（默认 2,000，最多 20,000）、`slices`（默认 200，最多 2,000）、`stalledSlices`（默认 3，最多 10） |
 | `[schedule_budget_policy.maximum]` | `max_runs_per_utc_day`、`max_calls_per_run`、`max_model_tokens_per_run`、`max_runtime_seconds`（秒） |
 | `[usage_retention]` | `turn_days`、`agent_session_days`（天） |
@@ -357,7 +357,7 @@ AI 智能体资料策略文件与管理 API 使用相同字段规则。无效值
 
 查询状态沿原检索预算冻结容量；重试与翻页保持原值。调低新回答的引用容量保留已有引用，读取批次决定分批加载的工作量。内部来源账本、读取投影、导出组和事实提交沿原请求预算、账号记录总量及实际元数据配额，不再分别施加任意集合容量；真实授权截止、来源绑定、原生回执与事务版本核验继续生效。客户端按服务端结果展示任务提案、执行预览和附件策略，完整提交定时任务正文、处理备注与目录用途说明；超限由服务端返回业务错误。
 
-记忆配额与淘汰策略通过平台策略顶层字段或管理台 **AI 数据策略**（`/system/ai-agent-data`）配置：`policy.max_memory_records` 默认每账号 1,000 条、`policy.max_memory_body_bytes` 默认 2 MiB（个人与各设备范围共用），`policy.memory_idle_ttl_days` 默认 180 天（范围 `0..=3650`，`0` 表示禁用未访问自动淘汰），`policy.old_memory_revision_days` 默认 30 天。已遗忘记录和过期历史版本通过两级 GC 回收并退还配额（有活动引用时先清正文与索引并保留存根至引用释放后物理删除）。达到容量上限时，写入自动按最近最少使用顺序淘汰未加引脚的长期未访问记忆；若淘汰后仍超限则返回失败并回滚。配置沿完整策略接口保存，这些字段与 `policy.limits` 同级。
+记忆配额与淘汰策略通过平台策略顶层字段或管理台 **高级设置**（`/system/flags`，`agent_data_policy.*`）配置：`policy.max_memory_records` 默认每账号 1,000 条、`policy.max_memory_body_bytes` 默认 2 MiB（个人与各设备范围共用），`policy.memory_idle_ttl_days` 默认 180 天（范围 `0..=3650`，`0` 表示禁用未访问自动淘汰），`policy.old_memory_revision_days` 默认 30 天。已遗忘记录和过期历史版本通过两级 GC 回收并退还配额（有活动引用时先清正文与索引并保留存根至引用释放后物理删除）。达到容量上限时，写入自动按最近最少使用顺序淘汰未加引脚的长期未访问记忆；若淘汰后仍超限则返回失败并回滚。配置沿完整策略接口保存，这些字段与 `policy.limits` 同级。
 
 本人打开来源后的留存历史窗口每页最多 20 个完整片段，按游标加载更早或更新的内容，窗口总大小随实际内容返回。模型工具的单次回复继续使用 `retrieval.episode.response_bytes` 配置。
 

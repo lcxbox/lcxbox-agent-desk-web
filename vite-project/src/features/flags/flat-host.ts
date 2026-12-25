@@ -94,7 +94,12 @@ export const localSource: Resolver = (entry, context) => {
         case 'traversal': return source('traversal', async signal => {
             const d = (await api.queryTurnClientSettings({ signal })).data!;
             return { [entry.key]: { kind: 'select', value: d.traversal_mode,
-                choices: choices(['turn', 'stun', 'none']),
+                hint: t('pages.turnClient.settings.traversalModeDesc'),
+                choices: [
+                    { value: 'turn', label: 'TURN (Relay)' },
+                    { value: 'stun', label: 'STUN (P2P)' },
+                    { value: 'none', label: 'None (Direct)' },
+                ],
                 save: value => api.updateTurnClientSettings({ traversal_mode: value as typeof d.traversal_mode }),
             } };
         });

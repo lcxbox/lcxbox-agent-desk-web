@@ -12,7 +12,7 @@ describe('buildNavItems', () => {
             '/ai-agent',
             '/support',
             '/usage',
-            '/system',
+            '/system/settings',
         ]);
     });
 
@@ -21,7 +21,7 @@ describe('buildNavItems', () => {
             '/desk/list',
             '/ai-agent',
             '/usage',
-            '/system',
+            '/system/settings',
         ]);
     });
 
@@ -31,7 +31,7 @@ describe('buildNavItems', () => {
     it('hides desk and usage on a pure desk-server', () => {
         expect(urls({ access: 'admin', startupMode: startupModeEnum['desk-server'] })).toEqual([
             '/support',
-            '/system',
+            '/system/settings',
         ]);
     });
 

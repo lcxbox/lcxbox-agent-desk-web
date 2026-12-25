@@ -14,5 +14,5 @@ export default function ModelMetricsPage() {
     const allowed = canViewLocalModelMetrics({ access: user?.access,
         targetConnectionId: user?.target_connection_id, startupMode: mode });
     const identity = `${user?.user_id ?? user?.name ?? ''}:${user?.access ?? ''}:${user?.target_connection_id ?? ''}:${mode ?? ''}`;
-    return <MetricsDashboard api={api} allowed={allowed} identity={identity} settingsPath="/system/model-metrics-settings" usage={<LocalModelUsage identity={identity}/>}/>;
+    return <MetricsDashboard api={api} allowed={allowed} identity={identity} settingsPath="/system/flags#model_metrics.enabled" usage={<LocalModelUsage identity={identity}/>}/>;
 }

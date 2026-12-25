@@ -56,7 +56,7 @@ This changes neither the approval-wait deadline nor the command's execution time
 
 When the main agent's background command finishes, the agent continues your current requirement automatically, with the conversation history and its tools. Remaining work uses grants that are still valid; when none covers the next step, the agent requests permission through the normal flow. If nothing remains, it briefly reports the result. Command output is treated as data, but a continuation can run while you are away, so revoke grants you no longer want used.
 
-The number of automatic continuations per requirement is capped by the limit under **Settings → Automatic continuation**; beyond that, the result stays available and your next message continues the work. A running goal or an offline device postpones the continuation while retaining the original result; for a new message, a stopped conversation and similar cases, see [Command results and automatic continuation](#command-result-continuation).
+The number of automatic continuations per requirement is capped by the limit under **Settings → Advanced settings** (`/system/flags#automation_policy.max_auto_turns_per_chain`); beyond that, the result stays available and your next message continues the work. A running goal or an offline device postpones the continuation while retaining the original result; for a new message, a stopped conversation and similar cases, see [Command results and automatic continuation](#command-result-continuation).
 
 A child's interpretation stays limited to its task and this result, and cannot launch another command. Upgrades neither retroactively authorize completed old tasks nor rerun commands.
 
@@ -247,7 +247,7 @@ Whether the agent then continues on its own:
 | A background service exits after you stopped the conversation | If you sent a new message after stopping, the agent continues under it; if not (selecting **Resume queue** alone does not count), the result only joins the conversation |
 | A conversation started by an external source such as an issue subscription, whose original request has been superseded by newer input | The result only joins the conversation |
 
-Queued messages that have not been accepted yet start after the automatic continuation. When **Settings → Automatic continuation** is turned off, results still join the conversation and the agent no longer continues on its own, so you send a message to carry on.
+Queued messages that have not been accepted yet start after the automatic continuation. When **Settings → Advanced settings** (`/system/flags#automation_policy.auto_trigger_enabled`) is turned off, results still join the conversation and the agent no longer continues on its own, so you send a message to carry on.
 
 ## While a background command is running
 

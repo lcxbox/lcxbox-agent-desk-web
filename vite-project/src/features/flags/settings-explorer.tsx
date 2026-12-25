@@ -161,7 +161,7 @@ function ScopedExplorer({ scope, identity, resolve, readOnly, load, labelFor, us
         focus();
         return () => observer.disconnect();
     }, [anchor, permitted]);
-    return <div ref={root} className="mx-auto w-full max-w-5xl pb-12">
+    return <div ref={root} className="mx-auto w-full max-w-5xl px-6 pt-6 pb-12">
         <header className="mb-3 flex items-baseline justify-between gap-3">
             <h1 className="text-xl font-semibold">{t('flags.title')}</h1>
             <span className="text-sm text-muted-foreground">{t('flags.scope.' + scope)}</span>

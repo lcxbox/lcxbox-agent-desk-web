@@ -143,9 +143,7 @@ export const router = createBrowserRouter([
                 children: [
                     {
                         index: true,
-                        lazy: async () => ({
-                            Component: (await import('@/features/settings/settings-overview')).SettingsOverview,
-                        }),
+                        element: <Navigate to="/system/settings" replace />,
                     },
                     {
                         path: 'flags',
@@ -164,13 +162,6 @@ export const router = createBrowserRouter([
                         handle: crumbs({ titleKey: 'menu.settings.turn' }),
                         lazy: async () => ({
                             Component: (await import('@/features/settings/turn-settings')).TurnSettings,
-                        }),
-                    },
-                    {
-                        path: 'turn-client',
-                        handle: crumbs({ titleKey: 'menu.settings.turnClient' }),
-                        lazy: async () => ({
-                            Component: (await import('@/features/settings/turn-client-settings')).TurnClientSettingsPage,
                         }),
                     },
                     {
@@ -252,54 +243,9 @@ export const router = createBrowserRouter([
                         lazy: async () => ({ Component: (await import('@/features/settings/agent-skills-settings')).PlatformAgentSkills }),
                     },
                     {
-                        path: 'schedule-budget',
-                        handle: crumbs({ titleKey: 'schedules.policy.title' }),
-                        lazy: async () => ({ Component: (await import('@/features/settings/schedule-budget-settings')).default }),
-                    },
-                    {
-                        path: 'subagent-policy',
-                        handle: crumbs({ titleKey: 'pages.aiAgent.subagentPolicyTitle' }),
-                        lazy: async () => ({ Component: (await import('@/features/settings/subagent-policy-settings')).default }),
-                    },
-                    {
-                        path: 'automation-policy',
-                        handle: crumbs({ titleKey: 'pages.aiAgent.automationPolicyTitle' }),
-                        lazy: async () => ({ Component: (await import('@/features/settings/automation-policy-settings')).default }),
-                    },
-                    {
-                        path: 'web-research-policy',
-                        handle: crumbs({ titleKey: 'pages.aiAgent.webResearchPolicyTitle' }),
-                        lazy: async () => ({ Component: (await import('@/features/settings/web-research-policy-settings')).default }),
-                    },
-                    {
-                        path: 'goal-budget',
-                        handle: crumbs({ titleKey: 'pages.aiAgent.goalBudgetPolicyTitle' }),
-                        lazy: async () => ({ Component: (await import('@/features/settings/goal-budget-policy-settings')).default }),
-                    },
-                    {
-                        path: 'terminal-completion',
-                        handle: crumbs({ titleKey: 'pages.terminalCompletion.title' }),
-                        lazy: async () => ({ Component: (await import('@/features/settings/terminal-completion-settings')).TerminalCompletionSettings }),
-                    },
-                    {
-                        path: 'context-management',
-                        handle: crumbs({ titleKey: 'pages.contextManagement.title' }),
-                        lazy: async () => ({ Component: (await import('@/features/settings/context-management-settings')).ContextManagementSettings }),
-                    },
-                    {
                         path: 'redaction-rules',
                         handle: crumbs({ titleKey: 'pages.redactionRules.title' }),
                         lazy: async () => ({ Component: (await import('@/features/settings/redaction-rules-settings')).RedactionRulesSettings }),
-                    },
-                    {
-                        path: 'ai-agent-data',
-                        handle: crumbs({ titleKey: 'pages.aiAgentDataPolicy.title' }),
-                        lazy: async () => ({ Component: (await import('@/features/settings/agent-data-policy-settings')).default }),
-                    },
-                    {
-                        path: 'model-metrics-settings',
-                        handle: crumbs({ titleKey: 'modelMetrics.settingsTitle' }),
-                        lazy: async () => ({ Component: (await import('@/features/settings/model-metrics-settings')).default }),
                     },
                 ]
             },
