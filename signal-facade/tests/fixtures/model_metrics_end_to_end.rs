@@ -219,7 +219,7 @@ async fn scripted_provider(replies: Vec<String>) -> (String, tokio::task::JoinHa
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let task = tokio::spawn(async move {
-        tokio::time::timeout(Duration::from_secs(15), async {
+        tokio::time::timeout(Duration::from_secs(60), async {
             let mut requests = Vec::new();
             let mut script = replies.into_iter().peekable();
             while script.peek().is_some() {

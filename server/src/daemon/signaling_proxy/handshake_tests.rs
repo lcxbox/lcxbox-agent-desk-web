@@ -232,50 +232,57 @@ async fn manager_heartbeat_127_stops_cleans_pty_and_sessions_while_wrong_request
     let _ = rustls::crypto::ring::default_provider().install_default();
     let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let address = listener.local_addr().unwrap();
-    let server = HttpServer::new(move || {
-        App::new().route(
-            "/signaling",
-            web::get().to(|req: HttpRequest, body: web::Payload| async move {
-                let (mut response, mut session, mut stream) = actix_ws::handle(&req, body)?;
-                response.headers_mut().insert(
-                    actix_web::http::header::HeaderName::from_static("x-lcxbox-server-api-version"),
-                    actix_web::http::header::HeaderValue::from_static("1"),
-                );
-                actix_web::rt::spawn(async move {
-                    while let Some(Ok(actix_ws::Message::Text(text))) = stream.next().await {
-                        if let Ok(model) = serde_json::from_str::<SignalingModel>(&text)
-                            && model.signaling_type == SignalingType::SendHeartbeat
-                        {
-                            // Wrong request_id must be ignored by correlated heartbeat handler.
-                            let wrong = SignalingModel::error(
-                                "wrong-heartbeat-id",
-                                SignalingType::HeartbeatAcknowledged,
-                                None,
-                                None,
-                                DeskErrorCode::CLIENT_VERSION_REJECTED,
-                                "wrong id",
-                            )
-                            .unwrap();
-                            let _ = session.text(serde_json::to_string(&wrong).unwrap()).await;
+    let pty_bound = web::Data::new(Notify::new());
+    let server = HttpServer::new({
+        let pty_bound = pty_bound.clone();
+        move || {
+            App::new().app_data(pty_bound.clone()).route(
+                "/signaling",
+                web::get().to(
+                    |req: HttpRequest, body: web::Payload, pty_bound: web::Data<Notify>| async move {
+                        let (mut response, mut session, mut stream) = actix_ws::handle(&req, body)?;
+                        response.headers_mut().insert(
+                            actix_web::http::header::HeaderName::from_static("x-lcxbox-server-api-version"),
+                            actix_web::http::header::HeaderValue::from_static("1"),
+                        );
+                        actix_web::rt::spawn(async move {
+                            while let Some(Ok(actix_ws::Message::Text(text))) = stream.next().await {
+                                if let Ok(model) = serde_json::from_str::<SignalingModel>(&text)
+                                    && model.signaling_type == SignalingType::SendHeartbeat
+                                {
+                                    // Wrong request_id must be ignored by correlated heartbeat handler.
+                                    let wrong = SignalingModel::error(
+                                        "wrong-heartbeat-id",
+                                        SignalingType::HeartbeatAcknowledged,
+                                        None,
+                                        None,
+                                        DeskErrorCode::CLIENT_VERSION_REJECTED,
+                                        "wrong id",
+                                    )
+                                    .unwrap();
+                                    let _ = session.text(serde_json::to_string(&wrong).unwrap()).await;
 
-                            let matched = SignalingModel::error(
-                                &model.request_id,
-                                SignalingType::HeartbeatAcknowledged,
-                                None,
-                                None,
-                                DeskErrorCode::CLIENT_VERSION_REJECTED,
-                                "blocked by central policy",
-                            )
-                            .unwrap();
-                            let _ = session.text(serde_json::to_string(&matched).unwrap()).await;
-                            break;
-                        }
-                    }
-                    let _ = session.close(None).await;
-                });
-                Ok::<_, actix_web::Error>(response)
-            }),
-        )
+                                    pty_bound.notified().await;
+                                    let matched = SignalingModel::error(
+                                        &model.request_id,
+                                        SignalingType::HeartbeatAcknowledged,
+                                        None,
+                                        None,
+                                        DeskErrorCode::CLIENT_VERSION_REJECTED,
+                                        "blocked by central policy",
+                                    )
+                                    .unwrap();
+                                    let _ = session.text(serde_json::to_string(&matched).unwrap()).await;
+                                    break;
+                                }
+                            }
+                            let _ = session.close(None).await;
+                        });
+                        Ok::<_, actix_web::Error>(response)
+                    },
+                ),
+            )
+        }
     })
     .workers(1)
     .listen(listener)
@@ -337,6 +344,7 @@ async fn manager_heartbeat_127_stops_cleans_pty_and_sessions_while_wrong_request
     let pty_link_id = pty_link_rx.await.unwrap();
     carriers.bind_daemon_test_entry(pty_link_id, "pty-stream-1", pty_ctrl_tx);
     assert_eq!(carriers.count(), 1);
+    pty_bound.notify_one();
 
     let outcome = tokio::time::timeout(Duration::from_secs(5), proxy)
         .await
@@ -370,42 +378,49 @@ async fn oss_remote_signaling_126_stops_cleans_pty_and_sessions_without_touching
     let _ = rustls::crypto::ring::default_provider().install_default();
     let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let address = listener.local_addr().unwrap();
-    let server = HttpServer::new(move || {
-        App::new().route(
-            "/signaling",
-            web::get().to(|req: HttpRequest, body: web::Payload| async move {
-                let (response, mut session, _stream) = actix_ws::handle(&req, body)?;
-                actix_web::rt::spawn(async move {
-                    // Spoofed peer Error(126) must be ignored.
-                    let spoofed = SignalingModel::error(
-                        "spoof",
-                        SignalingType::Error,
-                        Some("peer-1".into()),
-                        None,
-                        DeskErrorCode::CLIENT_VERSION_UNSUPPORTED,
-                        "spoofed",
-                    )
-                    .unwrap();
-                    let _ = session.text(serde_json::to_string(&spoofed).unwrap()).await;
+    let pty_bound = web::Data::new(Notify::new());
+    let server = HttpServer::new({
+        let pty_bound = pty_bound.clone();
+        move || {
+            App::new().app_data(pty_bound.clone()).route(
+                "/signaling",
+                web::get().to(
+                    |req: HttpRequest, body: web::Payload, pty_bound: web::Data<Notify>| async move {
+                        let (response, mut session, _stream) = actix_ws::handle(&req, body)?;
+                        actix_web::rt::spawn(async move {
+                            // Spoofed peer Error(126) must be ignored.
+                            let spoofed = SignalingModel::error(
+                                "spoof",
+                                SignalingType::Error,
+                                Some("peer-1".into()),
+                                None,
+                                DeskErrorCode::CLIENT_VERSION_UNSUPPORTED,
+                                "spoofed",
+                            )
+                            .unwrap();
+                            let _ = session.text(serde_json::to_string(&spoofed).unwrap()).await;
 
-                    // Server Error(126) stops OSS link cleanly.
-                    let real_126 = SignalingModel::error(
-                        "srv",
-                        SignalingType::Error,
-                        None,
-                        None,
-                        DeskErrorCode::CLIENT_VERSION_UNSUPPORTED,
-                        "upgrade oss host",
-                    )
-                    .unwrap();
-                    let _ = session
-                        .text(serde_json::to_string(&real_126).unwrap())
-                        .await;
-                    let _ = session.close(None).await;
-                });
-                Ok::<_, actix_web::Error>(response)
-            }),
-        )
+                            pty_bound.notified().await;
+                            // Server Error(126) stops OSS link cleanly.
+                            let real_126 = SignalingModel::error(
+                                "srv",
+                                SignalingType::Error,
+                                None,
+                                None,
+                                DeskErrorCode::CLIENT_VERSION_UNSUPPORTED,
+                                "upgrade oss host",
+                            )
+                            .unwrap();
+                            let _ = session
+                                .text(serde_json::to_string(&real_126).unwrap())
+                                .await;
+                            let _ = session.close(None).await;
+                        });
+                        Ok::<_, actix_web::Error>(response)
+                    },
+                ),
+            )
+        }
     })
     .workers(1)
     .listen(listener)
@@ -466,6 +481,8 @@ async fn oss_remote_signaling_126_stops_cleans_pty_and_sessions_without_touching
 
     let pty_link_id = pty_link_rx.await.unwrap();
     carriers.bind_daemon_test_entry(pty_link_id, "pty-oss-1", pty_ctrl_tx);
+    assert_eq!(carriers.count(), 1);
+    pty_bound.notify_one();
 
     let outcome = tokio::time::timeout(Duration::from_secs(5), proxy)
         .await

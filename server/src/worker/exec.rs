@@ -1643,6 +1643,9 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn an_undrained_stream_keeps_a_held_secret_prefix_out_of_the_result() {
+        let dir = tempfile::tempdir().unwrap();
+        let ready = dir.path().join("detached");
+        let ready_path = ready.to_string_lossy().to_string();
         let value = "owner-secret-value-0123456789";
         let secrets = SecretValues(
             [("abcdefghijklmnop".to_owned(), value.to_owned())]
@@ -1651,7 +1654,9 @@ mod tests {
         );
         let outcome = execute_plan_cancellable(
             &background_plan(&format!(
-                "printf 'ready\\n{}'; perl -e 'use POSIX; POSIX::setsid(); sleep 2' & sleep 0.3",
+                "printf 'ready\\n{}'; \
+                 perl -e 'use POSIX; POSIX::setsid(); open my $f, \">\", $ARGV[0]; close $f; sleep 2' '{ready_path}' & \
+                 i=0; while [ ! -f '{ready_path}' ] && [ $i -lt 200 ]; do sleep 0.02; i=$((i+1)); done",
                 &value[..12]
             )),
             &secrets,
@@ -1689,10 +1694,14 @@ mod tests {
             ("stdout", "stderr", "", ">/dev/null"),
             ("stderr", "stdout", ">&2", "2>/dev/null"),
         ] {
+            let dir = tempfile::tempdir().unwrap();
+            let ready = dir.path().join("detached");
+            let ready_path = ready.to_string_lossy().to_string();
             let outcome = execute_plan_cancellable(
                 &background_plan(&format!(
                     "printf 'ready\\n{}' {write_to}; \
-                     perl -e 'use POSIX; POSIX::setsid(); sleep 2' {hold} & sleep 0.3",
+                     perl -e 'use POSIX; POSIX::setsid(); open my $f, \">\", $ARGV[0]; close $f; sleep 2' '{ready_path}' {hold} & \
+                     i=0; while [ ! -f '{ready_path}' ] && [ $i -lt 200 ]; do sleep 0.02; i=$((i+1)); done",
                     &value[..12]
                 )),
                 &secrets,

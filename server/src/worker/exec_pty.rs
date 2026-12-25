@@ -970,6 +970,40 @@ mod platform {
         overflowed: bool,
     }
 
+    fn send_live_frame(
+        live_tx: &mpsc::Sender<WorkerToService>,
+        message: WorkerToService,
+        drain_stop: &std::sync::atomic::AtomicBool,
+        drain_deadline: &mut Option<Instant>,
+        send_timeout: Duration,
+    ) -> Result<(), u8> {
+        let mut pending = match live_tx.try_send(message) {
+            Ok(()) => return Ok(()),
+            Err(mpsc::error::TrySendError::Closed(_)) => return Err(STREAM_CLOSED),
+            Err(mpsc::error::TrySendError::Full(pending)) => pending,
+        };
+        let send_deadline = Instant::now() + send_timeout;
+        loop {
+            let effective_deadline = if drain_stop.load(Ordering::Acquire) {
+                let deadline = *drain_deadline
+                    .get_or_insert_with(|| Instant::now() + Duration::from_millis(250));
+                send_deadline.min(deadline)
+            } else {
+                send_deadline
+            };
+            let now = Instant::now();
+            if now >= effective_deadline {
+                return Err(STREAM_SLOW);
+            }
+            std::thread::sleep(Duration::from_millis(2).min(effective_deadline - now));
+            match live_tx.try_send(pending) {
+                Ok(()) => return Ok(()),
+                Err(mpsc::error::TrySendError::Closed(_)) => return Err(STREAM_CLOSED),
+                Err(mpsc::error::TrySendError::Full(message)) => pending = message,
+            }
+        }
+    }
+
     fn read_output(
         reader: &mut Box<dyn Read + Send>,
         poll_fd: std::os::fd::OwnedFd,
@@ -1048,9 +1082,15 @@ mod platform {
                     break;
                 }
             };
-            match live_tx.try_send(WorkerToService::ExecPtyOutput(frame)) {
+            match send_live_frame(
+                &live_tx,
+                WorkerToService::ExecPtyOutput(frame),
+                &drain_stop,
+                &mut drain_deadline,
+                super::LIVE_OUTPUT_SEND_TIMEOUT,
+            ) {
                 Ok(()) => {}
-                Err(mpsc::error::TrySendError::Full(_)) => {
+                Err(STREAM_SLOW) => {
                     log::warn!(
                         "[exec-pty] live output queue is full; stopping generation={} stream={}",
                         frame_header.execution_generation,
@@ -1059,8 +1099,8 @@ mod platform {
                     stream_state.store(STREAM_SLOW, Ordering::Release);
                     break;
                 }
-                Err(mpsc::error::TrySendError::Closed(_)) => {
-                    stream_state.store(STREAM_CLOSED, Ordering::Release);
+                Err(state) => {
+                    stream_state.store(state, Ordering::Release);
                     break;
                 }
             }
@@ -1131,6 +1171,66 @@ mod platform {
         fn projector_removes_terminal_side_effect_sequences() {
             let input = b"safe\x1b]52;c;c2VjcmV0\x07 text\x1b[31mred\x1b[0m\x1bPignored\x1b\\!";
             assert_eq!(project_terminal_text(input), "safe textred!");
+        }
+
+        fn dummy_pty_output(sequence: u64) -> WorkerToService {
+            WorkerToService::ExecPtyOutput(PtyOutputFrame {
+                stream_id: "s".into(),
+                execution_generation: "g".into(),
+                session_target_id: "t".into(),
+                registration_generation: 1,
+                worker_incarnation: 1,
+                sequence,
+                data: vec![b'x'],
+            })
+        }
+
+        #[test]
+        fn send_live_frame_waits_for_queue_space_and_preserves_order() {
+            let (tx, mut rx) = mpsc::channel(1);
+            tx.try_send(dummy_pty_output(0)).unwrap();
+            let drain_stop = std::sync::atomic::AtomicBool::new(false);
+            let mut drain_deadline = None;
+            let consumer = std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(20));
+                let first = rx.try_recv().unwrap();
+                std::thread::sleep(Duration::from_millis(20));
+                let second = rx.try_recv().unwrap();
+                (first, second)
+            });
+            let result = send_live_frame(
+                &tx,
+                dummy_pty_output(1),
+                &drain_stop,
+                &mut drain_deadline,
+                Duration::from_millis(200),
+            );
+            assert_eq!(result, Ok(()));
+            let (first, second) = consumer.join().unwrap();
+            match (first, second) {
+                (WorkerToService::ExecPtyOutput(a), WorkerToService::ExecPtyOutput(b)) => {
+                    assert_eq!((a.sequence, b.sequence), (0, 1));
+                }
+                other => panic!("unexpected frames: {other:?}"),
+            }
+        }
+
+        #[test]
+        fn send_live_frame_reports_slow_consumer_after_timeout() {
+            let (tx, _rx) = mpsc::channel(1);
+            tx.try_send(dummy_pty_output(0)).unwrap();
+            let drain_stop = std::sync::atomic::AtomicBool::new(false);
+            let mut drain_deadline = None;
+            let started = Instant::now();
+            let result = send_live_frame(
+                &tx,
+                dummy_pty_output(1),
+                &drain_stop,
+                &mut drain_deadline,
+                Duration::from_millis(50),
+            );
+            assert_eq!(result, Err(STREAM_SLOW));
+            assert!(started.elapsed() >= Duration::from_millis(45));
         }
 
         #[tokio::test]

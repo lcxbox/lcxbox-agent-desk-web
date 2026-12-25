@@ -38,7 +38,17 @@ pub(super) async fn send_action(
     WorkerIncarnation,
     tokio::sync::mpsc::UnboundedReceiver<ServiceToWorker>,
 ) {
-    let mut p = plan();
+    send_action_plan(ctx, plan()).await
+}
+
+pub(super) async fn send_action_plan(
+    ctx: &mut RouterContext,
+    mut p: SealedComputerActionPlan,
+) -> (
+    SealedComputerActionPlan,
+    WorkerIncarnation,
+    tokio::sync::mpsc::UnboundedReceiver<ServiceToWorker>,
+) {
     p.device_id = ctx
         .settings
         .write()

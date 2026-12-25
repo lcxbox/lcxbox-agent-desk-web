@@ -84,7 +84,19 @@ fn parent_of<'a>(root: &Root, path: &'a str) -> std::io::Result<(File, &'a str)>
 
 /// The regular single-link file at `leaf`, or `None` when nothing is there.
 fn open_leaf(parent: &File, leaf: &str) -> std::io::Result<Option<File>> {
-    let file = match open_at(parent, leaf, libc::O_RDONLY | libc::O_NONBLOCK) {
+    // Pass O_NOATIME on Linux so reading under default `relatime` mounts does
+    // not mutate atime and trip the metadata fence in `Matched::reopen`
+    // (matching `desk_file_recovery::linux::open_text_beneath`).
+    #[cfg(target_os = "linux")]
+    const EXTRA_FLAGS: i32 = libc::O_NOATIME;
+    #[cfg(not(target_os = "linux"))]
+    const EXTRA_FLAGS: i32 = 0;
+
+    let file = match open_at(
+        parent,
+        leaf,
+        libc::O_RDONLY | libc::O_NONBLOCK | EXTRA_FLAGS,
+    ) {
         Ok(file) => file,
         Err(cause) if cause.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(cause) => return Err(cause),

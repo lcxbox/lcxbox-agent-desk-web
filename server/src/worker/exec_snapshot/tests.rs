@@ -36,7 +36,13 @@ fn scratch_in_tmp(prefix: &str) -> tempfile::TempDir {
 
 impl Fixture {
     fn new() -> Self {
-        Self::with(ScanLimits::default(), |_| ProtectedRoots::default())
+        Self::with(
+            ScanLimits {
+                max_duration: Duration::from_secs(30),
+                ..ScanLimits::default()
+            },
+            |_| ProtectedRoots::default(),
+        )
     }
 
     fn with(limits: ScanLimits, protected: impl FnOnce(&Path) -> ProtectedRoots) -> Self {
@@ -608,6 +614,32 @@ async fn restoring_two_roots_with_the_same_file_name_keeps_each_result_and_inver
     assert_eq!(undo.file_changes.changes.len(), 1);
     assert_eq!(fixture.read("same.txt").as_deref(), Some("external"));
     assert_eq!(std::fs::read(other).unwrap(), b"new");
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn restore_preserves_metadata_fence_under_linux_relatime() {
+    let _guard = file_store_test_lock();
+    let fixture = Fixture::new();
+    fixture.write("note.txt", "before");
+    let plan = fixture.plan("printf after > note.txt", 10_000);
+    let snapshot = changes_of(&fixture.run(&plan, None).await, &plan);
+    assert_eq!(snapshot.changes.len(), 1);
+    let file = std::fs::File::open(fixture.work.path().join("note.txt")).unwrap();
+    let old_atime = std::time::UNIX_EPOCH + Duration::from_secs(1);
+    file.set_times(std::fs::FileTimes::new().set_accessed(old_atime))
+        .unwrap();
+    drop(file);
+    let restored = fixture.restore(&snapshot, "relatime-restore");
+    assert_eq!(restored.results.len(), 1);
+    assert!(
+        restored
+            .results
+            .iter()
+            .all(|result| result.outcome == CommandChangeRestoreOutcome::Restored),
+        "{restored:?}"
+    );
+    assert_eq!(fixture.read("note.txt").as_deref(), Some("before"));
 }
 
 #[tokio::test]

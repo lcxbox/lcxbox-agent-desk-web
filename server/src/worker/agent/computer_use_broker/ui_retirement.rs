@@ -10,6 +10,8 @@ struct Probe {
     window: Option<String>,
 }
 
+const RETIREMENT_PROBE_BUDGET_MS: i64 = 75;
+
 impl ComputerUseBroker {
     // The application catalog prunes disappeared scoped objects. Resolve old
     // tokens first, but do no native work until the sample actually succeeds.
@@ -19,6 +21,23 @@ impl ComputerUseBroker {
         ceiling: &ComputerUseSettings,
         session: &str,
         grant: Option<(jiff::Timestamp, &SharedSettings)>,
+    ) -> impl FnOnce(&mut UiInspectOutput) {
+        self.prepare_retirements_with_budget(
+            params,
+            ceiling,
+            session,
+            grant,
+            RETIREMENT_PROBE_BUDGET_MS,
+        )
+    }
+
+    fn prepare_retirements_with_budget(
+        &self,
+        params: &UiInspectParams,
+        ceiling: &ComputerUseSettings,
+        session: &str,
+        grant: Option<(jiff::Timestamp, &SharedSettings)>,
+        max_budget_ms: i64,
     ) -> impl FnOnce(&mut UiInspectOutput) {
         let batch = grant.and_then(|(expiry, settings)| {
             if params.retirement_candidates.is_empty() {
@@ -56,7 +75,8 @@ impl ComputerUseBroker {
             if remaining <= 10 {
                 return;
             }
-            let deadline = now + StdDuration::from_millis((remaining - 10).min(75) as u64);
+            let deadline =
+                now + StdDuration::from_millis((remaining - 10).min(max_budget_ms) as u64);
             let result = super::super::native_ui_identity::run_until(deadline, move || {
                 Ok(confirmed(
                     probes,
@@ -450,6 +470,8 @@ mod tests {
     #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
     #[test]
     fn device_checks_the_original_start_time_and_ignores_expired_grants() {
+        assert_eq!(RETIREMENT_PROBE_BUDGET_MS, 75);
+        crate::worker::agent::native_ui_identity::run(|| Ok(())).unwrap();
         let broker = ComputerUseBroker::new();
         let session = "desktop";
         let incarnation = format!("{session}:{}", broker.current_incarnation_nonce());
@@ -479,20 +501,24 @@ mod tests {
         let mut sample = output();
         let settings = SharedSettings::from(Default::default());
         let ceiling = settings.blocking_read().computer_use.clone();
-        broker.prepare_retirements(
+        broker.prepare_retirements_with_budget(
             &request,
             &ceiling,
             session,
             Some((jiff::Timestamp::UNIX_EPOCH, &settings)),
+            2_000,
         )(&mut sample);
         assert!(sample.retirements.is_empty());
         let expiry = jiff::Timestamp::now() + jiff::SignedDuration::from_secs(5);
         let grant = Some((expiry, &settings));
         settings.blocking_write().computer_use.enabled = !ceiling.enabled;
-        broker.prepare_retirements(&request, &ceiling, session, grant)(&mut sample);
+        broker.prepare_retirements_with_budget(&request, &ceiling, session, grant, 2_000)(
+            &mut sample,
+        );
         assert!(sample.retirements.is_empty());
         settings.blocking_write().computer_use.enabled = ceiling.enabled;
-        let finish = broker.prepare_retirements(&request, &ceiling, session, grant);
+        let finish =
+            broker.prepare_retirements_with_budget(&request, &ceiling, session, grant, 2_000);
         broker.prune_disappeared_scoped_windows(&Default::default());
         assert!(broker.resolve_ref(&app).is_err());
         finish(&mut sample);

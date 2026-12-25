@@ -3186,14 +3186,16 @@ mod tests {
         let mut forged = object_ref.clone();
         forged.snapshot_id.push_str("-forged");
         assert!(resolve(&forged).is_err());
-        std::fs::write(&file, b"modified").unwrap();
+        // Use a different byte length so coarse filesystem ctime ticks cannot
+        // mask an immediate in-place overwrite.
+        std::fs::write(&file, b"modified-content").unwrap();
         assert!(read_verified_bytes(&object_ref, 32).is_err());
         let current = issue(&file).unwrap();
         assert_ne!(current, object_ref);
         assert!(resolve(&object_ref).is_err());
         assert_eq!(
             read_verified_bytes(&current, 32).unwrap().bytes,
-            b"modified"
+            b"modified-content"
         );
         reset_worker_incarnation();
         assert!(resolve(&current).is_err());

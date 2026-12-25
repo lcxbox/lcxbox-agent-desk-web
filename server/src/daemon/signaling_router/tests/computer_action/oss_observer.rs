@@ -36,7 +36,7 @@ async fn foreground_db(
     }
     let now = desk_agent_data_store::datetime::utc_now();
     let work_id: i64 = p.work_id.parse().unwrap();
-    let payload = serde_json::json!({
+    let dispatch_payload = serde_json::json!({
         "source": {"Grant":"grant"}, "window_digest":null, "reservation_id": "reservation", "generation":1,
         "call_id":p.action_request_id,"input_revision":1,"input_watermark":1,
         "canonical_input_json":"{}","canonical_input_digest_sha256":p.draft_hash,
@@ -47,7 +47,16 @@ async fn foreground_db(
             "tool_name":"browser_open_page","tool_schema_version":1,"effect":"read_external","risk_tier":"r1",
             "canonical_input_sha256":p.draft_hash,"resources":[],"operations":[],"export_destinations":[]
         }
-    }).to_string();
+    });
+    let mut prepared_payload = dispatch_payload.clone();
+    prepared_payload["proposal"] = serde_json::json!({
+        "message_id": "assistant-1",
+        "call_id": "model-call-1",
+        "envelope_id": "envelope-1",
+        "member_generation": null,
+    });
+    let prepared_json = prepared_payload.to_string();
+    let dispatch_json = dispatch_payload.to_string();
     work::ActiveModel {
         id: Set(work_id),
         kind: Set(desk_signal::capability_grant_store::CAPABILITY_WORK_KIND.into()),
@@ -65,8 +74,8 @@ async fn foreground_db(
         draft_hash: Set(p.draft_hash.clone()),
         policy_revision: Set(1),
         is_side_effecting: Set(false),
-        payload_json: Set(payload.clone()),
-        payload_schema_version: Set(2),
+        payload_json: Set(prepared_json),
+        payload_schema_version: Set(3),
         completion_event_id: Set("completion".into()),
         completion_delivery_state: Set("pending".into()),
         created_at: Set(now),
@@ -83,7 +92,7 @@ async fn foreground_db(
         reservation_id: Set("reservation".into()),
         generation: Set(1),
         state: Set("sending".into()),
-        payload_json: Set(payload),
+        payload_json: Set(dispatch_json),
         payload_schema_version: Set(2),
         created_at: Set(now),
         updated_at: Set(now),
@@ -156,7 +165,13 @@ async fn host(device: &str) -> ConnectionState {
 #[actix_web::test]
 async fn oss_observer_ignores_a_duplicate_error_then_wakes_the_original_waiter_on_worker_exit() {
     let (mut ctx, mut original) = make_ctx_with_rx().await;
-    let (p, _, mut worker) = super::lifecycle::send_action(&mut ctx).await;
+    let mut action_plan = plan();
+    action_plan.action_request_id =
+        desk_diagnose_core::native_ids::background_action("conversation", "turn", "model-call-1");
+    if let ComputerActionKind::Browser(browser) = &mut action_plan.actions[0].action {
+        browser.call_id = action_plan.action_request_id.clone();
+    }
+    let (p, _, mut worker) = super::lifecycle::send_action_plan(&mut ctx, action_plan).await;
     assert!(matches!(
         worker.try_recv().unwrap(),
         ServiceToWorker::ComputerActionPlan(_)
