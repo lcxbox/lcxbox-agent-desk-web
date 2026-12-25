@@ -4,6 +4,7 @@
 //! validated them. Uploads replace the edge-only ObjectRef with exact verified
 //! bytes; native paths and raw browser scripting never exist on this wire.
 
+pub mod bundled_extension;
 mod dispatch;
 pub mod ipc_transport;
 #[cfg(all(test, target_os = "linux"))]
@@ -929,6 +930,19 @@ pub(super) fn start_native_bridge(
         && let Err(error) = native_manifest::register_current_executable()
     {
         log::warn!("Native messaging manifest registration skipped: {error}");
+    }
+    if !cfg!(test) || std::env::var_os(bundled_extension::SYNC_DIR_ENV).is_some() {
+        tokio::task::spawn_blocking(|| match bundled_extension::sync_for_current_user() {
+            Ok(Some(path)) => {
+                log::debug!("Bundled browser extension synced to {}", path.display());
+            }
+            Ok(None) => {
+                log::debug!("No bundled browser extension directory found next to executable");
+            }
+            Err(error) => {
+                log::warn!("Bundled browser extension sync skipped: {error}");
+            }
+        });
     }
     let listener = ipc_transport::bind_default()?;
     spawn_ipc_listener(broker, device_id, os_session_id, listener);

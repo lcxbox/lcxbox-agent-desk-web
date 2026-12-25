@@ -4,8 +4,12 @@ The LCXBOX Chrome extension is the only supported browser adapter for AI Agent. 
 
 ## Setup
 
-1. Ensure LCXBOX is running on the controlled device (desktop startup automatically registers the per-user Native Messaging host manifest `com.lcxbox.agent_desk`; if needed, run `lcxbox-agent-desk-server browser-host register`, or inspect/remove with `status` / `uninstall`).
-2. In Chrome on the controlled device, open `chrome://extensions`, enable Developer mode, choose **Load unpacked**, and select the repository's `browser-extension` directory. Because `manifest.json` pins the extension's RSA public key (`"key"`), Chrome derives the fixed Extension ID matching the Native Messaging host manifest `allowed_origins`.
+1. Ensure LCXBOX is running on the controlled device. Desktop startup automatically registers the per-user Native Messaging host manifest `com.lcxbox.agent_desk` and syncs the bundled Chrome extension to a stable user-local directory:
+   - Windows: `%LOCALAPPDATA%\LCXBOX\AgentDesk\browser-extension`
+   - macOS: `~/Library/Application Support/LCXBOX/AgentDesk/browser-extension`
+   - Linux: `~/.local/share/lcxbox-agent-desk/browser-extension`
+   You can run `lcxbox-agent-desk-server browser-host extension-path` to inspect or refresh this directory (`--print-only` prints the expected path without syncing), or download the standalone `lcxbox-browser-extension.zip` archive from the release page. Manual host registration commands remain available via `lcxbox-agent-desk-server browser-host register|status|uninstall`.
+2. In Chrome on the controlled device, open `chrome://extensions`, enable Developer mode, choose **Load unpacked**, and select the local `browser-extension` directory listed above. Because `manifest.json` pins the extension's RSA public key (`"key"`), Chrome derives the fixed Extension ID matching the Native Messaging host manifest `allowed_origins`.
 3. Open the extension popup to confirm it displays **Connected to LCXBOX**. If the host started after Chrome, click **Reconnect** in the popup.
 4. Open the target HTTP/HTTPS site in Chrome and choose **Allow current site** (or **Allow all HTTP and HTTPS websites**) in the popup. Localhost origins (`http://127.0.0.1/*`, `http://localhost/*`) are built in; Chrome owns host permission prompts.
 

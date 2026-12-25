@@ -44,19 +44,54 @@ jobs:
           path: vite-project/dist
 
   # ---------------------------------------------------------------------------
+  # Validate and stage the Chrome extension once, publishing both the unpacked
+  # runtime directory (bundled into each desktop package) and a standalone zip.
+  # ---------------------------------------------------------------------------
+  extension:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Stamp Version
+        uses: ./.github/actions/stamp-version
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22.16.0'
+      - name: Test Browser Extension
+        working-directory: browser-extension
+        run: npm test
+      - name: Stage Browser Extension
+        run: |
+          node browser-extension/scripts/stage-extension.mjs \
+            --out dist/browser-extension \
+            --zip dist/lcxbox-browser-extension.zip
+      - name: Upload Browser Extension Directory
+        uses: actions/upload-artifact@v4
+        with:
+          name: browser-extension-dist
+          if-no-files-found: error
+          path: dist/browser-extension
+      - name: Upload Browser Extension Archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-browser-extension
+          if-no-files-found: error
+          path: dist/lcxbox-browser-extension.zip
+
+  # ---------------------------------------------------------------------------
   # Build the Tauri desktop shell as a portable zip. The shell spawns the
   # lcxbox-agent-desk-server sidecar from its own directory (find_server_binary)
   # and that server serves the frontend from a sibling static/ dir, so the zip
-  # ships all three flat in one directory:
-  #   lcxbox-agent-desk-tauri[.exe] + lcxbox-agent-desk-server[.exe] + static/
-  # macOS gets the same three files inside a hand-assembled .app in a drag-to-
-  # Applications .dmg. Either way the icon is embedded at build time by
-  # tauri-build, so no cargo tauri build / bundling toolchain is needed.
-  # These are the only release assets: the standalone server packages are no
-  # longer published, and the signaling image is built separately by `docker`.
+  # ships all three flat in one directory alongside browser-extension/:
+  #   lcxbox-agent-desk-tauri[.exe] + lcxbox-agent-desk-server[.exe] + static/ + browser-extension/
+  # macOS gets the binaries and static/ under Contents/MacOS and the extension
+  # under Contents/Resources/browser-extension inside a drag-to-Applications .dmg.
+  # Either way the icon is embedded at build time by tauri-build, so no
+  # cargo tauri build / bundling toolchain is needed.
+  # The signaling image is built separately by `docker`.
   # ---------------------------------------------------------------------------
   tauri:
-    needs: frontend
+    needs: [frontend, extension]
     strategy:
       fail-fast: false
       matrix:
@@ -93,6 +128,12 @@ jobs:
         with:
           name: frontend-dist
           path: server/static
+
+      - name: Download Browser Extension Artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: browser-extension-dist
+          path: dist/browser-extension-dist
 
       - name: Install System Dependencies (Linux)
         if: matrix.platform == 'linux'
@@ -182,6 +223,7 @@ jobs:
           cp "target/${{ matrix.target }}/release/lcxbox-agent-desk-tauri" release/
           cp "target/${{ matrix.target }}/release/lcxbox-agent-desk-server" release/
           cp -r server/static release/static
+          cp -r dist/browser-extension-dist release/browser-extension
           (cd release && zip -r "../tauri-${{ matrix.platform }}-${{ matrix.arch }}.zip" .)
 
       - name: Assemble Package (macOS .dmg)
@@ -203,6 +245,7 @@ jobs:
           cp "target/${{ matrix.target }}/release/lcxbox-agent-desk-tauri" "$APP/Contents/MacOS/"
           cp "target/${{ matrix.target }}/release/lcxbox-agent-desk-server" "$APP/Contents/MacOS/"
           cp -R server/static "$APP/Contents/MacOS/static"
+          cp -R dist/browser-extension-dist "$APP/Contents/Resources/browser-extension"
           cp tauri-app/src-tauri/icons/icon.icns "$APP/Contents/Resources/icon.icns"
           cat > "$APP/Contents/Info.plist" <<'PLIST'
           <?xml version="1.0" encoding="UTF-8"?>
@@ -305,6 +348,7 @@ jobs:
           Copy-Item "target\${{ matrix.target }}\release\lcxbox-agent-desk-tauri.exe" -Destination release\
           Copy-Item "target\${{ matrix.target }}\release\lcxbox-agent-desk-server.exe" -Destination release\
           Copy-Item -Recurse "server\static" -Destination release\static
+          Copy-Item -Recurse "dist\browser-extension-dist" -Destination release\browser-extension
           Compress-Archive -Path release\* -DestinationPath "tauri-${{ matrix.platform }}-${{ matrix.arch }}.zip"
 
       - name: Upload Tauri Artifacts
@@ -366,19 +410,25 @@ jobs:
   # for tag pushes; workflow_dispatch runs stop after the build jobs.
   # ---------------------------------------------------------------------------
   release:
-    needs: [tauri, docker]
+    needs: [tauri, docker, extension]
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     permissions:
       contents: write   # required to create the GitHub Release
     steps:
-      # Only the packaged artifacts — never the internal frontend-dist, which
-      # is a build input consumed by other jobs, not a release asset.
+      # Only the packaged release assets — never internal build inputs such as
+      # frontend-dist or browser-extension-dist.
       - name: Download Release Artifacts
         uses: actions/download-artifact@v4
         with:
           path: artifacts
           pattern: 'tauri-*'
+
+      - name: Download Browser Extension Archive
+        uses: actions/download-artifact@v4
+        with:
+          name: release-browser-extension
+          path: artifacts/browser-extension
 
       - name: Create Release
         uses: softprops/action-gh-release@v2

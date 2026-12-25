@@ -317,6 +317,10 @@ mod windows_impl {
             println!("Copied static/ to {}", dst_static.display());
         }
 
+        if !same_dir {
+            copy_browser_extension_if_present(&src_dir, install_path)?;
+        }
+
         // Copy drivers/ + (optionally) stage the IDD driver BEFORE the
         // SCM entry is created — the daemon must not be allowed to
         // start until the driver is available, otherwise its
@@ -565,6 +569,19 @@ mod windows_impl {
                     } else {
                         Ok(())
                     }
+                })
+                .and_then(|()| {
+                    let src_ext = src_dir.join("browser-extension");
+                    match std::fs::symlink_metadata(&src_ext) {
+                        Ok(meta) if !meta.file_type().is_symlink() && meta.is_dir() => update
+                            .stage_no_symlinks(&src_ext, &installed_dir.join("browser-extension")),
+                        Ok(_) => Err(std::io::Error::new(
+                            std::io::ErrorKind::InvalidInput,
+                            "browser-extension source is not a regular directory",
+                        )),
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                        Err(error) => Err(error),
+                    }
                 });
             if let Err(error) = staged {
                 update.discard();
@@ -768,6 +785,64 @@ mod windows_impl {
                 eprintln!("Warning: driver uninstall failed: {e}; continuing with service removal")
             }
         }
+    }
+
+    fn copy_browser_extension_if_present(
+        src_dir: &std::path::Path,
+        install_path: &std::path::Path,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        let src_ext = src_dir.join("browser-extension");
+        match std::fs::symlink_metadata(&src_ext) {
+            Ok(meta) if !meta.file_type().is_symlink() && meta.is_dir() => {}
+            Ok(_) => {
+                return Err("browser-extension source is not a regular directory".into());
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(error.into()),
+        }
+        let dst_ext = install_path.join("browser-extension");
+        if dst_ext.exists() {
+            std::fs::remove_dir_all(&dst_ext)?;
+        }
+        copy_dir_no_symlinks(&src_ext, &dst_ext)?;
+        println!("Copied browser-extension/ to {}", dst_ext.display());
+        Ok(())
+    }
+
+    fn copy_dir_no_symlinks(
+        src: &std::path::Path,
+        dst: &std::path::Path,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        let root_meta = std::fs::symlink_metadata(src)?;
+        if root_meta.file_type().is_symlink() || !root_meta.is_dir() {
+            return Err("browser-extension source contains a non-directory root".into());
+        }
+        std::fs::create_dir_all(dst)?;
+        for entry in std::fs::read_dir(src)? {
+            let entry = entry?;
+            let path = entry.path();
+            let meta = std::fs::symlink_metadata(&path)?;
+            if meta.file_type().is_symlink() {
+                return Err(format!(
+                    "browser-extension source contains a symlink: {}",
+                    path.display()
+                )
+                .into());
+            }
+            let dst_path = dst.join(entry.file_name());
+            if meta.is_dir() {
+                copy_dir_no_symlinks(&path, &dst_path)?;
+            } else if meta.is_file() {
+                std::fs::copy(&path, &dst_path)?;
+            } else {
+                return Err(format!(
+                    "browser-extension source contains a special file: {}",
+                    path.display()
+                )
+                .into());
+            }
+        }
+        Ok(())
     }
 
     fn copy_dir_recursive(

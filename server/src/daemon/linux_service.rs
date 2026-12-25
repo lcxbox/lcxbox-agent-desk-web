@@ -47,6 +47,8 @@ struct InstallArtifacts<'a> {
     installed_executable: &'a Path,
     source_static: Option<&'a Path>,
     installed_static: &'a Path,
+    source_browser_extension: Option<&'a Path>,
+    installed_browser_extension: &'a Path,
     migration_source: Option<&'a Path>,
     system_config: &'a Path,
     unit: &'a [u8],
@@ -73,10 +75,19 @@ pub fn install_service(install_dir: &str, source_config: Option<&Path>) -> Servi
     fs::create_dir_all(&install_dir)?;
     fs::set_permissions(&install_dir, fs::Permissions::from_mode(0o755))?;
     let installed_executable = install_dir.join(INSTALLED_SERVER_NAME);
-    let source_static = source_executable
-        .parent()
-        .unwrap_or_else(|| Path::new("/"))
-        .join("static");
+    let source_dir = source_executable.parent().unwrap_or_else(|| Path::new("/"));
+    let source_static = source_dir.join("static");
+    let source_browser_extension = source_dir.join("browser-extension");
+    let validated_browser_extension = match fs::symlink_metadata(&source_browser_extension) {
+        Ok(meta) if !meta.file_type().is_symlink() && meta.is_dir() => {
+            Some(source_browser_extension.as_path())
+        }
+        Ok(_) => {
+            return Err("browser extension source is not a regular directory".into());
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error.into()),
+    };
     let unit = render_unit(&installed_executable, &install_dir);
     install_artifacts_transactionally(
         InstallArtifacts {
@@ -84,6 +95,8 @@ pub fn install_service(install_dir: &str, source_config: Option<&Path>) -> Servi
             installed_executable: &installed_executable,
             source_static: source_static.is_dir().then_some(source_static.as_path()),
             installed_static: &install_dir.join("static"),
+            source_browser_extension: validated_browser_extension,
+            installed_browser_extension: &install_dir.join("browser-extension"),
             migration_source,
             system_config,
             unit: unit.as_bytes(),
@@ -199,7 +212,14 @@ fn install_artifacts_transactionally(
             0o755,
         )?;
         if let Some(source_static) = artifacts.source_static {
-            transaction.replace_directory(source_static, artifacts.installed_static)?;
+            transaction.replace_directory(source_static, artifacts.installed_static, "static")?;
+        }
+        if let Some(source_browser_extension) = artifacts.source_browser_extension {
+            transaction.replace_directory(
+                source_browser_extension,
+                artifacts.installed_browser_extension,
+                "browser extension",
+            )?;
         }
         if let Some(source_config) = artifacts.migration_source {
             transaction.replace_file_from(source_config, artifacts.system_config, 0o600)?;
@@ -419,9 +439,9 @@ impl ArtifactTransaction {
         Ok(())
     }
 
-    fn replace_directory(&mut self, source: &Path, target: &Path) -> io::Result<()> {
+    fn replace_directory(&mut self, source: &Path, target: &Path, label: &str) -> io::Result<()> {
         let staging = transaction_path(target, "staging");
-        if let Err(error) = copy_directory(source, &staging) {
+        if let Err(error) = copy_directory(source, &staging, label) {
             let _ = fs::remove_dir_all(&staging);
             return Err(error);
         }
@@ -548,12 +568,12 @@ fn remove_directory_if_exists(path: &Path) -> io::Result<()> {
     }
 }
 
-fn copy_directory(source: &Path, target: &Path) -> io::Result<()> {
+fn copy_directory(source: &Path, target: &Path, label: &str) -> io::Result<()> {
     let metadata = fs::symlink_metadata(source)?;
     if !metadata.file_type().is_dir() || metadata.file_type().is_symlink() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "static source contains a non-directory root",
+            format!("{label} source contains a non-directory root"),
         ));
     }
     fs::create_dir(target)?;
@@ -566,18 +586,18 @@ fn copy_directory(source: &Path, target: &Path) -> io::Result<()> {
         if metadata.file_type().is_symlink() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "static source contains a symlink",
+                format!("{label} source contains a symlink"),
             ));
         }
         if metadata.is_dir() {
-            copy_directory(&source_path, &target_path)?;
+            copy_directory(&source_path, &target_path, label)?;
         } else if metadata.is_file() {
             fs::copy(&source_path, &target_path)?;
             fs::set_permissions(&target_path, fs::Permissions::from_mode(0o644))?;
         } else {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "static source contains a special file",
+                format!("{label} source contains a special file"),
             ));
         }
     }
@@ -693,6 +713,8 @@ mod tests {
         let install_root = root.path().join("install");
         let source_static = source_root.join("static");
         let installed_static = install_root.join("static");
+        let source_browser_extension = source_root.join("browser-extension");
+        let installed_browser_extension = install_root.join("browser-extension");
         let source_executable = source_root.join("server");
         let installed_executable = install_root.join("server");
         let source_config = source_root.join("config.toml");
@@ -701,12 +723,20 @@ mod tests {
 
         fs::create_dir_all(&source_static).unwrap();
         fs::create_dir_all(&installed_static).unwrap();
+        fs::create_dir_all(&source_browser_extension).unwrap();
+        fs::create_dir_all(&installed_browser_extension).unwrap();
         fs::create_dir_all(system_unit.parent().unwrap()).unwrap();
         fs::write(&source_executable, b"new executable").unwrap();
         fs::write(source_static.join("index.html"), b"new static").unwrap();
+        fs::write(source_browser_extension.join("manifest.json"), b"new ext").unwrap();
         fs::write(&source_config, b"new config").unwrap();
         fs::write(&installed_executable, b"old executable").unwrap();
         fs::write(installed_static.join("index.html"), b"old static").unwrap();
+        fs::write(
+            installed_browser_extension.join("manifest.json"),
+            b"old ext",
+        )
+        .unwrap();
         fs::write(&system_unit, b"old unit").unwrap();
 
         let systemctl = FailingRestartSystemctl {
@@ -721,6 +751,8 @@ mod tests {
                 installed_executable: &installed_executable,
                 source_static: Some(&source_static),
                 installed_static: &installed_static,
+                source_browser_extension: Some(&source_browser_extension),
+                installed_browser_extension: &installed_browser_extension,
                 migration_source: Some(&source_config),
                 system_config: &system_config,
                 unit: b"new unit",
@@ -735,6 +767,10 @@ mod tests {
         assert_eq!(
             fs::read(installed_static.join("index.html")).unwrap(),
             b"old static"
+        );
+        assert_eq!(
+            fs::read(installed_browser_extension.join("manifest.json")).unwrap(),
+            b"old ext"
         );
         assert_eq!(fs::read(&system_unit).unwrap(), b"old unit");
         assert!(!system_config.exists());
@@ -758,6 +794,7 @@ mod tests {
         let install_root = root.path().join("install");
         let source_static = source_root.join("static");
         let installed_static = install_root.join("static");
+        let installed_browser_extension = install_root.join("browser-extension");
         let source_executable = source_root.join("server");
         let installed_executable = install_root.join("server");
         let source_config = source_root.join("config.toml");
@@ -781,6 +818,8 @@ mod tests {
                 installed_executable: &installed_executable,
                 source_static: Some(&source_static),
                 installed_static: &installed_static,
+                source_browser_extension: None,
+                installed_browser_extension: &installed_browser_extension,
                 migration_source: Some(&source_config),
                 system_config: &system_config,
                 unit: b"new unit",

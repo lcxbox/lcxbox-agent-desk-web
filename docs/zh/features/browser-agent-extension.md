@@ -4,8 +4,12 @@ LCXBOX Chrome 扩展是 AI 智能体唯一支持的浏览器适配器。它运�
 
 ## 安装与连接
 
-1. 确认被控端 LCXBOX 正在运行（桌面启动时会自动为用户级 Chrome/Chromium/Brave/Edge 注册原生消息宿主清单 `com.lcxbox.agent_desk`；如需手工管理，可在被控端执行 `lcxbox-agent-desk-server browser-host register|status|uninstall`）。
-2. 在被控端 Chrome 打开 `chrome://extensions`，启用“开发者模式”，选择“加载已解压的扩展程序”，然后选择仓库中的 `browser-extension` 目录。扩展的 `manifest.json` 固定了 RSA 公钥（`"key"`），从而保证 Chrome 派生的扩展 ID 与原生宿主清单的 `allowed_origins` 精确一致。
+1. 确认被控端 LCXBOX 正在运行。桌面启动时会自动为用户级 Chrome/Chromium/Brave/Edge 注册原生消息宿主清单 `com.lcxbox.agent_desk`，并将随包附带的扩展同步到固定的本机用户目录：
+   - Windows：`%LOCALAPPDATA%\LCXBOX\AgentDesk\browser-extension`
+   - macOS：`~/Library/Application Support/LCXBOX/AgentDesk/browser-extension`
+   - Linux：`~/.local/share/lcxbox-agent-desk/browser-extension`
+   可在被控端执行 `lcxbox-agent-desk-server browser-host extension-path` 查看或触发同步（加 `--print-only` 仅输出预期路径），或从发布页下载独立的 `lcxbox-browser-extension.zip`。如需手工管理原生宿主注册，仍可执行 `lcxbox-agent-desk-server browser-host register|status|uninstall`。
+2. 在被控端 Chrome 打开 `chrome://extensions`，启用“开发者模式”，选择“加载已解压的扩展程序”，然后选择上方对应的本机 `browser-extension` 目录。扩展的 `manifest.json` 固定了 RSA 公钥（`"key"`），从而保证 Chrome 派生的扩展 ID 与原生宿主清单的 `allowed_origins` 精确一致。
 3. 打开扩展弹窗，确认状态为“已连接 LCXBOX”；若被控端晚于浏览器启动，可点击弹窗中的“重新连接”。
 4. 在 Chrome 中打开目标 HTTP/HTTPS 站点，并在扩展弹窗中点击“允许当前站点”（或“允许所有 HTTP/HTTPS 网站”）；仅本机回环源（`http://127.0.0.1/*`、`http://localhost/*`）默认内置，其余站点授权由 Chrome 提示并管理。
 

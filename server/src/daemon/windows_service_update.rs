@@ -87,6 +87,40 @@ fn copy_recursive(src: &Path, dst: &Path) -> io::Result<()> {
     }
 }
 
+fn copy_recursive_no_symlinks(src: &Path, dst: &Path) -> io::Result<()> {
+    let meta = std::fs::symlink_metadata(src)?;
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("refusing non-directory or symlink at {}", src.display()),
+        ));
+    }
+    std::fs::create_dir_all(dst)?;
+    for entry in std::fs::read_dir(src)? {
+        let entry = entry?;
+        let entry_path = entry.path();
+        let entry_meta = std::fs::symlink_metadata(&entry_path)?;
+        if entry_meta.file_type().is_symlink() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("refusing symlink at {}", entry_path.display()),
+            ));
+        }
+        let target = dst.join(entry.file_name());
+        if entry_meta.is_dir() {
+            copy_recursive_no_symlinks(&entry_path, &target)?;
+        } else if entry_meta.is_file() {
+            std::fs::copy(&entry_path, &target)?;
+        } else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("refusing special file at {}", entry_path.display()),
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// One installed file or directory being replaced: the new copy is staged
 /// at `<path>.new` while the service still runs, the old one is kept at
 /// `<path>.old` until the new build has started.
@@ -109,9 +143,22 @@ impl StagedUpdate {
     /// Copy `src` next to `current` (as `<current>.new`); `current` is
     /// untouched. A leftover from an earlier attempt is replaced.
     pub(crate) fn stage(&mut self, src: &Path, current: &Path) -> io::Result<()> {
+        self.stage_with(src, current, copy_recursive)
+    }
+
+    pub(crate) fn stage_no_symlinks(&mut self, src: &Path, current: &Path) -> io::Result<()> {
+        self.stage_with(src, current, copy_recursive_no_symlinks)
+    }
+
+    fn stage_with(
+        &mut self,
+        src: &Path,
+        current: &Path,
+        copier: fn(&Path, &Path) -> io::Result<()>,
+    ) -> io::Result<()> {
         let staged = with_suffix(current, ".new");
         remove_path(&staged)?;
-        copy_recursive(src, &staged)?;
+        copier(src, &staged)?;
         self.items.push(SwapItem {
             current: current.to_path_buf(),
             backup: with_suffix(current, ".old"),

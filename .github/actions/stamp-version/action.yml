@@ -27,7 +27,31 @@ runs:
           tauri-app/src-tauri/tauri.conf.json > "$tmp" \
           && mv "$tmp" tauri-app/src-tauri/tauri.conf.json
 
+        # Chrome MV3 requires 1-4 dot-separated integers in 0..=65535 without leading zeros.
+        CHROME_VERSION="${VERSION%%[-+]*}"
+        if ! [[ "$CHROME_VERSION" =~ ^(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){0,3}$ ]]; then
+          echo "::error::Invalid Chrome extension version derived from $VERSION: $CHROME_VERSION"
+          exit 1
+        fi
+        IFS='.' read -r -a chrome_parts <<< "$CHROME_VERSION"
+        for part in "${chrome_parts[@]}"; do
+          if (( part > 65535 )); then
+            echo "::error::Chrome extension version segment exceeds 65535: $CHROME_VERSION"
+            exit 1
+          fi
+        done
+        tmp=$(mktemp)
+        sed -E "s/(\"version\": )\"[0-9]+(\.[0-9]+){0,3}\"/\1\"$CHROME_VERSION\"/" \
+          browser-extension/manifest.json > "$tmp" \
+          && mv "$tmp" browser-extension/manifest.json
+        if ! grep -Fq "\"version\": \"$CHROME_VERSION\"" browser-extension/manifest.json; then
+          echo "::error::Failed to update version in browser-extension/manifest.json"
+          exit 1
+        fi
+
         echo "--- Cargo.toml [workspace.package] ---"
         grep -E '^version = ' Cargo.toml
         echo "--- tauri.conf.json ---"
         grep -E '"version":' tauri-app/src-tauri/tauri.conf.json
+        echo "--- browser-extension/manifest.json ---"
+        grep -E '"version":' browser-extension/manifest.json

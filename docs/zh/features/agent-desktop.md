@@ -63,7 +63,7 @@ Linux 桌面接入要求已登录、处于活动状态且未锁定的本地普�
 
 设备在每次提交前用单调时钟复核年龄；缓存重发不续期，超时需要重新观察并重新授权。期间画面可能变化，LatestObserved 不会被改标为 Fresh。
 
-浏览器操作需要被控机已安装并通过 Chrome Native Messaging 连接 LCXBOX Chrome 扩展（桌面端启动会自动注册原生消息宿主 `com.lcxbox.agent_desk`，也可在被控端执行 `lcxbox-agent-desk-server browser-host register`）。浏览器就绪与 Portal 屏幕授权独立。
+浏览器操作需要被控机已安装并通过 Chrome Native Messaging 连接 LCXBOX Chrome 扩展（桌面端启动会自动注册原生消息宿主 `com.lcxbox.agent_desk` 并将随包扩展同步到本机用户目录；也可在被控端执行 `lcxbox-agent-desk-server browser-host register` 与 `browser-host extension-path`）。浏览器就绪与 Portal 屏幕授权独立。
 
 Linux 桌面写操作需要一个有效的本机 best-effort 输入控制时段，同时仍检查目标、动作权限和原始帧年龄上限。这种控制仅尝试阻断进入时已有的键鼠，不保证完整隔离，也不覆盖新插入设备。输入设备权限不足时明确失败，不自动加入 input 组或将桌面进程提权；应用确需开启无障碍时，由设备所有者了解影响后在本机明确配置。
 

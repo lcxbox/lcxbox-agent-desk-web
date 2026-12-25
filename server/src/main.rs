@@ -63,6 +63,12 @@ enum BrowserHostCommand {
     Status,
     /// Remove the Native Messaging host registration.
     Uninstall,
+    /// Print (and sync if bundled) the local browser extension directory path.
+    ExtensionPath {
+        /// Print the expected user extension directory without syncing or requiring it to exist.
+        #[arg(long)]
+        print_only: bool,
+    },
 }
 
 /// One-shot local remote-access controls. These commands only talk to the
@@ -215,13 +221,18 @@ fn main() {
     }
 
     if std::env::args().nth(1).as_deref() == Some("browser-host") {
-        use lcxbox_agent_desk_server::worker::agent::browser_extension_bridge::native_manifest;
+        use lcxbox_agent_desk_server::worker::agent::browser_extension_bridge::{
+            bundled_extension, native_manifest,
+        };
         let cli = BrowserHostCli::parse_from(std::env::args().skip(1));
         match cli.command {
             BrowserHostCommand::Register => match native_manifest::register_current_executable() {
                 Ok(paths) => {
                     for path in paths {
                         println!("{}", path.display());
+                    }
+                    if let Err(error) = bundled_extension::sync_for_current_user() {
+                        eprintln!("browser-host register: bundled extension sync skipped: {error}");
                     }
                 }
                 Err(error) => {
@@ -249,6 +260,15 @@ fn main() {
                     std::process::exit(1);
                 }
             },
+            BrowserHostCommand::ExtensionPath { print_only } => {
+                match bundled_extension::resolve_or_sync_extension_path(print_only) {
+                    Ok(path) => println!("{}", path.display()),
+                    Err(error) => {
+                        eprintln!("browser-host extension-path: {error}");
+                        std::process::exit(1);
+                    }
+                }
+            }
         }
         return;
     }
