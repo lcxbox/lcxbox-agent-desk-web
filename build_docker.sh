@@ -1,10 +1,12 @@
 #!/bin/bash
 
 # Default image name
-IMAGE_NAME="lcxl/lcxl-remote-desk-web"
+IMAGE_NAME="lcxl/lcxbox-agent-desk-web"
 TAG="latest"
 PUSH=false
 MIRROR=false
+LCXBOX_BUILD_NUMBER="${LCXBOX_BUILD_NUMBER:-$(git rev-list --count HEAD 2>/dev/null || echo 0)}"
+LCXBOX_COMMIT_HASH="${LCXBOX_COMMIT_HASH:-$(git rev-parse HEAD 2>/dev/null || echo unknown)}"
 
 # Parse arguments
 while [[ "$#" -gt 0 ]]; do
@@ -33,7 +35,10 @@ echo "Building Docker image: ${FULL_IMAGE_NAME}"
 # Enable Docker BuildKit
 export DOCKER_BUILDKIT=1
 
-BUILD_ARGS=()
+BUILD_ARGS=(
+    --build-arg "LCXBOX_BUILD_NUMBER=${LCXBOX_BUILD_NUMBER}"
+    --build-arg "LCXBOX_COMMIT_HASH=${LCXBOX_COMMIT_HASH}"
+)
 if [ "$MIRROR" = true ]; then
     echo "Using Cargo mirror (aliyun)"
     BUILD_ARGS+=(--build-arg ENABLE_MIRROR=true)

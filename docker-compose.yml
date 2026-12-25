@@ -1,7 +1,7 @@
 services:
   remote-desk:
     build: .
-    image: lcxl/lcxl-remote-desk-web:latest
+    image: lcxl/lcxbox-agent-desk-web:latest
     container_name: remote-desk
     ports:
       - "8081:8081"

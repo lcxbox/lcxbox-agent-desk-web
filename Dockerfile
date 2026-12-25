@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 
 # Stage 1: Frontend Builder
-FROM node:20-slim AS frontend-builder
+FROM node:22.16.0-bookworm-slim AS frontend-builder
 WORKDIR /app
 ARG ENABLE_MIRROR=false
 ARG LCXBOX_BUILD_NUMBER=0
