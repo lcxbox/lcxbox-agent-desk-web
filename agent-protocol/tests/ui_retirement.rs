@@ -32,7 +32,6 @@ fn ui_retirement_wire_preserves_distinct_process_and_window_instances() {
     let out = UiInspectOutput {
         retirements: params.retirement_candidates.clone(),
         application_token: None,
-        snapshot_id: "next".into(),
         wait: None,
         adapter: ComputerUseAdapterRef {
             kind: ComputerUseAdapterKind::MacosAccessibility,

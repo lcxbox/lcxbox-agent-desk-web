@@ -72,7 +72,6 @@ fn word_output_name_and_receipt_share_limits() {
                 token: "created".into(),
                 object_kind: ObjectKind::File,
                 snapshot_id: "worker:1".into(),
-                expires_at: "2030-01-01T00:00:00Z".into(),
             },
             file_name: name,
             media_type: DOCX_MEDIA_TYPE.into(),

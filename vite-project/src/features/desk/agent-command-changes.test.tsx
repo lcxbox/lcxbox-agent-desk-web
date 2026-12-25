@@ -17,7 +17,7 @@ const notice = {
     max_files: 20000, max_file_bytes: 16 * 1024 * 1024, scan_time_limit_ms: 10000,
     estimated_file_count: null, unprotected: ['excluded_paths', 'outside_roots', 'future_gap'],
 };
-const directory = { token: 'dir', snapshot_id: 'snap', object_kind: 'directory', expires_at: '2099-01-01T00:00:00Z' };
+const directory = { token: 'dir', snapshot_id: 'snap', object_kind: 'directory' };
 const taken = {
     snapshot: { state: 'taken' }, recovery_id: sha('a'), started_at_unix_ms: 1_700_000_000_000, finished_at_unix_ms: 1_700_000_005_000,
     roots: [{ root: { kind: 'cwd', path: '/work/repo' }, directory }, { root: { kind: 'grant', directory_request_id: 'dir-req-1', directory }, directory }],

@@ -109,8 +109,7 @@ export function AgentUiTreeView({ ui }: { ui: UiRecord }) {
         {count === 0 && !ui.truncated && <p className="text-muted-foreground">
             {t(roots.length ? 'pages.aiAgent.observation.emptyWithFocus' : 'pages.aiAgent.observation.empty')}
         </p>}
-        <ul key={typeof ui.snapshot_id === 'string' ? ui.snapshot_id : undefined}
-            className="max-h-96 min-w-0 space-y-1 overflow-auto" aria-label={t('pages.aiAgent.observation.controls')}>
+        <ul className="max-h-96 min-w-0 space-y-1 overflow-auto" aria-label={t('pages.aiAgent.observation.controls')}>
             {roots.map(item => <Branch key={item.index} item={item} depth={0} ui={ui} />)}
         </ul>
     </div>;

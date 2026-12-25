@@ -258,7 +258,6 @@ async fn device_directory_request_waits_for_active_root_and_validates_before_adm
                 token: "unopened".into(),
                 snapshot_id: "parent".into(),
                 object_kind: ObjectKind::Directory,
-                expires_at: String::new(),
             },
             parent_path: parent_path.to_str().unwrap().into(),
             name: name.into(),

@@ -35,9 +35,7 @@ fn call(action: RawInputAction) -> ToolCall {
             "target": {
                 "token": "edge-only-application",
                 "snapshot_id": "snapshot",
-                "object_kind": "application",
-                "expires_at": desk_utils::datetime::rfc3339(jiff::Timestamp::from_millisecond((now() + 60_000) as i64)
-                    .unwrap())
+                "object_kind": "application"
             },
             "action": action
         })

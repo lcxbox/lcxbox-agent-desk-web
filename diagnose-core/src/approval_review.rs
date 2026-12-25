@@ -2866,7 +2866,6 @@ pub(crate) mod tests {
                             token: "ref-r1".into(),
                             snapshot_id: "gen".into(),
                             object_kind: desk_agent_protocol::computer_use::ObjectKind::Directory,
-                            expires_at: String::new(),
                         },
                     }],
                 );
@@ -4489,7 +4488,7 @@ pub(crate) mod tests {
                     .provider_for_capability(&capability.wire.capability_id)
                     .unwrap();
                 let reference = serde_json::json!({"token":"observed-target", "snapshot_id":"observation",
-                    "object_kind":kind, "expires_at":"2026-10-10T15:00:00Z"});
+                    "object_kind":kind});
                 let mut native = serde_json::json!({native_field:reference.clone()});
                 if name == "inspect_desktop_ui" {
                     native["query"] = serde_json::json!("窗口|window");

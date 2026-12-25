@@ -2,12 +2,11 @@ use super::*;
 use crate::remote_tool_edge::completion::project;
 use desk_agent_protocol::{communication::*, computer_use::*, data_lineage::ContentRef};
 
-fn file_ref(plan: &SealedComputerActionPlan, kind: ObjectKind) -> ObjectRef {
+fn file_ref(_plan: &SealedComputerActionPlan, kind: ObjectKind) -> ObjectRef {
     ObjectRef {
         token: "result-token".into(),
         snapshot_id: "result-snapshot".into(),
         object_kind: kind,
-        expires_at: plan.expires_at.clone(),
     }
 }
 

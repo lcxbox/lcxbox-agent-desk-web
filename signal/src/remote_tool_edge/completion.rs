@@ -511,12 +511,8 @@ fn validate_output(
             Ok(())
         };
     };
-    let current = |reference| {
-        desk_diagnose_core::object_lifetime::current_until(
-            reference,
-            jiff::Timestamp::now().as_millisecond() as u64,
-        )
-        .is_some()
+    let valid_ref = |reference: &desk_agent_protocol::computer_use::ObjectRef| {
+        !reference.token.trim().is_empty() && !reference.snapshot_id.trim().is_empty()
     };
     match (action, output) {
         (ComputerActionKind::Browser(request), ComputerActionOutput::Browser(result)) => {
@@ -548,7 +544,7 @@ fn validate_output(
                 }
                 _ => return Err(invalid()),
             };
-            if !current(&artifact.file)
+            if !valid_ref(&artifact.file)
                 || &artifact.file_name != expected
                 || (verified && !completed.facts[0].changed)
             {
@@ -581,7 +577,7 @@ fn validate_output(
                 || out.total_bytes != *total_bytes
                 || out.directory.object_kind
                     != desk_agent_protocol::computer_use::ObjectKind::Directory
-                || !current(&out.directory)
+                || !valid_ref(&out.directory)
             {
                 return Err(invalid());
             }
@@ -591,7 +587,7 @@ fn validate_output(
             ComputerActionOutput::DocumentArtifact(document),
         ) => {
             document.artifact.validate().map_err(|_| invalid())?;
-            if !current(&document.artifact.file)
+            if !valid_ref(&document.artifact.file)
                 || document.conversion != action.conversion.kind
                 || document.artifact.file_name != action.output_name
                 || action
@@ -654,9 +650,6 @@ mod wait_tests {
             asset_count: 1,
             total_bytes: 2048,
         });
-        let future = desk_utils::datetime::rfc3339(
-            jiff::Timestamp::now() + jiff::SignedDuration::from_secs(300),
-        );
         let ok = ComputerActionCompleted {
             work_id: "1".into(),
             action_request_id: "req".into(),
@@ -675,7 +668,6 @@ mod wait_tests {
                         token: "dir-tok".into(),
                         snapshot_id: "dir-snap".into(),
                         object_kind: ObjectKind::Directory,
-                        expires_at: future,
                     },
                     subdirectory_name: ".skill-bundles/brand-kit-v2-abc".into(),
                     skill_name: "brand-kit".into(),
@@ -716,7 +708,6 @@ mod wait_tests {
             token: token.into(),
             snapshot_id: "snap-1".into(),
             object_kind: kind,
-            expires_at: "2030-01-01T00:00:00Z".into(),
         };
         let make_plan = |kind: ComputerUseAdapterKind, steps: Vec<ComputerActionStep>| {
             SealedComputerActionPlan {

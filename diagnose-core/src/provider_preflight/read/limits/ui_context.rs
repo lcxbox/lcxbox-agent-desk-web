@@ -7,11 +7,11 @@ use std::collections::{HashMap, HashSet};
 
 pub(super) fn valid(params: &UiInspectParams, ui: &UiInspectOutput) -> bool {
     let scope = |token: &str| token.starts_with("scope-");
-    if ui.nodes.iter().any(|n| {
-        scope(&n.object_ref.token)
-            || n.element_id.as_deref().is_some_and(scope)
-            || n.ancestor_path.len() > MAX_ANCESTOR_LABELS as usize
-    }) {
+    if ui
+        .nodes
+        .iter()
+        .any(|n| scope(&n.object_ref.token) || n.ancestor_path.len() > MAX_ANCESTOR_LABELS as usize)
+    {
         return false;
     }
     let relations = !ui.context_ancestors.is_empty() || !ui.context_edges.is_empty();

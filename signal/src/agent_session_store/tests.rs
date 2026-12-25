@@ -1596,7 +1596,6 @@ async fn semantic_ui_grant_requires_application_scope_and_rejects_exact_authorit
         token: "signed-ui-element-token".into(),
         snapshot_id: "snapshot-1".into(),
         object_kind: ObjectKind::Application,
-        expires_at: "2026-08-26T00:05:00Z".into(),
     };
     let canonical_input_json = serde_json::json!({
         "application_scope": {"application": target,"actions":["focus"]},

@@ -167,7 +167,6 @@ export type AiAgentWindowRef = {
     token: string;
     snapshot_id: string;
     object_kind: 'window';
-    expires_at: string;
 };
 
 export type ComputerActionDraftPreview = {

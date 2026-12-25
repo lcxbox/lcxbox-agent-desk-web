@@ -177,7 +177,7 @@ pub(super) fn expiry(reference: &ObjectRef, now: u64) -> Result<u64, AgentError>
     {
         return Err(denied());
     }
-    crate::object_lifetime::current_until(reference, now).ok_or_else(denied)
+    Ok(u64::MAX)
 }
 
 fn denied() -> AgentError {
@@ -197,11 +197,10 @@ mod tests {
 
     #[test]
     fn selected_docx_identity_body_and_incarnation_are_bound_until_first_expiry() {
-        let object = |kind, token: &str, expires: &str| ObjectRef {
+        let object = |kind, token: &str, _expires: &str| ObjectRef {
             object_kind: kind,
             token: token.into(),
             snapshot_id: "worker:1".into(),
-            expires_at: expires.into(),
         };
         let file = object(ObjectKind::File, "file", "2030-01-01T00:00:00Z");
         let document = object(ObjectKind::Document, "document", "2029-01-01T00:00:00Z");
@@ -253,7 +252,7 @@ mod tests {
                     };
                     match case {
                         6 => document.token = file.token.clone(),
-                        7 => document.expires_at = "1970-01-01T00:00:00Z".into(),
+                        7 => document.snapshot_id.clear(),
                         8 => *body_sha256 = "b".repeat(64),
                         _ => *body_text = "changed".into(),
                     }

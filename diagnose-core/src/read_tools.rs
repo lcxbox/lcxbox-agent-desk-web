@@ -205,7 +205,7 @@ pub fn ai_agent_read_tool_registry() -> Vec<RegisteredTool> {
         read(
             crate::tool_names::INSPECT_DESKTOP_UI,
             Capability::DesktopUiInspect,
-            "Require element_id, query, roles, focused_only=true, or a Window/UiElement root with overview=true (default) or element_only=true; otherwise reject unless allow_unfiltered=true explicitly opts into bounded enumeration. Returned element_id is stable for the native element lifetime, independent of authorization and object_ref expiry. Use element_id with root omitted to refresh a known element after object_ref expires; never substitute element_id for an action ObjectRef. Read bounded Windows UIA or macOS Accessibility data. On macOS, pass the DesktopSession reference from inspect_desktop_session as root to list GUI applications (application nodes with selectable references); then pass one Application reference to read that app, including in the background, or a Window reference to read that window. A null root reads the foreground app. scope=content (default) reads ordinary UI without menus; scope=menus returns only menu subtrees, useful after the window was already read; scope=all reads both. Choose an Application or null root for the application menu bar; a Window root searches only that window. Pass an existing UI element reference as root with element_only=true to refresh only its current value; otherwise read its subtree. query is a case-insensitive Rust regex by default, applied separately to name, native_id, role and bilingual control-type aliases: 日期/date, 时间/time, 输入框/input, 按钮/button, 弹层/popover and 对话框/dialog. First locate the target window and relevant dialog/popover/editor when available, then query within that root using task-specific localized/English labels or observed native_id. Group needed controls in one query. If no separate container exists, use the window. Only after targeted misses add control types; broad terms may match unrelated controls. For incomplete results, narrow root_id, query or roles. A later model call successfully inspecting the same root_id can hide earlier trees even with different filters or partial results. Inspections in one model call stay together. Use load_conversation_history result_message_id=msgN field=nodes to recall prior evidence. Inspect again for current state. No match does not prove an operation is unsupported; use alternation (Save|保存) for several labels, or regex=false for a literal substring. If traversal is incomplete, narrow the root when possible and increase depth/node/byte bounds as needed; do not reduce depth to hide matches. Refresh known controls with element_id and element_only=true. Application catalog nodes expose application_state=foreground/background/hidden when available (hidden takes priority); missing state means unknown. This is application activation/visibility, not window minimization or screen visibility. Application catalog nodes do not contain UI contents or authorize actions. The catalog does not query windows. Use its returned Application reference as root with query=窗口|window to obtain owner_selectable_windows for application screenshots; missing window entries in the catalog do not establish that capture is unavailable. On macOS, search the session application catalog before searching an app UI. If the application is found, use its Application reference as root. If a complete application-name search is empty, increasing max_depth or searching button/date labels cannot find a non-running app: use the independently authorized launch_application tool with an explicit installed target, then refresh the running application catalog. If the launch tool is unavailable, report that limitation; do not fall back to a shell command. Empty control searches within an existing app do not mean the app is absent. Protected field values are never returned.",
+            "Require element_id, query, roles, focused_only=true, or a Window/UiElement root with overview=true (default) or element_only=true; otherwise reject unless allow_unfiltered=true explicitly opts into bounded enumeration. Each returned UI element reference token is stable for the native element lifetime, independent of authorization. Use element_id with root omitted to refresh a known element; never substitute element_id for an action ObjectRef. Read bounded Windows UIA or macOS Accessibility data. On macOS, pass the DesktopSession reference from inspect_desktop_session as root to list GUI applications (application nodes with selectable references); then pass one Application reference to read that app, including in the background, or a Window reference to read that window. A null root reads the foreground app. scope=content (default) reads ordinary UI without menus; scope=menus returns only menu subtrees, useful after the window was already read; scope=all reads both. Choose an Application or null root for the application menu bar; a Window root searches only that window. Pass an existing UI element reference as root with element_only=true to refresh only its current value; otherwise read its subtree. query is a case-insensitive Rust regex by default, applied separately to name, native_id, role and bilingual control-type aliases: 日期/date, 时间/time, 输入框/input, 按钮/button, 弹层/popover and 对话框/dialog. First locate the target window and relevant dialog/popover/editor when available, then query within that root using task-specific localized/English labels or observed native_id. Group needed controls in one query. If no separate container exists, use the window. Only after targeted misses add control types; broad terms may match unrelated controls. For incomplete results, narrow root_id, query or roles. A later model call successfully inspecting the same root_id can hide earlier trees even with different filters or partial results. Inspections in one model call stay together. Use load_conversation_history result_message_id=msgN field=nodes to recall prior evidence. Inspect again for current state. No match does not prove an operation is unsupported; use alternation (Save|保存) for several labels, or regex=false for a literal substring. If traversal is incomplete, narrow the root when possible and increase depth/node/byte bounds as needed; do not reduce depth to hide matches. Refresh known controls with element_id and element_only=true. Application catalog nodes expose application_state=foreground/background/hidden when available (hidden takes priority); missing state means unknown. This is application activation/visibility, not window minimization or screen visibility. Application catalog nodes do not contain UI contents or authorize actions. The catalog does not query windows. Use its returned Application reference as root with query=窗口|window to obtain owner_selectable_windows for application screenshots; missing window entries in the catalog do not establish that capture is unavailable. On macOS, search the session application catalog before searching an app UI. If the application is found, use its Application reference as root. If a complete application-name search is empty, increasing max_depth or searching button/date labels cannot find a non-running app: use the independently authorized launch_application tool with an explicit installed target, then refresh the running application catalog. If the launch tool is unavailable, report that limitation; do not fall back to a shell command. Empty control searches within an existing app do not mean the app is absent. Protected field values are never returned.",
             json!({
                 "type": "object",
                 "properties": {
@@ -217,10 +217,9 @@ pub fn ai_agent_read_tool_registry() -> Vec<RegisteredTool> {
                                 "properties": {
                                     "token": {"type": "string"},
                                     "snapshot_id": {"type": "string"},
-                                    "object_kind": {"type": "string"},
-                                    "expires_at": {"type": "string"}
+                                    "object_kind": {"type": "string"}
                                 },
-                                "required": ["token", "snapshot_id", "object_kind", "expires_at"],
+                                "required": ["token", "snapshot_id", "object_kind"],
                                 "additionalProperties": false
                             }
                         ]
@@ -940,7 +939,6 @@ pub fn build_read_operation(call: &ToolCall) -> Result<(Capability, OperationInp
                     token: "selected:server_resolved".into(),
                     snapshot_id: "selected:server_resolved".into(),
                     object_kind: desk_agent_protocol::computer_use::ObjectKind::Directory,
-                    expires_at: String::new(),
                 },
                 relative_path: args.relative_path,
                 query: args.query,
@@ -972,7 +970,6 @@ pub fn build_read_operation(call: &ToolCall) -> Result<(Capability, OperationInp
                         token: "selected:server_resolved".into(),
                         snapshot_id: "selected:server_resolved".into(),
                         object_kind: desk_agent_protocol::computer_use::ObjectKind::Directory,
-                        expires_at: String::new(),
                     },
                     rel.to_owned(),
                     max_bytes,
@@ -985,7 +982,6 @@ pub fn build_read_operation(call: &ToolCall) -> Result<(Capability, OperationInp
                         token: "selected:server_resolved".into(),
                         snapshot_id: "selected:server_resolved".into(),
                         object_kind: desk_agent_protocol::computer_use::ObjectKind::File,
-                        expires_at: "1970-01-01T00:00:00Z".into(),
                     },
                     max_bytes,
                     selection,
@@ -999,7 +995,6 @@ pub fn build_read_operation(call: &ToolCall) -> Result<(Capability, OperationInp
                     token: "selected:server_resolved".into(),
                     snapshot_id: "selected:server_resolved".into(),
                     object_kind: desk_agent_protocol::computer_use::ObjectKind::File,
-                    expires_at: "1970-01-01T00:00:00Z".into(),
                 },
                 conversation_id: "selected:server_resolved".into(),
             })
@@ -1496,7 +1491,7 @@ mod menu_scope_tests {
 
     #[test]
     fn precise_ui_and_window_capture_arguments_preserve_exact_references() {
-        let reference = json!({"token":"opaque", "snapshot_id":"snapshot", "object_kind":"window", "expires_at":"2030-01-01T00:00:00Z"});
+        let reference = json!({"token":"opaque", "snapshot_id":"snapshot", "object_kind":"window"});
         let call = ToolCall {
             id: "capture".into(),
             name: "read_current_screen".into(),
@@ -1635,8 +1630,8 @@ mod menu_scope_tests {
 }
 
 fn object_ref_schema() -> serde_json::Value {
-    json!({"type":"object","additionalProperties":false,"required":["token","snapshot_id","object_kind","expires_at"],"properties":{
-        "token":{"type":"string"},"snapshot_id":{"type":"string"},"object_kind":{"type":"string","enum":["window"]},"expires_at":{"type":"string"}
+    json!({"type":"object","additionalProperties":false,"required":["token","snapshot_id","object_kind"],"properties":{
+        "token":{"type":"string"},"snapshot_id":{"type":"string"},"object_kind":{"type":"string","enum":["window"]}
     }})
 }
 

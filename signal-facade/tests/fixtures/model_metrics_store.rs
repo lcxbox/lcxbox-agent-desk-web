@@ -1739,7 +1739,6 @@ async fn goal_and_directory_receipts_resolve_production_sized_aliases_after_late
                     token: "private-device-reference".into(),
                     snapshot_id: "private-generation".into(),
                     object_kind: desk_agent_protocol::computer_use::ObjectKind::Directory,
-                    expires_at: timestamp(NOW + HOUR),
                 },
             };
             session

@@ -185,7 +185,7 @@ mod tests {
 
     #[test]
     fn scope_review_uses_observed_application_name_and_owner_expiry() {
-        let app = json!({"token":"calendar","snapshot_id":"apps","object_kind":"application","expires_at":"2026-09-11T03:10:00Z"});
+        let app = json!({"token":"calendar","snapshot_id":"apps","object_kind":"application"});
         let call = ToolCall { id:"request".into(),name:REQUEST_CAPABILITY_GRANTS_TOOL_NAME.into(),arguments_json:json!({"items":[{"item_id":"app","tool_name":"execute_ui_actions","reason":"Add meeting","suggested_max_uses":8,"application_scope":{"application":app,"application_name":"invented label","actions":["invoke","set_value"]}}]}).to_string() };
         let registry = crate::ai_agent::ai_agent_provider_registry();
         let mut request = build_permission_request(
@@ -197,7 +197,7 @@ mod tests {
         )
         .unwrap();
         assert!(bind_request(&mut request, &[]).is_err());
-        let observation = ChatMessage::tool_result("result","inspect",json!({"ReadContext":{"DesktopSessionInspect":{"session":{"token":"session","snapshot_id":"apps","object_kind":"desktop_session","expires_at":"2026-09-11T03:10:00Z"},"os":"macos","interactive_session_incarnation":"session","active_application":app,"active_application_name":"Calendar"}}}).to_string());
+        let observation = ChatMessage::tool_result("result","inspect",json!({"ReadContext":{"DesktopSessionInspect":{"session":{"token":"session","snapshot_id":"apps","object_kind":"desktop_session"},"os":"macos","active_application":app,"active_application_name":"Calendar"}}}).to_string());
         bind_request(&mut request, &[observation]).unwrap();
         let scope = from_canonical(
             &request.items[0].tool_name,
@@ -236,8 +236,8 @@ mod tests {
     #[test]
     fn exact_approval_cannot_accidentally_use_application_scoped_call_arguments() {
         let registry = crate::ai_agent::ai_agent_provider_registry();
-        let application = json!({"token":"app","snapshot_id":"apps","object_kind":"application","expires_at":"2026-09-11T03:10:00Z"});
-        let target = json!({"token":"control","snapshot_id":"ui","object_kind":"ui_element","expires_at":"2026-09-11T03:10:00Z"});
+        let application = json!({"token":"app","snapshot_id":"apps","object_kind":"application"});
+        let target = json!({"token":"control","snapshot_id":"ui","object_kind":"ui_element"});
         let call = ToolCall {
             id: "request".into(),
             name: REQUEST_CAPABILITY_GRANTS_TOOL_NAME.into(),

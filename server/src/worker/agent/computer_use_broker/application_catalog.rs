@@ -46,7 +46,6 @@ impl ComputerUseBroker {
             retirements: vec![],
             application_token: None,
             wait: None,
-            snapshot_id: snapshot_id.clone(),
             adapter: ComputerUseAdapterRef {
                 kind: ui_platform::adapter().0,
                 version: ui_platform::adapter().1.into(),
@@ -122,7 +121,6 @@ impl ComputerUseBroker {
             let projection = UiNodeProjection {
                 location: Default::default(),
                 application_state,
-                element_id: None,
                 collapsed_children: 0,
                 ancestor_path: Vec::new(),
                 native_id: None,

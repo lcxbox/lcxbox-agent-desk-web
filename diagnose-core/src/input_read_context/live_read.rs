@@ -13,7 +13,7 @@ use crate::{
     session::PersistedAgentSession,
 };
 
-pub const INPUT_PAYLOAD_VERSION: i32 = 5;
+pub const INPUT_PAYLOAD_VERSION: i32 = 7;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -22,9 +22,6 @@ pub struct LiveReadTarget {
     pub tool_name: String,
     pub object_ref: ObjectRef,
     pub interactive_session_incarnation: String,
-    /// Frozen object deadline. Current readiness and incarnation are checked
-    /// independently before every permission use and dispatch.
-    pub readiness_expires_at_unix_ms: u64,
 }
 
 pub fn target_kind(name: &str) -> Option<(Capability, ObjectKind)> {
@@ -67,11 +64,9 @@ pub fn validate_targets(selection: &ReadContextSelection) -> Result<(), AgentErr
             || !bounded(&target.object_ref.token)
             || !bounded(&target.object_ref.snapshot_id)
             || !bounded(&target.interactive_session_incarnation)
-            || target.readiness_expires_at_unix_ms == 0
         {
             return Err(invalid("invalid original live target binding"));
         }
-        millis(&target.object_ref.expires_at)?;
     }
     Ok(())
 }
@@ -107,7 +102,6 @@ pub fn capture(
             tool_name: name.clone(),
             object_ref: reference.object_ref.clone(),
             interactive_session_incarnation: readiness.interactive_session_incarnation.clone(),
-            readiness_expires_at_unix_ms: millis(&reference.object_ref.expires_at)?,
         });
     }
     let mut captured = selection.clone();
@@ -240,14 +234,13 @@ pub(crate) fn unique_target<'a>(
 
 pub fn expiry(
     selection: &ReadContextSelection,
-    target: &LiveReadTarget,
+    _target: &LiveReadTarget,
 ) -> Result<u64, AgentError> {
-    let mut expiry =
-        millis(&target.object_ref.expires_at)?.min(target.readiness_expires_at_unix_ms);
     if let Some(scope) = &selection.expires_at {
-        expiry = expiry.min(millis(scope)?);
+        millis(scope)
+    } else {
+        Ok(u64::MAX)
     }
-    Ok(expiry)
 }
 
 /// A current report may prove availability, but never replaces the old target.

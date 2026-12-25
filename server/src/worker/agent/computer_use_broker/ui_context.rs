@@ -97,7 +97,6 @@ impl ComputerUseBroker {
         Ok(UiNodeProjection {
             location: node.location,
             application_state: None,
-            element_id: Some(object_ref.token.clone()),
             collapsed_children,
             ancestor_path: node.ancestor_path,
             native_id: node.native_id,
@@ -151,9 +150,12 @@ impl ComputerUseBroker {
             f.parent_index = None;
             f.collapsed_children = 0;
             let path = NodePath::take(&mut f, true);
-            if let Ok(node) =
-                self.project_control(*f, ctx.application, &output.snapshot_id, ctx.incarnation)
-            {
+            if let Ok(node) = self.project_control(
+                *f,
+                ctx.application,
+                &self.next_snapshot_id(),
+                ctx.incarnation,
+            ) {
                 output.focus_node = Some(Box::new(node));
                 if ctx.fits(output) {
                     paths.push(path);
@@ -228,7 +230,6 @@ impl ComputerUseBroker {
                         token,
                         object_kind: ObjectKind::UiElement,
                         snapshot_id: snapshot.clone(),
-                        expires_at: String::new(),
                     },
                     role: a.role.clone(),
                     name: a.name.clone(),
@@ -271,7 +272,6 @@ impl ComputerUseBroker {
                     objects.entry(key).or_insert_with(|| StoredObject {
                         snapshot_id: snapshot.clone(),
                         object_kind: ObjectKind::UiElement,
-                        expires_at: None,
                         incarnation: ctx.incarnation.to_owned(),
                         resolved: ResolvedObject::UiElement {
                             process_id: ctx.application.process_id,
@@ -508,7 +508,6 @@ mod tests {
                 kind: ComputerUseAdapterKind::MacosAccessibility,
                 version: "1".into(),
             },
-            snapshot_id: "sample".into(),
             nodes,
             owner_selectable_windows: vec![],
             retirements: vec![],

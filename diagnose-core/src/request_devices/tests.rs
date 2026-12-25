@@ -151,7 +151,6 @@ async fn selected_file_reads_project_and_plan_only_on_the_directory_device() {
                     token: "dir-token".into(),
                     snapshot_id: "dir-snapshot".into(),
                     object_kind: ObjectKind::Directory,
-                    expires_at: String::new(),
                 },
             },
             1,
@@ -354,14 +353,12 @@ async fn every_request_device_read_projects_parses_and_keeps_its_exact_target() 
                         object_kind: ObjectKind::DesktopSession,
                         token: "desktop".into(),
                         snapshot_id: "identity".into(),
-                        expires_at: String::new(),
                     },
                 }],
             });
         }
         let original = crate::input_read_context::live_read::target_kind(name).map(|(_, kind)| {
             use crate::input_read_context::{ReadContextSelection, live_read::LiveReadTarget};
-            let expires_at = "2026-11-06T00:02:00Z";
             ReadContextSelection {
                 tool_names: vec![name.into()],
                 live_targets: vec![LiveReadTarget {
@@ -371,12 +368,8 @@ async fn every_request_device_read_projects_parses_and_keeps_its_exact_target() 
                         token: "observed-live-resource".into(),
                         snapshot_id: "snapshot".into(),
                         object_kind: kind,
-                        expires_at: expires_at.into(),
                     },
                     interactive_session_incarnation: "worker".into(),
-                    readiness_expires_at_unix_ms: desk_utils::datetime::parse_rfc3339(expires_at)
-                        .map(desk_utils::datetime::unix_millis)
-                        .unwrap() as u64,
                 }],
                 ..ReadContextSelection::default()
             }
@@ -584,7 +577,7 @@ async fn desktop_object_approval_and_dispatch_keep_the_observed_device_and_incar
     let devices = [device("a", ready.clone()), device("b", ready)];
     let window = |snapshot: &str| {
         json!({"token":"same-window-token","snapshot_id":snapshot,
-            "object_kind":"window","expires_at":""})
+            "object_kind":"window"})
     };
     for (device, snapshot) in [("a", "snapshot-a"), ("b", "snapshot-b")] {
         let mut call = tool("inspect_desktop_ui", json!({}));
@@ -592,8 +585,8 @@ async fn desktop_object_approval_and_dispatch_keep_the_observed_device_and_incar
         let element = format!("native-element-{device}");
         let content = json!({"ReadContext":{"DesktopUiInspect":{
             "owner_selectable_windows":[{"title":"Identical title","object_ref":window(snapshot)}],
-            "nodes":[{"element_id":element,"object_ref":{"token":element,"snapshot_id":snapshot,
-                "object_kind":"ui_element","expires_at":""}}]
+            "nodes":[{"object_ref":{"token":element,"snapshot_id":snapshot,
+                "object_kind":"ui_element"}}]
         }}})
         .to_string();
         let output = ToolRunOutput {
@@ -1067,11 +1060,12 @@ async fn selected_ui_scope_bundles_observation_and_keeps_each_grant_on_the_same_
     use desk_agent_protocol::capability_provider::ProductSurface;
     let registry = crate::ai_agent::ai_agent_provider_registry_ref();
     let mut session = session();
-    let app = json!({"token":"observed-app","snapshot_id":"apps","object_kind":"application","expires_at":"2026-11-06T00:10:00Z"});
+    let app = json!({"token":"observed-app","snapshot_id":"apps","object_kind":"application"});
     let text = json!({"ReadContext":{"DesktopSessionInspect":{
-        "session":{"token":"session","snapshot_id":"apps","object_kind":"desktop_session","expires_at":"2026-11-06T00:10:00Z"},
-        "os":"macos","interactive_session_incarnation":"worker","active_application":app,"active_application_name":"Calendar"
-    }}}).to_string();
+        "session":{"token":"session","snapshot_id":"apps","object_kind":"desktop_session"},
+        "os":"macos","active_application":app,"active_application_name":"Calendar"
+    }}})
+    .to_string();
     let call = tool("inspect_desktop_session", json!({}));
     let output = ToolRunOutput {
         ui_retirements: vec![],
@@ -1425,11 +1419,12 @@ fn a_copied_device_selector_on_a_native_ui_action_must_match_the_observed_applic
     use crate::seam::ToolOutputFormat;
     let registry = crate::ai_agent::ai_agent_provider_registry_ref();
     let mut session = session();
-    let app = json!({"token":"observed-app","snapshot_id":"apps","object_kind":"application","expires_at":"2026-11-06T00:10:00Z"});
+    let app = json!({"token":"observed-app","snapshot_id":"apps","object_kind":"application"});
     let text = json!({"ReadContext":{"DesktopSessionInspect":{
-        "session":{"token":"session","snapshot_id":"apps","object_kind":"desktop_session","expires_at":"2026-11-06T00:10:00Z"},
-        "os":"macos","interactive_session_incarnation":"worker","active_application":app,"active_application_name":"Calendar"
-    }}}).to_string();
+        "session":{"token":"session","snapshot_id":"apps","object_kind":"desktop_session"},
+        "os":"macos","active_application":app,"active_application_name":"Calendar"
+    }}})
+    .to_string();
     let observe = tool("inspect_desktop_session", json!({}));
     let mut message = ChatMessage::text("observed", ChatRole::Tool, text.clone());
     message.tool_call_id = Some(observe.id.clone());
@@ -1812,7 +1807,6 @@ async fn selected_device_restore_changes_loads_command_policy_for_cwd_roots() {
         token: "cwd-root".into(),
         snapshot_id: "snap".into(),
         object_kind: ObjectKind::Directory,
-        expires_at: "2099-01-01T00:00:00Z".into(),
     };
     let binding = json!({
            "device_id": "a",
@@ -1896,7 +1890,6 @@ fn b4_request_devices_dedups_only_directories_actually_shown_by_scope_prompt() {
             token: format!("tok-{i}"),
             snapshot_id: "snap".into(),
             object_kind: desk_agent_protocol::computer_use::ObjectKind::Directory,
-            expires_at: "2099-01-01T00:00:00Z".into(),
         };
         let subject = s
             .file_scope_subject(&s.actor_id, "a", &s.conversation_id)
@@ -2123,10 +2116,8 @@ fn prerequisite_hints_distinguish_each_subagents_file_selection_and_directory_to
                 token: "secret".into(),
                 snapshot_id: "source".into(),
                 object_kind: desk_agent_protocol::computer_use::ObjectKind::File,
-                expires_at: "2026-11-06T00:02:00Z".into(),
             },
             interactive_session_incarnation: "worker".into(),
-            readiness_expires_at_unix_ms: 1,
         }],
         ..Default::default()
     };
@@ -2337,7 +2328,8 @@ fn calendar_actions_route_through_both_ingress_paths() {
             .ensure_device_alias(reference)
             .unwrap();
     }
-    let object = |id: &str, kind: &str| json!({"token":id,"snapshot_id":"desktop","object_kind":kind,"expires_at":"2030-01-01T00:00:00Z"});
+    let object =
+        |id: &str, kind: &str| json!({"token":id,"snapshot_id":"desktop","object_kind":kind});
     let window = object("window", "window");
     let mut observe = |device: &str, name: &str, id: &str, result: Value| {
         let mut messages = crate::result_model_ids::test_fixtures::evidence(
@@ -2363,7 +2355,7 @@ fn calendar_actions_route_through_both_ingress_paths() {
         "inspect_desktop_session",
         "apps",
         json!({"DesktopSessionInspect":{
-            "session":object("session","desktop_session"),"os":"macos","interactive_session_incarnation":"worker",
+            "session":object("session","desktop_session"),"os":"macos",
             "active_application":object("calendar","application"),"active_application_name":"Calendar"
         }}),
     );
@@ -2374,7 +2366,7 @@ fn calendar_actions_route_through_both_ingress_paths() {
             &format!("ui-{device}"),
             json!({"DesktopUiInspect":{
                 "snapshot_id":"desktop","application_token":"calendar","adapter":{"kind":"macos_accessibility","version":"test"},"nodes":[{
-                    "element_id":device,"object_ref":object(device,"ui_element"),"role":"AXButton","name":"Date","value":null,"enabled":"enabled","is_protected":false,"supported_actions":["invoke"]
+                    "object_ref":object(device,"ui_element"),"role":"AXButton","name":"Date","value":null,"enabled":"enabled","is_protected":false,"supported_actions":["invoke"]
                 }],"owner_selectable_windows":if device=="a"{vec![json!({"object_ref":window.clone()})]}else{vec![]},"truncated":false
             }}),
         );

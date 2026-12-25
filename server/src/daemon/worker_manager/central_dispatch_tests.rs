@@ -242,9 +242,6 @@ async fn several_ready_sessions_are_refused_rather_than_guessed_between() {
             token: "opaque-terminal".into(),
             snapshot_id: "first".into(),
             object_kind: ObjectKind::TerminalOutput,
-            expires_at: desk_utils::datetime::rfc3339(
-                jiff::Timestamp::now() + jiff::SignedDuration::from_mins(5),
-            ),
         }],
         max_bytes: 4096,
     });

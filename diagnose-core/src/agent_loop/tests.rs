@@ -343,7 +343,6 @@ fn selected_object_lineage_keeps_explicit_sources_without_later_context_expansio
                 token: id.into(),
                 snapshot_id: "snapshot".into(),
                 object_kind: ObjectKind::TerminalOutput,
-                expires_at: "2030-01-01T00:00:00Z".into(),
             },
             "file",
             ObjectContextBuild {
@@ -1107,7 +1106,6 @@ impl ToolSeam for RecordingTools {
                     token: "not-for-model".into(),
                     snapshot_id: "device-generation".into(),
                     object_kind: desk_agent_protocol::computer_use::ObjectKind::Directory,
-                    expires_at: "2030-01-01T00:00:00Z".into(),
                 },
                 verified_files: Vec::new(),
             },
@@ -4400,7 +4398,6 @@ async fn terminal_material_precedes_the_first_model_call_and_failure_stops_it() 
                         token: format!("ref-{message}"),
                         snapshot_id: "worker".into(),
                         object_kind: ObjectKind::TerminalOutput,
-                        expires_at: "2030-01-01T00:00:00Z".into(),
                     },
                     message,
                     "conv",
@@ -8401,8 +8398,7 @@ fn artifact_consumer_lineage_resolves_a_prior_typed_artifact_result() {
                 "file": {
                     "token": "artifact-token-1",
                     "snapshot_id": "snapshot-1",
-                    "object_kind": "file",
-                    "expires_at": "2026-08-29T07:00:00Z"
+                    "object_kind": "file"
                 },
                 "file_name": "report.docx",
                 "media_type": "application/test",
@@ -8672,8 +8668,7 @@ fn requested_artifact_projection_restores_only_verbatim_named_typed_artifact() {
                 "file": {
                     "token": "artifact-token-1",
                     "snapshot_id": "volume:identity",
-                    "object_kind": "file",
-                    "expires_at": "2030-01-01T00:00:00Z"
+                    "object_kind": "file"
                 },
                 "file_name": "stage5_report.docx",
                 "media_type": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
@@ -8735,32 +8730,21 @@ fn requested_artifact_projection_restores_only_verbatim_named_typed_artifact() {
         "reviewed.pptx",
         long_pptx_name.as_str(),
     ] {
-        for (expiry, expected) in [
-            ("1970-01-01T00:00:00Z", false),
-            ("1970-01-01T00:01:00Z", false),
-            ("1970-01-01T00:01:00.001Z", true),
-            ("invalid", false),
-        ] {
-            let mut value = artifact_json.clone();
-            value["output"]["value"]["file_name"] = name.into();
-            value["output"]["value"]["file"]["expires_at"] = expiry.into();
-            if name.ends_with(".pptx") {
-                let mime = crate::provider_preflight::batch_document::PPTX_MEDIA_TYPE;
-                value["output"]["value"]["media_type"] = mime.into();
-                value["output"]["value"]["content"]["media_type"] = mime.into();
-            }
-            let mut reference = artifact.clone();
-            reference.text = value.to_string();
-            let mut request = user.clone();
-            request.text = format!("Use {name} again");
-            let projected = requested_artifact_registry_projection(
-                &[reference, request],
-                "reference-expiry",
-                0,
-            )
-            .unwrap();
-            assert_eq!(projected.is_some(), expected, "{name}: {expiry}");
+        let mut value = artifact_json.clone();
+        value["output"]["value"]["file_name"] = name.into();
+        if name.ends_with(".pptx") {
+            let mime = crate::provider_preflight::batch_document::PPTX_MEDIA_TYPE;
+            value["output"]["value"]["media_type"] = mime.into();
+            value["output"]["value"]["content"]["media_type"] = mime.into();
         }
+        let mut reference = artifact.clone();
+        reference.text = value.to_string();
+        let mut request = user.clone();
+        request.text = format!("Use {name} again");
+        let projected =
+            requested_artifact_registry_projection(&[reference, request], "reference-valid", 0)
+                .unwrap();
+        assert!(projected.is_some(), "{name}");
     }
     use desk_agent_protocol::computer_use::office_batch;
     for (name, mime) in [
@@ -8873,8 +8857,8 @@ fn requested_file_operation_projection_requires_current_verified_device_evidence
         }],
     );
     let text = serde_json::json!({"work_id":"1","action_request_id":"action","execution_generation":"generation","result":"verified","facts":[],
-        "output":{"kind":"text_file_mutation","value":{"operation":"delete","original":{"token":"file","snapshot_id":"snapshot","object_kind":"file","expires_at":"2099-01-01T00:00:00Z"},
-        "directory":{"token":"root","snapshot_id":"root-snapshot","object_kind":"directory","expires_at":""},
+        "output":{"kind":"text_file_mutation","value":{"operation":"delete","original":{"token":"file","snapshot_id":"snapshot","object_kind":"file"},
+        "directory":{"token":"root","snapshot_id":"root-snapshot","object_kind":"directory"},
         "original_file_name":"notes.txt","original_size_bytes":3,"original_sha256":"a".repeat(64),"recovery":{"recovery_id":"a".repeat(64),"created_at_unix_ms":1,"expires_at_unix_ms":1000,"cleanup_pending":false},"verified":true,"updated_sha256":null,"updated_file":null}}}).to_string();
     let mut receipt = ChatMessage::tool_result("receipt", "delete-call", text.clone());
     receipt.data_envelope = crate::model_message_labels::named_envelope(

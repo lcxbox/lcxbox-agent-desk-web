@@ -111,9 +111,10 @@ impl BrowserCallPreflight {
         {
             return Err(unavailable());
         }
-        let expiry = crate::object_lifetime::current_until(browser_surface, now_unix_ms)
-            .filter(|_| now_unix_ms > 0)
-            .ok_or_else(unavailable)?;
+        if now_unix_ms == 0 {
+            return Err(unavailable());
+        }
+        let expiry = u64::MAX;
         let request = browser_action_from_call(call, server_call_id)?;
         if ComputerActionKind::Browser(request.clone()).required_capability()
             != capability.required_capability

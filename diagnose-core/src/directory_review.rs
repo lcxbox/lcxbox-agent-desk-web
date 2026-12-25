@@ -261,18 +261,7 @@ pub fn deadline(record: &DirectoryConsent) -> Result<u64, ApprovalReviewError> {
     {
         return Err(ApprovalReviewError::InvalidContext);
     }
-    let identity_expiry = if record.proposal.directory.expires_at.is_empty() {
-        u64::MAX
-    } else {
-        desk_utils::datetime::parse_rfc3339(&record.proposal.directory.expires_at)
-            .ok()
-            .and_then(|time| u64::try_from(desk_utils::datetime::unix_millis(time)).ok())
-            .ok_or(ApprovalReviewError::InvalidContext)?
-    };
-    Ok(context
-        .requested_at_unix_ms
-        .saturating_add(5 * 60 * 1000)
-        .min(identity_expiry))
+    Ok(context.requested_at_unix_ms.saturating_add(5 * 60 * 1000))
 }
 
 fn current_binding<'a>(
@@ -460,7 +449,6 @@ mod tests {
                         token: "private-native-token".into(),
                         snapshot_id: "private-native-snapshot".into(),
                         object_kind: ObjectKind::Directory,
-                        expires_at: String::new(),
                     },
                 },
             },

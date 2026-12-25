@@ -224,7 +224,6 @@ mod tests {
             retirements: vec![],
             application_token: None,
             wait: None,
-            snapshot_id: "s".into(),
             adapter: ComputerUseAdapterRef {
                 kind: ui_platform::adapter().0,
                 version: "1".into(),
@@ -381,12 +380,10 @@ mod tests {
             token: "app".into(),
             snapshot_id: "desk".into(),
             object_kind: ObjectKind::Application,
-            expires_at: String::new(),
         };
         let node = UiNodeProjection {
             location: Default::default(),
             application_state: None,
-            element_id: None,
             collapsed_children: 0,
             ancestor_path: Vec::new(),
             native_id: None,

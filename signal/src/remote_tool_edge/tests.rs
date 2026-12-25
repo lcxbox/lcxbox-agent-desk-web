@@ -97,7 +97,6 @@ fn object_ref(token: &str, object_kind: ObjectKind) -> ObjectRef {
         token: token.into(),
         snapshot_id: format!("snapshot-{token}"),
         object_kind,
-        expires_at: "2099-01-01T00:00:00Z".into(),
     }
 }
 
@@ -829,13 +828,11 @@ async fn target_version_gates_block_all_edge_entries_and_allow_central_and_targe
             token: "tok".into(),
             snapshot_id: "snap".into(),
             object_kind: desk_agent_protocol::computer_use::ObjectKind::Window,
-            expires_at: "2099-01-01T00:00:00Z".into(),
         }),
         Some(desk_agent_protocol::computer_use::ObjectRef {
             token: "outlook".into(),
             snapshot_id: "snap".into(),
             object_kind: desk_agent_protocol::computer_use::ObjectKind::Window,
-            expires_at: "2099-01-01T00:00:00Z".into(),
         }),
         "run-ver".into(),
         "turn".into(),

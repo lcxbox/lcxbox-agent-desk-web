@@ -28,7 +28,6 @@ fn plan() -> SealedComputerActionPlan {
                 token: "opaque".into(),
                 snapshot_id: "snapshot-1".into(),
                 object_kind: ObjectKind::BrowserSurface,
-                expires_at: expiry,
             },
             action: ComputerActionKind::Browser(BrowserActionRequest {
                 schema_version: 1,

@@ -64,7 +64,7 @@ fn exact_node(
 ) -> bool {
     node.parent_index.is_none()
         && node.object_ref.object_kind == desk_agent_protocol::computer_use::ObjectKind::UiElement
-        && node.element_id.as_deref() == Some(node.object_ref.token.as_str())
+        && !node.object_ref.token.is_empty()
         && id.is_none_or(|id| id == node.object_ref.token)
 }
 

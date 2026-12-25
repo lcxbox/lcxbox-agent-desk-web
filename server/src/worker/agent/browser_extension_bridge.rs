@@ -517,7 +517,6 @@ impl BrowserExtensionBroker {
             token: uuid::Uuid::new_v4().to_string(),
             snapshot_id: format!("browser-extension-connection-{revision}"),
             object_kind: desk_agent_protocol::computer_use::ObjectKind::BrowserSurface,
-            expires_at: String::new(),
         };
         let mut state = self
             .state
@@ -1353,7 +1352,6 @@ mod tests {
                 token: "edge-file-token".into(),
                 snapshot_id: "worker:1".into(),
                 object_kind: ObjectKind::File,
-                expires_at: "2026-08-30T00:00:00Z".into(),
             },
             file_name: "report.docx".into(),
             media_type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
@@ -1926,10 +1924,9 @@ mod tests {
             .attach("device-1", "session-1", &extension_hello(), sender)
             .unwrap();
         let surface = broker.surface_ref().unwrap();
-        assert!(surface.expires_at.is_empty());
         assert_eq!(broker.surface_ref().unwrap(), surface);
         let mut forged = surface.clone();
-        forged.expires_at = "2099-01-01T00:00:00Z".into();
+        forged.snapshot_id.push_str("-forged");
         let request = BrowserActionRequest {
             schema_version: BROWSER_CONTROL_SCHEMA_VERSION,
             call_id: "call-on-surface".into(),

@@ -182,8 +182,6 @@ pub(crate) fn created_source<'a>(
         .ok()
         .and_then(|completion| created_artifact(&call.name, completion))
         .ok_or_else(|| invalid("creation receipt has no verified artifact"))?;
-    crate::object_lifetime::current_until(&artifact.file, now)
-        .ok_or_else(|| invalid("artifact expired or invalid"))?;
     Ok((message, artifact))
 }
 
@@ -610,16 +608,12 @@ pub(crate) fn project_tool(tool: &mut ToolSpec) {
 }
 
 pub(crate) fn hide_internal(value: &mut Value) {
+    if let Some(reference) = crate::object_lifetime::parse_object_ref(value) {
+        *value = json!({"id":reference.token,"kind":reference.object_kind});
+        return;
+    }
     match value {
         Value::Object(object) => {
-            if object.contains_key("token")
-                && object.contains_key("snapshot_id")
-                && object.contains_key("object_kind")
-                && object.contains_key("expires_at")
-            {
-                *value = json!({"id":object["token"],"kind":object["object_kind"]});
-                return;
-            }
             for field in [
                 "schema_version",
                 "snapshot_id",

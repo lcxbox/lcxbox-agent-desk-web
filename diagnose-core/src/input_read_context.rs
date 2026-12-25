@@ -37,10 +37,6 @@ pub struct ReadContextSelection {
     pub external_issue_sources: Vec<crate::issue_authority::IssueSourceRef>,
 }
 
-/// The candidate is advertised for five minutes. A bounded holding period
-/// covers queued input and permission waits without extending on replay.
-pub const TERMINAL_HOLD_EXTENSION_MS: u64 = 55 * 60 * 1000;
-
 impl ReadContextSelection {
     #[allow(clippy::too_many_arguments)]
     pub fn select_terminal(
@@ -388,19 +384,13 @@ pub fn validate_objects(objects: &[ContextAttachment]) -> Result<(), AgentError>
                 ObjectKind::TerminalOutput
             ) | (ContextAttachmentKind::WindowSelection, ObjectKind::Window)
         );
-        let expiry = if reference.object_kind.is_lifecycle_bound() {
+        let expiry = if matches!(
+            reference.object_kind,
+            ObjectKind::TerminalOutput | ObjectKind::Window
+        ) {
             Some(u64::MAX)
         } else {
-            desk_utils::datetime::parse_rfc3339(&reference.expires_at)
-                .ok()
-                .and_then(|date| u64::try_from(desk_utils::datetime::unix_millis(date)).ok())
-                .map(|deadline| {
-                    if reference.object_kind == ObjectKind::TerminalOutput {
-                        deadline.saturating_add(TERMINAL_HOLD_EXTENSION_MS)
-                    } else {
-                        deadline
-                    }
-                })
+            None
         };
         if !kind_matches
             || !matches!(object.state, AttachmentState::Active)

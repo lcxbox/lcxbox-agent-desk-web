@@ -15,7 +15,7 @@ fn history() -> Vec<ChatMessage> {
         "format":"png", "window":null, "window_geometry":null, "image":[], "truncated":false,
         "frame_observation":{"observation_id":"frame", "stream_generation":1, "received_at_unix_ms":1,
             "receipt_age_ms":0, "source_timestamp_ns":null, "freshness":"latest_observed",
-            "output_reference":{"token":"output", "snapshot_id":"worker:frame", "object_kind":"desktop_output", "expires_at":""}}
+            "output_reference":{"token":"output", "snapshot_id":"worker:frame", "object_kind":"desktop_output"}}
     }}}).to_string();
     let hash = format!("{:x}", Sha256::digest(text.as_bytes()));
     let mut result = ChatMessage::tool_result("receipt", "capture", text.clone());

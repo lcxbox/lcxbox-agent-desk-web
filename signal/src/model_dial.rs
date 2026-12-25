@@ -2591,9 +2591,9 @@ mod tests {
     #[test]
     fn desktop_model_wire_exposes_ids_without_reference_metadata() {
         let mut request = ModelRequest::text_only(vec![ChatMessage::tool_result("observation", "read", json!({"ReadContext":{"DesktopSessionInspect":{
-            "session":{"token":"session-id","snapshot_id":"private-snapshot","object_kind":"desktop_session","expires_at":"2030-01-01T00:00:00Z"},
-            "os":"macos","interactive_session_incarnation":"worker",
-            "active_application":{"token":"calendar-id","snapshot_id":"private-snapshot","object_kind":"application","expires_at":"2030-01-01T00:00:00Z"},"active_application_name":"Calendar"
+            "session":{"token":"session-id","snapshot_id":"private-snapshot","object_kind":"desktop_session"},
+            "os":"macos",
+            "active_application":{"token":"calendar-id","snapshot_id":"private-snapshot","object_kind":"application"},"active_application_name":"Calendar"
         }}}).to_string())], ResponseFormatSpec::None);
         request.tools = desk_diagnose_core::ai_agent::ai_agent_provider_registry()
             .registered_tools()

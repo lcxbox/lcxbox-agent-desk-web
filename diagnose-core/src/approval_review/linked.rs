@@ -948,7 +948,7 @@ mod tests {
     use crate::proposal_review::provenance::tests::{label, paused_session};
 
     fn object(kind: &str, token: &str) -> Value {
-        json!({"object_kind":kind,"token":token,"snapshot_id":"generation","expires_at":"2031-01-01T00:00:00Z"})
+        json!({"object_kind":kind,"token":token,"snapshot_id":"generation"})
     }
     fn desktop() -> (PersistedAgentSession, Value) {
         let mut s = paused_session();

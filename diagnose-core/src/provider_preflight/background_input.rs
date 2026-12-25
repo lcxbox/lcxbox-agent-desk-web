@@ -260,8 +260,8 @@ mod tests {
     #[test]
     fn both_surfaces_bind_application_and_background_action_without_reference_deadline() {
         let registry = crate::ai_agent::ai_agent_provider_registry();
-        let app = json!({"token":"app","snapshot_id":"native","object_kind":"application","expires_at":"2000-01-01T00:00:00Z"});
-        let window = json!({"token":"window","snapshot_id":"native","object_kind":"window","expires_at":"2000-01-01T00:00:00Z"});
+        let app = json!({"token":"app","snapshot_id":"native","object_kind":"application"});
+        let window = json!({"token":"window","snapshot_id":"native","object_kind":"window"});
         let call=ToolCall{id:"input".into(),name:"send_background_input".into(),arguments_json:json!({"application":app,"target":window,"action":{"kind":"type_text","text":"中文🙂"},"geometry":null}).to_string()};
         for surface in [
             ProductSurface::OssPersonalOwner,
@@ -314,8 +314,8 @@ mod tests {
     #[test]
     fn key_aliases_normalize_before_digest_and_execution() {
         let registry = crate::ai_agent::ai_agent_provider_registry();
-        let app = json!({"token":"app","snapshot_id":"native","object_kind":"application","expires_at":"2000-01-01T00:00:00Z"});
-        let window = json!({"token":"window","snapshot_id":"native","object_kind":"window","expires_at":"2000-01-01T00:00:00Z"});
+        let app = json!({"token":"app","snapshot_id":"native","object_kind":"application"});
+        let window = json!({"token":"window","snapshot_id":"native","object_kind":"window"});
 
         for (alias, canonical) in [
             ("Return", "Enter"),

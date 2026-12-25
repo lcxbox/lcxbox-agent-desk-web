@@ -214,7 +214,6 @@ fn p1_alias_candidates_and_zero_write_root_sandbox_fit_small_stacks() {
                             token: "home-dir-tok".into(),
                             object_kind: ObjectKind::Directory,
                             snapshot_id: "snap-home".into(),
-                            expires_at: "2099-01-01T00:00:00Z".into(),
                         };
                         let grant_now =
                             desk_utils::datetime::parse_rfc3339("2026-11-17T00:00:00Z")
@@ -276,7 +275,6 @@ fn p1_alias_candidates_and_zero_write_root_sandbox_fit_small_stacks() {
                                                     token: "file-list-home".into(),
                                                     object_kind: ObjectKind::File,
                                                     snapshot_id: "epoch".into(),
-                                                    expires_at: "2099-01-01T00:00:00Z".into(),
                                                 }),
                                                 parent_snapshot_id: "snap-home".into(),
                                             }

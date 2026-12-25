@@ -7,7 +7,6 @@ fn surface() -> ObjectRef {
         token: "opaque-edge-surface".into(),
         snapshot_id: "snapshot".into(),
         object_kind: ObjectKind::BrowserSurface,
-        expires_at: "2026-08-30T00:01:00Z".into(),
     }
 }
 
@@ -169,20 +168,18 @@ fn browser_preflight_rechecks_expiry_and_does_not_accept_changed_policy() {
         assert!(evaluate(&open(), &selected).is_err());
     }
     let preflight = evaluate(&open(), &surface()).unwrap();
-    for which in ["policy", "readiness", "expiry", "subject"] {
+    assert_eq!(preflight.valid_until_unix_ms(), u64::MAX);
+    for which in ["policy", "readiness", "clock", "subject"] {
         let mut subject = subject();
         match which {
             "policy" => subject.policy_revision = 0,
             "readiness" => subject.readiness_revision = 0,
-            "expiry" => subject.now_unix_ms += 60_000,
+            "clock" => subject.now_unix_ms = 0,
             "subject" => subject.actor_id = "",
             _ => unreachable!(),
         }
         assert!(preflight.grant_call(&subject).is_err(), "{which}");
     }
-    let mut expired = surface();
-    expired.expires_at = "2026-08-30T00:00:00Z".into();
-    assert!(evaluate(&open(), &expired).is_err());
 }
 
 #[test]
@@ -291,7 +288,6 @@ fn outlook_handoff_pins_application_destination_and_manual_compose_request() {
         token: "opaque-outlook-application".into(),
         snapshot_id: "outlook-snapshot".into(),
         object_kind: ObjectKind::Application,
-        expires_at: "2026-08-30T00:01:00Z".into(),
     };
     let call = ToolCall {
         id: "call".into(),
@@ -370,8 +366,7 @@ fn outlook_handoff_pins_application_destination_and_manual_compose_request() {
 
 #[test]
 fn browser_connection_identity_survives_old_lease_duration() {
-    let mut selected = surface();
-    selected.expires_at.clear();
+    let selected = surface();
     let registry = crate::ai_agent::ai_agent_provider_registry();
     for product in [
         ProductSurface::OssPersonalOwner,
@@ -394,7 +389,5 @@ fn browser_connection_identity_survives_old_lease_duration() {
             original.resource_scope,
             build(&replacement).unwrap().resource_scope
         );
-        replacement.expires_at = "broken".into();
-        assert!(build(&replacement).is_err());
     }
 }

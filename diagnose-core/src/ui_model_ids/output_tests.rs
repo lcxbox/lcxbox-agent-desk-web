@@ -191,7 +191,6 @@ fn live_document_protocol_data_gets_aliases_without_touching_business_data() {
         token: "long-document-token".into(),
         snapshot_id: "snapshot".into(),
         object_kind: ObjectKind::Document,
-        expires_at: "2099-01-01T00:00:00Z".into(),
     };
     let inspect = LiveDocumentInspectOutput {
         snapshot_id: "snapshot".into(),
@@ -263,7 +262,6 @@ fn native_completion_keeps_business_hash_and_false_verification() {
             token: "file-token".into(),
             snapshot_id: "snapshot".into(),
             object_kind: ObjectKind::File,
-            expires_at: "2099-01-01T00:00:00Z".into(),
         },
         file_name: "report.xlsx".into(),
         media_type: office_batch::XLSX_MEDIA_TYPE.into(),
@@ -274,7 +272,6 @@ fn native_completion_keeps_business_hash_and_false_verification() {
                 token: "file-token".into(),
                 snapshot_id: "snapshot".into(),
                 object_kind: ObjectKind::File,
-                expires_at: "2099-01-01T00:00:00Z".into(),
             }
             .token,
             sha256: "a".repeat(64),
@@ -323,7 +320,6 @@ fn typed_live_sheet_references_roundtrip() {
         token: token.into(),
         snapshot_id: "observation".into(),
         object_kind,
-        expires_at: "2099-01-01T00:00:00Z".into(),
     };
     let doc = reference("native-document", ObjectKind::Document);
     let worksheet = reference("native-sheet", ObjectKind::Worksheet);
@@ -732,7 +728,6 @@ fn desktop_ui_inspect_final_result_view_keeps_hints_negative_facts_and_short_ids
             retirements: vec![],
             application_token: None,
             wait: None,
-            snapshot_id: "empty-snap".into(),
             adapter: ComputerUseAdapterRef {
                 kind: ComputerUseAdapterKind::MacosAccessibility,
                 version: "1".into(),
@@ -766,7 +761,6 @@ fn desktop_ui_inspect_final_result_view_keeps_hints_negative_facts_and_short_ids
             retirements: vec![],
             application_token: None,
             wait: None,
-            snapshot_id: "cat-snap".into(),
             adapter: ComputerUseAdapterRef {
                 kind: ComputerUseAdapterKind::MacosAccessibility,
                 version: "1".into(),
@@ -774,7 +768,6 @@ fn desktop_ui_inspect_final_result_view_keeps_hints_negative_facts_and_short_ids
             nodes: vec![UiNodeProjection {
                 location: Default::default(),
                 application_state: Some(ApplicationState::Foreground),
-                element_id: None,
                 collapsed_children: 0,
                 ancestor_path: vec![],
                 native_id: None,
@@ -782,7 +775,6 @@ fn desktop_ui_inspect_final_result_view_keeps_hints_negative_facts_and_short_ids
                     token: "opaque-application-token-secret".into(),
                     snapshot_id: "identity".into(),
                     object_kind: ObjectKind::Application,
-                    expires_at: String::new(),
                 },
                 parent_index: None,
                 role: "application".into(),

@@ -907,10 +907,9 @@ fn live_object_ref_schema(kind: &str) -> serde_json::Value {
         "properties": {
             "token": {"type": "string", "minLength": 1},
             "snapshot_id": {"type": "string", "minLength": 1},
-            "object_kind": {"type": "string", "const": kind},
-            "expires_at": {"type": "string", "minLength": 1}
+            "object_kind": {"type": "string", "const": kind}
         },
-        "required": ["token", "snapshot_id", "object_kind", "expires_at"],
+        "required": ["token", "snapshot_id", "object_kind"],
         "additionalProperties": false
     })
 }
@@ -1160,10 +1159,9 @@ fn preview_tool() -> RegisteredTool {
                                     "properties": {
                                         "token": {"type": "string"},
                                         "snapshot_id": {"type": "string"},
-                                        "object_kind": {"type": "string"},
-                                        "expires_at": {"type": "string"}
+                                        "object_kind": {"type": "string"}
                                     },
-                                    "required": ["token", "snapshot_id", "object_kind", "expires_at"],
+                                    "required": ["token", "snapshot_id", "object_kind"],
                                     "additionalProperties": false
                                 },
                                 "action": {
@@ -1175,7 +1173,7 @@ fn preview_tool() -> RegisteredTool {
                                                 "action": {
                                                     "type": "object",
                                                     "properties": {
-                                                        "application": {"type":"object", "properties":{"token":{"type":"string"},"snapshot_id":{"type":"string"},"object_kind":{"const":"application"},"expires_at":{"type":"string"}},"required":["token","snapshot_id","object_kind","expires_at"],"additionalProperties":false},
+                                                        "application": {"type":"object", "properties":{"token":{"type":"string"},"snapshot_id":{"type":"string"},"object_kind":{"const":"application"}},"required":["token","snapshot_id","object_kind"],"additionalProperties":false},
                                                         "action": ui_semantic_action_schema()
                                                     },
                                                     "required": ["application", "action"],
@@ -1213,16 +1211,15 @@ fn execute_ui_actions_tool() -> RegisteredTool {
             parameters_schema: json!({
                 "type": "object",
                 "properties": {
-                    "application": {"type":"object", "description":"The application reference from the current UI observation of the application the steps act in. Do not substitute the target UI reference or another application.", "properties":{"token":{"type":"string"},"snapshot_id":{"type":"string"},"object_kind":{"const":"application"},"expires_at":{"type":"string"}},"required":["token","snapshot_id","object_kind","expires_at"],"additionalProperties":false},
+                    "application": {"type":"object", "description":"The application reference from the current UI observation of the application the steps act in. Do not substitute the target UI reference or another application.", "properties":{"token":{"type":"string"},"snapshot_id":{"type":"string"},"object_kind":{"const":"application"}},"required":["token","snapshot_id","object_kind"],"additionalProperties":false},
                     "target": {
                         "type": "object",
                         "properties": {
                             "token": {"type": "string", "minLength": 1},
                             "snapshot_id": {"type": "string", "minLength": 1},
-                            "object_kind": {"type": "string", "const": "ui_element"},
-                            "expires_at": {"type": "string", "minLength": 1}
+                            "object_kind": {"type": "string", "const": "ui_element"}
                         },
-                        "required": ["token", "snapshot_id", "object_kind", "expires_at"],
+                        "required": ["token", "snapshot_id", "object_kind"],
                         "additionalProperties": false
                     },
                     "action": {
@@ -1322,10 +1319,9 @@ fn send_raw_input_tool() -> RegisteredTool {
                         "properties": {
                             "token": {"type": "string", "minLength": 1},
                             "snapshot_id": {"type": "string", "minLength": 1},
-                            "object_kind": {"type": "string", "const": "application"},
-                            "expires_at": {"type": "string"}
+                            "object_kind": {"type": "string", "const": "application"}
                         },
-                        "required": ["token", "snapshot_id", "object_kind", "expires_at"],
+                        "required": ["token", "snapshot_id", "object_kind"],
                         "additionalProperties": false
                     },
                     "action": {
@@ -1864,10 +1860,9 @@ fn browser_upload_tool() -> RegisteredTool {
                         "properties": {
                             "token": {"type": "string", "minLength": 1},
                             "snapshot_id": {"type": "string", "minLength": 1},
-                            "object_kind": {"type": "string", "const": "file"},
-                            "expires_at": {"type": "string", "minLength": 1}
+                            "object_kind": {"type": "string", "const": "file"}
                         },
-                        "required": ["token", "snapshot_id", "object_kind", "expires_at"],
+                        "required": ["token", "snapshot_id", "object_kind"],
                         "additionalProperties": false
                     },
                     "file_name": {"type": "string", "minLength": 1, "maxLength": 200},
@@ -4508,7 +4503,6 @@ mod tests {
             token: "browser-surface".into(),
             snapshot_id: "browser-connection-1".into(),
             object_kind: ObjectKind::BrowserSurface,
-            expires_at: "2026-09-02T12:00:00Z".into(),
         };
         let readiness = ComputerUseReadiness {
             schema_version: desk_agent_protocol::computer_use::COMPUTER_USE_SCHEMA_VERSION,
@@ -5610,8 +5604,7 @@ mod tests {
                     "target": {
                         "token": "opaque",
                         "snapshot_id": "snapshot-1",
-                        "object_kind": "range",
-                        "expires_at": "2026-08-24T12:00:00Z"
+                        "object_kind": "range"
                     },
                     "action": {
                         "adapter": "excel",
@@ -5638,12 +5631,12 @@ mod tests {
                 .contains("\"const\":\"ui\"")
         );
         for action in [
-            json!({"adapter":"ui_in_application","action":{"application":{"token":"app","snapshot_id":"snapshot","object_kind":"application","expires_at":"2030-01-01T00:00:00Z"},"action":{"kind":"invoke"}}}),
-            json!({"adapter":"ui_in_application","action":{"application":{"token":"app","snapshot_id":"snapshot","object_kind":"application","expires_at":"2030-01-01T00:00:00Z"},"action":{"kind":"toggle","params":{"desired":true}}}}),
+            json!({"adapter":"ui_in_application","action":{"application":{"token":"app","snapshot_id":"snapshot","object_kind":"application"},"action":{"kind":"invoke"}}}),
+            json!({"adapter":"ui_in_application","action":{"application":{"token":"app","snapshot_id":"snapshot","object_kind":"application"},"action":{"kind":"toggle","params":{"desired":true}}}}),
         ] {
             let input = json!({"schema_version":desk_agent_protocol::computer_use::COMPUTER_USE_SCHEMA_VERSION,"adapter":{"kind":"macos_accessibility","version":"test"},
             "risk":"medium","reversible":true,"data_egress":false,"actions":[{
-                "target":{"token":"target","snapshot_id":"snapshot","object_kind":"ui_element","expires_at":"2030-01-01T00:00:00Z"},
+                "target":{"token":"target","snapshot_id":"snapshot","object_kind":"ui_element"},
                 "action":action,"before_summary":"idle","after_intent":"requested change","verification":"read back"
             }]});
             crate::model_input::validate_format_with_schema(

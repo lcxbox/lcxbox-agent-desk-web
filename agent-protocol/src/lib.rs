@@ -900,7 +900,7 @@ pub struct ScreenCaptureOutput {
     pub dpi_x: u32,
     pub dpi_y: u32,
     /// Present only when the edge captured the exact owner-attached window.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub window: Option<computer_use::ObjectRef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub window_geometry: Option<background_input::WindowInputGeometry>,
@@ -932,6 +932,7 @@ pub struct ScreenFrameObservation {
     pub receipt_age_ms: u64,
     /// Optional producer presentation timestamp; its clock domain is not Unix time.
     /// Presence alone does not prove render time or current pixel freshness.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_timestamp_ns: Option<u64>,
     pub freshness: ScreenFrameFreshness,
 }
@@ -1494,7 +1495,6 @@ mod tests {
                         token: "opaque".to_string(),
                         snapshot_id: "snapshot".to_string(),
                         object_kind: computer_use::ObjectKind::File,
-                        expires_at: "2026-08-23T12:00:00Z".to_string(),
                     },
                     65_536,
                     computer_use::TextReadSelection::Whole,
@@ -1507,7 +1507,6 @@ mod tests {
                         token: "dir".to_string(),
                         snapshot_id: "snapshot".to_string(),
                         object_kind: computer_use::ObjectKind::Directory,
-                        expires_at: String::new(),
                     },
                     relative_path: None,
                     query: "fn".to_string(),

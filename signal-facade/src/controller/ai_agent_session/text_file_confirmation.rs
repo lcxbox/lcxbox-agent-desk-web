@@ -60,7 +60,7 @@ mod tests {
     fn fixture() -> (Vec<ChatMessage>, serde_json::Value) {
         let digest = format!("{:x}", Sha256::digest("原文".as_bytes()));
         let text = serde_json::json!({"ReadContext":{"FileContentRead":{
-            "file":{"token":"file","snapshot_id":"snapshot","object_kind":"file","expires_at":"2099-01-01T00:00:00Z"},
+            "file":{"token":"file","snapshot_id":"snapshot","object_kind":"file"},
             "display_name":"notes.txt","content_utf8":"原文","byte_len":6,"sha256":digest,
             "total_lines":1,"start_line":1,"end_line":1,"truncated":false,"next_start_byte":null,"matches":[]
         }}}).to_string();

@@ -444,7 +444,6 @@ async fn run_desktop_history_case(
                             object_kind: ObjectKind::DesktopSession,
                             token: "desktop".into(),
                             snapshot_id: "ui-snapshot".into(),
-                            expires_at: String::new(),
                         },
                     }]
                 } else {
@@ -688,10 +687,8 @@ async fn run_desktop_history_case(
                             token: "session-token".into(),
                             snapshot_id: "snapshot".into(),
                             object_kind: ObjectKind::DesktopSession,
-                            expires_at: String::new(),
                         },
                         os: "macos".into(),
-                        interactive_session_incarnation: "synthetic-original-marker".into(),
                         active_application: None,
                         active_application_name: None,
                         displays: Vec::new(),
@@ -710,7 +707,6 @@ async fn run_desktop_history_case(
                     retirements: vec![],
                     application_token: None,
                     wait: None,
-                    snapshot_id: "synthetic-original-marker".into(),
                     adapter: ComputerUseAdapterRef {
                         kind: ComputerUseAdapterKind::MacosAccessibility,
                         version: if concrete {
@@ -1082,7 +1078,6 @@ async fn run_desktop_history_case(
                                 visited_nodes: 2,
                                 read_bytes: 128,
                             }),
-                            snapshot_id: "same-turn-wait-snapshot".into(),
                             adapter: ComputerUseAdapterRef {
                                 kind: ComputerUseAdapterKind::MacosAccessibility,
                                 version:
@@ -1609,16 +1604,12 @@ fn concrete_ui_nodes() -> Vec<UiNodeProjection> {
         |(token, object_kind, role, parent_index)| UiNodeProjection {
             location: Default::default(),
             application_state: None,
-            element_id: Some(token.into()),
             collapsed_children: 0,
             native_id: None,
             object_ref: ObjectRef {
                 token: token.into(),
                 snapshot_id: "ui-snapshot".into(),
                 object_kind,
-                expires_at: desk_utils::datetime::rfc3339(
-                    jiff::Timestamp::now() + jiff::SignedDuration::from_mins(5),
-                ),
             },
             parent_index,
             role: role.into(),

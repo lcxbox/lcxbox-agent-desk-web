@@ -250,7 +250,6 @@ fn a_cold_start_keeps_an_in_flight_file_batch() {
                 token: "file".into(),
                 snapshot_id: "snapshot".into(),
                 object_kind: ObjectKind::File,
-                expires_at: "2099-01-01T00:00:00Z".into(),
             },
             source_sha256: "a".repeat(64),
             source_byte_len: 10,
@@ -264,4 +263,22 @@ fn a_cold_start_keeps_an_in_flight_file_batch() {
     assert!(broker.resolve_ref(&batch).is_ok());
     broker.reset_worker_incarnation();
     assert!(broker.resolve_ref(&batch).is_err());
+}
+
+#[test]
+fn front_document_placeholders_keep_distinct_slots_and_evict_oldest_fifo() {
+    let broker = ComputerUseBroker::new();
+    let first = placeholder(&broker, FrontDocumentApplication::Numbers);
+    let second = placeholder(&broker, FrontDocumentApplication::Numbers);
+    assert_ne!(first, second);
+    for _ in 0..MAX_FRONT_DOCUMENT_PLACEHOLDERS {
+        let _ = placeholder(&broker, FrontDocumentApplication::Numbers);
+    }
+    assert!(broker.resolve_stored(&first).is_err());
+    assert!(broker.resolve_stored(&second).is_err());
+    let newest = placeholder(&broker, FrontDocumentApplication::Numbers);
+    assert!(matches!(
+        broker.resolve_stored(&newest).unwrap(),
+        ResolvedObject::FrontDocument { .. }
+    ));
 }

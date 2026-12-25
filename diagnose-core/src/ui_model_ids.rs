@@ -42,16 +42,7 @@ pub(crate) fn references(value: &Value, result: &mut Vec<ObjectRef>) {
     match value {
         Value::Object(object) => {
             if object.contains_key("token") && object.contains_key("snapshot_id") {
-                let reference = if value.get("token").is_some()
-                    && value.get("snapshot_id").is_some()
-                    && value.get("object_kind").is_some()
-                    && value.get("expires_at").is_some()
-                {
-                    serde_json::from_value::<ObjectRef>(value.clone()).ok()
-                } else {
-                    None
-                };
-                if let Some(reference) = reference {
+                if let Some(reference) = crate::object_lifetime::parse_object_ref(value) {
                     result.push(reference);
                 }
             } else {
@@ -738,18 +729,12 @@ pub fn matches_display_with_references(
 }
 
 fn hide_references(value: &mut Value) {
+    if let Some(reference) = crate::object_lifetime::parse_object_ref(value) {
+        *value = json!({"id":reference.token,"kind":reference.object_kind});
+        return;
+    }
     match value {
         Value::Object(object) => {
-            if object.contains_key("token")
-                && object.contains_key("snapshot_id")
-                && object.contains_key("object_kind")
-                && object.contains_key("expires_at")
-            {
-                let id = object["token"].clone();
-                let kind = object["object_kind"].clone();
-                *value = json!({"id":id,"kind":kind});
-                return;
-            }
             object.remove("snapshot_id");
             for (field, value) in object.iter_mut() {
                 if !crate::ui_references::is_business_content(field) {
@@ -813,12 +798,6 @@ pub(crate) fn project_tool_message(
             refs.restrict_observation_values(&mut value);
         }
         hide_references(&mut value);
-        if let Some(body) = value
-            .pointer_mut("/ReadContext/DesktopSessionInspect")
-            .and_then(Value::as_object_mut)
-        {
-            body.remove("interactive_session_incarnation");
-        }
         if let Some(body) = value
             .pointer_mut("/ReadContext/DesktopUiInspect")
             .and_then(Value::as_object_mut)
@@ -1870,7 +1849,7 @@ mod tests {
                 assert!(!text.contains("\"date\"") && !text.contains("\"title\""));
                 assert!(!text.contains("snapshot_id"));
                 let value: Value = serde_json::from_str(text).unwrap();
-                value["ReadContext"]["DesktopUiInspect"]["nodes"][0]["element_id"].clone()
+                value["ReadContext"]["DesktopUiInspect"]["nodes"][0]["object_ref"]["id"].clone()
             })
             .collect();
         assert_eq!(ids, [json!("e1"), json!("e2")]);
@@ -2084,19 +2063,19 @@ mod tests {
         assert_eq!(checked.len(), 2);
     }
 
-    fn reference(id: &str, snapshot: &str, kind: &str, expiry: &str) -> Value {
-        json!({"token":id,"snapshot_id":snapshot,"object_kind":kind,"expires_at":expiry})
+    fn reference(id: &str, snapshot: &str, kind: &str, _expiry: &str) -> Value {
+        json!({"token":id,"snapshot_id":snapshot,"object_kind":kind})
     }
     fn observation(id: &str, snapshot: &str, expiry: &str) -> ChatMessage {
         ChatMessage::tool_result(format!("result-{snapshot}"), snapshot, json!({"ReadContext":{"DesktopUiInspect":{
-            "snapshot_id":snapshot,"adapter":{"kind":"macos_accessibility","version":"test"},"nodes":[{
-                "element_id":id,"object_ref":reference(id,snapshot,"ui_element",expiry),"role":"AXButton","name":"Date","value":null,"enabled":"enabled","is_protected":false,"supported_actions":["invoke"]
+            "adapter":{"kind":"macos_accessibility","version":"test"},"nodes":[{
+                "object_ref":reference(id,snapshot,"ui_element",expiry),"role":"AXButton","name":"Date","value":null,"enabled":"enabled","is_protected":false,"supported_actions":["invoke"]
             }],"owner_selectable_windows":[],"truncated":false
         }}}).to_string())
     }
     fn history() -> Vec<ChatMessage> {
         let mut messages = vec![ChatMessage::tool_result("desktop-result", "desktop-call", json!({"ReadContext":{"DesktopSessionInspect":{
-            "session":reference("session","desktop","desktop_session","2030-01-01T00:00:00Z"),"os":"macos","interactive_session_incarnation":"worker",
+            "session":reference("session","desktop","desktop_session","2030-01-01T00:00:00Z"),"os":"macos",
             "active_application":reference("calendar","desktop","application","2030-01-01T00:00:00Z"),"active_application_name":"Calendar"
         }}}).to_string()), observation("date", "four", "2030-01-01T00:00:00Z"), observation("title", "five", "2030-01-01T00:00:00Z")];
         let calls = messages
@@ -2382,8 +2361,8 @@ mod tests {
         let message = messages.last_mut().unwrap();
         message.text = json!({"ReadContext":{"DesktopUiInspect":{
             "snapshot_id":"four","nodes":[
-                {"element_id":"date","object_ref":reference("date","four","ui_element",""),"role":"AXButton","name":"Date","enabled":"enabled","is_protected":false,"supported_actions":[]},
-                {"element_id":"disabled","object_ref":reference("disabled","four","ui_element",""),"role":"AXButton",
+                {"object_ref":reference("date","four","ui_element",""),"role":"AXButton","name":"Date","enabled":"enabled","is_protected":false,"supported_actions":[]},
+                {"object_ref":reference("disabled","four","ui_element",""),"role":"AXButton",
                  "enabled":"disabled","is_protected":true,"supported_actions":["invoke"]}
             ],"truncated":true
         }}}).to_string();

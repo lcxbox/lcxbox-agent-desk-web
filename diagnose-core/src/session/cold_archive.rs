@@ -1204,7 +1204,6 @@ mod tests {
             snapshot_id: "snap-1".into(),
             object_kind: desk_agent_protocol::computer_use::ObjectKind::UiElement,
             token: "elem-1".into(),
-            expires_at: String::new(),
         };
         let obs = serde_json::json!({
             "ReadContext": {

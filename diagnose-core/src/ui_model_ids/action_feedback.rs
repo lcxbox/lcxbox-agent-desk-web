@@ -150,8 +150,8 @@ mod tests {
                 "application_token":"owner",
                 "adapter":{"kind":"macos_accessibility"},
                 "nodes":[
-                  {"object_ref":{"object_kind":"application","token":"owner","snapshot_id":"generation","expires_at":""}},
-                  {"object_ref":{"object_kind":"ui_element","token":"native-target","snapshot_id":"generation","expires_at":""},
+                  {"object_ref":{"object_kind":"application","token":"owner","snapshot_id":"generation"}},
+                  {"object_ref":{"object_kind":"ui_element","token":"native-target","snapshot_id":"generation"},
                    "enabled":"enabled", "is_protected":false, "name":"pretend +s",
                    "supported_actions":["focus","invoke","toggle","invoke"]}
                 ]

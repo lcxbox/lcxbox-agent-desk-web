@@ -17,7 +17,6 @@ pub(crate) fn approve_directory(session: &mut PersistedAgentSession, id: &str) -
         token: format!("root-{id}"),
         snapshot_id: format!("snapshot-{id}"),
         object_kind: ObjectKind::Directory,
-        expires_at: String::new(),
     };
     let subject = session
         .file_scope_subject(
@@ -113,7 +112,6 @@ pub(crate) fn metadata_session(files: &[&str], truncated: bool) -> PersistedAgen
                     token: format!("file-{name}"),
                     snapshot_id: "file-version".into(),
                     object_kind: ObjectKind::File,
-                    expires_at: "2099-01-01T00:00:00Z".into(),
                 }),
                 parent_snapshot_id: root.snapshot_id.clone(),
                 display_name: (*name).into(),
@@ -470,7 +468,6 @@ fn office_freezes_binary_creation_or_a_separately_authorized_directory_entry() {
             token: "original-workbook".into(),
             snapshot_id: "created".into(),
             object_kind: ObjectKind::File,
-            expires_at: "2099-01-01T00:00:00Z".into(),
         },
         file_name: "report.xlsx".into(),
         media_type: media.into(),
@@ -634,7 +631,6 @@ fn browser_upload_expands_created_and_approved_listing_files_up_to_16_mib() {
             token: "created-file".into(),
             snapshot_id: "created-snap".into(),
             object_kind: ObjectKind::File,
-            expires_at: "2099-01-01T00:00:00Z".into(),
         },
         file_name: "summary.txt".into(),
         media_type: "text/plain; charset=utf-8".into(),
@@ -864,7 +860,6 @@ fn directory_read_authority_covers_tree_reads_and_blocks_revoked_and_nested_muta
                     token: "dir-token-ai".into(),
                     snapshot_id: "dir-snap-ai".into(),
                     object_kind: ObjectKind::Directory,
-                    expires_at: "2099-01-01T00:00:00Z".into(),
                 },
             },
             NOW,

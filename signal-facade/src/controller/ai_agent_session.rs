@@ -1456,7 +1456,7 @@ impl FileScopeDto {
                         DirectoryConsentSource::OwnerSelection => "owner_selection",
                     }
                     .into(),
-                    reference_expires_at: record.proposal.directory.expires_at.clone(),
+                    reference_expires_at: String::new(),
                     decision_actor: record.decision.as_ref().map(|decision| match decision.source {
                         desk_diagnose_core::dynamic_run::PermissionDecisionSource::UserDecision => "owner",
                         desk_diagnose_core::dynamic_run::PermissionDecisionSource::AutomaticReview { .. } => "ai_approval",
@@ -3390,7 +3390,6 @@ mod tests {
             token: "file-tok".into(),
             snapshot_id: "snap-1".into(),
             object_kind: ObjectKind::File,
-            expires_at: "2099-01-01T00:00:00Z".into(),
         };
         let upload_item = make_item(
             "browser_upload_file",
@@ -4192,7 +4191,6 @@ mod command_snapshot_card_tests {
             token: "dir".into(),
             snapshot_id: "gen".into(),
             object_kind: ObjectKind::Directory,
-            expires_at: String::new(),
         }
     }
 
@@ -4458,7 +4456,7 @@ mod command_snapshot_card_tests {
         let media = "text/plain;charset=utf-8";
         let digest = "a".repeat(64);
         let artifact = serde_json::json!({
-            "file":{"token":"file","snapshot_id":"snapshot","object_kind":"file","expires_at":"2030-01-01T00:00:00Z"},
+            "file":{"token":"file","snapshot_id":"snapshot","object_kind":"file"},
             "file_name":"notes.txt","size_bytes":1,"digest_sha256":digest,"media_type":media,
             "content":{"kind":"artifact","artifact_id":"file","sha256":digest,"size_bytes":1,"media_type":media}
         });

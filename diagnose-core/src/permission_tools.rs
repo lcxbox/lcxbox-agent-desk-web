@@ -469,11 +469,7 @@ pub fn canonical_tool_permission_input_json(
         && !input.contains_key(id_field)
         && let Some(reference) = input
             .get(reference_field)
-            .and_then(serde_json::Value::as_object)
-        && reference.len() == 4
-        && let Ok(reference) = serde_json::from_value::<desk_agent_protocol::computer_use::ObjectRef>(
-            serde_json::Value::Object(reference.clone()),
-        )
+            .and_then(crate::object_lifetime::parse_object_ref)
         && match tool_name {
             crate::tool_names::READ_CURRENT_SCREEN => {
                 reference.object_kind == desk_agent_protocol::computer_use::ObjectKind::Window
@@ -735,8 +731,6 @@ pub fn build_permission_request(
             if input.target.object_kind != expected_kind
                 || input.target.token.is_empty()
                 || input.target.snapshot_id.is_empty()
-                || (!input.target.object_kind.permits_untimed_reference()
-                    && input.target.expires_at.is_empty())
             {
                 return Err(invalid(
                     "semantic action requires one complete target reference of the expected kind",
@@ -1666,8 +1660,8 @@ mod tests {
         assert_eq!(request.items[0].suggested_max_uses, MAX_REQUEST_USES);
         assert!(synthesized_request_matches(&request, &read));
         // Native UI actions ask for the observed application and this call's actions.
-        let application = json!({"token":"app","snapshot_id":"apps","object_kind":"application","expires_at":"2026-11-11T00:10:00Z"});
-        let target = json!({"token":"control","snapshot_id":"ui","object_kind":"ui_element","expires_at":"2026-11-11T00:10:00Z"});
+        let application = json!({"token":"app","snapshot_id":"apps","object_kind":"application"});
+        let target = json!({"token":"control","snapshot_id":"ui","object_kind":"ui_element"});
         let ui = direct(
             "execute_ui_actions",
             json!({"application":application,"target":target,"action":{"kind":"invoke"},
@@ -1900,7 +1894,7 @@ mod tests {
             |value| canonical_tool_permission_input_json("inspect_desktop_ui", value).unwrap();
         let approved = canonical(json!({"root_id":"root-1","queries":["计算器","Calculator"]}));
         for kind in ["desktop_session", "application", "window", "ui_element"] {
-            let reference = json!({"token":"root-1","snapshot_id":"identity-1","object_kind":kind,"expires_at":""});
+            let reference = json!({"token":"root-1","snapshot_id":"identity-1","object_kind":kind});
             assert_eq!(
                 approved,
                 canonical(json!({"root":reference.clone(),"queries":["计算器","Calculator"]}))
@@ -1926,7 +1920,8 @@ mod tests {
                 assert_ne!(approved, canonical(unapproved));
             }
         }
-        let wrong_kind = json!({"token":"root-1","snapshot_id":"identity-1","object_kind":"browser_page","expires_at":""});
+        let wrong_kind =
+            json!({"token":"root-1","snapshot_id":"identity-1","object_kind":"browser_page"});
         assert_ne!(
             approved,
             canonical(json!({"root":wrong_kind,"queries":["计算器","Calculator"]}))
@@ -1938,7 +1933,8 @@ mod tests {
         let canonical =
             |value| canonical_tool_permission_input_json("read_current_screen", value).unwrap();
         let approved = canonical(json!({"window_id":"window-1"}));
-        let reference = json!({"token":"window-1","snapshot_id":"identity-1","object_kind":"window","expires_at":""});
+        let reference =
+            json!({"token":"window-1","snapshot_id":"identity-1","object_kind":"window"});
         assert_eq!(approved, canonical(json!({"window":reference.clone()})));
         let mut refreshed = reference.clone();
         refreshed["snapshot_id"] = json!("identity-2");
@@ -2083,7 +2079,7 @@ mod tests {
             DEFAULT_SCREEN_CAPTURE_USES
         );
         let write = build(
-            r#"{"items":[{"item_id":"act","tool_name":"execute_ui_actions","application_scope":{"application":{"token":"app","snapshot_id":"snapshot","object_kind":"application","expires_at":"2099-01-01T00:00:00Z"},"actions":["invoke"]},"reason":"Act"}]}"#,
+            r#"{"items":[{"item_id":"act","tool_name":"execute_ui_actions","application_scope":{"application":{"token":"app","snapshot_id":"snapshot","object_kind":"application"},"actions":["invoke"]},"reason":"Act"}]}"#,
         );
         let action = write
             .items
@@ -2553,7 +2549,7 @@ mod tests {
         assert!(!error.message.contains("snapshot_id"));
         assert!(!error.message.contains("expires_at"));
 
-        let exact = r#"{"items":[{"item_id":"ui","tool_name":"execute_ui_actions","application_scope":{"application":{"token":"app","snapshot_id":"snapshot-1","object_kind":"application","expires_at":"2026-08-28T00:01:00Z"},"actions":["set_value"]},"suggested_max_uses":4,"reason":"Update controls"}]}"#;
+        let exact = r#"{"items":[{"item_id":"ui","tool_name":"execute_ui_actions","application_scope":{"application":{"token":"app","snapshot_id":"snapshot-1","object_kind":"application"},"actions":["set_value"]},"suggested_max_uses":4,"reason":"Update controls"}]}"#;
         let request = build_permission_request(
             &call(exact),
             &registry,
@@ -2622,7 +2618,7 @@ mod tests {
     #[test]
     fn raw_input_permission_is_r3_one_shot_and_binds_application_screen_and_step() {
         let registry = crate::ai_agent::ai_agent_provider_registry();
-        let exact = r#"{"items":[{"item_id":"raw","provider_id":"desktop.input.fallback","tool_name":"send_raw_input","expected_effect":"input_fallback","exact_input":{"target":{"token":"application-token","snapshot_id":"snapshot-1","object_kind":"application","expires_at":"2026-08-28T00:01:00Z"},"action":{"screen":{"display":"\\\\.\\DISPLAY1","width":1920,"height":1080,"dpi_x":96,"dpi_y":96},"step":{"kind":"click","params":{"x":100,"y":200,"button":"primary"}}}},"suggested_max_uses":9,"reason":"Last-resort click after semantic controls were unavailable"}]}"#;
+        let exact = r#"{"items":[{"item_id":"raw","provider_id":"desktop.input.fallback","tool_name":"send_raw_input","expected_effect":"input_fallback","exact_input":{"target":{"token":"application-token","snapshot_id":"snapshot-1","object_kind":"application"},"action":{"screen":{"display":"\\\\.\\DISPLAY1","width":1920,"height":1080,"dpi_x":96,"dpi_y":96},"step":{"kind":"click","params":{"x":100,"y":200,"button":"primary"}}}},"suggested_max_uses":9,"reason":"Last-resort click after semantic controls were unavailable"}]}"#;
         let request = build_permission_request(
             &call(exact),
             &registry,
@@ -2667,7 +2663,7 @@ mod tests {
             .contains("requires exact_input")
         );
 
-        let exact = r#"{"items":[{"item_id":"numbers-batch","provider_id":"spreadsheet.copy","tool_name":"patch_spreadsheet_copy","expected_effect":"write_artifact","exact_input":{"target":{"token":"cell-token","snapshot_id":"batch-snapshot","object_kind":"range","expires_at":"2026-08-28T00:01:00Z"},"output":{"destination_parent":{"token":"directory-token","snapshot_id":"directory-snapshot","object_kind":"directory","expires_at":"2026-08-28T00:01:00Z"},"native_file_name":"reviewed-copy.xlsx"},"action":{"kind":"set_cell_value","params":{"value":"42"}}},"suggested_max_uses":3,"reason":"Create the requested XLSX copy"}]}"#;
+        let exact = r#"{"items":[{"item_id":"numbers-batch","provider_id":"spreadsheet.copy","tool_name":"patch_spreadsheet_copy","expected_effect":"write_artifact","exact_input":{"target":{"token":"cell-token","snapshot_id":"batch-snapshot","object_kind":"range"},"output":{"destination_parent":{"token":"directory-token","snapshot_id":"directory-snapshot","object_kind":"directory"},"native_file_name":"reviewed-copy.xlsx"},"action":{"kind":"set_cell_value","params":{"value":"42"}}},"suggested_max_uses":3,"reason":"Create the requested XLSX copy"}]}"#;
         let request = build_permission_request(
             &call(exact),
             &registry,
@@ -2693,8 +2689,7 @@ mod tests {
         let registry = crate::ai_agent::ai_agent_provider_registry();
         let reference = |token, kind| {
             serde_json::json!({
-                "token": token, "snapshot_id": "snapshot", "object_kind": kind,
-                "expires_at": "2026-08-28T00:01:00Z"
+                "token": token, "snapshot_id": "snapshot", "object_kind": kind
             })
         };
         let mut args = serde_json::json!({"items":[{

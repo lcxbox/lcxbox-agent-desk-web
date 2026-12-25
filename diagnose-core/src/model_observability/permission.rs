@@ -1070,7 +1070,6 @@ mod tests {
                         token: "private-directory-token".into(),
                         snapshot_id: "private-directory-generation".into(),
                         object_kind: desk_agent_protocol::computer_use::ObjectKind::Directory,
-                        expires_at: String::new(),
                     },
                 };
                 session
@@ -1258,8 +1257,7 @@ mod tests {
             "root": {
                 "token": "t",
                 "snapshot_id": "s",
-                "object_kind": "ui_element",
-                "expires_at": "2026-12-16T00:00:00Z"
+                "object_kind": "ui_element"
             },
             "max_depth": 2,
             "max_nodes": 64,

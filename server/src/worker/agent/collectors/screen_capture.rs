@@ -230,7 +230,6 @@ mod tests {
                 token: "missing-window".into(),
                 snapshot_id: "snapshot".into(),
                 object_kind: desk_agent_protocol::computer_use::ObjectKind::Window,
-                expires_at: String::new(),
             }),
         };
         let err = collect(&params, &DeskSettings::default(), None).unwrap_err();

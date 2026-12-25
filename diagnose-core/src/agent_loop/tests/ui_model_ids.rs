@@ -19,7 +19,7 @@ impl ToolSeam for IdReadTools {
 
 #[tokio::test]
 async fn model_ids_resolve_for_execution_without_rewriting_original_proposal() {
-    for expired in [false, true] {
+    for _expired in [false, true] {
         let broad = AgentScope {
             granted: vec![Capability::DesktopUiInspect],
             ..scope()
@@ -43,8 +43,8 @@ async fn model_ids_resolve_for_execution_without_rewriting_original_proposal() {
             }],
         ));
         initial.conversation.push(ChatMessage::tool_result("prior-result", "prior-read", serde_json::json!({"ReadContext":{"DesktopSessionInspect":{
-            "session":{"token":"session","snapshot_id":"server-snapshot","object_kind":"desktop_session","expires_at":if expired {"2026-09-10T00:00:00Z"}else{"2030-01-01T00:00:00Z"}},
-            "os":"macos","interactive_session_incarnation":"worker"
+            "session":{"token":"session","snapshot_id":"server-snapshot","object_kind":"desktop_session"},
+            "os":"macos"
         }}}).to_string()));
         *sess.inner.borrow_mut() = Some(initial);
         let input = r#"{"root_id":"s1","query":"Calendar"}"#;
@@ -120,7 +120,7 @@ impl ToolSeam for DialogRead {
         let nodes: Vec<_> = (0..13).map(|i| {
             let token = format!("native-dialog-opaque-{i}");
             serde_json::json!({
-                "object_ref":{"object_kind":"ui_element","token":token,"snapshot_id":"generation","expires_at":"2030-01-01T00:00:00Z"},
+                "object_ref":{"object_kind":"ui_element","token":token,"snapshot_id":"generation"},
                 "element_id":token,"name":format!("Field {i}"),"role":"button","location":{"status":"unavailable"},
                 "enabled":"enabled","is_protected":false,"supported_actions":["invoke"]
             })

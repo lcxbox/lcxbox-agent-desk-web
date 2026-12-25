@@ -419,8 +419,8 @@ fn verify_mixed_overviews(mut request: ModelRequest, render: impl Fn(&ModelReque
     });
     request.messages.insert(3, ChatMessage::tool_result("receipt-desktop", "desktop",
         json!({"ReadContext":{"DesktopSessionInspect":{
-            "session":{"object_kind":"desktop_session","token":"native-opaque-session","snapshot_id":"desktop","expires_at":""},
-            "os":"macos","interactive_session_incarnation":"desktop",
+            "session":{"object_kind":"desktop_session","token":"native-opaque-session","snapshot_id":"desktop"},
+            "os":"macos",
             "active_application_name":"SessionHost","displays":[]
         }}}).to_string()));
     request
@@ -467,7 +467,7 @@ fn verify_desktop_replay(mut request: ModelRequest, render: impl Fn(&ModelReques
         ChatMessage::text("follow-up", ChatRole::User, "Check again"),
     );
     let frame = json!({"ReadContext":{"ScreenCaptureCurrent":{"window":{
-        "object_kind":"window","snapshot_id":"desktop","token":"window-original-token","expires_at":"2030-01-01T00:00:00Z"
+        "object_kind":"window","snapshot_id":"desktop","token":"window-original-token"
     },"width":20,"height":10}}});
     for (id, tool) in [
         ("capture", "read_current_screen"),

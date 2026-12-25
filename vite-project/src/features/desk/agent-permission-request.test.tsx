@@ -120,7 +120,7 @@ describe('shared permission review', () => {
         const onDecide = vi.fn().mockResolvedValue(true);
         const value = request([item({ itemId: 'app', toolName, expectedEffect: 'mutate_application',
             resourceScope: ['ui_application:sha256:opaque'], operationScope: [operation],
-            applicationScope: { application: { token: 'app', snapshot_id: 'apps', object_kind: 'application', expires_at: '2026-09-11T03:10:00Z' }, application_name: 'Test app', actions: ['scroll'] },
+            applicationScope: { application: { token: 'app', snapshot_id: 'apps', object_kind: 'application' }, application_name: 'Test app', actions: ['scroll'] },
         })]);
         render(<AgentPermissionRequest request={value} canDecide onDecide={onDecide} />);
         expect(screen.queryByText('pages.aiAgent.localUiCheck')).toBeNull();
@@ -132,7 +132,7 @@ describe('shared permission review', () => {
         const onDecide = vi.fn().mockResolvedValue(true);
         const value = request([item({ itemId: 'app', toolName: 'execute_ui_actions', expectedEffect: 'mutate_application',
             resourceScope: ['ui_application:sha256:opaque'], operationScope: ['ui:invoke', `ui:${action}`], suggestedMaxUses: 8,
-            applicationScope: { application: { token: 'app', snapshot_id: 'apps', object_kind: 'application', expires_at: '2026-09-11T03:10:00Z' }, application_name: 'Calendar', actions: ['invoke', action] },
+            applicationScope: { application: { token: 'app', snapshot_id: 'apps', object_kind: 'application' }, application_name: 'Calendar', actions: ['invoke', action] },
         })]);
         render(<AgentPermissionRequest request={value} canDecide onDecide={onDecide} />);
         expect(screen.getByTestId('application-ui-scope')).toBeInTheDocument();
@@ -146,7 +146,7 @@ describe('shared permission review', () => {
         const onDecide = vi.fn().mockResolvedValue(true);
         const value = request([item({ itemId: 'app', toolName: 'send_background_input', expectedEffect: 'mutate_application',
             resourceScope: ['ui_application:sha256:opaque'], operationScope: ['background_input:click', 'background_input:type_text'], suggestedMaxUses: 8,
-            applicationScope: { application: { token: 'app', snapshot_id: 'apps', object_kind: 'application', expires_at: '2026-09-11T03:10:00Z' }, application_name: 'Calendar', actions: ['click', 'type_text'] },
+            applicationScope: { application: { token: 'app', snapshot_id: 'apps', object_kind: 'application' }, application_name: 'Calendar', actions: ['click', 'type_text'] },
         })]);
         render(<AgentPermissionRequest request={value} canDecide onDecide={onDecide} />);
         expect(screen.getByTestId('application-ui-scope')).toBeInTheDocument();
@@ -178,7 +178,7 @@ describe('shared permission review', () => {
     it('discloses and selects action reads while allowing explicit read denial', () => {
         const onDecide = vi.fn().mockResolvedValue(true);
         const value = request([
-            item({ itemId: 'action', toolName: 'execute_ui_actions', expectedEffect: 'mutate_application', suggestedMaxUses: 1, applicationScope: { application: { token: 'app', snapshot_id: 'apps', object_kind: 'application', expires_at: '2026-09-11T03:10:00Z' }, application_name: 'Calendar', actions: ['invoke'] } }),
+            item({ itemId: 'action', toolName: 'execute_ui_actions', expectedEffect: 'mutate_application', suggestedMaxUses: 1, applicationScope: { application: { token: 'app', snapshot_id: 'apps', object_kind: 'application' }, application_name: 'Calendar', actions: ['invoke'] } }),
             item({ itemId: 'included-inspect_desktop_session', toolName: 'inspect_desktop_session', suggestedMaxUses: 16 }),
             item({ itemId: 'included-inspect_desktop_ui', toolName: 'inspect_desktop_ui', suggestedMaxUses: 16 }),
         ]);

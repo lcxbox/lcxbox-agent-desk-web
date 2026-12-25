@@ -13,7 +13,6 @@ fn reference() -> ObjectRef {
         token: "original".into(),
         snapshot_id: "snapshot".into(),
         object_kind: ObjectKind::File,
-        expires_at: "2026-09-01T00:00:00Z".into(),
     }
 }
 fn limit(bytes: u64, items: u32) -> CapabilityGrantLimits {
@@ -176,7 +175,6 @@ fn desktop_ui_limits_narrow_request_and_count_returned_nodes() {
     let node = UiNodeProjection {
         location: Default::default(),
         application_state: None,
-        element_id: None,
         collapsed_children: 0,
         ancestor_path: Vec::new(),
         native_id: None,
@@ -203,7 +201,6 @@ fn desktop_ui_limits_narrow_request_and_count_returned_nodes() {
         retirements: vec![],
         application_token: None,
         wait: None,
-        snapshot_id: "snapshot".into(),
         adapter: ComputerUseAdapterRef {
             kind: ComputerUseAdapterKind::MacosAccessibility,
             version: "1".into(),
@@ -524,7 +521,6 @@ fn exact_ui_read_checks_identity_and_distinguishes_filtered_empty() {
     let mut node = UiNodeProjection {
         location: Default::default(),
         application_state: None,
-        element_id: None,
         collapsed_children: 0,
         ancestor_path: Vec::new(),
         native_id: None,
@@ -551,7 +547,6 @@ fn exact_ui_read_checks_identity_and_distinguishes_filtered_empty() {
         retirements: vec![],
         application_token: None,
         wait: None,
-        snapshot_id: "snapshot".into(),
         adapter: ComputerUseAdapterRef {
             kind: ComputerUseAdapterKind::MacosAccessibility,
             version: "1".into(),
@@ -565,7 +560,6 @@ fn exact_ui_read_checks_identity_and_distinguishes_filtered_empty() {
         truncated: false,
     };
 
-    node.element_id = Some("known".into());
     node.object_ref.token = "known".into();
     let valid = |req: &ToolCall, tree| {
         validate_output(
@@ -614,7 +608,7 @@ fn exact_ui_read_checks_identity_and_distinguishes_filtered_empty() {
             1 => candidate.nodes[0].enabled = Disabled,
             2 => candidate.nodes[0].enabled = Unknown,
             3 => candidate.nodes[0].enabled = Unsupported,
-            4 => candidate.nodes[0].element_id = None,
+            4 => candidate.nodes[0].object_ref.token = String::new(),
             5 => candidate.nodes[0].object_ref.object_kind = ObjectKind::Window,
             6 => candidate.nodes[0].parent_index = Some(0),
             7 => candidate.nodes.push(node.clone()),
@@ -628,12 +622,11 @@ fn exact_ui_read_checks_identity_and_distinguishes_filtered_empty() {
             (change == 0).then_some(UiWaitStatus::Matched)
         );
     }
-    for change in 0..4 {
+    for change in 0..3 {
         let mut wrong = tree.clone();
         match change {
             0 => wrong.nodes[0].object_ref.token = "other".into(),
-            1 => wrong.nodes[0].element_id = Some("other".into()),
-            2 => wrong.nodes[0].parent_index = Some(0),
+            1 => wrong.nodes[0].parent_index = Some(0),
             _ => wrong.nodes.push(node.clone()),
         }
         assert!(!valid(&request, wrong));
@@ -652,7 +645,6 @@ fn ui_context_uses_spare_grant_items_and_never_substitutes_for_an_exact_hit() {
     let focus = UiNodeProjection {
         location: Default::default(),
         application_state: None,
-        element_id: Some("title".into()),
         collapsed_children: 0,
         ancestor_path: vec![],
         native_id: None,
@@ -680,7 +672,6 @@ fn ui_context_uses_spare_grant_items_and_never_substitutes_for_an_exact_hit() {
         retirements: vec![],
         application_token: Some("app".into()),
         wait: None,
-        snapshot_id: "read".into(),
         adapter: ComputerUseAdapterRef {
             kind: ComputerUseAdapterKind::MacosAccessibility,
             version: "1".into(),
@@ -718,7 +709,6 @@ fn ui_context_uses_spare_grant_items_and_never_substitutes_for_an_exact_hit() {
     let mut windows = ui.clone();
     let mut sibling = focus.clone();
     sibling.object_ref.token = "save".into();
-    sibling.element_id = Some("save".into());
     sibling.focused = None;
     sibling.text_selection = None;
     sibling.editable = None;

@@ -79,7 +79,6 @@ mod tests {
                 token: "directory".into(),
                 snapshot_id: "snapshot".into(),
                 object_kind: ObjectKind::Directory,
-                expires_at: "2099-01-01T00:00:00Z".into(),
             },
             native_file_name: "copy".into(),
         };
@@ -153,7 +152,6 @@ mod tests {
                 token: "target".into(),
                 snapshot_id: "snapshot".into(),
                 object_kind: ObjectKind::UiElement,
-                expires_at: String::new(),
             },
             action,
             before_summary: "before".into(),
@@ -192,7 +190,6 @@ mod tests {
             token: "app".into(),
             snapshot_id: "native".into(),
             object_kind: ObjectKind::Application,
-            expires_at: String::new(),
         };
         let ui = || ComputerActionKind::UiInApplication {
             application: application.clone(),
@@ -215,7 +212,6 @@ mod tests {
                 token: "directory".into(),
                 snapshot_id: "snapshot".into(),
                 object_kind: ObjectKind::Directory,
-                expires_at: "2099-01-01T00:00:00Z".into(),
             },
             native_file_name: "copy".into(),
         };

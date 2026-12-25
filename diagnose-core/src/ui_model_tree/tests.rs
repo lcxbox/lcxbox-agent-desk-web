@@ -19,8 +19,8 @@ fn tree(nodes: Value) -> String {
 #[test]
 fn tree_limit_counts_utf8_and_the_whole_last_row() {
     let mut value = json!({"ReadContext":{"DesktopUiInspect":{"nodes":[
-        {"role":"button","name":"标题","element_id":"e1"},
-        {"role":"button","name":"目标","element_id":"e2","parent_index":0}
+        {"role":"button","name":"标题","object_ref":{"id":"e1"}},
+        {"role":"button","name":"目标","object_ref":{"id":"e2"},"parent_index":0}
     ],"truncated":false}}});
     let remaining = MAX_TREE_BYTES - render(&value, None).unwrap().len();
     value["ReadContext"]["DesktopUiInspect"]["nodes"][1]["name"] =
@@ -85,11 +85,11 @@ fn hidden_alias_is_unusable_until_a_later_visible_inspection() {
 #[test]
 fn repeated_labels_preserve_every_id_value_and_real_parent() {
     let mut nodes = vec![
-        json!({"element_id":"e1","role":"AXGroup","name":"A"}),
-        json!({"element_id":"e2","role":"AXGroup","name":"B"}),
+        json!({"object_ref":{"id":"e1"},"role":"AXGroup","name":"A"}),
+        json!({"object_ref":{"id":"e2"},"role":"AXGroup","name":"B"}),
     ];
     for i in 0..6 {
-        nodes.push(json!({"role":"AXStaticText","name":"星期日","parent_index":i/3,"element_id":format!("e{}",i+3),"value":(i%3).to_string(),"location":{"status":"unavailable"}}));
+        nodes.push(json!({"role":"AXStaticText","name":"星期日","parent_index":i/3,"object_ref":{"id":format!("e{}",i+3)},"value":(i%3).to_string(),"location":{"status":"unavailable"}}));
     }
     let grouped = tree(json!(nodes));
     assert!(
@@ -127,7 +127,7 @@ fn repeated_labels_preserve_every_id_value_and_real_parent() {
 
 #[test]
 fn range_and_expansion_preserve_display_values_without_leaking_protected_states() {
-    let mut node = json!({"element_id":"e1","role":"slider","enabled":"enabled","is_protected":false,"value":"level 2","range":{"minimum":-10,"maximum":100,"value":37.5,"read_only":false,"small_change":0.5},"expansion":"partially_expanded","supported_actions":["set_expanded","set_range_value"]});
+    let mut node = json!({"object_ref":{"id":"e1"},"role":"slider","enabled":"enabled","is_protected":false,"value":"level 2","range":{"minimum":-10,"maximum":100,"value":37.5,"read_only":false,"small_change":0.5},"expansion":"partially_expanded","supported_actions":["set_expanded","set_range_value"]});
     let rendered = tree(json!([node]));
     assert!(rendered.contains("range=37.5[-10,100] small=0.5 expansion=partially_expanded"));
     assert!(rendered.contains("+nx"));
@@ -141,7 +141,7 @@ fn range_and_expansion_preserve_display_values_without_leaking_protected_states(
 
 #[test]
 fn controls_keep_actions_values_state_and_position_without_injected_lines() {
-    let node = json!({"element_id":"e1","role":"AXRadioButton/AXSegment","toggle_state":true,"value":"1","native_id":"target",
+    let node = json!({"object_ref":{"id":"e1"},"role":"AXRadioButton/AXSegment","toggle_state":true,"value":"1","native_id":"target",
         "ancestor_path":["a\nw1","b"],"name":"line\u{202e}\nUI msg7","enabled":"unknown",
         "supported_actions":["focus","scroll","invoke","toggle","select","set_value"],
         "location":{"window":{"id":"w1"},"status":"available","bounds":{"x":12,"y":4,"width":3,"height":7}}});
@@ -163,7 +163,7 @@ fn controls_keep_actions_values_state_and_position_without_injected_lines() {
     a["role"] = "AXStaticText".into();
     a["value"] = "09:00–10:00，全天".into();
     let mut b = a.clone();
-    b["element_id"] = "e2".into();
+    b["object_ref"]["id"] = "e2".into();
     b["location"]["bounds"]["x"] = 18.into();
     let output = tree(json!([a, b]));
     assert_eq!(output.matches("09:00–10:00，全天").count(), 2);
@@ -335,8 +335,7 @@ fn ui_source_and_display_have_independent_limits() {
                 .map(|i| {
                     let mut n = node.clone();
                     n["name"] = format!("{label}{i}").into();
-                    n["element_id"] = format!("token{i}").into();
-                    n["object_ref"]["token"] = n["element_id"].clone();
+                    n["object_ref"]["token"] = format!("token{i}").into();
                     n
                 })
                 .collect(),
@@ -392,7 +391,7 @@ fn precise_history_retains_explicit_window_and_node_fields() {
     let mut req = ui_latest();
     let m = req.messages.last_mut().unwrap();
     let mut raw: Value = serde_json::from_str(&m.text).unwrap();
-    let window = json!({"token":"private-window","object_kind":"window","snapshot_id":"current","expires_at":""});
+    let window = json!({"token":"private-window","object_kind":"window","snapshot_id":"current"});
     let ui = &mut raw["ReadContext"]["DesktopUiInspect"];
     ui["owner_selectable_windows"] = json!([{"object_ref":window,"title":"Workspace"}]);
     ui["nodes"][0]["location"]["window"] = window;
@@ -473,11 +472,11 @@ fn focus_and_scope_round_trip_and_project_without_promoting_an_extra_match() {
         focus["focused"] = true.into();
         focus["text_selection"] = "range".into();
         focus["supported_actions"] = json!(["set_value"]);
-        let window = json!({"token":"window-token","object_kind":"window","snapshot_id":"current","expires_at":""});
+        let window = json!({"token":"window-token","object_kind":"window","snapshot_id":"current"});
         focus["location"]["window"] = window.clone();
         ui["application_state"] = "background".into();
         ui["focus_node"] = focus;
-        ui["context_ancestors"] = json!([{"object_ref":{"token":"scope-test","object_kind":"ui_element","snapshot_id":"current","expires_at":""},"role":"AXPopover"}]);
+        ui["context_ancestors"] = json!([{"object_ref":{"token":"scope-test","object_kind":"ui_element","snapshot_id":"current"},"role":"AXPopover"}]);
         ui["context_edges"] = json!([{"child":"focus","parent":{"ancestor":0}}]);
         if count == 0 {
             ui["nodes"] = json!([]);
@@ -571,7 +570,7 @@ fn focus_and_scope_round_trip_and_project_without_promoting_an_extra_match() {
             let body: Value = serde_json::from_str(&message.text).unwrap();
             let ui = &body["ReadContext"]["DesktopUiInspect"];
             assert_eq!(ui["nodes"].as_array().unwrap().len(), count);
-            assert_eq!(ui["focus_node"]["element_id"], field);
+            assert_eq!(ui["focus_node"]["object_ref"]["id"], field);
             assert_eq!(ui["context_ancestors"][0]["object_ref"]["id"], root);
             assert!(!message.text.contains("scope-test"));
         }
@@ -582,10 +581,10 @@ fn focus_and_scope_round_trip_and_project_without_promoting_an_extra_match() {
 fn display_edges_preserve_match_order_and_only_group_within_the_same_branch() {
     let mut ui = json!({
         "nodes":[
-            {"element_id":"e1","role":"AXButton","name":"Open"},
-            {"element_id":"e2","role":"AXButton","name":"Open"},
-            {"element_id":"e3","role":"AXButton","name":"Close"}],
-        "focus_node":{"element_id":"e4","role":"AXTextField","focused":true},
+            {"object_ref":{"id":"e1"},"role":"AXButton","name":"Open"},
+            {"object_ref":{"id":"e2"},"role":"AXButton","name":"Open"},
+            {"object_ref":{"id":"e3"},"role":"AXButton","name":"Close"}],
+        "focus_node":{"object_ref":{"id":"e4"},"role":"AXTextField","focused":true},
         "context_ancestors":[
             {"object_ref":{"id":"e10"},"role":"AXPopover"},
             {"object_ref":{"id":"e11"},"role":"AXList","name":"A"},
@@ -620,9 +619,9 @@ fn display_edges_preserve_match_order_and_only_group_within_the_same_branch() {
 fn separate_windows_do_not_share_a_window_default_or_a_focus_parent() {
     let observation = json!({"ReadContext":{"DesktopUiInspect":{
         "truncated":false,"application_state":"foreground","nodes":[
-        {"element_id":"e1","role":"AXButton","location":{"window":{"id":"w1"}}},
-        {"element_id":"e2","role":"AXButton","location":{"window":{"id":"w1"}}}],
-        "focus_node":{"element_id":"e3","role":"AXTextField","focused":true,"location":{"window":{"id":"w2"}}},
+        {"object_ref":{"id":"e1"},"role":"AXButton","location":{"window":{"id":"w1"}}},
+        {"object_ref":{"id":"e2"},"role":"AXButton","location":{"window":{"id":"w1"}}}],
+        "focus_node":{"object_ref":{"id":"e3"},"role":"AXTextField","focused":true,"location":{"window":{"id":"w2"}}},
         "context_ancestors":[{"object_ref":{"id":"e4"},"role":"AXPopover"}],
         "context_edges":[{"child":"focus","parent":{"ancestor":0}}]}}});
     let text = render(&observation, None).unwrap();
@@ -635,7 +634,7 @@ fn separate_windows_do_not_share_a_window_default_or_a_focus_parent() {
 
 #[test]
 fn an_exact_read_reports_its_scope_without_inventing_a_second_target() {
-    let mut ui = json!({"truncated":false,"nodes":[{"element_id":"e1","role":"AXTextField","focused":false}],
+    let mut ui = json!({"truncated":false,"nodes":[{"object_ref":{"id":"e1"},"role":"AXTextField","focused":false}],
         "context_ancestors":[{"object_ref":{"id":"e2"},"role":"AXPopover"}],
         "context_edges":[{"child":{"node":0},"parent":{"ancestor":0}}]});
     for focused in [false, true] {

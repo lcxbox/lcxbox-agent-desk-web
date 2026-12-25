@@ -58,9 +58,6 @@ fn directory() -> ObjectRef {
         token: "opaque-directory".into(),
         snapshot_id: "directory-snapshot".into(),
         object_kind: ObjectKind::Directory,
-        expires_at: desk_utils::datetime::rfc3339(
-            jiff::Timestamp::from_millisecond((NOW + 60_000) as i64).unwrap(),
-        ),
     }
 }
 
@@ -254,9 +251,6 @@ fn document_conversion_binds_both_resources_and_the_earliest_expiry_on_both_host
     let mut source = directory();
     source.object_kind = ObjectKind::File;
     source.token = "source-file".into();
-    source.expires_at = desk_utils::datetime::rfc3339(
-        jiff::Timestamp::from_millisecond((NOW + 30_000) as i64).unwrap(),
-    );
     let action = call(
         "convert_document",
         json!({"source":{"kind":"artifact_result", "file_result_call_id":"observed-source"}, "output_name":"converted.pdf", "conversion":{"kind":"markdown_to_pdf"}}),
@@ -303,7 +297,7 @@ fn document_conversion_binds_both_resources_and_the_earliest_expiry_on_both_host
             explicit_plan.canonical_input_json()
         );
         assert_eq!(plan.resource_scope().len(), 2);
-        assert_eq!(plan.valid_until_unix_ms(), NOW + 30_000);
+        assert_eq!(plan.valid_until_unix_ms(), u64::MAX);
         assert_eq!(
             plan.resource_scope(),
             fresh_object_resource_scope(&[source.clone(), directory()])
@@ -324,13 +318,11 @@ fn document_conversion_binds_both_resources_and_the_earliest_expiry_on_both_host
                 &directory(),
                 NOW + 30_001
             )
-            .is_err()
+            .is_ok()
         );
 
-        let mut concrete = source.clone();
-        concrete.expires_at.clear();
-        let mut parent = directory();
-        parent.expires_at.clear();
+        let concrete = source.clone();
+        let parent = directory();
         let after_wait = |source: &ObjectRef, parent: &ObjectRef| {
             ArtifactCallPreflight::build_document(
                 &registry,
@@ -345,10 +337,5 @@ fn document_conversion_binds_both_resources_and_the_earliest_expiry_on_both_host
         let plan = after_wait(&concrete, &parent).unwrap();
         assert_eq!(plan.resource_scope().len(), 2);
         assert_eq!(plan.valid_until_unix_ms(), u64::MAX);
-        parent.expires_at = "bad".into();
-        assert!(after_wait(&concrete, &parent).is_err());
-        parent.expires_at.clear();
-        concrete.expires_at = "bad".into();
-        assert!(after_wait(&concrete, &parent).is_err());
     }
 }

@@ -237,7 +237,6 @@ impl Fixture {
             token: "selected-browser".into(),
             snapshot_id: "snapshot-1".into(),
             object_kind: ObjectKind::BrowserSurface,
-            expires_at: expires_at.clone(),
         };
         let call_id =
             desk_diagnose_core::native_ids::background_action("run-1", &turn_id, &call.id);

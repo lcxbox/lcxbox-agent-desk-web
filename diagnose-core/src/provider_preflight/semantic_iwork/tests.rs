@@ -85,7 +85,6 @@ fn reference(kind: ObjectKind) -> ObjectRef {
         token: "opaque-original".into(),
         snapshot_id: "snapshot-original".into(),
         object_kind: kind,
-        expires_at: "2026-08-31T00:02:00Z".into(),
     }
 }
 
@@ -102,7 +101,6 @@ fn original(read_tool: &str, object_ref: ObjectRef) -> ReadContextSelection {
             tool_name: read_tool.into(),
             object_ref,
             interactive_session_incarnation: "501:worker-1:7".into(),
-            readiness_expires_at_unix_ms: 1_788_134_460_000,
         }],
     }
 }
@@ -196,18 +194,11 @@ fn derived_reference(kind: ObjectKind) -> ObjectRef {
         token: "opaque-derived".into(),
         snapshot_id: "worker-1:7:272".into(),
         object_kind: kind,
-        expires_at: "2026-08-31T00:05:00Z".into(),
     }
 }
 
-fn envelope(id: &str, reference: &ObjectRef) -> DataEnvelope {
-    let expires_at_unix_ms = if reference.object_kind.is_lifecycle_bound() {
-        u64::MAX
-    } else {
-        desk_utils::datetime::parse_rfc3339(&reference.expires_at)
-            .map(desk_utils::datetime::unix_millis)
-            .unwrap() as u64
-    };
+fn envelope(id: &str, _reference: &ObjectRef) -> DataEnvelope {
+    let expires_at_unix_ms = u64::MAX;
     let destination = DestinationIdentity::Model {
         connection_id: "gateway".into(),
         connection_revision: 1,
@@ -371,7 +362,7 @@ fn live_iwork_calls_accept_fresh_read_target_from_same_worker_incarnation() {
     )
     .unwrap();
     assert_eq!(preflight.target(), &derived);
-    assert_eq!(preflight.valid_until_unix_ms(), 1_788_134_700_000);
+    assert_eq!(preflight.valid_until_unix_ms(), u64::MAX);
     assert_eq!(
         preflight.resource_scope(),
         fresh_object_resource_scope(&[derived])
@@ -382,8 +373,7 @@ fn live_iwork_calls_accept_fresh_read_target_from_same_worker_incarnation() {
 fn fresh_read_target_outlives_original_short_readiness_lease() {
     let frozen = reference(ObjectKind::Slide);
     let derived = derived_reference(ObjectKind::Slide);
-    let mut selection = original("inspect_live_presentation", frozen);
-    selection.live_targets[0].readiness_expires_at_unix_ms = NOW - 1;
+    let selection = original("inspect_live_presentation", frozen);
     let call = ToolCall {
         id: "call-keynote-after-approval-delay".into(),
         name: "patch_live_presentation_slide".into(),
@@ -405,14 +395,14 @@ fn fresh_read_target_outlives_original_short_readiness_lease() {
     .unwrap();
 
     assert_eq!(preflight.target(), &derived);
-    assert_eq!(preflight.valid_until_unix_ms(), 1_788_134_700_000);
+    assert_eq!(preflight.valid_until_unix_ms(), u64::MAX);
 }
 
 #[test]
-fn original_live_target_still_expires_with_original_readiness_lease() {
+fn original_live_target_expires_with_selection_deadline() {
     let frozen = reference(ObjectKind::Slide);
     let mut selection = original("inspect_live_presentation", frozen.clone());
-    selection.live_targets[0].readiness_expires_at_unix_ms = NOW - 1;
+    selection.expires_at = Some("2026-08-31T00:00:00Z".into());
     let call = ToolCall {
         id: "call-keynote-stale-original".into(),
         name: "patch_live_presentation_slide".into(),
@@ -440,7 +430,7 @@ fn original_live_target_still_expires_with_original_readiness_lease() {
 fn live_iwork_calls_reject_untrusted_derived_targets() {
     let frozen = reference(ObjectKind::Slide);
     let base = derived_reference(ObjectKind::Slide);
-    for changed in 0..6 {
+    for changed in 0..5 {
         let mut target = base.clone();
         match changed {
             0 => target.snapshot_id = "other-worker:7:272".into(),
@@ -448,7 +438,6 @@ fn live_iwork_calls_reject_untrusted_derived_targets() {
             2 => target.object_kind = ObjectKind::Document,
             3 => target.token.clear(),
             4 => target.token = "x".repeat(4097),
-            5 => target.expires_at = "2026-08-31T00:05:02Z".into(),
             _ => unreachable!(),
         }
         let call = ToolCall {
@@ -749,8 +738,7 @@ fn file_copy_calls_require_the_exact_selected_file_and_directory() {
 #[test]
 fn observed_slide_survives_a_long_wait_but_never_extends_input_scope() {
     let mut selection = original("inspect_live_presentation", reference(ObjectKind::Slide));
-    let mut target = derived_reference(ObjectKind::Slide);
-    target.expires_at.clear();
+    let target = derived_reference(ObjectKind::Slide);
     let call = ToolCall {
         id: "observed-slide".into(),
         name: "patch_live_presentation_slide".into(),

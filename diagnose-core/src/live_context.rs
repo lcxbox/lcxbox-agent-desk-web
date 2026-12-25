@@ -208,33 +208,11 @@ pub fn build_live_context(
             }) {
                 Some(reference)
                     if reference.object_ref.object_kind
-                        == desk_agent_protocol::computer_use::ObjectKind::BrowserSurface
-                        && reference.object_ref.expires_at.is_empty() =>
+                        == desk_agent_protocol::computer_use::ObjectKind::BrowserSurface =>
                 {
                     readiness_expires_at_unix_ms
                 }
-                Some(reference) if reference.object_ref.object_kind.is_lifecycle_bound() => {
-                    u64::MAX
-                }
-                Some(reference) => {
-                    let expiry =
-                        desk_utils::datetime::parse_rfc3339(&reference.object_ref.expires_at)
-                            .map(desk_utils::datetime::unix_millis)
-                            .map_err(|_| invalid("invalid selected context reference expiry"))?;
-                    let expiry = u64::try_from(expiry).map_err(|_| {
-                        invalid("selected context reference expiry predates Unix epoch")
-                    })?;
-                    if expiry <= now_unix_ms {
-                        return Err(invalid("selected context reference expired"));
-                    }
-                    if crate::input_read_context::live_read::target_kind(&capability.wire.tool_name)
-                        .is_some()
-                    {
-                        u64::MAX
-                    } else {
-                        expiry
-                    }
-                }
+                Some(_) => u64::MAX,
                 None => readiness_expires_at_unix_ms,
             }
         };

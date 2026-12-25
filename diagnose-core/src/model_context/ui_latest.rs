@@ -53,7 +53,10 @@ fn scope(
     let application = ui.application_token.as_ref()?;
     let mut ids = HashSet::new();
     for (i, node) in ui.nodes.iter().enumerate() {
-        let id = node.element_id.as_deref()?;
+        if node.object_ref.object_kind != desk_agent_protocol::computer_use::ObjectKind::UiElement {
+            return None;
+        }
+        let id = node.object_ref.token.as_str();
         if id.is_empty()
             || !ids.insert(id)
             || &node.object_ref.snapshot_id != desktop

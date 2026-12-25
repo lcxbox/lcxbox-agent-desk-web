@@ -53,7 +53,6 @@ fn readiness() -> ComputerUseReadiness {
                     token: format!("token-{name}"),
                     snapshot_id: "snapshot-1".into(),
                     object_kind: target_kind(name).unwrap().1,
-                    expires_at: "2026-08-31T00:02:00Z".into(),
                 },
             })
             .collect(),
@@ -159,10 +158,10 @@ fn fresh_readiness_does_not_extend_the_original_deadline() {
     current.revision += 1;
     current.expires_at = "2026-08-31T00:03:00Z".into();
     validate_current(&selection, "device", Some(&current), now()).unwrap();
-    let deadline = millis("2026-08-31T00:02:00Z").unwrap();
+    let deadline = millis("2026-08-31T00:03:00Z").unwrap();
     assert_eq!(
         expiry(&selection, &selection.live_targets[0]).unwrap(),
-        deadline
+        u64::MAX
     );
     assert!(validate_current(&selection, "device", Some(&current), deadline).is_err());
     let mut shorter = selection.clone();
@@ -180,17 +179,8 @@ fn fresh_readiness_does_not_extend_the_original_deadline() {
 }
 
 #[test]
-fn capture_uses_object_reference_deadline_not_short_heartbeat_lease() {
+fn capture_validates_against_current_readiness_without_object_expiry() {
     let selection = captured();
-    let captured_target = &selection.live_targets[0];
-
-    assert_eq!(
-        captured_target.readiness_expires_at_unix_ms,
-        millis(&captured_target.object_ref.expires_at).unwrap()
-    );
-    assert!(
-        captured_target.readiness_expires_at_unix_ms > millis(&readiness().expires_at).unwrap()
-    );
     assert!(
         target(
             &selection,
@@ -232,7 +222,6 @@ fn rotated_current_reference_is_accepted_with_same_incarnation_kind_and_ready_ca
     current.revision += 1;
     current.context_references[0].object_ref.token = "rotated-token".into();
     current.context_references[0].object_ref.snapshot_id = "rotated-snapshot".into();
-    current.context_references[0].object_ref.expires_at = "2026-08-31T00:03:00Z".into();
     validate_current(&selection, "device", Some(&current), now()).unwrap();
     assert_eq!(
         target(&selection, "device", TOOLS[0], now())
@@ -244,7 +233,7 @@ fn rotated_current_reference_is_accepted_with_same_incarnation_kind_and_ready_ca
 
 #[test]
 fn invalid_duplicate_unknown_or_unselected_targets_never_validate() {
-    for variant in 0..8 {
+    for variant in 0..7 {
         let mut selection = captured();
         match variant {
             0 => selection.live_targets.swap(0, 1),
@@ -258,7 +247,6 @@ fn invalid_duplicate_unknown_or_unselected_targets_never_validate() {
             4 => selection.live_targets[0].object_ref.object_kind = ObjectKind::File,
             5 => selection.live_targets[0].object_ref.token = " ".into(),
             6 => selection.live_targets[0].interactive_session_incarnation = "x".repeat(4097),
-            7 => selection.live_targets[0].object_ref.expires_at = "invalid".into(),
             _ => unreachable!(),
         }
         assert!(selection.validate().is_err(), "variant {variant}");
@@ -284,10 +272,10 @@ fn an_input_without_live_targets_cannot_authorize_a_live_tool() {
 }
 
 #[test]
-fn object_deadline_is_independent_of_readiness_deadline() {
-    let mut current = readiness();
-    current.context_references[0].object_ref.expires_at = "2026-08-31T00:00:20Z".into();
+fn selection_deadline_is_independent_of_readiness_deadline() {
+    let current = readiness();
     let mut selection = selection(&[TOOLS[0]]);
+    selection.expires_at = Some("2026-08-31T00:00:20Z".into());
     selection.live_targets = capture(&selection, "device", Some(&current), now()).unwrap();
     let deadline = millis("2026-08-31T00:00:20Z").unwrap();
     validate_current(&selection, "device", Some(&current), deadline - 1).unwrap();
@@ -806,11 +794,10 @@ fn current_session_may_validate_an_observed_object_but_cannot_reopen_an_expired_
     current.observed_at = "2026-08-31T01:00:00Z".into();
     current.expires_at = "2026-08-31T01:01:00Z".into();
     let later = millis(&current.observed_at).unwrap() + 1;
-    current.context_references[0].object_ref.expires_at = "2026-08-31T01:05:00Z".into();
     validate_session_binding(&input, "device", Some(&current), later).unwrap();
+    input.expires_at = Some(current.observed_at.clone());
     assert!(validate_current(&input, "device", Some(&current), later).is_err());
     assert!(target(&input, "device", "inspect_live_document", later).is_err());
-    input.expires_at = Some(current.observed_at.clone());
     assert!(validate_session_binding(&input, "device", Some(&current), later).is_err());
     input.expires_at = None;
     current.interactive_session_incarnation.push('x');

@@ -1290,9 +1290,7 @@ impl ResultFileRead {
         }
         // The new read has its own dispatch deadline. The original receipt must
         // still be usable, but cannot extend the lifetime of the new observation.
-        let expiry = crate::object_lifetime::current_until(&evidence.reference, now)
-            .ok_or_else(unavailable)?;
-        let valid_until_unix_ms = expiry.min(now.saturating_add(120_000));
+        let valid_until_unix_ms = now.saturating_add(120_000);
         if now == 0 || now >= valid_until_unix_ms {
             return Err(unavailable());
         }
@@ -1937,10 +1935,7 @@ impl TextMutationPreflight {
             return Err(unavailable());
         }
         action.validate_text_mutation().map_err(|_| unavailable())?;
-        let expiry = |reference: &ObjectRef| {
-            crate::object_lifetime::current_until(reference, now_unix_ms).ok_or_else(unavailable)
-        };
-        let valid_until_unix_ms = expiry(&directory)?.min(expiry(&evidence.reference)?);
+        let valid_until_unix_ms = u64::MAX;
         Ok(Self {
             capability: capability.clone(),
             provider_id: provider.wire.provider_id.clone(),
@@ -1976,7 +1971,6 @@ mod tests {
             token: "root".into(),
             snapshot_id: "root-snapshot".into(),
             object_kind: ObjectKind::Directory,
-            expires_at: String::new(),
         }
     }
 
@@ -2029,7 +2023,6 @@ mod tests {
                     token: "file".into(),
                     snapshot_id: "file-snapshot".into(),
                     object_kind: ObjectKind::File,
-                    expires_at: "2099-01-01T00:00:00Z".into(),
                 },
                 relative_path: None,
                 display_name: "notes.txt".into(),
@@ -2215,7 +2208,6 @@ mod tests {
             file: ObjectRef {
                 token: "file".into(),
                 snapshot_id: "snapshot".into(),
-                expires_at: "2099-01-01T00:00:00Z".into(),
                 object_kind: ObjectKind::File,
             },
             relative_path: None,

@@ -4752,7 +4752,6 @@ pub(crate) mod tests {
             token: "original".into(),
             snapshot_id: "worker".into(),
             object_kind: ObjectKind::TerminalOutput,
-            expires_at: "2026-09-01T00:00:00Z".into(),
         };
         let now = params
             .created_at
@@ -4794,7 +4793,7 @@ pub(crate) mod tests {
             .unwrap();
         assert!(!parallel.newly_appended);
         assert_eq!(first.input_revision, parallel.input_revision);
-        params.read_context.as_mut().unwrap().terminal_outputs[0].expires_at_unix_ms += 1;
+        params.read_context.as_mut().unwrap().terminal_outputs[0].expires_at_unix_ms -= 1;
         assert!(
             store
                 .append_user_goal(&params, start.clone())
@@ -4807,7 +4806,7 @@ pub(crate) mod tests {
             .parse::<jiff::Timestamp>()
             .unwrap()
             .as_millisecond() as u64;
-        assert!(!selection.terminal_outputs[0].is_active_at(later));
+        assert!(selection.terminal_outputs[0].is_active_at(later));
         let changed = ObjectRef {
             token: "changed".into(),
             ..reference.clone()

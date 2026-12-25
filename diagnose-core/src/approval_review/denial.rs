@@ -197,8 +197,8 @@ mod tests {
     use super::*;
 
     fn press(name: &str, window: &str, modifiers: &[&str]) -> Value {
-        json!({"application":{"token":"a","object_kind":"application","snapshot_id":"worker-1","expires_at":""},
-        "target":{"token":window,"object_kind":"window","snapshot_id":"worker-1","expires_at":""},
+        json!({"application":{"token":"a","object_kind":"application","snapshot_id":"worker-1"},
+        "target":{"token":window,"object_kind":"window","snapshot_id":"worker-1"},
         "action":{"kind":"key_press","key":name,"modifiers":modifiers}})
     }
     fn keys(mut steps: Vec<Value>) -> DenialKeys {
@@ -262,7 +262,7 @@ mod tests {
         ] {
             candidate.tool_name = tool.into();
             let version = |id: &str| {
-                json!({"exact_input":{"target":{"object_kind":kind,"snapshot_id":id,"token":"object","expires_at":""}}}).to_string()
+                json!({"exact_input":{"target":{"object_kind":kind,"snapshot_id":id,"token":"object"}}}).to_string()
             };
             candidate.action_json = version("old");
             let first = identity(&candidate);
@@ -307,7 +307,7 @@ mod tests {
     fn ui_denial_keys_distinguish_actions_and_merge_equivalent_application_scopes() {
         let mut candidate = super::super::tests::candidate();
         candidate.tool_name = "execute_ui_actions".into();
-        let app = json!({"token":"a","object_kind":"application","snapshot_id":"worker-1","expires_at":""});
+        let app = json!({"token":"a","object_kind":"application","snapshot_id":"worker-1"});
         let identity = |candidate: &ApprovalReviewCandidate| {
             DenialKeys::from_action(candidate, "turn", "device")
         };
@@ -325,7 +325,7 @@ mod tests {
         assert_ne!(first, identity(&candidate));
 
         candidate.input_kind = ApprovalInputKind::ConcreteCall;
-        let write = |token: &str, value: &str| json!({"application":app,"target":{"token":token,"object_kind":"ui_element","snapshot_id":"worker-1","expires_at":""},"action":{"kind":"set_value","params":{"value":value}}});
+        let write = |token: &str, value: &str| json!({"application":app,"target":{"token":token,"object_kind":"ui_element","snapshot_id":"worker-1"},"action":{"kind":"set_value","params":{"value":value}}});
         candidate.action_json = write("field", "one").to_string();
         let first = identity(&candidate);
         candidate.action_json = write("field", "two").to_string();

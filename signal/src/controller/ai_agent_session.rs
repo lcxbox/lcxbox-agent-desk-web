@@ -1625,7 +1625,6 @@ mod tests {
                             token: format!("{id}-file"),
                             snapshot_id: "snapshot".into(),
                             object_kind: ObjectKind::File,
-                            expires_at: "2099-01-01T00:00:00Z".into(),
                         },
                         file_name: "notes.txt".into(),
                         media_type: "text/plain".into(),

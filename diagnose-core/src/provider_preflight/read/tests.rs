@@ -117,9 +117,6 @@ fn live_read_authority_uses_original_targets_on_both_surfaces() {
             object_kind: crate::input_read_context::live_read::target_kind(name)
                 .unwrap()
                 .1,
-            expires_at: desk_utils::datetime::rfc3339(
-                jiff::Timestamp::from_millisecond((now + 60_000) as i64).unwrap(),
-            ),
         };
         let original = ReadContextSelection {
             external_issues: Vec::new(),
@@ -133,7 +130,6 @@ fn live_read_authority_uses_original_targets_on_both_surfaces() {
                 tool_name: name.into(),
                 object_ref: reference.clone(),
                 interactive_session_incarnation: "worker".into(),
-                readiness_expires_at_unix_ms: now + 30_000,
             }],
         };
         let binding = ObjectReadBinding {
@@ -152,7 +148,7 @@ fn live_read_authority_uses_original_targets_on_both_surfaces() {
             ProductSurface::ManagerPersonalOwner,
         ] {
             let preflight = ReadCallPreflight::build(&registry, surface, &call, &binding).unwrap();
-            assert_eq!(preflight.valid_until_unix_ms(), now + 30_000);
+            assert_eq!(preflight.valid_until_unix_ms(), now + 120_000);
             let subject = ProviderCallSubject {
                 actor_id: "7",
                 run_id: "run",
@@ -472,7 +468,6 @@ fn terminal_authority_uses_only_original_attachment_refs() {
         token: format!("original-{name}"),
         snapshot_id: "snapshot".into(),
         object_kind: ObjectKind::TerminalOutput,
-        expires_at: "2030-01-01T00:00:00Z".into(),
     };
     let mut original = ReadContextSelection {
         tool_names: vec![name.into()],
@@ -526,15 +521,8 @@ fn terminal_authority_uses_only_original_attachment_refs() {
         )
         .unwrap();
     assert_ne!(other.terminal_outputs[0].attachment_id, call.id);
-    let candidate_deadline = desk_utils::datetime::unix_millis(
-        desk_utils::datetime::parse_rfc3339(&reference.expires_at).unwrap(),
-    ) as u64;
-    assert!(original.terminal_outputs[0].is_active_at(candidate_deadline + 1));
-    assert!(
-        !original.terminal_outputs[0].is_active_at(
-            candidate_deadline + crate::input_read_context::TERMINAL_HOLD_EXTENSION_MS
-        )
-    );
+    assert_eq!(original.terminal_outputs[0].expires_at_unix_ms, u64::MAX);
+    assert!(original.terminal_outputs[0].is_active_at(u64::MAX - 1));
     let forged = ToolCall {
         id: "model-supplied".into(),
         ..call.clone()

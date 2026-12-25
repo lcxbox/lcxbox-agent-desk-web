@@ -4992,7 +4992,6 @@ mod tests {
                                     token: "dir-token".into(),
                                     snapshot_id: "worker:1".into(),
                                     object_kind: ObjectKind::Directory,
-                                    expires_at: "2030-01-01T00:00:00Z".into(),
                                 },
                             },
                             100,

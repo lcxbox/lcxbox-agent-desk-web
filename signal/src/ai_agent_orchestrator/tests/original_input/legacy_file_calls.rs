@@ -84,7 +84,7 @@ async fn legacy_file_calls_are_refused_before_approval_or_dispatch_on_signal() {
             "mutation":{"kind":"select","proposal":{"request_id":"selected-folder",
                 "requested_path":"/fixture-files","canonical_path":"/fixture-files","purpose":"Inspect my files",
                 "source":"owner_selection","directory":{"token":"fixture-dir","snapshot_id":"fixture-root",
-                "object_kind":"directory","expires_at":""}}}
+                "object_kind":"directory"}}}
         })).unwrap();
         crate::agent_session_store::SignalAgentSessionStore::new(db.clone())
             .with_client_metadata(

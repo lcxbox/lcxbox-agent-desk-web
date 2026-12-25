@@ -222,7 +222,7 @@ function ObservationCard({
                         <p className="text-xs text-muted-foreground">{t('pages.aiAgent.applicationSelectionHint')}</p>
                         <div className="flex flex-wrap gap-2">
                             {applications.map((app) => <Button key={app.objectRef.token} variant="outline" size="sm"
-                                disabled={disabled || isPending || isScheduled || Date.parse(app.objectRef.expires_at) <= Date.now()}
+                                disabled={disabled || isPending || isScheduled}
                                 onClick={() => onInspectApplication?.(app.objectRef)}>
                                 {app.name || t('pages.aiAgent.applicationUnnamed')}
                             </Button>)}

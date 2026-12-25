@@ -1236,7 +1236,6 @@ mod tests {
             token: "listing-token-1".into(),
             snapshot_id: "worker-1:7".into(),
             object_kind: ObjectKind::File,
-            expires_at: "2026-08-29T06:00:00Z".into(),
         };
         let action = BrowserAction::UploadFile {
             page: page.clone(),

@@ -289,7 +289,6 @@ async fn device_uploads_validate_client_key_register_file_scope_replay_and_reapp
                     token: format!("tok-{snap}"),
                     snapshot_id: snap.into(),
                     object_kind: ObjectKind::Directory,
-                    expires_at: String::new(),
                 },
                 files: vec![VerifiedSessionFile {
                     file_name: file_name.into(),

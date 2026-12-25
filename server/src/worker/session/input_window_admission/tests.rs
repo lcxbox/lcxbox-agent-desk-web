@@ -53,7 +53,6 @@ fn plan(expires_in: jiff::SignedDuration) -> SealedComputerActionPlan {
         token: "app".into(),
         snapshot_id: "native".into(),
         object_kind: ObjectKind::Application,
-        expires_at: String::new(),
     };
     SealedComputerActionPlan {
         schema_version: COMPUTER_USE_SCHEMA_VERSION,
@@ -378,8 +377,7 @@ async fn cold_start_requeues_the_dispatched_ui_readback_snapshot() {
     let (control, gate) = control(false);
     let broker = Arc::new(ComputerUseBroker::new());
     broker.install_input_window(Some(control.window()));
-    let mut plan = plan(jiff::SignedDuration::from_secs(30));
-    plan.actions[0].target.expires_at = plan.expires_at.clone();
+    let plan = plan(jiff::SignedDuration::from_secs(30));
     plan.validate().unwrap();
     let ui_readback = UiReadbackTuning {
         initial_delay_ms: 100,

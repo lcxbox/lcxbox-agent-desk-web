@@ -81,7 +81,7 @@ pub(crate) fn read_receipt(
         &id,
         args,
         json!({"ReadContext":{"FileContentRead":{
-            "file":{"token":id,"snapshot_id":id,"object_kind":"file","expires_at":"2099-01-01T00:00:00Z"},
+            "file":{"token":id,"snapshot_id":id,"object_kind":"file"},
             "display_name":path,"relative_path":path,"content_utf8":content,
             "byte_len":bytes,"sha256":digest,"total_lines":lines,"start_line":start,"end_line":end,"truncated":false,"next_start_byte":null,"matches":[]
         }}}),
@@ -132,7 +132,6 @@ pub fn overlapping_reads() -> ModelRequest {
             object_kind: ObjectKind::Directory,
             token: "dir".into(),
             snapshot_id: "directory".into(),
-            expires_at: String::new(),
         },
     );
     let text = (1..=180)
@@ -184,7 +183,7 @@ pub fn ui_latest() -> ModelRequest {
             json!({"ReadContext":{"DesktopUiInspect":{
                 "application_token":"native-owner","adapter":{"kind":"macos_accessibility","version":"1"},
                 "snapshot_id":id, "truncated":false,"nodes":[{
-                    "object_ref":{"object_kind":"ui_element","token":token,"snapshot_id":id,"expires_at":""},
+                    "object_ref":{"object_kind":"ui_element","token":token,"snapshot_id":id},
                     "location":{"status":"unavailable"},"element_id":token,"name":format!("Button {id}"),"role":"button",
                     "enabled":"enabled","is_protected":true,"value":"protected-field","supported_actions":[]
                 }]

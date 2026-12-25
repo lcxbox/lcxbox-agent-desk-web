@@ -583,7 +583,6 @@ mod tests {
                 token: "file".into(),
                 snapshot_id: "snapshot".into(),
                 object_kind: ObjectKind::File,
-                expires_at: "2099-01-01T00:00:00Z".into(),
             },
             relative_path: None,
             display_name: "notes.txt".into(),

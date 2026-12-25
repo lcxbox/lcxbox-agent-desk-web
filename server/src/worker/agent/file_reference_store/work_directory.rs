@@ -148,12 +148,8 @@ mod tests {
         let path = std::fs::canonicalize(tmp.path()).unwrap();
         let new_anchor = || anchor(&path, "reports", &|_| Ok(())).unwrap().directory;
         let parent = new_anchor();
-        assert!(
-            desk_utils::datetime::parse_rfc3339(&parent.expires_at).unwrap()
-                > jiff::Timestamp::now()
-        );
         let mut forged = parent.clone();
-        forged.expires_at.clear();
+        forged.snapshot_id.push_str("-forged");
         assert!(resolve_with_leaf(&forged, Some("reports")).is_err());
         assert!(resolve(&parent).is_err());
         let run =
@@ -163,7 +159,6 @@ mod tests {
         let Some(ComputerActionOutput::WorkDirectory(created)) = output else {
             panic!()
         };
-        assert!(created.directory.expires_at.is_empty());
         assert_eq!(
             resolve(&created.directory).unwrap().path,
             path.join("reports")

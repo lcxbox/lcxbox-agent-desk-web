@@ -1091,7 +1091,6 @@ pub(crate) mod tests {
                     token: "file-tok".into(),
                     snapshot_id: "snap-1".into(),
                     object_kind: ObjectKind::File,
-                    expires_at: "2099-01-01T00:00:00Z".into(),
                 },
                 display_name: "README.md".into(),
                 relative_path: Some("README.md".into()),
@@ -1152,7 +1151,6 @@ pub(crate) mod tests {
             token: format!("token-{idx:04}-{}", "0".repeat(24)),
             snapshot_id: "file-selection-snapshot-0001".into(),
             object_kind: ObjectKind::File,
-            expires_at: "2099-01-01T00:00:00Z".into(),
         };
         let make_inspect = |count: usize| {
             let directory_entries = (0..count)
@@ -1264,7 +1262,6 @@ pub(crate) mod tests {
             token: format!("win-{}", "a".repeat(56)),
             snapshot_id: "snap-ui-0001".into(),
             object_kind: ObjectKind::Window,
-            expires_at: "2099-01-01T00:00:00Z".into(),
         };
         let make_ui = |count: usize, extra_name_len: usize| {
             let nodes = (0..count)
@@ -1275,7 +1272,6 @@ pub(crate) mod tests {
                         bounds: None,
                     },
                     application_state: None,
-                    element_id: Some(format!("ax-elem-{i:04}-{}", "b".repeat(48))),
                     collapsed_children: 0,
                     ancestor_path: vec![],
                     native_id: None,
@@ -1283,7 +1279,6 @@ pub(crate) mod tests {
                         token: format!("ax-elem-{i:04}-{}", "b".repeat(48)),
                         snapshot_id: "snap-ui-0001".into(),
                         object_kind: ObjectKind::UiElement,
-                        expires_at: "2099-01-01T00:00:00Z".into(),
                     },
                     parent_index: (i > 0).then_some(0),
                     role: "AXButton".into(),
@@ -1306,7 +1301,6 @@ pub(crate) mod tests {
                     retirements: vec![],
                     application_token: None,
                     wait: None,
-                    snapshot_id: "snap-ui-0001".into(),
                     adapter: ComputerUseAdapterRef {
                         kind: ComputerUseAdapterKind::MacosAccessibility,
                         version: "test".into(),

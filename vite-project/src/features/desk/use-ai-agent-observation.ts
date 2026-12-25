@@ -43,7 +43,7 @@ export type ObservationEntry = {
 };
 
 export type ObservationRoot = {
-    token: string; snapshot_id: string; expires_at: string;
+    token: string; snapshot_id: string;
     object_kind: 'desktop_session' | 'application' | 'window';
 };
 export type SelectableApplication = { objectRef: ObservationRoot; name: string };
@@ -70,7 +70,6 @@ export type OwnerSelectableWindow = {
         token: string;
         snapshot_id: string;
         object_kind: 'window';
-        expires_at: string;
     };
     title: string | null;
 };

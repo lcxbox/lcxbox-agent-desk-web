@@ -171,7 +171,6 @@ fn desktop_selection_has_no_reference_deadline_and_grants_no_authority() {
             token: "session".into(),
             snapshot_id: "worker".into(),
             object_kind: ObjectKind::DesktopSession,
-            expires_at: String::new(),
         },
     }];
     let selection = build(&["desktop.ui.inspect".into()], Some(&readiness), true).unwrap();
@@ -218,7 +217,6 @@ fn live_metadata_preserves_the_selection_beyond_the_front_document_deadline() {
             token: "keynote-token".into(),
             snapshot_id: "keynote-snapshot".into(),
             object_kind: ObjectKind::Slide,
-            expires_at: reference_expiry.into(),
         },
     }];
     let selection = build(
@@ -232,10 +230,6 @@ fn live_metadata_preserves_the_selection_beyond_the_front_document_deadline() {
         .map(desk_utils::datetime::unix_millis)
         .unwrap() as u64;
     assert!(selection.candidates[0].is_active_at(expiry + 1));
-    assert_eq!(
-        readiness.context_references[0].object_ref.expires_at,
-        reference_expiry
-    );
     assert!(
         selection.candidates[0].expires_at_unix_ms
             > desk_utils::datetime::parse_rfc3339(&readiness.expires_at)

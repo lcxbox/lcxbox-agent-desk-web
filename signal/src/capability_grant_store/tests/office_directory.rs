@@ -88,7 +88,6 @@ async fn office_directory_revocation_blocks_both_dispatch_boundaries_and_restart
                 token: token.into(),
                 snapshot_id: "worker:1".into(),
                 object_kind: kind,
-                expires_at: "2030-01-01T00:00:00Z".into(),
             };
             let directory = object(ObjectKind::Directory, "output");
             let target = object(kind, "target");

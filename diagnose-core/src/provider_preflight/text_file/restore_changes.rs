@@ -729,12 +729,9 @@ pub(super) fn build(
     }
     let target = active.first().ok_or_else(unavailable)?.target.clone();
     let resource_scope = restore_resources(&record.entries);
-    let mut valid_until_unix_ms = u64::MAX;
-    for read in active.iter().filter_map(|e| e.overwrite.as_ref()) {
-        let expiry = crate::object_lifetime::current_until(&read.file, now).ok_or_else(|| {
-            invalid("The approved overwrite read has expired. Read the file again.")
-        })?;
-        valid_until_unix_ms = valid_until_unix_ms.min(expiry);
+    let valid_until_unix_ms = u64::MAX;
+    if now == 0 {
+        return Err(unavailable());
     }
     let action = FilePatchAction::RestoreChanges {
         recovery_id: record.recovery_id,

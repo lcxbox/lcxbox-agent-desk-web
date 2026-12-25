@@ -544,9 +544,6 @@ mod tests {
                 token: "dir-tok".into(),
                 snapshot_id: "dir-snap".into(),
                 object_kind: ObjectKind::Directory,
-                expires_at: desk_utils::datetime::rfc3339(
-                    jiff::Timestamp::from_millisecond((NOW + 60_000) as i64).unwrap(),
-                ),
             },
         );
         let registry = ai_agent_provider_registry();

@@ -9,7 +9,7 @@ fn observed_session() -> PersistedAgentSession {
     let mut session = PersistedAgentSession::new("conv", "actor", "device", 1, exec_scope(), NOW);
     let reference = |kind: &str, token: &str| {
         json!({
-            "object_kind":kind,"token":token,"snapshot_id":"desktop","expires_at":"2030-01-01T00:00:00Z"
+            "object_kind":kind,"token":token,"snapshot_id":"desktop"
         })
     };
     session.conversation.push(replayable_calls(

@@ -504,7 +504,7 @@ fn desktop_action_bundle_issues_only_owner_selected_bounded_reads_on_both_surfac
             "item_id":"click", "provider_id":"desktop.ui.action", "tool_name":"execute_ui_actions",
             "expected_effect":"mutate_application", "suggested_max_uses":1,
             "reason":"Click in the selected application", "application_scope":{
-                "application":{"token":"app-token","snapshot_id":"snapshot","object_kind":"application","expires_at":"2026-09-10T00:00:00Z"},
+                "application":{"token":"app-token","snapshot_id":"snapshot","object_kind":"application"},
                 "actions":["invoke"]
             }
         }]}).to_string() };
@@ -854,7 +854,7 @@ fn assert_ui_read_binding(input: serde_json::Value) {
     }];
     let history = vec![
         ChatMessage::agent_tool_calls("observation-call", "", vec![ToolCallRef { id: "observe".into(), name: "inspect_desktop_session".into(), arguments_json: "{}".into() }]),
-        ChatMessage::tool_result("observation", "observe", serde_json::json!({"ReadContext":{"DesktopSessionInspect":{"session":{"token":"session-id","snapshot_id":"identity-1","object_kind":"desktop_session","expires_at":""}}}}).to_string()),
+        ChatMessage::tool_result("observation", "observe", serde_json::json!({"ReadContext":{"DesktopSessionInspect":{"session":{"token":"session-id","snapshot_id":"identity-1","object_kind":"desktop_session"}}}}).to_string()),
     ];
     let original = ReadContextSelection {
         external_issues: Vec::new(),
@@ -1163,7 +1163,6 @@ fn readiness_browser_surface_can_back_only_browser_grants() {
         token: "browser-surface".into(),
         snapshot_id: "browser-connection-1".into(),
         object_kind: ObjectKind::BrowserSurface,
-        expires_at: "2026-08-27T12:00:00Z".into(),
     };
 
     assert!(object_ref_matches_fresh_object_capability(
@@ -1255,7 +1254,8 @@ fn application_scope_is_reusable_but_cannot_cross_actions_apps_or_expiry() {
     use crate::provider_preflight::{ProviderCallSubject, UiCallPreflight};
     let (session, _, _) = decision_fixture();
     let registry = crate::ai_agent::ai_agent_provider_registry();
-    let app = serde_json::json!({"token":"calendar","snapshot_id":"apps","object_kind":"application","expires_at":"2026-09-11T03:10:00Z"});
+    let app =
+        serde_json::json!({"token":"calendar","snapshot_id":"apps","object_kind":"application"});
     let planning = crate::chat::ToolCall { id:"request".into(), name:crate::permission_tools::REQUEST_CAPABILITY_GRANTS_TOOL_NAME.into(), arguments_json:serde_json::json!({"items":[{"item_id":"calendar", "tool_name":"execute_ui_actions", "application_scope":{"application":app,"actions":["invoke","set_value"]}, "suggested_max_uses":12,"reason":"Create the meeting"}]}).to_string() };
     let request = fixture_request(
         &planning,
@@ -1328,7 +1328,7 @@ fn application_scope_is_reusable_but_cannot_cross_actions_apps_or_expiry() {
             )
             .is_empty()
         );
-        let mut input = serde_json::json!({"application":app,"target":{"token":"date-control","snapshot_id":"ui","object_kind":"ui_element","expires_at":"2026-09-11T03:10:00Z"},"action":{"kind":"set_value","params":{"value":"09:00"}}});
+        let mut input = serde_json::json!({"application":app,"target":{"token":"date-control","snapshot_id":"ui","object_kind":"ui_element"},"action":{"kind":"set_value","params":{"value":"09:00"}}});
         let call = |input: &serde_json::Value| crate::chat::ToolCall {
             id: "call".into(),
             name: item.tool_name.clone(),
@@ -1385,7 +1385,7 @@ fn scroll_approval_keeps_semantic_and_background_authority_separate() {
     use crate::provider_preflight::{ProviderCallSubject, UiCallPreflight};
     let (session, _, _) = decision_fixture();
     let registry = crate::ai_agent::ai_agent_provider_registry();
-    let app = serde_json::json!({"token":"app","snapshot_id":"apps","object_kind":"application","expires_at":"2026-09-11T03:10:00Z"});
+    let app = serde_json::json!({"token":"app","snapshot_id":"apps","object_kind":"application"});
     let now = desk_utils::datetime::parse_rfc3339("2026-09-11T03:09:00Z")
         .map(desk_utils::datetime::unix_millis)
         .unwrap() as u64;
@@ -1445,7 +1445,7 @@ fn scroll_approval_keeps_semantic_and_background_authority_separate() {
             let grant = build_permission_grants(&session, &request, &decisions, &context, None)
                 .unwrap()
                 .remove(0);
-            let call = crate::chat::ToolCall {id:"call".into(),name:"execute_ui_actions".into(),arguments_json:serde_json::json!({"application":app,"target":{"token":"list","snapshot_id":"ui","object_kind":"ui_element","expires_at":"2026-09-11T03:10:00Z"},"action":{"kind":"scroll","params":{"horizontal":0,"vertical":2}}}).to_string()};
+            let call = crate::chat::ToolCall {id:"call".into(),name:"execute_ui_actions".into(),arguments_json:serde_json::json!({"application":app,"target":{"token":"list","snapshot_id":"ui","object_kind":"ui_element"},"action":{"kind":"scroll","params":{"horizontal":0,"vertical":2}}}).to_string()};
             let preflight = UiCallPreflight::build(&registry, surface, &call, now).unwrap();
             let subject = ProviderCallSubject {
                 actor_id: &session.actor_id,
@@ -1483,7 +1483,8 @@ fn background_scope_is_reusable_but_cannot_cross_actions_apps_or_expiry() {
     use crate::provider_preflight::{BackgroundInputCallPreflight, ProviderCallSubject};
     let (session, _, _) = decision_fixture();
     let registry = crate::ai_agent::ai_agent_provider_registry();
-    let app = serde_json::json!({"token":"calendar","snapshot_id":"apps","object_kind":"application","expires_at":"2026-09-11T03:10:00Z"});
+    let app =
+        serde_json::json!({"token":"calendar","snapshot_id":"apps","object_kind":"application"});
     let planning = crate::chat::ToolCall { id:"request".into(), name:crate::permission_tools::REQUEST_CAPABILITY_GRANTS_TOOL_NAME.into(), arguments_json:serde_json::json!({"items":[{"item_id":"calendar", "tool_name":"send_background_input", "application_scope":{"application":app,"actions":["key_press","type_text"]}, "suggested_max_uses":12,"reason":"Create the meeting"}]}).to_string() };
     let request = fixture_request(
         &planning,
@@ -1556,7 +1557,7 @@ fn background_scope_is_reusable_but_cannot_cross_actions_apps_or_expiry() {
             )
             .is_empty()
         );
-        let mut input = serde_json::json!({"application":app,"target":{"token":"date-control","snapshot_id":"ui","object_kind":"window","expires_at":"2026-09-11T03:10:00Z"},"action":{"kind":"type_text","text":"09:00"}});
+        let mut input = serde_json::json!({"application":app,"target":{"token":"date-control","snapshot_id":"ui","object_kind":"window"},"action":{"kind":"type_text","text":"09:00"}});
         let call = |input: &serde_json::Value| crate::chat::ToolCall {
             id: "call".into(),
             name: item.tool_name.clone(),
@@ -1663,7 +1664,6 @@ fn conversion_permission_freezes_source_and_directory_for_manual_and_ai_on_both_
             token: "directory-object".into(),
             snapshot_id: "directory-snapshot".into(),
             object_kind: ObjectKind::Directory,
-            expires_at: expires(NOW + 120000),
         };
         session
             .file_scope
@@ -1708,7 +1708,6 @@ fn conversion_permission_freezes_source_and_directory_for_manual_and_ai_on_both_
                         token: "file-object".into(),
                         snapshot_id: "file-snapshot".into(),
                         object_kind: ObjectKind::File,
-                        expires_at: expires(NOW + 30000),
                     }),
                 }],
                 pagination_id: None,

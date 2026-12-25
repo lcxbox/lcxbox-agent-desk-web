@@ -424,10 +424,6 @@ fn validate_window_selection(
         &object_ref.snapshot_id,
         "invalid AI Agent window snapshot id",
     )?;
-    validate_wire_id(
-        &object_ref.expires_at,
-        "invalid AI Agent window reference expiry",
-    )?;
     if display_summary.trim().is_empty() || display_summary.len() > 512 {
         return Err("invalid AI Agent window display summary");
     }
@@ -445,10 +441,6 @@ fn validate_terminal_selection(object_ref: &ObjectRef) -> Result<(), &'static st
     validate_wire_id(
         &object_ref.snapshot_id,
         "invalid AI Agent terminal snapshot id",
-    )?;
-    validate_wire_id(
-        &object_ref.expires_at,
-        "invalid AI Agent terminal reference expiry",
     )?;
     Ok(())
 }
@@ -869,7 +861,6 @@ mod tests {
                 token: "edge-terminal-token".into(),
                 snapshot_id: "worker-1:9".into(),
                 object_kind: ObjectKind::TerminalOutput,
-                expires_at: "2030-01-01T00:00:00Z".into(),
             }),
             ..Default::default()
         };
@@ -900,7 +891,6 @@ mod tests {
             token: "edge-window-token".into(),
             snapshot_id: "worker-1:10".into(),
             object_kind: ObjectKind::Window,
-            expires_at: "2026-08-25T20:00:00Z".into(),
         };
         let update = AiAgentObjectContextUpdate {
             conversation_target: crate::ai_agent::AiAgentConversationTarget::FixedDevice,

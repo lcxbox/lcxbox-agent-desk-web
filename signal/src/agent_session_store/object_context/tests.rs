@@ -25,9 +25,6 @@ fn params() -> UpdateObjectContext {
                 token: "opaque-window".into(),
                 snapshot_id: "snapshot".into(),
                 object_kind: ObjectKind::Window,
-                expires_at: desk_utils::datetime::rfc3339(
-                    jiff::Timestamp::now() + jiff::SignedDuration::from_mins(3),
-                ),
             },
             display_summary: "selected window".into(),
         },

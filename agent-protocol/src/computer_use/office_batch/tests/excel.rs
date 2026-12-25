@@ -84,7 +84,6 @@ fn excel_output_contract_supports_safe_255_byte_names_and_preserves_artifact_bin
                 token: "created".into(),
                 object_kind: ObjectKind::File,
                 snapshot_id: "worker:1".into(),
-                expires_at: "2030-01-01T00:00:00Z".into(),
             },
             file_name: name,
             media_type: XLSX_MEDIA_TYPE.into(),

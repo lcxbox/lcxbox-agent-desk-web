@@ -474,7 +474,6 @@ mod tests {
                         token: "opaque".into(),
                         snapshot_id: "snapshot".into(),
                         object_kind: ObjectKind::Directory,
-                        expires_at: "2099-01-01T00:00:00Z".into(),
                     },
                     purpose: "Save report".into(),
                     source: DirectoryConsentSource::ModelProposal,

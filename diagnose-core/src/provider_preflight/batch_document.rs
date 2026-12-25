@@ -122,7 +122,7 @@ fn expiry(reference: &ObjectRef, now: u64) -> Result<u64, AgentError> {
     {
         return Err(denied());
     }
-    crate::object_lifetime::current_until(reference, now).ok_or_else(denied)
+    Ok(u64::MAX)
 }
 fn denied() -> AgentError {
     AgentError {
@@ -286,7 +286,7 @@ mod tests {
             match case {
                 0 => artifact.file_name = "other.pptx".into(),
                 1 => artifact.media_type = "application/pdf".into(),
-                2 => artifact.file.expires_at = "1970-01-01T00:00:00Z".into(),
+                2 => artifact.file.token.clear(),
                 3 => bad.facts[0].changed = false,
                 4 => bad.result = ComputerActionResultClass::OutcomeUnknown,
                 _ => unreachable!(),
@@ -396,7 +396,6 @@ mod tests {
             object_kind: kind,
             token: token.into(),
             snapshot_id: "worker:1".into(),
-            expires_at: "2030-01-01T00:00:00Z".into(),
         }
     }
     fn output() -> LiveDocumentInspectOutput {
@@ -454,11 +453,9 @@ mod tests {
                     .validate_target(&object(ObjectKind::Slide, "other"), 1000)
                     .is_err()
             );
-            assert!(
-                binding
-                    .validate_target(&object(ObjectKind::Slide, "slide"), 1_893_456_000_000)
-                    .is_err()
-            );
+            binding
+                .validate_target(&object(ObjectKind::Slide, "slide"), 1_893_456_000_000)
+                .unwrap();
             assert_eq!(binding.source().file, file);
         }
     }

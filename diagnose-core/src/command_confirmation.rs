@@ -125,7 +125,6 @@ pub(crate) mod tests {
                 token: format!("ref-{id}"),
                 snapshot_id: "gen".into(),
                 object_kind: desk_agent_protocol::computer_use::ObjectKind::Directory,
-                expires_at: String::new(),
             },
         }
     }

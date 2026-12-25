@@ -1054,7 +1054,7 @@ async fn a_new_owner_reply_allows_review_of_missing_facts_but_never_grants_acces
         if bundled {
             call.name = "send_raw_input".into();
             call.arguments_json = serde_json::json!({
-                "target":{"token":"app","snapshot_id":"snapshot-1","object_kind":"application","expires_at":"2026-08-28T00:01:00Z"},
+                "target":{"token":"app","snapshot_id":"snapshot-1","object_kind":"application"},
                 "action":{"screen":{"display":"primary","width":1920,"height":1080,"dpi_x":96,"dpi_y":96},
                           "step":{"kind":"click","params":{"x":100,"y":200,"button":"primary"}}}
             }).to_string();

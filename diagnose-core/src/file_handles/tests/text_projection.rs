@@ -13,7 +13,7 @@ use sha2::{Digest, Sha256};
 
 fn receipt(body: &str, length: usize, lines: u64, start: u64, end: u64, matches: Value) -> Value {
     json!({
-        "file": ObjectRef {token:"native".into(), snapshot_id:"snap".into(), object_kind:ObjectKind::File, expires_at:"2099-01-01T00:00:00Z".into()},
+        "file": ObjectRef {token:"native".into(), snapshot_id:"snap".into(), object_kind:ObjectKind::File},
         "display_name":"notes.txt", "relative_path":"notes.txt", "content_utf8":body,
         "byte_len":length, "sha256":format!("{:x}", Sha256::digest(body.as_bytes())),
         "total_lines":lines, "start_line":start, "end_line":end,

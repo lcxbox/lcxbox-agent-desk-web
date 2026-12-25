@@ -18,20 +18,15 @@ fn unavailable() -> AgentError {
 }
 
 const MAX_OBJECT_REF_COMPONENT_BYTES: usize = 4096;
-const MAX_DERIVED_OBJECT_REF_TTL_MS: u64 = 300_000;
 
 fn object_ref_expiry(reference: &ObjectRef, now_unix_ms: u64) -> Result<u64, AgentError> {
-    if reference.expires_at.is_empty() {
-        return Ok(u64::MAX);
+    if now_unix_ms == 0
+        || reference.token.trim().is_empty()
+        || reference.snapshot_id.trim().is_empty()
+    {
+        return Err(unavailable());
     }
-    desk_utils::datetime::parse_rfc3339(&reference.expires_at)
-        .ok()
-        .and_then(|time| u64::try_from(desk_utils::datetime::unix_millis(time)).ok())
-        .filter(|expiry| {
-            *expiry > now_unix_ms
-                && *expiry <= now_unix_ms.saturating_add(MAX_DERIVED_OBJECT_REF_TTL_MS)
-        })
-        .ok_or_else(unavailable)
+    Ok(u64::MAX)
 }
 
 /// A live mutation may use either the frozen input reference or the fresh
@@ -626,8 +621,7 @@ impl IworkCallPreflight {
             return Err(unavailable());
         }
         for reference in &authority_refs {
-            let expiry = crate::object_lifetime::current_until(reference, now_unix_ms)
-                .ok_or_else(unavailable)?;
+            let expiry = object_ref_expiry(reference, now_unix_ms)?;
             valid_until_unix_ms = valid_until_unix_ms.min(expiry);
         }
         if let Some(expiry) = &original.expires_at {

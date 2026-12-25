@@ -89,28 +89,19 @@ impl ObjectKind {
     }
 }
 
-impl ObjectKind {
-    /// Concrete observations may bind a version without a wall-clock deadline.
-    /// This does not relax the same-snapshot requirement on document actions.
-    pub fn permits_untimed_reference(self) -> bool {
-        self != Self::TerminalOutput
-    }
-}
-
-/// Device-issued reference to an observed object. Desktop references follow native lifetimes.
+/// Device-issued reference to an observed object. Object references follow
+/// native lifetimes, worker incarnations, or bounded device-side stores.
 ///
 /// `token` is opaque to the model and must bind the native locator,
-/// interactive-session incarnation, adapter version, snapshot generation,
-/// fingerprint and expiry in the device-side reference store. Native handles,
-/// process ids, paths and coordinates are never authoritative wire inputs.
+/// interactive-session incarnation, adapter version, snapshot generation and
+/// fingerprint in the device-side reference store. Native handles, process ids,
+/// paths and coordinates are never authoritative wire inputs.
 #[derive(Clone, PartialEq, Eq, Hash, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema)]
+#[serde(deny_unknown_fields)]
 pub struct ObjectRef {
     pub token: String,
     pub snapshot_id: String,
     pub object_kind: ObjectKind,
-    /// Empty for a concrete object bound to its lifetime or version. Timed selections carry RFC3339.
-    /// This field never grants authority.
-    pub expires_at: String,
 }
 
 impl std::fmt::Debug for ObjectRef {
@@ -119,7 +110,6 @@ impl std::fmt::Debug for ObjectRef {
             .field("token", &"[redacted]")
             .field("snapshot_id", &self.snapshot_id)
             .field("object_kind", &self.object_kind)
-            .field("expires_at", &self.expires_at)
             .finish()
     }
 }
@@ -188,15 +178,15 @@ pub struct DesktopSessionInspectParams {
 pub struct DesktopSessionInspectOutput {
     pub session: ObjectRef,
     pub os: String,
-    pub interactive_session_incarnation: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_application: Option<ObjectRef>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_application_name: Option<String>,
     /// Complete list of currently attached screenshot targets. No pixels.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub displays: Vec<ScreenCaptureDisplay>,
     /// Enumeration failure is distinct from a successfully observed empty list.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_list_error: Option<String>,
 }
 
@@ -389,6 +379,14 @@ pub struct UiNodeLocation {
     pub bounds: Option<UiNodeBounds>,
 }
 
+impl UiNodeLocation {
+    pub fn is_default_unavailable(&self) -> bool {
+        self.status == UiLocationStatus::Unavailable
+            && self.window.is_none()
+            && self.bounds.is_none()
+    }
+}
+
 impl Default for UiNodeLocation {
     fn default() -> Self {
         Self {
@@ -486,13 +484,14 @@ pub enum UiExpansionState {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema)]
 pub struct UiNodeProjection {
+    #[serde(
+        default,
+        skip_serializing_if = "UiNodeLocation::is_default_unavailable"
+    )]
     pub location: UiNodeLocation,
     /// Present on application catalog nodes when native state is available.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub application_state: Option<ApplicationState>,
-    /// Stable for this native element lifetime; not an authorization token.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub element_id: Option<String>,
     /// Direct or visible child items folded out of this overview collection node.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub collapsed_children: u32,
@@ -502,11 +501,14 @@ pub struct UiNodeProjection {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub native_id: Option<String>,
     pub object_ref: ObjectRef,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_index: Option<u32>,
     pub role: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     /// Never contains a password/secure-field value. Adapters omit the value
     /// and set `is_protected` instead.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub value: Option<String>,
     pub is_protected: bool,
     pub enabled: UiEnabledState,
@@ -526,6 +528,7 @@ pub struct UiNodeProjection {
     pub text_selection: Option<UiTextSelection>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub editable: Option<bool>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub supported_actions: Vec<UiSemanticActionKind>,
 }
 
@@ -537,6 +540,7 @@ pub struct UiNodeProjection {
 )]
 pub struct UiWindowProjection {
     pub object_ref: ObjectRef,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
 }
 
@@ -594,7 +598,6 @@ pub struct UiInspectOutput {
     pub application_token: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wait: Option<UiWaitReport>,
-    pub snapshot_id: String,
     pub adapter: ComputerUseAdapterRef,
     pub nodes: Vec<UiNodeProjection>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -608,7 +611,7 @@ pub struct UiInspectOutput {
     /// macOS AX windows that the owner may explicitly attach to Device
     /// Agent context. Empty on adapters that do not implement a window
     /// selector.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub owner_selectable_windows: Vec<UiWindowProjection>,
     pub truncated: bool,
 }
@@ -2653,16 +2656,11 @@ fn validate_actions(
         }
         for (field, value) in [
             ("object_ref.token", step.target.token.as_str()),
-            ("object_ref.expires_at", step.target.expires_at.as_str()),
             ("before_summary", step.before_summary.as_str()),
             ("after_intent", step.after_intent.as_str()),
             ("verification", step.verification.as_str()),
         ] {
-            if field != "object_ref.expires_at"
-                || !step.target.object_kind.permits_untimed_reference()
-            {
-                require_non_empty(field, value)?;
-            }
+            require_non_empty(field, value)?;
         }
         if step.target.snapshot_id != snapshot_id && !step.target.object_kind.is_lifecycle_bound() {
             return Err(ComputerUseValidationError::MixedSnapshots);
@@ -2933,6 +2931,7 @@ pub struct ComputerActionCompleted {
     pub output: Option<ComputerActionOutput>,
 }
 
+#[allow(clippy::large_enum_variant)]
 #[derive(
     Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SchemaWrite, SchemaRead, ToSchema,
 )]
@@ -3460,17 +3459,8 @@ impl ComputerUseReadiness {
                     "context_ref.snapshot_id",
                     reference.object_ref.snapshot_id.as_str(),
                 ),
-                (
-                    "context_ref.expires_at",
-                    reference.object_ref.expires_at.as_str(),
-                ),
             ] {
-                if field != "context_ref.expires_at"
-                    || !(reference.object_ref.object_kind.is_lifecycle_bound()
-                        || reference.object_ref.object_kind == ObjectKind::BrowserSurface)
-                {
-                    require_non_empty(field, value)?;
-                }
+                require_non_empty(field, value)?;
             }
             if !referenced.insert(reference.capability)
                 || !self
@@ -3548,7 +3538,6 @@ mod tests {
             token: token.to_string(),
             snapshot_id: "snapshot-1".to_string(),
             object_kind: ObjectKind::UiElement,
-            expires_at: "2026-08-23T12:00:00Z".to_string(),
         }
     }
 
@@ -3601,7 +3590,6 @@ mod tests {
                 token: "application-1".into(),
                 snapshot_id: "snapshot-1".into(),
                 object_kind: ObjectKind::Application,
-                expires_at: "2026-08-23T12:00:00Z".into(),
             },
             action: ComputerActionKind::RawInput(RawInputAction {
                 screen: RawInputScreenContext {
@@ -3947,7 +3935,6 @@ mod tests {
             token: "artifact-token-1".into(),
             snapshot_id: "worker-1:1".into(),
             object_kind: ObjectKind::File,
-            expires_at: "2026-08-29T06:00:00Z".into(),
         };
         let mut output = CreatedFileArtifactOutput {
             file: file.clone(),
@@ -3977,7 +3964,6 @@ mod tests {
                 token: "empty-file".into(),
                 snapshot_id: "worker:1".into(),
                 object_kind: ObjectKind::File,
-                expires_at: "2030-01-01T00:00:00Z".into(),
             },
             file_name: "empty.txt".into(),
             media_type: "text/plain;charset=utf-8".into(),
@@ -4040,7 +4026,6 @@ mod tests {
                     object_kind: ObjectKind::Directory,
                     token: "directory".into(),
                     snapshot_id: "snapshot".into(),
-                    expires_at: "expiry".into()
                 },
                 expected_sha256: "a".repeat(64),
             })
@@ -4371,7 +4356,6 @@ mod tests {
                 token: "browser-surface-token".into(),
                 snapshot_id: "browser-connection-1".into(),
                 object_kind: ObjectKind::BrowserSurface,
-                expires_at: "2026-08-23T12:00:00Z".into(),
             },
             action: ComputerActionKind::Browser(BrowserActionRequest {
                 schema_version: BROWSER_CONTROL_SCHEMA_VERSION,
@@ -4603,7 +4587,8 @@ mod required_ui_search_tests {
         input["element_only"] = serde_json::json!(false);
         input["query"] = serde_json::json!({"query":"Apply"});
         assert!(!valid(&input));
-        input["root"] = serde_json::json!({"object_kind":"window","token":"window","snapshot_id":"identity","expires_at":""});
+        input["root"] =
+            serde_json::json!({"object_kind":"window","token":"window","snapshot_id":"identity"});
         assert!(valid(&input));
         input["query"]["query"] = serde_json::json!(" ");
         assert!(!valid(&input));
@@ -4639,7 +4624,6 @@ mod required_ui_search_tests {
         params.root = Some(ObjectRef {
             token: "t".into(),
             snapshot_id: "s".into(),
-            expires_at: "2026-09-10T00:00:00Z".into(),
             object_kind: ObjectKind::Application,
         });
         params.element_only = true;
@@ -4665,7 +4649,6 @@ mod required_ui_search_tests {
         let win = || ObjectRef {
             token: "w".into(),
             snapshot_id: "s".into(),
-            expires_at: String::new(),
             object_kind: ObjectKind::Window,
         };
         let mut focused = UiInspectParams {
@@ -4748,7 +4731,6 @@ mod required_ui_search_tests {
         let node = UiNodeProjection {
             location: UiNodeLocation::default(),
             application_state: None,
-            element_id: Some("e1".into()),
             collapsed_children: 3,
             ancestor_path: vec!["Insert".into(), "Table".into()],
             native_id: None,
@@ -4848,13 +4830,11 @@ mod required_ui_search_tests {
             token: "app".into(),
             snapshot_id: "snap".into(),
             object_kind: ObjectKind::Application,
-            expires_at: String::new(),
         };
         let el = ObjectRef {
             token: "el".into(),
             snapshot_id: "snap".into(),
             object_kind: ObjectKind::UiElement,
-            expires_at: String::new(),
         };
         let ui_step = ComputerActionStep {
             target: el,
@@ -4996,7 +4976,6 @@ mod relative_path_and_search_tests {
             token: "dir-tok".into(),
             snapshot_id: "snap-1".into(),
             object_kind: ObjectKind::Directory,
-            expires_at: String::new(),
         };
         let search = FileContentSearchParams {
             directory: dir.clone(),
@@ -5032,7 +5011,6 @@ mod relative_path_and_search_tests {
             token: "file-tok".into(),
             snapshot_id: "snap-2".into(),
             object_kind: ObjectKind::File,
-            expires_at: "2026-12-12T00:00:00Z".into(),
         });
         assert!(!bad.target_valid());
     }
@@ -5043,7 +5021,6 @@ mod relative_path_and_search_tests {
             token: "dir-tok".into(),
             snapshot_id: "snap-1".into(),
             object_kind: ObjectKind::Directory,
-            expires_at: String::new(),
         };
         let draft = ComputerActionDraft {
             schema_version: COMPUTER_USE_SCHEMA_VERSION,
@@ -5236,8 +5213,7 @@ mod relative_path_and_search_tests {
             "directory": {
                 "token": "tok",
                 "snapshot_id": "snap",
-                "object_kind": "directory",
-                "expires_at": ""
+                "object_kind": "directory"
             }
         });
         let without_files: FileDirectoryResolveOutput = serde_json::from_value(base).unwrap();
@@ -5255,5 +5231,178 @@ mod relative_path_and_search_tests {
         let round_tripped: FileDirectoryResolveOutput =
             serde_json::from_value(serde_json::to_value(&with_files).unwrap()).unwrap();
         assert_eq!(round_tripped, with_files);
+    }
+
+    #[test]
+    fn object_ref_has_three_keys_rejects_legacy_expiry_and_round_trips_wincode() {
+        let reference = ObjectRef {
+            token: "tok-1".into(),
+            snapshot_id: "snap-1".into(),
+            object_kind: ObjectKind::Window,
+        };
+        let encoded = serde_json::to_value(&reference).unwrap();
+        assert_eq!(
+            encoded,
+            serde_json::json!({
+                "token": "tok-1",
+                "snapshot_id": "snap-1",
+                "object_kind": "window"
+            })
+        );
+        let decoded: ObjectRef = serde_json::from_value(encoded).unwrap();
+        assert_eq!(decoded, reference);
+
+        let legacy = serde_json::json!({
+            "token": "tok-1",
+            "snapshot_id": "snap-1",
+            "object_kind": "window",
+            "expires_at": "2030-01-01T00:00:00Z"
+        });
+        assert!(serde_json::from_value::<ObjectRef>(legacy).is_err());
+
+        let bytes = wincode::serialize(&reference).unwrap();
+        let wincode_decoded: ObjectRef = wincode::deserialize(&bytes).unwrap();
+        assert_eq!(wincode_decoded, reference);
+    }
+
+    #[test]
+    fn ui_outputs_omit_defaults_while_keeping_is_protected_explicit() {
+        let node = UiNodeProjection {
+            location: UiNodeLocation::default(),
+            application_state: None,
+            collapsed_children: 0,
+            ancestor_path: vec![],
+            native_id: None,
+            object_ref: ObjectRef {
+                token: "btn-1".into(),
+                snapshot_id: "snapshot-1".into(),
+                object_kind: ObjectKind::UiElement,
+            },
+            parent_index: None,
+            role: "button".into(),
+            name: None,
+            value: None,
+            is_protected: false,
+            enabled: UiEnabledState::Enabled,
+            toggle_state: None,
+            range: None,
+            expansion: None,
+            focused: None,
+            selected: None,
+            text_selection: None,
+            editable: None,
+            supported_actions: vec![],
+        };
+        let node_json = serde_json::to_value(&node).unwrap();
+        let node_map = node_json.as_object().unwrap();
+        for omitted in [
+            "location",
+            "parent_index",
+            "name",
+            "value",
+            "supported_actions",
+            "element_id",
+        ] {
+            assert!(!node_map.contains_key(omitted), "unexpected key: {omitted}");
+        }
+        assert_eq!(
+            node_map.get("is_protected"),
+            Some(&serde_json::json!(false))
+        );
+        let decoded_node: UiNodeProjection = serde_json::from_value(node_json).unwrap();
+        assert_eq!(decoded_node, node);
+
+        let inspect = UiInspectOutput {
+            retirements: vec![],
+            application_token: None,
+            wait: None,
+            adapter: ComputerUseAdapterRef {
+                kind: ComputerUseAdapterKind::MacosAccessibility,
+                version: "v1".into(),
+            },
+            nodes: vec![node],
+            application_state: None,
+            focus_node: None,
+            context_ancestors: vec![],
+            context_edges: vec![],
+            owner_selectable_windows: vec![],
+            truncated: false,
+        };
+        let inspect_json = serde_json::to_value(&inspect).unwrap();
+        assert!(inspect_json.get("snapshot_id").is_none());
+        assert!(inspect_json.get("owner_selectable_windows").is_none());
+
+        let session = DesktopSessionInspectOutput {
+            session: ObjectRef {
+                token: "s-1".into(),
+                snapshot_id: "snap-1".into(),
+                object_kind: ObjectKind::DesktopSession,
+            },
+            os: "macos".into(),
+            active_application: None,
+            active_application_name: None,
+            displays: vec![],
+            display_list_error: None,
+        };
+        let session_json = serde_json::to_value(&session).unwrap();
+        for omitted in [
+            "interactive_session_incarnation",
+            "active_application",
+            "active_application_name",
+            "displays",
+            "display_list_error",
+        ] {
+            assert!(
+                session_json.get(omitted).is_none(),
+                "unexpected key: {omitted}"
+            );
+        }
+    }
+
+    #[test]
+    fn screen_capture_and_selection_validations_omit_expiry_and_optional_defaults() {
+        let capture = crate::ScreenCaptureOutput {
+            frame_observation: Some(crate::ScreenFrameObservation {
+                observation_id: "obs-1".into(),
+                output_reference: None,
+                stream_generation: 1,
+                received_at_unix_ms: 100,
+                receipt_age_ms: 1,
+                source_timestamp_ns: None,
+                freshness: crate::ScreenFrameFreshness::Fresh,
+            }),
+            display: "d-1".into(),
+            format: crate::ImageFormat::Png,
+            width: 100,
+            height: 100,
+            dpi_x: 72,
+            dpi_y: 72,
+            window: None,
+            window_geometry: None,
+            image: vec![1, 2, 3],
+            truncated: false,
+        };
+        let capture_json = serde_json::to_value(&capture).unwrap();
+        assert!(capture_json.get("window").is_none());
+        assert!(
+            capture_json["frame_observation"]
+                .get("source_timestamp_ns")
+                .is_none()
+        );
+
+        let window_update = crate::ai_agent::AiAgentObjectContextUpdate {
+            conversation_id: "c-1".into(),
+            client_request_id: "r-1".into(),
+            conversation_target: crate::ai_agent::AiAgentConversationTarget::FixedDevice,
+            operation: crate::ai_agent::AiAgentObjectContextOperation::AttachWindow {
+                object_ref: ObjectRef {
+                    token: "w-1".into(),
+                    snapshot_id: "snap-1".into(),
+                    object_kind: ObjectKind::Window,
+                },
+                display_summary: "Finder".into(),
+            },
+        };
+        assert!(window_update.validate().is_ok());
     }
 }

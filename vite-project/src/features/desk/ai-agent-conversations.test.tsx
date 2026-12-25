@@ -153,7 +153,7 @@ it.each(['include', 'exclude', 'other-desktop', 'unsupported', 'deleted'])('sele
         return { success: false, code: deskErrorCodeEnum.PERMISSION_ERROR, data: null };
     } })));
     vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
-    const ref = { object_kind: 'terminal_output' as const, token: 'ref-A', snapshot_id: 'a', expires_at: '2030-01-01' };
+    const ref = { object_kind: 'terminal_output' as const, token: 'ref-A', snapshot_id: 'a' };
     const toggle = vi.fn();
     const view = (included: boolean) => <AiAgentWorkspace deskId="desk" stableDeviceId="stable" agentEnabled
         featureProfile={{ schema_version: 1, turn_stream: true, capability_inventory: true, full_session_snapshot: true,

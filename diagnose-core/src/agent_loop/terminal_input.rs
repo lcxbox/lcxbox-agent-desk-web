@@ -230,7 +230,6 @@ fn approved_status_cannot_replace_a_terminal_read() {
         token: "original".into(),
         snapshot_id: "worker".into(),
         object_kind: ObjectKind::TerminalOutput,
-        expires_at: "2030-01-01T00:00:00Z".into(),
     };
     let mut input = crate::input_read_context::ReadContextSelection::default();
     assert!(

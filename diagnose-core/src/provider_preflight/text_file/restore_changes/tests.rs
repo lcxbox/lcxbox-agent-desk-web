@@ -199,7 +199,6 @@ fn missing_restore_receipt_invalidates_only_selected_versions_once() {
         token: "file-notes.txt".into(),
         snapshot_id: "read".into(),
         object_kind: ObjectKind::File,
-        expires_at: "2099-01-01T00:00:00Z".into(),
     };
     crate::file_handles::tests::read(&mut session, "read-first", "original", &file);
     let native = freeze(
@@ -294,7 +293,6 @@ fn overwrite_requires_a_later_read_and_freezes_its_identity_and_lineage() {
         token: "file-notes.txt".into(),
         snapshot_id: "before".into(),
         object_kind: ObjectKind::File,
-        expires_at: "2099-01-01T00:00:00Z".into(),
     };
     crate::file_handles::tests::read(&mut session, "old-read", "old", &file);
     use desk_agent_protocol::exec::{
@@ -429,7 +427,6 @@ fn overwrite_rejects_read_from_different_model_destination() {
         token: "file-notes-new".into(),
         snapshot_id: "new-read".into(),
         object_kind: ObjectKind::File,
-        expires_at: "2099-01-01T00:00:00Z".into(),
     };
     let first_root = session.ui_references.files.changes["c1"].roots[0]
         .root
@@ -519,7 +516,6 @@ fn unknown_delete_allows_recreate_without_overwrite_and_review_projection_hides_
         token: "file-notes-new".into(),
         snapshot_id: "new-read".into(),
         object_kind: ObjectKind::File,
-        expires_at: "2099-01-01T00:00:00Z".into(),
     };
     let source = crate::chat::ChatMessage::tool_result("source-receipt", "snapshot", "{}");
     let mut source = source;
@@ -565,15 +561,13 @@ fn review_evidence_projection_strips_exec_and_restore_internal_fields() {
                         "directory": {
                             "token": "secret-token",
                             "snapshot_id": "snap",
-                            "object_kind": "directory",
-                            "expires_at": "2099-01-01T00:00:00Z"
+                            "object_kind": "directory"
                         }
                     },
                     "directory": {
                         "token": "secret-token",
                         "snapshot_id": "snap",
-                        "object_kind": "directory",
-                        "expires_at": "2099-01-01T00:00:00Z"
+                        "object_kind": "directory"
                     }
                 }],
                 "changes": [{
@@ -605,8 +599,7 @@ fn review_evidence_projection_strips_exec_and_restore_internal_fields() {
                         "directory": {
                             "token": "secret-token",
                             "snapshot_id": "snap",
-                            "object_kind": "directory",
-                            "expires_at": "2099-01-01T00:00:00Z"
+                            "object_kind": "directory"
                         }
                     },
                     "authorization_source": "directory_grant",
@@ -685,7 +678,6 @@ fn validate_text_create_completion_enforces_digest_size_index_and_not_started() 
             token: "created-file".into(),
             snapshot_id: "snap".into(),
             object_kind: ObjectKind::File,
-            expires_at: "2099-01-01T00:00:00Z".into(),
         },
         file_name: "notes.txt".into(),
         media_type: crate::provider_preflight::TEXT_ARTIFACT_MEDIA_TYPE.into(),
@@ -762,7 +754,6 @@ fn unknown_file_outcome_clears_single_file_call_so_replay_preserves_later_read()
         token: "file-notes.txt".into(),
         snapshot_id: "read-1".into(),
         object_kind: ObjectKind::File,
-        expires_at: "2099-01-01T00:00:00Z".into(),
     };
     crate::file_handles::tests::read(&mut session, "read-1", "v1", &file_ref);
     let update = ToolCall {

@@ -124,7 +124,6 @@ mod tests {
             object_kind: kind,
             token: token.into(),
             snapshot_id: "worker:1".into(),
-            expires_at: "2030-01-01T00:00:00Z".into(),
         };
         ComputerActionDraft {
             schema_version: COMPUTER_USE_SCHEMA_VERSION,
@@ -204,7 +203,6 @@ mod tests {
                     object_kind: ObjectKind::File,
                     token: "created".into(),
                     snapshot_id: "worker:1".into(),
-                    expires_at: "2030-01-01T00:00:00Z".into(),
                 },
                 file_name: name.clone(),
                 media_type: PPTX_MEDIA_TYPE.into(),

@@ -1081,7 +1081,8 @@ mod tests {
         use serde_json::json;
         let mut session = source_review_session();
         let mut agent = session.conversation.pop().unwrap();
-        let object = |kind, token| json!({"object_kind":kind,"token":token,"snapshot_id":"generation","expires_at":"2031-01-01T00:00:00Z"});
+        let object =
+            |kind, token| json!({"object_kind":kind,"token":token,"snapshot_id":"generation"});
         let app = object("application", "app-native");
         let window = object("window", "window-native");
         let mut query = ChatMessage::agent_tool_calls(
@@ -2153,7 +2154,6 @@ mod tests {
             token: "dir-tok".into(),
             object_kind: desk_agent_protocol::computer_use::ObjectKind::Directory,
             snapshot_id: "snap-1".into(),
-            expires_at: "2099-01-01T00:00:00Z".into(),
         };
         let rev = session.file_scope.revision();
         session

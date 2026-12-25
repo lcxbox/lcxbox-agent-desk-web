@@ -61,7 +61,7 @@ pub fn validate(
         || &artifact.file_name != name
         || artifact.media_type != mime
         || artifact.size_bytes > 16 * 1024 * 1024
-        || crate::object_lifetime::current_until(&artifact.file, now).is_none()
+        || now == 0
     {
         return Err(invalid());
     }
@@ -87,7 +87,6 @@ mod tests {
             token: "artifact".into(),
             snapshot_id: "worker:1".into(),
             object_kind: kind,
-            expires_at: "2030-01-01T00:00:00Z".into(),
         };
         let name = format!("{}.XLSX", "a".repeat(250));
         let adapter = ComputerUseAdapterRef {
@@ -145,7 +144,7 @@ mod tests {
                         3 => artifact.file_name = "other.xlsx".into(),
                         4 => artifact.media_type = office_batch::DOCX_MEDIA_TYPE.into(),
                         5 => artifact.digest_sha256 = "b".repeat(64),
-                        _ => artifact.file.expires_at = "1970-01-01T00:00:00Z".into(),
+                        _ => artifact.file.token.clear(),
                     }
                 }
             }
@@ -168,7 +167,6 @@ mod tests {
             token: "object".into(),
             snapshot_id: "worker:1".into(),
             object_kind: kind,
-            expires_at: "2030-01-01T00:00:00Z".into(),
         };
         let name = format!("{}.docx", "a".repeat(250));
         let adapter = ComputerUseAdapterRef {
@@ -220,7 +218,7 @@ mod tests {
             match case {
                 0 => artifact.file_name = "other.docx".into(),
                 1 => artifact.media_type = office_batch::PPTX_MEDIA_TYPE.into(),
-                2 => artifact.file.expires_at = "1970-01-01T00:00:00Z".into(),
+                2 => artifact.file.token.clear(),
                 3 => artifact.digest_sha256 = "b".repeat(64),
                 4 => wrong.facts[0].verified = false,
                 5 => wrong.result = ComputerActionResultClass::OutcomeUnknown,

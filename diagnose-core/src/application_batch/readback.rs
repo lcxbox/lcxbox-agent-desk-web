@@ -247,7 +247,6 @@ mod tests {
             token: "app".into(),
             object_kind: ObjectKind::Application,
             snapshot_id: "s".into(),
-            expires_at: "".into(),
         };
         actions
             .into_iter()

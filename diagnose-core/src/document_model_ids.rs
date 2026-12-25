@@ -59,16 +59,7 @@ fn references(value: &Value, found: &mut Vec<ObjectRef>) {
             found.push(reference);
         }
     });
-    let reference = if value.get("token").is_some()
-        && value.get("snapshot_id").is_some()
-        && value.get("object_kind").is_some()
-        && value.get("expires_at").is_some()
-    {
-        serde_json::from_value::<ObjectRef>(value.clone()).ok()
-    } else {
-        None
-    };
-    if let Some(reference) = reference {
+    if let Some(reference) = crate::object_lifetime::parse_object_ref(value) {
         found.push(reference);
     } else {
         match value {
@@ -203,9 +194,10 @@ fn resolve_id(
         .ok_or_else(|| invalid("object ID is unavailable or was not observed in this conversation"))
 }
 
-fn validate_lifetime(reference: &ObjectRef, now: u64) -> Result<(), AgentError> {
-    crate::object_lifetime::current_until(reference, now)
-        .ok_or_else(|| invalid("object observation expired"))?;
+fn validate_lifetime(reference: &ObjectRef, _now: u64) -> Result<(), AgentError> {
+    if reference.token.trim().is_empty() || reference.snapshot_id.trim().is_empty() {
+        return Err(invalid("object observation is invalid"));
+    }
     Ok(())
 }
 
@@ -542,12 +534,7 @@ pub(crate) fn project_tool(tool: &mut ToolSpec) {
 
 fn project_refs(value: &mut Value) {
     map_live_references(value, &mut project_refs);
-    if value.get("token").is_some()
-        && value.get("snapshot_id").is_some()
-        && value.get("object_kind").is_some()
-        && value.get("expires_at").is_some()
-        && let Ok(reference) = serde_json::from_value::<ObjectRef>(value.clone())
-    {
+    if let Some(reference) = crate::object_lifetime::parse_object_ref(value) {
         *value = json!({"id":object_id(&reference),"kind":reference.object_kind});
     } else {
         match value {
@@ -616,10 +603,8 @@ mod tests {
     #[test]
     fn preview_restores_exact_adapter_and_rejects_missing_or_model_supplied_metadata() {
         let (mut session, _) = fixture();
-        let app =
-            json!({"token":"app","snapshot_id":"ui","object_kind":"application","expires_at":""});
-        let target =
-            json!({"token":"button","snapshot_id":"ui","object_kind":"ui_element","expires_at":""});
+        let app = json!({"token":"app","snapshot_id":"ui","object_kind":"application"});
+        let target = json!({"token":"button","snapshot_id":"ui","object_kind":"ui_element"});
         let adapter = json!({"kind":"macos_accessibility","version":crate::ai_agent::MACOS_ACCESSIBILITY_ADAPTER_VERSION});
         let node = |reference: Value, role: &str| json!({"object_ref":reference,"parent_index":null,"role":role,"name":"Calendar","value":null,"is_protected":false,"enabled":"enabled","supported_actions":["invoke"],"location":{"status":"unavailable"}});
         let output = json!({"ReadContext":{"DesktopUiInspect":{"snapshot_id":"ui","adapter":adapter,"nodes":[node(app,"application"),node(target,"button")],"truncated":false}}});
@@ -682,7 +667,6 @@ mod tests {
             token: "document".into(),
             snapshot_id: "snapshot".into(),
             object_kind: ObjectKind::Document,
-            expires_at: "2099-01-01T00:00:00Z".into(),
         };
         let mut session = PersistedAgentSession::new(
             "run",
@@ -755,7 +739,7 @@ mod tests {
                 4_100_000_000_000,
                 &[]
             )
-            .is_err()
+            .is_ok()
         );
         let mut wrong = input.clone();
         assert!(
@@ -825,7 +809,6 @@ mod tests {
             token: "directory".into(),
             snapshot_id: "directory-snapshot".into(),
             object_kind: ObjectKind::Directory,
-            expires_at: String::new(),
         };
         session
             .file_scope

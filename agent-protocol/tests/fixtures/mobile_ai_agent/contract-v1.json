@@ -69,8 +69,7 @@
       "terminal_output_ref": {
         "token": "opaque-terminal-token",
         "snapshot_id": "terminal-1",
-        "object_kind": "terminal_output",
-        "expires_at": "2030-01-01T00:00:00Z"
+        "object_kind": "terminal_output"
       },
       "selected_issues": [
         {"connection_ref": "forge", "owner": "Org", "repository": "Project", "issue_number": 4}
@@ -241,8 +240,7 @@
       "object_ref": {
         "token": "opaque-edge-token",
         "snapshot_id": "snapshot-1",
-        "object_kind": "window",
-        "expires_at": "2026-08-30T01:00:00Z"
+        "object_kind": "window"
       },
       "display_summary": "Calculator"
     }

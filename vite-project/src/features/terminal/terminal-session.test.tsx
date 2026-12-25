@@ -431,13 +431,12 @@ describe('TerminalView AI entries', () => {
         expect(completionAsks()).toHaveLength(1);
     });
 
-    it('uses only the latest output, clears unreferenced frames and expires the snapshot', async () => {
+    it('uses only the latest output, clears unreferenced frames and clears on socket close', async () => {
         renderTerminal();
         const ws = await typeAfterStart('git sta');
         expect(JSON.stringify(completionAsks()[0][1])).not.toContain('model_id');
         function output(token?: string) {
-            const ref = token ? { token, object_kind: 'terminal_output', snapshot_id: 's-' + token,
-                expires_at: new Date(Date.now() + 1000).toISOString() } : undefined;
+            const ref = token ? { token, object_kind: 'terminal_output', snapshot_id: 's-' + token } : undefined;
             act(() => ws.onmessage?.({ data: JSON.stringify({
                 signaling_type: 10011, signaling_data: {
                     content: 'private', agent_object_ref: ref && { ...ref, unexpected: 'private' },
@@ -455,8 +454,8 @@ describe('TerminalView AI entries', () => {
         fireEvent.click(screen.getByText('Output absent'));
         expect(sampleOutput).toHaveBeenLastCalledWith('connection-1', undefined);
         output('c');
-        act(() => vi.advanceTimersByTime(1001));
-        expect(screen.getByText('Output absent')).toBeInTheDocument();
+        act(() => vi.advanceTimersByTime(10 * 60 * 1000));
+        expect(screen.getByText('Output ready')).toBeInTheDocument();
         output('d');
         ws.close();
         act(() => ws.onclose?.());
@@ -472,8 +471,7 @@ describe('TerminalView AI entries', () => {
             const write = (token: string) => act(() => socket.onmessage?.({ data: JSON.stringify({
                 signaling_type: 10011, signaling_data: {
                     content: 'private',
-                    agent_object_ref: { token, object_kind: 'terminal_output', snapshot_id: token,
-                        expires_at: new Date(Date.now() + 60_000).toISOString() },
+                    agent_object_ref: { token, object_kind: 'terminal_output', snapshot_id: token },
                 },
             }) }));
             return { write, read: () => fireEvent.click(view.getByText('Output ready')) };

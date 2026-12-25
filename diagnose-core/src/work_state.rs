@@ -1888,7 +1888,6 @@ mod tests {
                 token: format!("tok-{req_id}"),
                 snapshot_id: "snap-1".into(),
                 object_kind: desk_agent_protocol::computer_use::ObjectKind::Directory,
-                expires_at: "2099-01-01T00:00:00Z".into(),
             },
             purpose: "Session uploaded files".into(),
             source: crate::file_scope::DirectoryConsentSource::OwnerSelection,

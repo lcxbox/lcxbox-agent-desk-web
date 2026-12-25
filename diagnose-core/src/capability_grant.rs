@@ -780,15 +780,8 @@ mod tests {
             token: "browser-token".into(),
             snapshot_id: "browser-connection-7".into(),
             object_kind: ObjectKind::BrowserSurface,
-            expires_at: "2026-09-02T14:00:00Z".into(),
         };
         let mut renewed = first.clone();
-        renewed.expires_at = "2026-09-02T14:30:00Z".into();
-        assert_eq!(
-            fresh_object_resource_scope(std::slice::from_ref(&first)),
-            fresh_object_resource_scope(std::slice::from_ref(&renewed))
-        );
-
         renewed.snapshot_id = "browser-connection-8".into();
         assert_ne!(
             fresh_object_resource_scope(std::slice::from_ref(&first)),
@@ -803,11 +796,9 @@ mod tests {
 
         let mut file = first;
         file.object_kind = ObjectKind::File;
-        let mut extended_file = file.clone();
-        extended_file.expires_at = "2026-09-02T14:30:00Z".into();
         assert_ne!(
             fresh_object_resource_scope(std::slice::from_ref(&file)),
-            fresh_object_resource_scope(std::slice::from_ref(&extended_file))
+            fresh_object_resource_scope(std::slice::from_ref(&renewed))
         );
     }
 

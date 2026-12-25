@@ -3973,14 +3973,12 @@ mod tests {
         let app_ref = serde_json::json!({
             "token": "ref-app-opaque-handle-very-long",
             "snapshot_id": "snap-1",
-            "object_kind": "application",
-            "expires_at": "2026-12-31T00:00:00Z"
+            "object_kind": "application"
         });
         let win_ref = serde_json::json!({
             "token": "ref-win-opaque-handle-very-long",
             "snapshot_id": "snap-1",
-            "object_kind": "window",
-            "expires_at": "2026-12-31T00:00:00Z"
+            "object_kind": "window"
         });
         let ui_result = serde_json::json!({
             "ReadContext": {

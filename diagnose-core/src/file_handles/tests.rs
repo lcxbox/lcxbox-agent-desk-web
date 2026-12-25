@@ -84,7 +84,6 @@ pub(crate) fn list(
             token: format!("file-{call_id}"),
             snapshot_id: "epoch".into(),
             object_kind: ObjectKind::File,
-            expires_at: "2099-01-01T00:00:00Z".into(),
         }),
     };
     let output = FileMetadataInspectOutput {
@@ -285,7 +284,6 @@ fn reload_and_freeze_verified_version_on_one_and_two_mib_stacks() {
         token: "file-notes".into(),
         snapshot_id: "snapshot".into(),
         object_kind: ObjectKind::File,
-        expires_at: "2099-01-01T00:00:00Z".into(),
     };
     let digest = format!("{:x}", Sha256::digest(b"one"));
     let media = crate::provider_preflight::TEXT_ARTIFACT_MEDIA_TYPE;
@@ -517,7 +515,6 @@ fn read_text_file_prefers_newer_version_and_falls_back_when_listing_expired() {
         token: "file-notes-updated".into(),
         snapshot_id: "upd-snap".into(),
         object_kind: ObjectKind::File,
-        expires_at: "2099-01-01T00:00:00Z".into(),
     };
     read(&mut s, "read-after-update", "fresh", &updated_ref);
     let call = ToolCall {
@@ -653,7 +650,6 @@ fn model_projections_omit_redundant_metadata_and_allow_256_entries() {
             token: "ephemeral-file".into(),
             snapshot_id: "snap".into(),
             object_kind: ObjectKind::File,
-            expires_at: "2099-01-01T00:00:00Z".into(),
         },
         display_name: "lib.rs".into(),
         relative_path: Some("src/lib.rs".into()),

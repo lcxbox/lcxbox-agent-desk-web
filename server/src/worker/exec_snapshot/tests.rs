@@ -740,7 +740,6 @@ fn the_report_is_bounded_and_marks_truncation() {
             token: "token".into(),
             snapshot_id: "snapshot".into(),
             object_kind: desk_agent_protocol::computer_use::ObjectKind::Directory,
-            expires_at: String::new(),
         },
     }];
     let sha = "a".repeat(64);

@@ -313,8 +313,7 @@ mod tests {
     #[test]
     fn restored_window_image_uses_original_alias_without_refreshing_the_observation() {
         let window = serde_json::json!({
-            "token":"opaque-window", "snapshot_id":"desktop", "object_kind":"window",
-            "expires_at":"2030-01-01T00:00:00Z"
+            "token":"opaque-window", "snapshot_id":"desktop", "object_kind":"window"
         });
         let body = serde_json::json!({"ReadContext":{"ScreenCaptureCurrent":{
             "window":window, "width":320, "height":200

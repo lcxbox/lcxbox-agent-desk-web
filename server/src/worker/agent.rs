@@ -1148,7 +1148,6 @@ mod tests {
                     output.session.object_kind,
                     desk_agent_protocol::computer_use::ObjectKind::DesktopSession
                 );
-                assert!(!output.interactive_session_incarnation.is_empty());
                 if let Some(application) = output.active_application {
                     assert_eq!(
                         application.object_kind,
@@ -1193,7 +1192,6 @@ mod tests {
             output.session.object_kind,
             desk_agent_protocol::computer_use::ObjectKind::DesktopSession
         );
-        assert!(!output.interactive_session_incarnation.is_empty());
         if let Some(application) = output.active_application {
             assert_eq!(
                 application.object_kind,

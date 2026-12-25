@@ -44,7 +44,6 @@ use desk_agent_protocol::{AgentError, AgentErrorKind};
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 use sha2::{Digest, Sha256};
 
-const CREATION_ANCHOR_TTL_SECONDS: i64 = 30 * 60;
 const DURABLE_ARTIFACT_REGISTRY_FILE: &str = "agent-artifact-registry-v3.json";
 const DURABLE_ARTIFACT_REGISTRY_VERSION: u32 = 3;
 const MAX_FILE_REFS: usize = 8_192;
@@ -129,7 +128,6 @@ enum Retention {
 #[derive(Clone)]
 struct StoredFile {
     snapshot_id: String,
-    expires_at: Option<jiff::Timestamp>,
     object_kind: ObjectKind,
     path: PathBuf,
     identity: FileIdentity,
@@ -772,9 +770,6 @@ fn issue_reference(
             false,
         ));
     };
-    let expires_at = creation_leaf.as_ref().map(|_| {
-        jiff::Timestamp::now() + jiff::SignedDuration::from_secs(CREATION_ANCHOR_TTL_SECONDS)
-    });
     let mut state = store().lock().map_err(|_| {
         error(
             AgentErrorKind::Internal,
@@ -782,10 +777,6 @@ fn issue_reference(
             true,
         )
     })?;
-    let now = jiff::Timestamp::now();
-    state
-        .objects
-        .retain(|_, object| object.expires_at.is_none_or(|expiry| expiry > now));
     if !pin {
         // Never turn a temporary selection into a persistent receipt or share a
         // handle pinned for a one-shot operation. A changed file gets a new ID.
@@ -800,7 +791,6 @@ fn issue_reference(
                 token: token.clone(),
                 snapshot_id: stored.snapshot_id.clone(),
                 object_kind,
-                expires_at: String::new(),
             });
         }
         state.objects.retain(|_, stored| {
@@ -877,15 +867,11 @@ fn issue_reference(
         token: token.clone(),
         snapshot_id: snapshot_id.clone(),
         object_kind,
-        expires_at: expires_at
-            .map(desk_utils::datetime::rfc3339)
-            .unwrap_or_default(),
     };
     state.objects.insert(
         token.clone(),
         StoredFile {
             snapshot_id,
-            expires_at,
             object_kind,
             path: path.to_path_buf(),
             identity: opened.identity,
@@ -949,7 +935,6 @@ fn reload_durable_artifacts(state: &mut StoreState) {
             token,
             StoredFile {
                 snapshot_id: record.snapshot_id,
-                expires_at: None,
                 object_kind: record.object_kind,
                 path: record.path,
                 identity: record.identity,
@@ -2536,10 +2521,6 @@ fn resolve_with_leaf(object_ref: &ObjectRef, leaf: Option<&str>) -> Result<Store
             true,
         )
     })?;
-    let now = jiff::Timestamp::now();
-    state
-        .objects
-        .retain(|_, object| object.expires_at.is_none_or(|expiry| expiry > now));
     let stored = state.objects.get(&object_ref.token).ok_or_else(|| {
         error(
             AgentErrorKind::InvalidInput,
@@ -2550,11 +2531,6 @@ fn resolve_with_leaf(object_ref: &ObjectRef, leaf: Option<&str>) -> Result<Store
     if stored.creation_leaf.as_deref() != leaf
         || stored.snapshot_id != object_ref.snapshot_id
         || stored.object_kind != object_ref.object_kind
-        || stored
-            .expires_at
-            .map(desk_utils::datetime::rfc3339)
-            .unwrap_or_default()
-            != object_ref.expires_at
         || (stored.retention == Retention::Worker
             && !object_ref.snapshot_id.starts_with(&state.incarnation))
     {
@@ -2912,8 +2888,6 @@ mod tests {
             restored.identity,
             open_verified(&selected).unwrap().identity
         );
-        assert!(reference.expires_at.is_empty());
-        assert!(restored.expires_at.is_none());
     }
 
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
@@ -3174,7 +3148,6 @@ mod tests {
             assert_eq!(issue(&path).unwrap(), runtime);
         }
         assert_ne!(runtime.token, persistent.token);
-        assert!(persistent.expires_at.is_empty());
         assert_eq!(store().lock().unwrap().objects.len(), 2);
         reset_worker_incarnation();
         assert!(resolve(&runtime).is_err());
@@ -3209,11 +3182,9 @@ mod tests {
         let file = temp.path().join("selected.txt");
         std::fs::write(&file, b"selected").unwrap();
         let object_ref = issue(&file).unwrap();
-        assert!(object_ref.expires_at.is_empty());
         assert_eq!(issue(&file).unwrap(), object_ref);
-        assert!(resolve(&object_ref).unwrap().expires_at.is_none());
         let mut forged = object_ref.clone();
-        forged.expires_at = "2099-01-01T00:00:00Z".into();
+        forged.snapshot_id.push_str("-forged");
         assert!(resolve(&forged).is_err());
         std::fs::write(&file, b"modified").unwrap();
         assert!(read_verified_bytes(&object_ref, 32).is_err());

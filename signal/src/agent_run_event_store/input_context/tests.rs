@@ -126,11 +126,6 @@ async fn select_live_document(store: &SignalAgentRunEventStore) {
                 token: "original-document".into(),
                 snapshot_id: "snapshot-1".into(),
                 object_kind: ObjectKind::Document,
-                expires_at: (now
-                    + desk_agent_data_store::datetime::database_interval(
-                        jiff::SignedDuration::from_mins(5),
-                    ))
-                .to_rfc3339(),
             },
         }],
     };
@@ -169,9 +164,6 @@ async fn attach(store: &SignalAgentRunEventStore, id: &str, kind: ObjectKind) ->
         token: format!("ref-{id}"),
         snapshot_id: "worker".into(),
         object_kind: kind,
-        expires_at: desk_utils::datetime::rfc3339(
-            jiff::Timestamp::now() + jiff::SignedDuration::from_mins(10),
-        ),
     };
     // Seed durable objects for selection and revocation tests independently
     // of the user-facing context operations.

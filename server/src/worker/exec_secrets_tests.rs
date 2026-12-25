@@ -221,7 +221,6 @@ fn report_outcome(cwd: &str, paths: &[&str]) -> AgentOutcome {
                     token: "token".into(),
                     snapshot_id: "snapshot".into(),
                     object_kind: desk_agent_protocol::computer_use::ObjectKind::Directory,
-                    expires_at: String::new(),
                 },
             }],
             changes: paths.iter().map(|path| change(path)).collect(),

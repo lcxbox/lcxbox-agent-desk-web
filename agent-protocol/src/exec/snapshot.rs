@@ -130,7 +130,6 @@ impl ExecSnapshotRoot {
                 feed(directory_request_id.as_bytes());
                 feed(directory.token.as_bytes());
                 feed(directory.snapshot_id.as_bytes());
-                feed(directory.expires_at.as_bytes());
             }
         }
     }

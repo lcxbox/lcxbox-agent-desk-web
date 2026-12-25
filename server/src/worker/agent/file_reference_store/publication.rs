@@ -286,7 +286,6 @@ pub(crate) fn create_recoverable(
                 file: ObjectRef {
                     token: created.token.clone(),
                     snapshot_id: created.snapshot_id.clone(),
-                    expires_at: created.expires_at.clone(),
                     object_kind: ObjectKind::File,
                 },
                 file_name: entry.rel_path.clone(),
@@ -354,7 +353,7 @@ pub(crate) fn create_recoverable(
         let created = CreatedFile {
             token: artifact.file.token.clone(),
             snapshot_id: artifact.file.snapshot_id.clone(),
-            expires_at: artifact.file.expires_at.clone(),
+            expires_at: String::new(),
             size_bytes: artifact.size_bytes,
         };
         if let Err(cause) = vault.finish_creation(&context.scope, &record.id, created) {

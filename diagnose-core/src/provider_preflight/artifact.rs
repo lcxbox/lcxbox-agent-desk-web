@@ -66,10 +66,7 @@ pub fn validate_text_create_completion(
         && file.media_type == TEXT_ARTIFACT_MEDIA_TYPE
         && file.size_bytes == content_utf8.len() as u64
         && file.digest_sha256 == format!("{:x}", Sha256::digest(content_utf8.as_bytes()))
-        && u64::try_from(now_unix_ms)
-            .ok()
-            .and_then(|now| crate::object_lifetime::current_until(&file.file, now))
-            .is_some()
+        && now_unix_ms > 0
     {
         return Ok(());
     }
@@ -471,13 +468,7 @@ impl ArtifactCallPreflight {
             return Err(unavailable());
         }
         let target = directories[0].clone();
-        let expiry = if call.name == crate::work_directory::TOOL {
-            crate::work_directory::expiry(&target)
-                .filter(|&t| t > now_unix_ms)
-                .ok_or_else(unavailable)?
-        } else {
-            u64::MAX
-        };
+        let expiry = u64::MAX;
         let action = ComputerActionKind::File(artifact_action_from_call(call)?);
         if action.required_capability() != capability.required_capability {
             return Err(unavailable());
@@ -570,12 +561,7 @@ impl ArtifactCallPreflight {
         )
         .ok_or_else(unavailable)?
         .operations;
-        let valid_until_unix_ms = crate::object_lifetime::current_until(source, now_unix_ms)
-            .ok_or_else(unavailable)?
-            .min(
-                crate::object_lifetime::current_until(destination, now_unix_ms)
-                    .ok_or_else(unavailable)?,
-            );
+        let valid_until_unix_ms = u64::MAX;
         Ok(Self {
             target: destination.clone(),
             action,

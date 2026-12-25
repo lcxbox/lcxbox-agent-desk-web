@@ -17,7 +17,7 @@ use desk_agent_protocol::computer_use::{
 use desk_agent_protocol::{AgentError, AgentErrorKind};
 use desk_diagnose_core::redaction::{Redactor, RegexRedactor};
 
-const TERMINAL_REF_TTL_SECS: i64 = 5 * 60;
+const HELD_ORPHAN_REAP_SECS: u64 = 60 * 60;
 const MAX_RECENT_OUTPUT_BYTES: usize = 16 * 1024;
 const MAX_TERMINAL_REFS: usize = 8_192;
 const MAX_SELECTED_OUTPUTS: usize = 8;
@@ -31,22 +31,20 @@ struct Candidate {
 struct HeldOutput {
     actor: String,
     device: String,
+    // Worker-local monotonic timestamp used only to reap orphaned holds if a host drops Release.
+    pinned_at: std::time::Instant,
     output: Arc<StoredOutput>,
 }
 
 impl HeldOutput {
-    fn active(&self, now: jiff::Timestamp) -> bool {
-        self.output.expires_at
-            + jiff::SignedDuration::from_millis(
-                desk_diagnose_core::input_read_context::TERMINAL_HOLD_EXTENSION_MS as i64,
-            )
-            > now
+    fn active(&self, now: std::time::Instant) -> bool {
+        now.saturating_duration_since(self.pinned_at)
+            < std::time::Duration::from_secs(HELD_ORPHAN_REAP_SECS)
     }
 }
 
 struct StoredOutput {
     reference: ObjectRef,
-    expires_at: jiff::Timestamp,
     content: String,
     source_truncated: bool,
 }
@@ -111,13 +109,8 @@ pub fn append_and_issue(terminal_id: &str, chunk: &str) -> Result<ObjectRef, Age
         ));
     }
     let mut state = store().lock().map_err(|_| unavailable())?;
-    let now = jiff::Timestamp::now();
-    while state.candidates.len() >= MAX_TERMINAL_REFS
-        || state
-            .candidates
-            .front()
-            .is_some_and(|c| c.output.expires_at <= now)
-    {
+    let now = std::time::Instant::now();
+    while state.candidates.len() >= MAX_TERMINAL_REFS {
         state.candidates.pop_front();
     }
     state.held.retain(|_, held| held.active(now));
@@ -133,18 +126,15 @@ pub fn append_and_issue(terminal_id: &str, chunk: &str) -> Result<ObjectRef, Age
     state.sequence = state.sequence.saturating_add(1);
     let snapshot_id = format!("{}:{}", state.incarnation, state.sequence);
     let token = uuid::Uuid::new_v4().to_string();
-    let expires_at = now + jiff::SignedDuration::from_secs(TERMINAL_REF_TTL_SECS);
     let reference = ObjectRef {
         token,
         snapshot_id,
         object_kind: ObjectKind::TerminalOutput,
-        expires_at: desk_utils::datetime::rfc3339(expires_at),
     };
     state.candidates.push_back(Candidate {
         terminal: terminal_id.to_owned(),
         output: Arc::new(StoredOutput {
             reference: reference.clone(),
-            expires_at,
             content,
             source_truncated,
         }),
@@ -166,7 +156,7 @@ pub(super) fn select(
     device: &str,
 ) -> Result<String, AgentError> {
     let mut state = store().lock().map_err(|_| unavailable())?;
-    let now = jiff::Timestamp::now();
+    let now = std::time::Instant::now();
     state.held.retain(|_, held| held.active(now));
     let id = operation.selection_id();
     let existing = state.held.get(id);
@@ -194,7 +184,7 @@ pub(super) fn select(
                 .candidates
                 .iter()
                 .rev()
-                .find(|c| c.output.reference == reference && c.output.expires_at > now)
+                .find(|c| c.output.reference == reference)
                 .map(|c| Arc::clone(&c.output))
                 .ok_or_else(stale)?;
             state.held.insert(
@@ -202,6 +192,7 @@ pub(super) fn select(
                 HeldOutput {
                     actor: actor.into(),
                     device: device.into(),
+                    pinned_at: now,
                     output,
                 },
             );
@@ -219,14 +210,14 @@ pub(super) fn inspect(
     actor: &str,
     device: &str,
 ) -> Result<TerminalOutputInspectOutput, AgentError> {
-    inspect_at(params, actor, device, jiff::Timestamp::now())
+    inspect_at(params, actor, device, std::time::Instant::now())
 }
 
 fn inspect_at(
     params: &TerminalOutputInspectParams,
     actor: &str,
     device: &str,
-    now: jiff::Timestamp,
+    now: std::time::Instant,
 ) -> Result<TerminalOutputInspectOutput, AgentError> {
     if params.roots.len() != params.selection_ids.len()
         || params.roots.is_empty()
@@ -445,7 +436,7 @@ mod tests {
             roots: vec![first],
             max_bytes: 4096,
         };
-        let later = jiff::Timestamp::now() + jiff::SignedDuration::from_mins(10);
+        let later = std::time::Instant::now();
         assert!(inspect_at(&params, "other", "device", later).is_err());
         assert!(inspect_at(&params, "owner", "other", later).is_err());
         let release = TerminalOutputSelection::Release {
@@ -456,13 +447,6 @@ mod tests {
         }
         assert!(inspect_at(&params, "owner", "device", later).is_err());
         params.selection_ids[0] = "two".into();
-        assert_eq!(
-            inspect_at(&params, "owner", "device", later)
-                .unwrap()
-                .entries[0]
-                .content,
-            "before "
-        );
         assert_eq!(
             inspect_at(&params, "owner", "device", later)
                 .unwrap()
@@ -485,7 +469,7 @@ mod tests {
                 &params,
                 "owner",
                 "device",
-                later + jiff::SignedDuration::from_hours(1)
+                later + std::time::Duration::from_secs(HELD_ORPHAN_REAP_SECS)
             )
             .is_err()
         );

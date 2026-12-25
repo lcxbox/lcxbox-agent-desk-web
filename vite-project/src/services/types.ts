@@ -1360,14 +1360,9 @@ export type ObjectKindEnumKey = (typeof objectKindEnum)[keyof typeof objectKindE
 export type ObjectKind = ObjectKindEnumKey;
 
 /**
- * @description Device-issued reference to an observed object. Desktop references follow native lifetimes.\n\n`token` is opaque to the model and must bind the native locator,\ninteractive-session incarnation, adapter version, snapshot generation,\nfingerprint and expiry in the device-side reference store. Native handles,\nprocess ids, paths and coordinates are never authoritative wire inputs.
+ * @description Device-issued reference to an observed object. Object references follow\nnative lifetimes, worker incarnations, or bounded device-side stores.\n\n`token` is opaque to the model and must bind the native locator,\ninteractive-session incarnation, adapter version, snapshot generation and\nfingerprint in the device-side reference store. Native handles, process ids,\npaths and coordinates are never authoritative wire inputs.
 */
 export type ObjectRef = {
-    /**
-     * @description Empty for a concrete object bound to its lifetime or version. Timed selections carry RFC3339.\nThis field never grants authority.
-     * @type string
-    */
-    expires_at: string;
     /**
      * @type string
     */
@@ -3350,7 +3345,7 @@ export type UiApplicationScope = {
     */
     actions: ApplicationActionKind[];
     /**
-     * @description Device-issued reference to an observed object. Desktop references follow native lifetimes.\n\n`token` is opaque to the model and must bind the native locator,\ninteractive-session incarnation, adapter version, snapshot generation,\nfingerprint and expiry in the device-side reference store. Native handles,\nprocess ids, paths and coordinates are never authoritative wire inputs.
+     * @description Device-issued reference to an observed object. Object references follow\nnative lifetimes, worker incarnations, or bounded device-side stores.\n\n`token` is opaque to the model and must bind the native locator,\ninteractive-session incarnation, adapter version, snapshot generation and\nfingerprint in the device-side reference store. Native handles, process ids,\npaths and coordinates are never authoritative wire inputs.
      * @type object
     */
     application: ObjectRef;

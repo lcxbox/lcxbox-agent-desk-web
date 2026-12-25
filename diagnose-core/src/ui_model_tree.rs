@@ -67,9 +67,7 @@ fn action_code(action: UiSemanticActionKind) -> char {
 }
 
 fn node_id(node: &Value) -> Option<&str> {
-    node["object_ref"]["id"]
-        .as_str()
-        .or_else(|| node["element_id"].as_str())
+    node["object_ref"]["id"].as_str()
 }
 
 fn parent(node: &Value, index: usize) -> Option<usize> {
@@ -252,8 +250,9 @@ fn details(
 // Group only leaf labels with identical context and no actionable differences.
 fn group_item(node: &Value) -> Option<(&str, &str)> {
     if node["role"] != "AXStaticText"
-        || node["location"]["status"] != "unavailable"
-        || node["location"].get("window").is_some()
+        || node
+            .get("location")
+            .is_some_and(|l| l["status"] != "unavailable" || l.get("window").is_some())
         || node.get("enabled").is_some_and(|v| v != "enabled")
         || node["is_protected"] == true
         || node
@@ -553,12 +552,6 @@ fn sanitize(
         if let Some(loc) = fields.get_mut("location") {
             check_window(loc, "window");
         }
-        if !fields
-            .get("element_id")
-            .is_some_and(|id| registered(id, "e"))
-        {
-            fields.remove("element_id");
-        }
         if !fields.get("object_ref").is_some_and(|r| {
             let prefix = match r["kind"].as_str() {
                 Some("application") => "a",
@@ -570,7 +563,7 @@ fn sanitize(
         }) {
             fields.remove("object_ref");
         }
-        if (!fields.contains_key("object_ref") && !fields.contains_key("element_id"))
+        if !fields.contains_key("object_ref")
             || fields.get("is_protected").is_some_and(|v| v == true)
         {
             fields.remove("value");

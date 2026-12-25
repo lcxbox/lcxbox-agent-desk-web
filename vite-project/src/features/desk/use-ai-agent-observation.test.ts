@@ -74,7 +74,6 @@ describe('ownerSelectableWindows', () => {
                                     token: 'opaque-window',
                                     snapshot_id: 'worker-1:7',
                                     object_kind: 'window',
-                                    expires_at: '2030-01-01T00:00:00Z',
                                 },
                                 title: 'Calculator',
                             }, {
@@ -82,7 +81,6 @@ describe('ownerSelectableWindows', () => {
                                     token: 'not-a-window',
                                     snapshot_id: 'worker-1:7',
                                     object_kind: 'ui_element',
-                                    expires_at: '2030-01-01T00:00:00Z',
                                 },
                             }],
                         },
@@ -96,7 +94,6 @@ describe('ownerSelectableWindows', () => {
                 token: 'opaque-window',
                 snapshot_id: 'worker-1:7',
                 object_kind: 'window',
-                expires_at: '2030-01-01T00:00:00Z',
             },
             title: 'Calculator',
         }]);
@@ -111,7 +108,7 @@ describe('background application selection', () => {
         let seq = 0;
         const sendMessage = vi.fn((_type: number, _data: unknown, _target?: string, _requestId?: string) => `request-${++seq}`);
         const { result, unmount } = renderHook(() => useAiAgentObservation({ deskId: 'mac', subscribe, sendMessage }));
-        const root = { token: 'session', snapshot_id: 'snapshot', object_kind: 'desktop_session', expires_at: new Date(Date.now() + 60_000).toISOString() };
+        const root = { token: 'session', snapshot_id: 'snapshot', object_kind: 'desktop_session' };
         const app = { ...root, token: 'calculator', object_kind: 'application' as const };
         act(() => result.current.listApplications());
         act(() => subscriber({ signaling_type: SIGNALING_TYPE_CODE_AGENT_CAPABILITY_COMPLETED, request_id: 'request-1',
@@ -130,7 +127,7 @@ describe('background application selection', () => {
         expect(selectableApplications({ phase: 'ready', requestId: 'x', outcome: { status: 'ok', data: { ReadContext: { DesktopUiInspect: { nodes: [{ role: 'application', object_ref: { object_kind: 'application' } }] } } } } })).toEqual([]);
         const sendMessage = vi.fn();
         const { result, unmount } = renderHook(() => useAiAgentObservation({ deskId: 'mac', subscribe: () => () => {}, sendMessage }));
-        act(() => result.current.inspectUi({ token: 'existing', snapshot_id: 'worker', object_kind: 'application', expires_at: '' }));
+        act(() => result.current.inspectUi({ token: 'existing', snapshot_id: 'worker', object_kind: 'application' }));
         expect(sendMessage).toHaveBeenCalledTimes(1);
         unmount();
     });

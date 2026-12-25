@@ -321,11 +321,6 @@ async fn run_case_with_live_inner(change: Option<&str>, mode: ResumeMode, live: 
         token: "original-live-document".into(),
         snapshot_id: "live-snapshot".into(),
         object_kind: ObjectKind::Document,
-        expires_at: (now
-            + desk_agent_data_store::datetime::database_interval(jiff::SignedDuration::from_mins(
-                5,
-            )))
-        .to_rfc3339(),
     };
     crate::computer_use_readiness::global_computer_use_readiness_cache()
         .update(
@@ -412,11 +407,6 @@ async fn run_case_with_live_inner(change: Option<&str>, mode: ResumeMode, live: 
         token: "original-terminal".into(),
         snapshot_id: "worker".into(),
         object_kind: ObjectKind::TerminalOutput,
-        expires_at: (now
-            + desk_agent_data_store::datetime::database_interval(jiff::SignedDuration::from_mins(
-                5,
-            )))
-        .to_rfc3339(),
     };
     let sessions = crate::agent_session_store::SignalAgentSessionStore::new(db.clone())
         .with_client_metadata(Some(client_id.into()), AgentSessionSurface::AiAgent);

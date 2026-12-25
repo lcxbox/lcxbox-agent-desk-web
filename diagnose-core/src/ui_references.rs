@@ -122,12 +122,7 @@ pub(crate) fn object_kind_prefix(kind: ObjectKind) -> &'static str {
 }
 
 fn native_reference(value: &Value) -> Option<(&'static str, String)> {
-    if value.get("token").is_some()
-        && value.get("object_kind").is_some()
-        && value.get("snapshot_id").is_some()
-        && value.get("expires_at").is_some()
-        && let Ok(reference) = serde_json::from_value::<ObjectRef>(value.clone())
-    {
+    if let Some(reference) = crate::object_lifetime::parse_object_ref(value) {
         return Some((object_kind_prefix(reference.object_kind), reference.token));
     }
     if value.get("adapter").is_some()
@@ -2056,27 +2051,6 @@ impl UiReferenceState {
                 {
                     object.insert("id".into(), Value::String(alias.into()));
                 }
-                if let Some(reference) = object.get("object_ref") {
-                    let alias = self
-                        .projected_alias(reference)
-                        .or_else(|| {
-                            let prefix = match reference["kind"].as_str()? {
-                                "application" => "a",
-                                "window" => "w",
-                                "ui_element" => "e",
-                                "desktop_session" => "s",
-                                "desktop_output" => "o",
-                                _ => return None,
-                            };
-                            self.alias(prefix, reference["id"].as_str()?, source)
-                        })
-                        .map(str::to_owned);
-                    if let Some(alias) = alias
-                        && object.contains_key("element_id")
-                    {
-                        object.insert("element_id".into(), Value::String(alias));
-                    }
-                }
                 for (key, prefix) in [
                     ("application_id", "a"),
                     ("window_id", "w"),
@@ -2468,7 +2442,7 @@ impl UiReferenceState {
 mod tests {
     use super::*;
     fn reference(token: &str, snapshot: &str) -> Value {
-        serde_json::json!({"token":token,"snapshot_id":snapshot,"object_kind":"application","expires_at":"2030-01-01T00:00:00Z"})
+        serde_json::json!({"token":token,"snapshot_id":snapshot,"object_kind":"application"})
     }
 
     #[test]
@@ -2682,7 +2656,7 @@ mod reference_lifecycle_tests {
     use serde_json::json;
 
     fn document(token: &str) -> Value {
-        json!({"token":token,"snapshot_id":"document-version","object_kind":"document","expires_at":"2099-01-01T00:00:00Z"})
+        json!({"token":token,"snapshot_id":"document-version","object_kind":"document"})
     }
 
     #[test]
@@ -2849,7 +2823,7 @@ mod reference_lifecycle_tests {
                 4_200_000_000_000,
                 None
             )
-            .is_err()
+            .is_ok()
         );
         session
             .ui_references

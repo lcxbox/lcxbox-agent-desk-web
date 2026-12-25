@@ -96,9 +96,9 @@ describe('observation summaries', () => {
 });
 
 describe('UI observation branches', () => {
-    it('keeps the focused path open on first display and respects collapses until the next snapshot', () => {
-        const view = (snapshot_id: string) => <AgentObservationResult data={{ ReadContext: { DesktopUiInspect: {
-            snapshot_id, application_state: 'foreground',
+    it('keeps the focused path open on first display and respects collapses until the next observation', () => {
+        const view = (observationKey: string) => <AgentObservationResult key={observationKey} data={{ ReadContext: { DesktopUiInspect: {
+            application_state: 'foreground',
             nodes: [{ name: '弹层', role: 'AXPopover' }, { name: '表单', parent_index: 0 },
                 { name: '日期', parent_index: 1, is_protected: false, enabled: 'enabled', focused: true, value: '10:00' },
                 { name: '未加载', collapsed_children: 25, parent_index: 0 }],

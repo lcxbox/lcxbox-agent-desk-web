@@ -110,7 +110,6 @@ mod tests {
             token: "file".into(),
             snapshot_id: "version".into(),
             object_kind: ObjectKind::File,
-            expires_at: "2099-01-01T00:00:00Z".into(),
         };
         crate::file_handles::tests::read(&mut session, "read-call", "old", &file);
         let edits = json!([{"old_text":"old","new_text":"new","replace_all":false}]);

@@ -14,16 +14,8 @@ fn live_input() -> AppendUserFollowupParams {
             token: "original-document".into(),
             snapshot_id: "snapshot-1".into(),
             object_kind: ObjectKind::Document,
-            expires_at: desk_utils::datetime::rfc3339(
-                jiff::Timestamp::now() + jiff::SignedDuration::from_mins(2),
-            ),
         },
         interactive_session_incarnation: "worker-1".into(),
-        readiness_expires_at_unix_ms: (desk_agent_data_store::datetime::utc_now()
-            + desk_agent_data_store::datetime::database_interval(jiff::SignedDuration::from_mins(
-                1,
-            )))
-        .timestamp_millis() as u64,
     }];
     params
 }
@@ -60,7 +52,7 @@ async fn original_live_target_receipt_is_immutable_even_after_expiry() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(row.payload_schema_version, 5);
+    assert_eq!(row.payload_schema_version, 7);
     assert_eq!(
         store
             .original_read_context(subject(), first.input_revision)
@@ -77,19 +69,19 @@ async fn original_live_target_receipt_is_immutable_even_after_expiry() {
     let repeated = store.append_user_followup(&retry).await.unwrap();
     assert_eq!(repeated.event_seq, first.event_seq);
     assert!(!repeated.newly_appended);
-    for variant in 0..4 {
+    for variant in 0..3 {
         let mut changed = params.clone();
         let target = &mut changed.read_context.as_mut().unwrap().live_targets[0];
         match variant {
             0 => target.object_ref.token = "other-document".into(),
             1 => target.interactive_session_incarnation = "other-worker".into(),
-            2 => target.readiness_expires_at_unix_ms += 1,
             _ => target.object_ref.snapshot_id = "other-snapshot".into(),
         }
         assert!(store.append_user_followup(&changed).await.is_err());
     }
-    let deadline =
-        params.read_context.as_ref().unwrap().live_targets[0].readiness_expires_at_unix_ms;
+    let deadline = desk_utils::datetime::parse_rfc3339("2026-08-30T00:01:00Z")
+        .map(desk_utils::datetime::unix_millis)
+        .unwrap() as u64;
     assert!(
         store
             .validate_object_read(
@@ -142,7 +134,7 @@ async fn expired_live_input_rolls_back_and_corrupt_versions_cannot_replay() {
     let params = live_input();
     let before = state(&store).await;
     let mut expired = params.clone();
-    expired.read_context.as_mut().unwrap().live_targets[0].readiness_expires_at_unix_ms = 1;
+    expired.read_context.as_mut().unwrap().expires_at = Some("2020-01-01T00:00:00Z".into());
     assert!(store.append_user_followup(&expired).await.is_err());
     assert_eq!(state(&store).await, before);
     assert_eq!(

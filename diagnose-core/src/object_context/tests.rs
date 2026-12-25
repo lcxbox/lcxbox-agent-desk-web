@@ -15,7 +15,6 @@ fn update(kind: ObjectKind) -> AiAgentObjectContextUpdate {
         token: "opaque-ref".into(),
         snapshot_id: "generation-1".into(),
         object_kind: kind,
-        expires_at: "2030-01-01T00:00:00Z".into(),
     };
     let operation = AiAgentObjectContextOperation::AttachWindow {
         object_ref,
@@ -59,7 +58,6 @@ fn terminal_attachment(id: &str, now: u64) -> Result<ContextAttachment, AgentErr
             token: "opaque-ref".into(),
             snapshot_id: "generation-1".into(),
             object_kind: ObjectKind::TerminalOutput,
-            expires_at: "2030-01-01T00:00:00Z".into(),
         },
         "Current terminal output",
         ObjectContextBuild {
@@ -130,14 +128,7 @@ fn selections_keep_original_refs_bounds_destination_and_metadata_digest() {
         );
         assert_eq!(value.envelope.allowed_destinations, vec![destination()]);
         assert_eq!(value.envelope.sensitivity, Sensitivity::Sensitive);
-        assert_eq!(
-            value.expires_at_unix_ms,
-            if kind == ObjectKind::Window {
-                u64::MAX
-            } else {
-                1_893_456_000_000 + 55 * 60_000
-            }
-        );
+        assert_eq!(value.expires_at_unix_ms, u64::MAX);
         assert_eq!(
             value.envelope.retention.expires_at_unix_ms,
             Some(value.expires_at_unix_ms)
@@ -145,7 +136,6 @@ fn selections_keep_original_refs_bounds_destination_and_metadata_digest() {
         let original: ObjectRef = serde_json::from_str(&value.object_ref.opaque_token).unwrap();
         assert_eq!(original.object_kind, kind);
         assert_eq!(original.token, "opaque-ref");
-        assert_eq!(original.expires_at, "2030-01-01T00:00:00Z");
         let metadata = serde_json::to_vec(&serde_json::json!({ "provider_id": value.object_ref.source_provider_id, "capability_id": value.object_ref.source_capability_id, "object_ref": original, "display_summary": value.display_summary })).unwrap();
         assert_eq!(value.envelope.content.size_bytes(), metadata.len() as u64);
         assert!(
@@ -156,7 +146,6 @@ fn selections_keep_original_refs_bounds_destination_and_metadata_digest() {
 
 #[test]
 fn invalid_selection_never_builds_authority() {
-    assert!(terminal_attachment("id", 1893456000000).is_err());
     assert!(terminal_attachment("id", 0).is_err());
     assert!(terminal_attachment("", 1).is_err());
     let mut request = update(ObjectKind::Window);

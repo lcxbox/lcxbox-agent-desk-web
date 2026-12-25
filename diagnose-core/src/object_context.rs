@@ -66,24 +66,12 @@ pub fn build_read_attachment(
     display_summary: &str,
     context: ObjectContextBuild<'_>,
 ) -> Result<ContextAttachment, AgentError> {
-    let expires_at_unix_ms = if object_ref.object_kind.is_lifecycle_bound() {
-        u64::MAX
-    } else {
-        let expiry = desk_utils::datetime::parse_rfc3339(&object_ref.expires_at)
-            .map(desk_utils::datetime::unix_millis)
-            .map_err(|_| invalid())?;
-        u64::try_from(expiry).map_err(|_| invalid())?
-    };
+    let expires_at_unix_ms = u64::MAX;
     if expires_at_unix_ms <= context.now_unix_ms
         || !matches!(context.destination, DestinationIdentity::Model { .. })
     {
         return Err(invalid());
     }
-    let expires_at_unix_ms = if object_ref.object_kind == ObjectKind::TerminalOutput {
-        expires_at_unix_ms.saturating_add(crate::input_read_context::TERMINAL_HOLD_EXTENSION_MS)
-    } else {
-        expires_at_unix_ms
-    };
     let (kind, provider, capability, tool, max_bytes, max_objects) = match object_ref.object_kind {
         ObjectKind::TerminalOutput => (
             ContextAttachmentKind::TerminalSessionRef,

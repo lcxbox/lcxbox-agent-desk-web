@@ -1847,7 +1847,6 @@ mod tests {
                     token: "directory".into(),
                     snapshot_id: "generation".into(),
                     object_kind: desk_agent_protocol::computer_use::ObjectKind::Directory,
-                    expires_at: String::new(),
                 },
             }],
         );

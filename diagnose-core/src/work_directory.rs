@@ -156,13 +156,6 @@ pub struct Intent {
     refusals: Vec<(String, String)>,
 }
 
-pub(crate) fn expiry(reference: &ObjectRef) -> Option<u64> {
-    desk_utils::datetime::parse_rfc3339(&reference.expires_at)
-        .ok()
-        .map(desk_utils::datetime::unix_millis)
-        .and_then(|n| u64::try_from(n).ok())
-}
-
 impl Intent {
     fn current(&self, session: &PersistedAgentSession, device: &str, now: u64) -> bool {
         !self.rejected
@@ -174,7 +167,6 @@ impl Intent {
                 .decision
                 .as_ref()
                 .is_none_or(|_| self.grant_expires > now)
-            && expiry(&self.anchor).is_some_and(|t| t > now)
     }
     fn scope(&self) -> Vec<String> {
         crate::capability_grant::fresh_object_resource_scope(std::slice::from_ref(&self.anchor))
@@ -286,7 +278,8 @@ pub(crate) async fn prepare(
     };
     if resolved.canonical_path != input.parent_path
         || resolved.directory.object_kind != ObjectKind::Directory
-        || expiry(&resolved.directory).is_none_or(|t| t <= now)
+        || resolved.directory.token.trim().is_empty()
+        || resolved.directory.snapshot_id.trim().is_empty()
     {
         return Err(invalid());
     }
@@ -511,11 +504,6 @@ mod tests {
             token: token.into(),
             snapshot_id: "worker:1".into(),
             object_kind: ObjectKind::Directory,
-            expires_at: if token == "parent" {
-                "2030-01-01T00:00:00Z".into()
-            } else {
-                String::new()
-            },
         }
     }
 
@@ -629,17 +617,13 @@ mod tests {
 
     #[test]
     fn changed_control_expired_input_or_missing_joint_decision_never_grants_access() {
-        for n in 0..5 {
+        for n in 0..4 {
             let (mut session, mut receipt) = fixture();
             match n {
                 0 => session.control_revision += 1,
                 1 => session.input_revision += 1,
                 2 => session.work_directory.as_mut().unwrap().decision = None,
-                3 => receipt.result = ComputerActionResultClass::OutcomeUnknown,
-                _ => {
-                    session.work_directory.as_mut().unwrap().anchor.expires_at =
-                        "2020-01-01T00:00:00Z".into()
-                }
+                _ => receipt.result = ComputerActionResultClass::OutcomeUnknown,
             }
             assert!(!register(&mut session, "create", &receipt, NOW));
             assert!(session.file_scope.records().is_empty());

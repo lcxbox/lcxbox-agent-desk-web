@@ -7,7 +7,6 @@ fn directory(token: &str) -> ObjectRef {
         token: token.into(),
         snapshot_id: "snap".into(),
         object_kind: ObjectKind::Directory,
-        expires_at: String::new(),
     }
 }
 

@@ -19,7 +19,6 @@ fn proposal() -> DirectoryProposal {
             token: "device-reference".into(),
             snapshot_id: "device-generation".into(),
             object_kind: ObjectKind::Directory,
-            expires_at: String::new(),
         },
         purpose: "Create the requested text document".into(),
         source: DirectoryConsentSource::ModelProposal,
@@ -389,8 +388,7 @@ fn revoke_fences_old_dispatch_and_cannot_be_undone_by_delayed_approval() {
 #[test]
 fn directory_consent_has_no_time_limit_but_still_checks_revision_and_revocation() {
     let mut scope = SessionFileScope::default();
-    let mut selected = proposal();
-    selected.directory.expires_at.clear();
+    let selected = proposal();
     scope.propose(&subject(), 0, selected, 1).unwrap();
     let before = scope.clone();
     assert_eq!(

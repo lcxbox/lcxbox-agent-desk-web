@@ -870,7 +870,6 @@ mod tests {
             token: "opaque".into(),
             snapshot_id: "worker:1".into(),
             object_kind: desk_agent_protocol::computer_use::ObjectKind::TerminalOutput,
-            expires_at: "2030-01-01T00:00:00Z".into(),
         });
         assert!(validate_agent_ask_scope(&ask, false).is_err());
         ask.target_refs.clear();

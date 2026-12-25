@@ -1002,7 +1002,6 @@ mod tests {
                 token: token.into(),
                 snapshot_id: "epoch".into(),
                 object_kind: ObjectKind::File,
-                expires_at: "2099-01-01T00:00:00Z".into(),
             }),
         };
         let output = FileMetadataInspectOutput {

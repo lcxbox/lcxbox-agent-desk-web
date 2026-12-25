@@ -25,7 +25,6 @@ fn read_history() -> Vec<ChatMessage> {
             token: "file".into(),
             snapshot_id: "read-snapshot".into(),
             object_kind: ObjectKind::File,
-            expires_at: "2099-01-01T00:00:00Z".into(),
         },
         relative_path: None,
         display_name: "notes.txt".into(),
@@ -692,7 +691,6 @@ fn mutation_results_are_offered_and_resolved_as_restore_sources() {
                     token: "file".into(),
                     snapshot_id: "file-snapshot".into(),
                     object_kind: ObjectKind::File,
-                    expires_at: "2099-01-01T00:00:00Z".into(),
                 },
                 directory,
                 original_file_name: "notes.txt".into(),
@@ -840,7 +838,7 @@ fn b2_b3_projection_strips_snapshot_times_truncates_modified_at_and_omits_nullab
             "FileMetadataInspect": {
                 "snapshot_id": "snap",
                 "entries": [{
-                    "object_ref": {"token": "d", "snapshot_id": "s", "object_kind": "directory", "expires_at": "2099-01-01T00:00:00Z"},
+                    "object_ref": {"token": "d", "snapshot_id": "s", "object_kind": "directory"},
                     "display_name": "dir",
                     "is_directory": true,
                     "byte_len": null,
@@ -848,7 +846,7 @@ fn b2_b3_projection_strips_snapshot_times_truncates_modified_at_and_omits_nullab
                 }],
                 "directory_entries": [{
                     "exact_name": "a.txt",
-                    "object_ref": {"token": "f", "snapshot_id": "s", "object_kind": "file", "expires_at": "2099-01-01T00:00:00Z"},
+                    "object_ref": {"token": "f", "snapshot_id": "s", "object_kind": "file"},
                     "parent_snapshot_id": "s",
                     "display_name": "a.txt",
                     "is_directory": false,
@@ -892,7 +890,7 @@ fn b2_b3_projection_strips_snapshot_times_truncates_modified_at_and_omits_nullab
     let read = json!({
         "ReadContext": {
             "FileContentRead": {
-                "file": {"token": "f", "snapshot_id": "s", "object_kind": "file", "expires_at": "2099-01-01T00:00:00Z"},
+                "file": {"token": "f", "snapshot_id": "s", "object_kind": "file"},
                 "display_name": "a.txt",
                 "content_utf8": "hello",
                 "byte_len": 5,

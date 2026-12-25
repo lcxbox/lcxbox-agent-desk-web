@@ -31,11 +31,10 @@ pub(crate) fn batch(
     mut args: Value,
     truncated: bool,
 ) -> Vec<ChatMessage> {
-    args["root"] =
-        json!({"object_kind":"window","token":window,"snapshot_id":"generation","expires_at":""});
+    args["root"] = json!({"object_kind":"window","token":window,"snapshot_id":"generation"});
     let nodes = (0..8).map(|i| {
         let token = format!("native-opaque-{window}-{i}");
-        json!({"object_ref":{"object_kind":"ui_element","token":token,"snapshot_id":"generation","expires_at":""},
+        json!({"object_ref":{"object_kind":"ui_element","token":token,"snapshot_id":"generation"},
             "location":{"status":"unavailable"},"element_id":token,"name":format!("Button {id} {i}"),"role":"button",
             "enabled":if i!=3 {"enabled"} else {"disabled"},"is_protected":true,"value":"protected-field","supported_actions":[]})
     }).collect::<Vec<_>>();
@@ -818,8 +817,8 @@ fn add_companion(messages: &mut Vec<ChatMessage>, id: &str, first: bool, capture
         (
             "inspect_desktop_session",
             json!({"ReadContext":{"DesktopSessionInspect":{
-                "session":{"object_kind":"desktop_session","token":"session","snapshot_id":"generation","expires_at":""},
-                "os":"macos","interactive_session_incarnation":"generation","displays":[]
+                "session":{"object_kind":"desktop_session","token":"session","snapshot_id":"generation"},
+                "os":"macos","displays":[]
             }}}),
         )
     };
@@ -1000,10 +999,14 @@ fn ambiguous_window_or_fold_does_not_cover_a_complete_overview() {
             }
             "role" => ui["nodes"][1]["role"] = json!("AXGridFake"),
             "parent" => ui["nodes"][1]["parent_index"] = json!(10),
-            "duplicate" => ui["nodes"][1]["element_id"] = ui["nodes"][0]["element_id"].clone(),
+            "duplicate" => {
+                ui["nodes"][1]["object_ref"]["token"] =
+                    ui["nodes"][0]["object_ref"]["token"].clone()
+            }
             "descendant" => ui["nodes"][4]["parent_index"] = json!(1),
             "window" => {
-                ui["nodes"][0]["location"]["window"] = json!({"object_kind":"window","token":"other","snapshot_id":"generation","expires_at":""})
+                ui["nodes"][0]["location"]["window"] =
+                    json!({"object_kind":"window","token":"other","snapshot_id":"generation"})
             }
             "generation" => ui["nodes"][2]["object_ref"]["snapshot_id"] = json!("other"),
             "adapter" => ui["adapter"]["version"] = json!("unknown"),

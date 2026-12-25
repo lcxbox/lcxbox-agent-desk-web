@@ -144,7 +144,6 @@ mod tests {
             token: "app".into(),
             snapshot_id: "native".into(),
             object_kind: ObjectKind::Application,
-            expires_at: "".into(),
         };
         (0..3)
             .map(|n| ComputerActionStep {

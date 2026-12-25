@@ -49,7 +49,6 @@ fn update() -> FileScopeUpdate {
                     token: "opaque".into(),
                     snapshot_id: "generation".into(),
                     object_kind: ObjectKind::Directory,
-                    expires_at: "2030-01-01T00:00:00Z".into(),
                 },
             },
         },
@@ -153,11 +152,6 @@ async fn stale_directory_decisions_leave_no_receipt_or_partial_state() {
         proposal.source = DirectoryConsentSource::ModelProposal;
         proposal.requested_path = path.into();
         proposal.canonical_path = path.into();
-        proposal.directory.expires_at = (now()
-            + desk_agent_data_store::datetime::database_interval(jiff::SignedDuration::from_secs(
-                1,
-            )))
-        .to_rfc3339();
         proposed.mutation = FileScopeMutation::Propose { proposal };
         store.update_file_scope(&proposed, now()).await.unwrap();
         let before = state(&store).await;

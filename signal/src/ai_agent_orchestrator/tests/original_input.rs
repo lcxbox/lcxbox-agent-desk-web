@@ -2791,9 +2791,6 @@ fn current_terminal_ref() -> ObjectRef {
         token: "selected-terminal-reference".into(),
         snapshot_id: "terminal-snapshot".into(),
         object_kind: ObjectKind::TerminalOutput,
-        expires_at: desk_utils::datetime::rfc3339(
-            jiff::Timestamp::now() + jiff::SignedDuration::from_mins(5),
-        ),
     }
 }
 
@@ -2875,11 +2872,6 @@ fn cache_selected_device_readiness(
                             token: "selected-live-pages".into(),
                             snapshot_id: "selected-live-snapshot".into(),
                             object_kind: ObjectKind::Document,
-                            expires_at: (now
-                                + desk_agent_data_store::datetime::database_interval(
-                                    jiff::SignedDuration::from_mins(5),
-                                ))
-                            .to_rfc3339(),
                         },
                     })
                     .into_iter()
@@ -3675,7 +3667,6 @@ async fn child_directory_resolver_on_signal_preserves_target_and_privacy_codes()
             token: "owner-parent".into(),
             snapshot_id: "snapshot".into(),
             object_kind: ObjectKind::Directory,
-            expires_at: String::new(),
         },
         parent_path: "/Users/example".into(),
         name: "Documents".into(),
@@ -3762,7 +3753,6 @@ async fn respond_to_selected_desktop(
         token: "fixture-window".into(),
         snapshot_id: "fixture-window-snapshot".into(),
         object_kind: ObjectKind::Window,
-        expires_at: String::new(),
     };
     let mut document_preview = None;
     let (value, image) = if name == "pin_terminal" {
@@ -3808,7 +3798,6 @@ async fn respond_to_selected_desktop(
                     token: "fixture-directory-token".into(),
                     snapshot_id: "fixture-directory-snapshot".into(),
                     object_kind: ObjectKind::Directory,
-                    expires_at: String::new(),
                 },
                 verified_files: Vec::new(),
             }),
@@ -3988,7 +3977,6 @@ async fn respond_to_selected_desktop(
                 retirements: vec![],
                 application_token: None,
                 wait: None,
-                snapshot_id: "fixture-window-snapshot".into(),
                 adapter: ComputerUseAdapterRef {
                     kind: ComputerUseAdapterKind::MacosAccessibility,
                     version: "1".into(),
@@ -4017,10 +4005,8 @@ async fn respond_to_selected_desktop(
                     token: "fixture-session".into(),
                     snapshot_id: "fixture-snapshot".into(),
                     object_kind: ObjectKind::DesktopSession,
-                    expires_at: String::new(),
                 },
                 os: "macos".into(),
-                interactive_session_incarnation: "fixture-desktop".into(),
                 active_application: None,
                 active_application_name: None,
                 displays: vec![ScreenCaptureDisplay {
@@ -4074,7 +4060,6 @@ fn selected_workbook_reference() -> desk_agent_protocol::computer_use::ObjectRef
         token: "workbook-on-selected-device".into(),
         snapshot_id: "selected-workbook".into(),
         object_kind: ObjectKind::File,
-        expires_at: "2099-01-01T00:00:00Z".into(),
     }
 }
 
@@ -4903,9 +4888,6 @@ async fn production_input_entry_freezes_objects_and_rejects_changed_retry_withou
                 token: "opaque-original-window".into(),
                 snapshot_id: "worker".into(),
                 object_kind: ObjectKind::Window,
-                expires_at: desk_utils::datetime::rfc3339(
-                    jiff::Timestamp::now() + jiff::SignedDuration::from_mins(5),
-                ),
             },
             display_summary: "Selected window".into(),
         },
@@ -5211,7 +5193,6 @@ async fn selected_native_flow(automatic: bool, artifact: bool, fixed: bool, rest
         token: "paired-browser-surface".into(),
         snapshot_id: "paired-browser-snapshot".into(),
         object_kind: ObjectKind::BrowserSurface,
-        expires_at: expires_at.clone(),
     };
     crate::computer_use_readiness::global_computer_use_readiness_cache()
         .update(
@@ -5353,9 +5334,6 @@ async fn selected_native_flow(automatic: bool, artifact: bool, fixed: bool, rest
                                 token: "selected-output".into(),
                                 snapshot_id: "output-snapshot".into(),
                                 object_kind: ObjectKind::Directory,
-                                expires_at: desk_utils::datetime::rfc3339(
-                                    jiff::Timestamp::now() + jiff::SignedDuration::from_mins(5),
-                                ),
                             },
                         },
                     },
@@ -5673,9 +5651,6 @@ async fn selected_native_flow(automatic: bool, artifact: bool, fixed: bool, rest
                         token: "created-on-selected-device".into(),
                         snapshot_id: "created-snapshot".into(),
                         object_kind: ObjectKind::File,
-                        expires_at: desk_utils::datetime::rfc3339(
-                            jiff::Timestamp::now() + jiff::SignedDuration::from_mins(5),
-                        ),
                     },
                     file_name: file_name.clone(),
                     media_type: "text/plain;charset=utf-8".into(),

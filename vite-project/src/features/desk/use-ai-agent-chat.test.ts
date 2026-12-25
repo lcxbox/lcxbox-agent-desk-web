@@ -92,7 +92,7 @@ describe('useAiAgentChat', () => {
         vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => ({ data: null }) }));
         const sendMessage = vi.fn((_type: number, _payload: unknown, _to?: string, request?: string) => request!)
             .mockImplementationOnce(() => { throw new Error('offline'); });
-        const first = { token: 'opaque-token-A', object_kind: 'terminal_output' as const, snapshot_id: 'a', expires_at: '2030-01-01' };
+        const first = { token: 'opaque-token-A', object_kind: 'terminal_output' as const, snapshot_id: 'a' };
         let latest = first;
         const terminalOutput = vi.fn(() => latest);
         const { result } = renderHook(() => useAiAgentChat({ deskId, conversationStorageScope: 'terminal',
@@ -1390,7 +1390,6 @@ describe('useAiAgentChat', () => {
             token: 'opaque-window',
             snapshot_id: 'worker-1:7',
             object_kind: 'window' as const,
-            expires_at: '2030-01-01T00:00:00Z',
         };
 
         act(() => {
@@ -2260,7 +2259,6 @@ describe('useAiAgentChat', () => {
                     token: 'opaque',
                     snapshot_id: 'snapshot-1',
                     object_kind: 'ui_element',
-                    expires_at: '2026-08-24T00:00:00Z',
                 },
                 action: { adapter: 'ui', action: { kind: 'focus' } },
                 before_summary: 'Document surface is not focused.',

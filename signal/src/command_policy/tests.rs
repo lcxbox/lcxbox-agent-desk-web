@@ -167,7 +167,6 @@ pub(crate) fn directory(request_id: &str) -> ObjectRef {
         token: format!("directory-{request_id}"),
         snapshot_id: "generation-1".into(),
         object_kind: ObjectKind::Directory,
-        expires_at: String::new(),
     }
 }
 

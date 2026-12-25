@@ -464,7 +464,7 @@ mod tests {
     }
 
     fn reference(kind: &str, token: &str) -> Value {
-        json!({"object_kind":kind,"token":token,"snapshot_id":"generation","expires_at":""})
+        json!({"object_kind":kind,"token":token,"snapshot_id":"generation"})
     }
 
     fn batch(kind: &str) -> ToolCall {
