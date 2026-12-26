@@ -113,6 +113,88 @@ async fn teardown_link_sessions(
     teardown_manager_members(router_ctx, &members, reason).await;
 }
 
+pub(super) fn outbound_target_changed(
+    settings: &crate::model::settings::Settings,
+    lane: RemoteAccessCentralLink,
+    url: &str,
+    token: &str,
+    require_secure_signaling: bool,
+) -> bool {
+    match lane {
+        RemoteAccessCentralLink::Manager => {
+            settings.system.manager_url.as_deref() != Some(url)
+                || settings.system.manager_api_token.as_deref() != Some(token)
+                || !manager_link_should_connect(
+                    &settings.system.manager_url,
+                    &settings.system.manager_api_token,
+                    settings.system.manager_enabled,
+                )
+                || settings.system.require_secure_signaling != require_secure_signaling
+        }
+        RemoteAccessCentralLink::RemoteSignal => {
+            settings.system.signaling_url.as_deref() != Some(url)
+                || settings.system.signaling_token.as_deref() != Some(token)
+                || settings.system.require_secure_signaling != require_secure_signaling
+        }
+        RemoteAccessCentralLink::Local | RemoteAccessCentralLink::None => false,
+    }
+}
+
+pub(super) async fn wait_for_outbound_reconfigure(
+    settings: &SharedSettings,
+    lane: RemoteAccessCentralLink,
+    url: &str,
+    token: &str,
+    require_secure_signaling: bool,
+    rx: &mut watch::Receiver<()>,
+) {
+    if !matches!(
+        lane,
+        RemoteAccessCentralLink::Manager | RemoteAccessCentralLink::RemoteSignal
+    ) {
+        std::future::pending::<()>().await;
+    }
+    loop {
+        if rx.changed().await.is_err() {
+            std::future::pending::<()>().await;
+        }
+        let changed = {
+            let current = settings.read().await;
+            outbound_target_changed(&current, lane, url, token, require_secure_signaling)
+        };
+        if changed {
+            return;
+        }
+    }
+}
+
+async fn teardown_for_outbound_reconfigure(
+    router_ctx: &RouterContext,
+    manager_credential_link: Option<
+        &crate::daemon::manager_credential_scope::ManagerCredentialLink,
+    >,
+    identity_ref: &str,
+    lane: RemoteAccessCentralLink,
+    signaling_url: &str,
+) {
+    info!(
+        "[Proxy] Outbound target changed; closing {}",
+        redact_token_in_url(signaling_url)
+    );
+    let members = if let Some(link) = manager_credential_link {
+        link.invalidate(crate::daemon::manager_credential_scope::CredentialScopeState::Revoked)
+            .await
+    } else {
+        Vec::new()
+    };
+    let reason = match lane {
+        RemoteAccessCentralLink::Manager => "manager-link-reconfigured",
+        RemoteAccessCentralLink::RemoteSignal => "remote-signaling-reconfigured",
+        _ => "outbound-reconfigured",
+    };
+    teardown_link_sessions(router_ctx, identity_ref, &members, reason).await;
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn maintain_proxy_connection(
     settings: web::Data<SharedSettings>,
@@ -121,6 +203,7 @@ pub(super) async fn maintain_proxy_connection(
     auth_token: String,
     link_state: LinkStateHandle,
     manager_link_enabled_rx: Option<watch::Receiver<bool>>,
+    outbound_changes: Option<watch::Receiver<()>>,
     remote_access_central_link: RemoteAccessCentralLink,
     credential_scopes: &crate::daemon::manager_credential_scope::ManagerCredentialScopeRegistry,
     exec_pty_carriers: Arc<crate::daemon::exec_pty_carrier::ExecPtyCarrierRegistry>,
@@ -132,6 +215,7 @@ pub(super) async fn maintain_proxy_connection(
         auth_token,
         link_state,
         manager_link_enabled_rx,
+        outbound_changes,
         remote_access_central_link,
         credential_scopes,
         exec_pty_carriers,
@@ -150,6 +234,7 @@ pub(super) async fn maintain_proxy_connection_with_pty_link_for_test(
     auth_token: String,
     link_state: LinkStateHandle,
     manager_link_enabled_rx: Option<watch::Receiver<bool>>,
+    outbound_changes: Option<watch::Receiver<()>>,
     remote_access_central_link: RemoteAccessCentralLink,
     credential_scopes: &crate::daemon::manager_credential_scope::ManagerCredentialScopeRegistry,
     exec_pty_carriers: Arc<crate::daemon::exec_pty_carrier::ExecPtyCarrierRegistry>,
@@ -162,6 +247,7 @@ pub(super) async fn maintain_proxy_connection_with_pty_link_for_test(
         auth_token,
         link_state,
         manager_link_enabled_rx,
+        outbound_changes,
         remote_access_central_link,
         credential_scopes,
         exec_pty_carriers,
@@ -184,6 +270,9 @@ async fn maintain_proxy_connection_inner(
     // the local loopback and the remote-signaling link, which the manager toggle
     // does not govern.
     mut manager_link_enabled_rx: Option<watch::Receiver<bool>>,
+    // Observed alongside the target snapshot taken before dialing so a commit
+    // that switches URL, token, or transport security tears the old link down.
+    outbound_changes: Option<watch::Receiver<()>>,
     // Candidate kind used to elect exactly one authoritative mirror dynamically:
     // manager > configured remote signal > embedded local signal.
     remote_access_central_link: RemoteAccessCentralLink,
@@ -193,6 +282,8 @@ async fn maintain_proxy_connection_inner(
         tokio::sync::oneshot::Sender<crate::daemon::exec_pty_carrier::PtyCarrierLinkId>,
     >,
 ) -> Result<ProxyConnectionOutcome, Box<dyn std::error::Error>> {
+    let mut outbound_changes =
+        outbound_changes.unwrap_or_else(|| router_ctx.settings_coordinator.subscribe_outbound());
     // Whether the host refuses a plaintext dial to a *public* signaling / manager
     // address. Loopback / private / LAN targets (the local loopback link, a
     // self-hosted server on a LAN) stay reachable over plaintext regardless; only
@@ -445,6 +536,38 @@ async fn maintain_proxy_connection_inner(
         teardown_link_sessions(router_ctx, &identity_ref, &members, "manager-link-disabled").await;
         let _ = sink.send(awc::ws::Message::Close(None)).await;
         loop_outcome = Some(ProxyConnectionOutcome::Closed);
+    }
+
+    if loop_outcome.is_none()
+        && matches!(
+            remote_access_central_link,
+            RemoteAccessCentralLink::Manager | RemoteAccessCentralLink::RemoteSignal
+        )
+        && outbound_changes.has_changed().unwrap_or(false)
+    {
+        outbound_changes.borrow_and_update();
+        let changed = {
+            let current = settings.read().await;
+            outbound_target_changed(
+                &current,
+                remote_access_central_link,
+                &signaling_url,
+                &auth_token,
+                require_secure_signaling,
+            )
+        };
+        if changed {
+            teardown_for_outbound_reconfigure(
+                router_ctx,
+                manager_credential_link.as_ref(),
+                &identity_ref,
+                remote_access_central_link,
+                &signaling_url,
+            )
+            .await;
+            let _ = sink.send(awc::ws::Message::Close(None)).await;
+            loop_outcome = Some(ProxyConnectionOutcome::Reconfigured);
+        }
     }
 
     if loop_outcome.is_none() {
@@ -864,6 +987,29 @@ async fn maintain_proxy_connection_inner(
                     )
                     .await;
                     let _ = sink.send(awc::ws::Message::Close(None)).await;
+                    break;
+                }
+
+                // Tear down and let the outer loop dial immediately when URL, token,
+                // enable toggle, or transport-security policy changes for this link.
+                _ = wait_for_outbound_reconfigure(
+                    &settings,
+                    remote_access_central_link,
+                    &signaling_url,
+                    &auth_token,
+                    require_secure_signaling,
+                    &mut outbound_changes,
+                ) => {
+                    teardown_for_outbound_reconfigure(
+                        router_ctx,
+                        manager_credential_link.as_ref(),
+                        &identity_ref,
+                        remote_access_central_link,
+                        &signaling_url,
+                    )
+                    .await;
+                    let _ = sink.send(awc::ws::Message::Close(None)).await;
+                    loop_outcome = Some(ProxyConnectionOutcome::Reconfigured);
                     break;
                 }
             }

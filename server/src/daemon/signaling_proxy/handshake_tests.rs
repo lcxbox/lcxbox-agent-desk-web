@@ -59,6 +59,7 @@ async fn each_host_link_answers_its_own_socket_and_queues_manager_support_during
                     "test-credential".into(),
                     LinkStateHandle::None,
                     None,
+                    None,
                     lane,
                     &Default::default(),
                     Arc::default(),
@@ -196,6 +197,7 @@ async fn peer_server_api_version_header_enforced_and_incompatible_rejected() {
             "test-token".into(),
             LinkStateHandle::None,
             None,
+            None,
             RemoteAccessCentralLink::RemoteSignal,
             &Default::default(),
             Arc::default(),
@@ -215,6 +217,7 @@ async fn peer_server_api_version_header_enforced_and_incompatible_rejected() {
         format!("ws://{address}/signaling"),
         "test-token".into(),
         LinkStateHandle::None,
+        None,
         None,
         RemoteAccessCentralLink::RemoteSignal,
         &Default::default(),
@@ -330,6 +333,7 @@ async fn manager_heartbeat_127_stops_cleans_pty_and_sessions_while_wrong_request
                 format!("ws://{address}/signaling"),
                 "manager-token".into(),
                 LinkStateHandle::Manager(manager_state),
+                None,
                 None,
                 RemoteAccessCentralLink::Manager,
                 &scopes,
@@ -469,6 +473,7 @@ async fn oss_remote_signaling_126_stops_cleans_pty_and_sessions_without_touching
                 "oss-token".into(),
                 LinkStateHandle::RemoteSignal(remote_state),
                 None,
+                None,
                 RemoteAccessCentralLink::RemoteSignal,
                 &Default::default(),
                 carriers,
@@ -607,6 +612,7 @@ async fn normal_close_and_metadata_reconnect_preserve_120s_lease_and_active_sess
                 "manager-token".into(),
                 LinkStateHandle::None,
                 None,
+                None,
                 RemoteAccessCentralLink::Manager,
                 &scopes,
                 Arc::default(),
@@ -638,5 +644,359 @@ async fn normal_close_and_metadata_reconnect_preserve_120s_lease_and_active_sess
     assert!(reconnected_link.has_credential_deadline().await);
 
     keep_open.notify_waiters();
+    control.stop(false).await;
+}
+
+#[test]
+fn outbound_target_changed_checks_each_lane_strictly() {
+    let mut settings = crate::model::settings::Settings::default();
+    settings.system.manager_url = Some("ws://mgr-a.local/api/desk/signaling".into());
+    settings.system.manager_api_token = Some("mgr-tok-a".into());
+    settings.system.manager_enabled = Some(true);
+    settings.system.signaling_url = Some("ws://sig-a.local/api/desk/signaling".into());
+    settings.system.signaling_token = Some("sig-tok-a".into());
+    settings.system.require_secure_signaling = true;
+
+    assert!(!outbound_target_changed(
+        &settings,
+        RemoteAccessCentralLink::Manager,
+        "ws://mgr-a.local/api/desk/signaling",
+        "mgr-tok-a",
+        true,
+    ));
+    assert!(outbound_target_changed(
+        &settings,
+        RemoteAccessCentralLink::Manager,
+        "ws://mgr-b.local/api/desk/signaling",
+        "mgr-tok-a",
+        true,
+    ));
+    assert!(outbound_target_changed(
+        &settings,
+        RemoteAccessCentralLink::Manager,
+        "ws://mgr-a.local/api/desk/signaling",
+        "mgr-tok-b",
+        true,
+    ));
+    assert!(outbound_target_changed(
+        &settings,
+        RemoteAccessCentralLink::Manager,
+        "ws://mgr-a.local/api/desk/signaling",
+        "mgr-tok-a",
+        false,
+    ));
+    let mut disabled = settings.clone();
+    disabled.system.manager_enabled = Some(false);
+    assert!(outbound_target_changed(
+        &disabled,
+        RemoteAccessCentralLink::Manager,
+        "ws://mgr-a.local/api/desk/signaling",
+        "mgr-tok-a",
+        true,
+    ));
+
+    assert!(!outbound_target_changed(
+        &settings,
+        RemoteAccessCentralLink::RemoteSignal,
+        "ws://sig-a.local/api/desk/signaling",
+        "sig-tok-a",
+        true,
+    ));
+    assert!(outbound_target_changed(
+        &settings,
+        RemoteAccessCentralLink::RemoteSignal,
+        "ws://sig-b.local/api/desk/signaling",
+        "sig-tok-a",
+        true,
+    ));
+    assert!(outbound_target_changed(
+        &settings,
+        RemoteAccessCentralLink::RemoteSignal,
+        "ws://sig-a.local/api/desk/signaling",
+        "sig-tok-b",
+        true,
+    ));
+    assert!(outbound_target_changed(
+        &settings,
+        RemoteAccessCentralLink::RemoteSignal,
+        "ws://sig-a.local/api/desk/signaling",
+        "sig-tok-a",
+        false,
+    ));
+    let mut cleared = settings.clone();
+    cleared.system.signaling_url = None;
+    assert!(outbound_target_changed(
+        &cleared,
+        RemoteAccessCentralLink::RemoteSignal,
+        "ws://sig-a.local/api/desk/signaling",
+        "sig-tok-a",
+        true,
+    ));
+
+    assert!(!outbound_target_changed(
+        &settings,
+        RemoteAccessCentralLink::Local,
+        "ws://127.0.0.1:8081/api/desk/signaling",
+        "local-tok",
+        false,
+    ));
+    assert!(!outbound_target_changed(
+        &settings,
+        RemoteAccessCentralLink::None,
+        "ws://127.0.0.1:8081/api/desk/signaling",
+        "local-tok",
+        false,
+    ));
+}
+
+#[actix_web::test]
+async fn manager_link_disconnects_and_reconfigures_when_url_or_token_changes_while_enabled() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let (connected_tx, connected_rx) = tokio::sync::oneshot::channel::<()>();
+    let connected_tx = web::Data::new(std::sync::Mutex::new(Some(connected_tx)));
+    let server_closed = web::Data::new(Notify::new());
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = HttpServer::new({
+        let connected_tx = connected_tx.clone();
+        let server_closed = server_closed.clone();
+        move || {
+            App::new()
+                .app_data(connected_tx.clone())
+                .app_data(server_closed.clone())
+                .route(
+                    "/signaling",
+                    web::get().to(
+                        |req: HttpRequest,
+                         body: web::Payload,
+                         connected_tx: web::Data<
+                            std::sync::Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+                        >,
+                         server_closed: web::Data<Notify>| async move {
+                            let (response, session, mut stream) = actix_ws::handle(&req, body)?;
+                            if let Some(tx) = connected_tx.lock().unwrap().take() {
+                                let _ = tx.send(());
+                            }
+                            actix_web::rt::spawn(async move {
+                                while let Some(Ok(frame)) = stream.next().await {
+                                    if matches!(frame, actix_ws::Message::Close(_)) {
+                                        break;
+                                    }
+                                }
+                                server_closed.notify_one();
+                                let _ = session.close(None).await;
+                            });
+                            Ok::<_, actix_web::Error>(response)
+                        },
+                    ),
+                )
+        }
+    })
+    .workers(1)
+    .listen(listener)
+    .unwrap()
+    .run();
+    let control = server.handle();
+    actix_web::rt::spawn(server);
+
+    let (mut ctx, _unrelated) = tests::make_router_ctx().await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = crate::model::settings::Settings::for_test_config(&dir.path().join("config"));
+    cfg.system.get_or_generate_client_id();
+    cfg.args.startup_mode = StartupMode::DeskServer;
+    let initial_url = format!("ws://{address}/signaling");
+    cfg.system.manager_url = Some(initial_url.clone());
+    cfg.system.manager_api_token = Some("manager-token-1".into());
+    cfg.system.manager_enabled = Some(true);
+    let shared = Arc::new(SharedSettings::from(cfg));
+    let coordinator = Arc::new(
+        crate::model::settings_coordinator::SettingsCoordinator::from_settings(shared.clone())
+            .await,
+    );
+    ctx.settings = web::Data::from(shared);
+    ctx.settings_coordinator = coordinator;
+    let gate = Arc::new(ManagerLinkGate::new(true));
+    let outbound_changes = ctx.settings_coordinator.subscribe_outbound();
+
+    let mut proxy = actix_web::rt::spawn({
+        let ctx = ctx.clone();
+        let gate = gate.clone();
+        async move {
+            maintain_proxy_connection(
+                ctx.settings.clone(),
+                &ctx,
+                initial_url,
+                "manager-token-1".into(),
+                LinkStateHandle::None,
+                Some(gate.subscribe()),
+                Some(outbound_changes),
+                RemoteAccessCentralLink::Manager,
+                &Default::default(),
+                Arc::default(),
+            )
+            .await
+            .unwrap()
+        }
+    });
+
+    tokio::select! {
+        res = tokio::time::timeout(Duration::from_secs(10), connected_rx) => {
+            res.expect("manager proxy did not connect").expect("connected sender dropped");
+        }
+        outcome = &mut proxy => {
+            panic!("manager proxy exited before connecting: {outcome:?}");
+        }
+    }
+
+    // Changing an unrelated lane (OSS remote signaling) must keep Manager connected.
+    ctx.settings_coordinator
+        .commit(|s| {
+            s.system.signaling_url = Some("ws://127.0.0.1:9/signaling".into());
+            Ok(())
+        })
+        .await
+        .unwrap();
+    assert!(
+        tokio::time::timeout(Duration::from_millis(200), &mut proxy)
+            .await
+            .is_err(),
+        "unrelated signaling_url change must not drop the manager link"
+    );
+
+    // Switch manager_url directly while ManagerLinkGate remains true.
+    ctx.settings_coordinator
+        .commit(|s| {
+            s.system.manager_url = Some("ws://127.0.0.1:10/signaling".into());
+            Ok(())
+        })
+        .await
+        .unwrap();
+    assert!(gate.should_connect());
+
+    let outcome = tokio::time::timeout(Duration::from_secs(5), proxy)
+        .await
+        .expect("manager proxy did not reconnect after URL change")
+        .unwrap();
+    assert_eq!(outcome, ProxyConnectionOutcome::Reconfigured);
+    tokio::time::timeout(Duration::from_secs(5), server_closed.notified())
+        .await
+        .expect("server did not observe close frame");
+
+    control.stop(false).await;
+}
+
+#[actix_web::test]
+async fn remote_signaling_link_disconnects_and_reconfigures_when_target_changes() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let (connected_tx, connected_rx) = tokio::sync::oneshot::channel::<()>();
+    let connected_tx = web::Data::new(std::sync::Mutex::new(Some(connected_tx)));
+    let server_closed = web::Data::new(Notify::new());
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = HttpServer::new({
+        let connected_tx = connected_tx.clone();
+        let server_closed = server_closed.clone();
+        move || {
+            App::new()
+                .app_data(connected_tx.clone())
+                .app_data(server_closed.clone())
+                .route(
+                    "/signaling",
+                    web::get().to(
+                        |req: HttpRequest,
+                         body: web::Payload,
+                         connected_tx: web::Data<
+                            std::sync::Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+                        >,
+                         server_closed: web::Data<Notify>| async move {
+                            let (response, session, mut stream) = actix_ws::handle(&req, body)?;
+                            if let Some(tx) = connected_tx.lock().unwrap().take() {
+                                let _ = tx.send(());
+                            }
+                            actix_web::rt::spawn(async move {
+                                while let Some(Ok(frame)) = stream.next().await {
+                                    if matches!(frame, actix_ws::Message::Close(_)) {
+                                        break;
+                                    }
+                                }
+                                server_closed.notify_one();
+                                let _ = session.close(None).await;
+                            });
+                            Ok::<_, actix_web::Error>(response)
+                        },
+                    ),
+                )
+        }
+    })
+    .workers(1)
+    .listen(listener)
+    .unwrap()
+    .run();
+    let control = server.handle();
+    actix_web::rt::spawn(server);
+
+    let (mut ctx, _unrelated) = tests::make_router_ctx().await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = crate::model::settings::Settings::for_test_config(&dir.path().join("config"));
+    cfg.system.get_or_generate_client_id();
+    cfg.args.startup_mode = StartupMode::DeskServer;
+    let initial_url = format!("ws://{address}/signaling");
+    cfg.system.signaling_url = Some(initial_url.clone());
+    cfg.system.signaling_token = Some("sig-token-1".into());
+    let shared = Arc::new(SharedSettings::from(cfg));
+    let coordinator = Arc::new(
+        crate::model::settings_coordinator::SettingsCoordinator::from_settings(shared.clone())
+            .await,
+    );
+    ctx.settings = web::Data::from(shared);
+    ctx.settings_coordinator = coordinator;
+    let outbound_changes = ctx.settings_coordinator.subscribe_outbound();
+
+    let mut proxy = actix_web::rt::spawn({
+        let ctx = ctx.clone();
+        async move {
+            maintain_proxy_connection(
+                ctx.settings.clone(),
+                &ctx,
+                initial_url,
+                "sig-token-1".into(),
+                LinkStateHandle::None,
+                None,
+                Some(outbound_changes),
+                RemoteAccessCentralLink::RemoteSignal,
+                &Default::default(),
+                Arc::default(),
+            )
+            .await
+            .unwrap()
+        }
+    });
+
+    tokio::select! {
+        res = tokio::time::timeout(Duration::from_secs(10), connected_rx) => {
+            res.expect("remote signaling proxy did not connect").expect("connected sender dropped");
+        }
+        outcome = &mut proxy => {
+            panic!("remote signaling proxy exited before connecting: {outcome:?}");
+        }
+    }
+
+    ctx.settings_coordinator
+        .commit(|s| {
+            s.system.signaling_token = Some("sig-token-2".into());
+            Ok(())
+        })
+        .await
+        .unwrap();
+
+    let outcome = tokio::time::timeout(Duration::from_secs(5), proxy)
+        .await
+        .expect("remote signaling proxy did not reconfigure after token change")
+        .unwrap();
+    assert_eq!(outcome, ProxyConnectionOutcome::Reconfigured);
+    tokio::time::timeout(Duration::from_secs(5), server_closed.notified())
+        .await
+        .expect("server did not observe close frame");
+
     control.stop(false).await;
 }

@@ -26,6 +26,9 @@ pub(super) enum ProxyConnectionOutcome {
     /// The host-local credential lease expired. Use a wider first-redial jitter
     /// so a shared backend outage cannot synchronize many hosts onto handshakes.
     CredentialExpired,
+    /// Outbound target configuration or transport-security policy changed for
+    /// this link; the caller should reconnect immediately with current settings.
+    Reconfigured,
 }
 
 pub(super) fn manager_host_reconnect_delay(attempt: u32, jitter_ms: u64) -> Duration {

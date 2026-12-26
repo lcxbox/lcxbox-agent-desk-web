@@ -85,6 +85,9 @@ struct CommitState {
     /// change that withdraws a connection's secret declaration takes effect
     /// without waiting for their periodic comparison.
     ai_policy_events: watch::Sender<()>,
+    /// Ticks after every commit that moved an outbound signaling target,
+    /// credential, enable toggle, or transport-security switch.
+    outbound_events: watch::Sender<()>,
     /// Where a committed policy is published. Bound once the worker manager
     /// exists; before that (and in a host that never runs one) a commit is
     /// durable and live but has nobody to notify.
@@ -121,6 +124,7 @@ impl SettingsCoordinator {
                 policy: StdRwLock::new(initial_policy),
                 policy_events,
                 ai_policy_events: watch::channel(()).0,
+                outbound_events: watch::channel(()).0,
                 worker_manager: OnceLock::new(),
                 exec_capacity: OnceLock::new(),
                 commit_lock: TokioMutex::new(()),
@@ -170,6 +174,11 @@ impl SettingsCoordinator {
     /// Changes once per commit that moved the AI execution policy.
     pub fn subscribe_ai_policy(&self) -> watch::Receiver<()> {
         self.shared.ai_policy_events.subscribe()
+    }
+
+    /// Changes once per commit that moved any outbound signaling target or policy.
+    pub fn subscribe_outbound(&self) -> watch::Receiver<()> {
+        self.shared.outbound_events.subscribe()
     }
 
     pub fn seq(&self) -> u64 {
@@ -386,6 +395,7 @@ impl SettingsCoordinator {
             label_idle_moved,
             upload_dir_moved,
             ai_policy_moved,
+            outbound_moved,
             durability,
             stopped_background,
         ) = tokio::task::spawn_blocking(move || {
@@ -432,6 +442,13 @@ impl SettingsCoordinator {
                 != live.system.agent_session_upload_dir)
                 .then(|| candidate.system.agent_session_upload_dir.clone());
             let ai_policy_moved = candidate.ai_policy != live.ai_policy;
+            let outbound_moved = candidate.system.manager_url != live.system.manager_url
+                || candidate.system.manager_api_token != live.system.manager_api_token
+                || candidate.system.manager_enabled != live.system.manager_enabled
+                || candidate.system.signaling_url != live.system.signaling_url
+                || candidate.system.signaling_token != live.system.signaling_token
+                || candidate.system.require_secure_signaling
+                    != live.system.require_secure_signaling;
             let label_idle_moved = (candidate.ai_policy.windows_sandbox_label_idle_minutes()
                 != live.ai_policy.windows_sandbox_label_idle_minutes())
             .then(|| candidate.ai_policy.windows_sandbox_label_idle_minutes());
@@ -490,6 +507,7 @@ impl SettingsCoordinator {
                 label_idle_moved,
                 upload_dir_moved,
                 ai_policy_moved,
+                outbound_moved,
                 durability,
                 stopped_background,
             ))
@@ -502,6 +520,9 @@ impl SettingsCoordinator {
 
         if ai_policy_moved {
             self.shared.ai_policy_events.send_replace(());
+        }
+        if outbound_moved {
+            self.shared.outbound_events.send_replace(());
         }
         self.cancel_background(stopped_background).await;
         if let Some(snapshot) = published {
@@ -1351,6 +1372,54 @@ mod tests {
         coordinator
             .commit(|settings| {
                 settings.ai_policy.allow_secrets_over_lan_plain_ws = true;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        assert!(!changes.has_changed().unwrap());
+    }
+
+    #[tokio::test]
+    async fn outbound_change_signal_tracks_only_outbound_fields() {
+        let dir = tempfile::tempdir().unwrap();
+        let coordinator = coordinator_at(&dir.path().join("config"));
+        let mut changes = coordinator.subscribe_outbound();
+
+        // Unrelated field change must not signal outbound listeners.
+        coordinator
+            .commit(|settings| {
+                settings.desk.video_fps = 30;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        assert!(!changes.has_changed().unwrap());
+
+        for update in [
+            Box::new(|s: &mut Settings| s.system.manager_url = Some("ws://one.local/sig".into()))
+                as Box<dyn FnOnce(&mut Settings) + Send>,
+            Box::new(|s: &mut Settings| s.system.manager_api_token = Some("tok-1".into())),
+            Box::new(|s: &mut Settings| s.system.manager_enabled = Some(false)),
+            Box::new(|s: &mut Settings| s.system.signaling_url = Some("ws://sig.local/sig".into())),
+            Box::new(|s: &mut Settings| s.system.signaling_token = Some("sig-tok-1".into())),
+            Box::new(|s: &mut Settings| s.system.require_secure_signaling = false),
+        ] {
+            coordinator
+                .commit(move |settings| {
+                    update(settings);
+                    Ok(())
+                })
+                .await
+                .unwrap();
+            assert!(changes.has_changed().unwrap());
+            changes.mark_unchanged();
+        }
+
+        // Saving identical values again must not trigger a spurious signal.
+        coordinator
+            .commit(|settings| {
+                settings.system.manager_url = Some("ws://one.local/sig".into());
+                settings.system.require_secure_signaling = false;
                 Ok(())
             })
             .await

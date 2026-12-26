@@ -404,6 +404,7 @@ pub async fn run_signaling_proxy(
                     local_token,
                     LinkStateHandle::None,
                     None,
+                    None,
                     RemoteAccessCentralLink::Local,
                     &credential_scopes,
                     exec_pty_carriers.clone(),
@@ -425,12 +426,15 @@ pub async fn run_signaling_proxy(
         let credential_scopes = credential_scopes.clone();
         let exec_pty_carriers = Arc::clone(&exec_pty_carriers);
         actix_web::rt::spawn(async move {
+            let mut outbound_changes = router_ctx.settings_coordinator.subscribe_outbound();
             loop {
-                let (signaling_url, signaling_token) = {
+                outbound_changes.borrow_and_update();
+                let (signaling_url, signaling_token, require_secure_signaling) = {
                     let s = settings.read().await;
                     (
                         s.system.signaling_url.clone(),
                         s.system.signaling_token.clone(),
+                        s.system.require_secure_signaling,
                     )
                 };
 
@@ -441,26 +445,57 @@ pub async fn run_signaling_proxy(
                     let outcome = maintain_proxy_connection(
                         settings.clone(),
                         &router_ctx,
-                        url,
+                        url.clone(),
                         token.clone(),
                         LinkStateHandle::RemoteSignal(remote_signaling_link_state.clone()),
                         None,
+                        Some(outbound_changes.clone()),
                         RemoteAccessCentralLink::RemoteSignal,
                         &credential_scopes,
                         exec_pty_carriers.clone(),
                     )
                     .await;
 
-                    if let Ok(ProxyConnectionOutcome::FatalReject { .. }) = outcome {
-                        // OSS remote signaling rejected client version (`126`):
-                        // park until manual retry without affecting the manager link.
-                        remote_signaling_link_state.await_retry().await;
-                        remote_signaling_link_state.clear().await;
-                        continue;
+                    match outcome {
+                        Ok(ProxyConnectionOutcome::Reconfigured) => {
+                            remote_signaling_link_state.clear().await;
+                            continue;
+                        }
+                        Ok(ProxyConnectionOutcome::FatalReject { .. }) => {
+                            // OSS remote signaling rejected client version (`126`):
+                            // park until manual retry or outbound target reconfiguration.
+                            tokio::select! {
+                                _ = remote_signaling_link_state.await_retry() => {}
+                                _ = wait_for_outbound_reconfigure(
+                                    &settings,
+                                    RemoteAccessCentralLink::RemoteSignal,
+                                    &url,
+                                    &token,
+                                    require_secure_signaling,
+                                    &mut outbound_changes,
+                                ) => {}
+                            }
+                            remote_signaling_link_state.clear().await;
+                            continue;
+                        }
+                        _ => {}
                     }
+
+                    tokio::select! {
+                        _ = tokio::time::sleep(Duration::from_secs(5)) => {}
+                        _ = wait_for_outbound_reconfigure(
+                            &settings,
+                            RemoteAccessCentralLink::RemoteSignal,
+                            &url,
+                            &token,
+                            require_secure_signaling,
+                            &mut outbound_changes,
+                        ) => {}
+                    }
+                    continue;
                 }
 
-                tokio::time::sleep(Duration::from_secs(5)).await;
+                sleep_or_outbound_changed(Duration::from_secs(5), &mut outbound_changes).await;
             }
         })
     };
@@ -473,16 +508,19 @@ pub async fn run_signaling_proxy(
         let credential_scopes = credential_scopes.clone();
         let exec_pty_carriers = Arc::clone(&exec_pty_carriers);
         actix_web::rt::spawn(async move {
+            let mut outbound_changes = router_ctx.settings_coordinator.subscribe_outbound();
             let mut manager_reconnect_attempt = 0_u32;
             let mut suspended_recovery_attempt = 0_u32;
             let mut suspended_recovery = false;
             loop {
-                let (manager_url, manager_api_token, manager_enabled) = {
+                outbound_changes.borrow_and_update();
+                let (manager_url, manager_api_token, manager_enabled, require_secure_signaling) = {
                     let s = settings.read().await;
                     (
                         s.system.manager_url.clone(),
                         s.system.manager_api_token.clone(),
                         s.system.manager_enabled,
+                        s.system.require_secure_signaling,
                     )
                 };
 
@@ -497,10 +535,11 @@ pub async fn run_signaling_proxy(
                     let outcome = maintain_proxy_connection(
                         settings.clone(),
                         &router_ctx,
-                        url,
+                        url.clone(),
                         token.clone(),
                         LinkStateHandle::Manager(manager_link_state.clone()),
                         Some(manager_link_gate.subscribe()),
+                        Some(outbound_changes.clone()),
                         RemoteAccessCentralLink::Manager,
                         &credential_scopes,
                         exec_pty_carriers.clone(),
@@ -508,10 +547,28 @@ pub async fn run_signaling_proxy(
                     .await;
 
                     match outcome {
+                        Ok(ProxyConnectionOutcome::Reconfigured) => {
+                            manager_link_state.clear().await;
+                            manager_reconnect_attempt = 0;
+                            suspended_recovery_attempt = 0;
+                            suspended_recovery = false;
+                            continue;
+                        }
                         Ok(ProxyConnectionOutcome::FatalReject { .. }) => {
                             // Terminal token rejection cannot heal under the same
-                            // credential. Park until explicit replacement/retry.
-                            manager_link_state.await_retry().await;
+                            // credential. Park until explicit replacement/retry or
+                            // outbound target reconfiguration.
+                            tokio::select! {
+                                _ = manager_link_state.await_retry() => {}
+                                _ = wait_for_outbound_reconfigure(
+                                    &settings,
+                                    RemoteAccessCentralLink::Manager,
+                                    &url,
+                                    &token,
+                                    require_secure_signaling,
+                                    &mut outbound_changes,
+                                ) => {}
+                            }
                             manager_link_state.clear().await;
                             manager_reconnect_attempt = 0;
                             suspended_recovery_attempt = 0;
@@ -526,7 +583,21 @@ pub async fn run_signaling_proxy(
                                 &mut suspended_recovery_attempt,
                                 rand::random(),
                             );
-                            tokio::time::sleep(delay).await;
+                            if sleep_or_outbound_reconfigure(
+                                delay,
+                                &settings,
+                                RemoteAccessCentralLink::Manager,
+                                &url,
+                                &token,
+                                require_secure_signaling,
+                                &mut outbound_changes,
+                            )
+                            .await
+                            {
+                                suspended_recovery = false;
+                                suspended_recovery_attempt = 0;
+                                manager_reconnect_attempt = 0;
+                            }
                             continue;
                         }
                         Ok(ProxyConnectionOutcome::Closed) => {
@@ -538,9 +609,18 @@ pub async fn run_signaling_proxy(
                             suspended_recovery = false;
                             suspended_recovery_attempt = 0;
                             manager_reconnect_attempt = 0;
-                            tokio::time::sleep(credential_expiry_reconnect_delay(
+                            let delay = credential_expiry_reconnect_delay(
                                 lease_expiry_reconnect_jitter_ms(rand::random()),
-                            ))
+                            );
+                            let _ = sleep_or_outbound_reconfigure(
+                                delay,
+                                &settings,
+                                RemoteAccessCentralLink::Manager,
+                                &url,
+                                &token,
+                                require_secure_signaling,
+                                &mut outbound_changes,
+                            )
                             .await;
                             continue;
                         }
@@ -549,7 +629,21 @@ pub async fn run_signaling_proxy(
                                 &mut suspended_recovery_attempt,
                                 rand::random(),
                             );
-                            tokio::time::sleep(delay).await;
+                            if sleep_or_outbound_reconfigure(
+                                delay,
+                                &settings,
+                                RemoteAccessCentralLink::Manager,
+                                &url,
+                                &token,
+                                require_secure_signaling,
+                                &mut outbound_changes,
+                            )
+                            .await
+                            {
+                                suspended_recovery = false;
+                                suspended_recovery_attempt = 0;
+                                manager_reconnect_attempt = 0;
+                            }
                             continue;
                         }
                         Err(_) => {}
@@ -560,11 +654,23 @@ pub async fn run_signaling_proxy(
                         manager_reconnect_jitter_ms(rand::random()),
                     );
                     manager_reconnect_attempt = manager_reconnect_attempt.saturating_add(1);
-                    tokio::time::sleep(delay).await;
+                    if sleep_or_outbound_reconfigure(
+                        delay,
+                        &settings,
+                        RemoteAccessCentralLink::Manager,
+                        &url,
+                        &token,
+                        require_secure_signaling,
+                        &mut outbound_changes,
+                    )
+                    .await
+                    {
+                        manager_reconnect_attempt = 0;
+                    }
                     continue;
                 }
 
-                tokio::time::sleep(Duration::from_secs(5)).await;
+                sleep_or_outbound_changed(Duration::from_secs(5), &mut outbound_changes).await;
             }
         })
     };
@@ -611,6 +717,35 @@ pub async fn run_signaling_proxy(
 
     info!("Signaling proxy stopped");
     Ok(())
+}
+
+async fn sleep_or_outbound_changed(delay: Duration, rx: &mut watch::Receiver<()>) -> bool {
+    tokio::select! {
+        _ = tokio::time::sleep(delay) => false,
+        changed = rx.changed() => changed.is_ok(),
+    }
+}
+
+async fn sleep_or_outbound_reconfigure(
+    delay: Duration,
+    settings: &SharedSettings,
+    lane: RemoteAccessCentralLink,
+    url: &str,
+    token: &str,
+    require_secure_signaling: bool,
+    rx: &mut watch::Receiver<()>,
+) -> bool {
+    tokio::select! {
+        _ = tokio::time::sleep(delay) => false,
+        _ = wait_for_outbound_reconfigure(
+            settings,
+            lane,
+            url,
+            token,
+            require_secure_signaling,
+            rx,
+        ) => true,
+    }
 }
 
 /// Issue and revoke the support code for one locally requested support session.
