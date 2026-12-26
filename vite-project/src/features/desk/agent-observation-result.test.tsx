@@ -157,4 +157,19 @@ describe('UI observation branches', () => {
         expect(screen.getByText('查询范围')).toBeVisible();
         expect(screen.queryByText('敏感内容已隐藏')).toBeNull();
     });
+
+    it('hides zero receipt age for fresh screenshots and omits missing source time', () => {
+        const { rerender } = render(<AgentObservationResult data={{ ReadContext: { ScreenCaptureCurrent: {
+            frame_observation: { freshness: 'fresh', receipt_age_ms: 0, source_timestamp_ns: null },
+        } } }} />);
+        expect(screen.getByText('新帧')).toBeVisible();
+        expect(screen.queryByText('0 毫秒')).toBeNull();
+        expect(screen.queryByText('源端绘制时间')).toBeNull();
+        rerender(<AgentObservationResult data={{ ReadContext: { ScreenCaptureCurrent: {
+            frame_observation: { freshness: 'latest_observed', receipt_age_ms: 42, source_timestamp_ns: null },
+        } } }} />);
+        expect(screen.getByText('最近观测帧（不代表当前画面）')).toBeVisible();
+        expect(screen.getByText('42 毫秒')).toBeVisible();
+        expect(screen.queryByText('源端绘制时间')).toBeNull();
+    });
 });

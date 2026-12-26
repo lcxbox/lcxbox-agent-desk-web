@@ -8,15 +8,15 @@ export function AgentFrameTiming({ frame }: { frame: AiAgentVisualEvidence['fram
         && Number.isSafeInteger(frame.receipt_age_ms) && frame.receipt_age_ms >= 0
         && (frame.source_timestamp_ns == null || (Number.isInteger(frame.source_timestamp_ns) && frame.source_timestamp_ns >= 0))
         && ['latest_observed', 'fresh', 'unchanged_verified'].includes(frame.freshness);
-    const status = !valid ? 'unavailable' : frame.freshness === 'latest_observed' ? 'latestObserved'
-        : frame.freshness === 'fresh' ? 'freshFrame'
-            : frame.freshness === 'unchanged_verified' ? 'unchangedFrame' : 'unavailable';
-    return <div className="space-y-1 px-2 py-1 text-xs text-muted-foreground">
-        <p>{t(`pages.aiAgent.observation.${status}`)}</p>
-        {valid && <p>
-            {t('pages.aiAgent.observation.frameAge')}: {t('pages.aiAgent.observation.frameAgeValue', { age: frame.receipt_age_ms })}
-        </p>}
-        {frame.source_timestamp_ns == null && <p>{t('pages.aiAgent.observation.sourceTimeUnavailable')}</p>}
-        <p>{t('pages.aiAgent.observation.historicalFrame')}</p>
+    if (!valid) {
+        return <div className="px-2 py-1 text-xs text-muted-foreground">
+            <p>{t('pages.aiAgent.observation.unavailable')}</p>
+        </div>;
+    }
+    if (frame.freshness !== 'latest_observed') return null;
+    return <div className="px-2 py-1 text-xs text-muted-foreground">
+        <p>{frame.receipt_age_ms > 0
+            ? t('pages.aiAgent.observation.latestObservedWithAge', { age: frame.receipt_age_ms })
+            : t('pages.aiAgent.observation.latestObserved')}</p>
     </div>;
 }

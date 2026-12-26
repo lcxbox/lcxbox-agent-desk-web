@@ -15,8 +15,7 @@ export function AgentObservationResult({ data }: { data: unknown }) {
     return <div className="space-y-3 text-sm">
         {context.ScreenCaptureCurrent != null && <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 rounded-md bg-muted p-3">
             <dt>{label('frameFreshness')}</dt><dd>{frame.freshness === 'latest_observed' ? label('latestObserved') : frame.freshness === 'fresh' ? label('freshFrame') : frame.freshness === 'unchanged_verified' ? label('unchangedFrame') : label('unavailable')}</dd>
-            {typeof frame.receipt_age_ms === 'number' && <><dt>{label('frameAge')}</dt><dd>{label('frameAgeValue', { age: frame.receipt_age_ms })}</dd></>}
-            {frame.source_timestamp_ns == null && <><dt>{label('sourceTime')}</dt><dd>{label('unavailable')}</dd></>}
+            {typeof frame.receipt_age_ms === 'number' && (frame.freshness === 'latest_observed' || frame.receipt_age_ms > 0) && <><dt>{label('frameAge')}</dt><dd>{label('frameAgeValue', { age: frame.receipt_age_ms })}</dd></>}
         </dl>}
         {context.DesktopSessionInspect != null ? <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 rounded-md bg-muted p-3">
             <dt>{label('status')}</dt><dd>{label('accessible')}</dd>

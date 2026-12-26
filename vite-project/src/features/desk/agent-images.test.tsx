@@ -68,13 +68,14 @@ describe('durable agent images', () => {
             freshness: 'latest_observed', received_at_unix_ms: 1000, receipt_age_ms: 2500,
         } }], success: true, code: 0 });
         render(<AgentImages sessionId="stored-run" evidence={[]} />);
-        expect(await screen.findByText('pages.aiAgent.observation.latestObserved')).toBeVisible();
-        expect(screen.getByText('pages.aiAgent.observation.historicalFrame')).toBeVisible();
+        expect(await screen.findByText('pages.aiAgent.observation.latestObservedWithAge')).toBeVisible();
+        expect(screen.queryByText('pages.aiAgent.observation.historicalFrame')).toBeNull();
+        expect(screen.queryByText('pages.aiAgent.observation.sourceTimeUnavailable')).toBeNull();
         expect(screen.queryByText('pages.aiAgent.observation.freshFrame')).toBeNull();
         expect(getAgentImage).not.toHaveBeenCalled();
         fireEvent.click(screen.getByRole('button', { name: 'pages.aiAgent.imageOpen' }));
         await screen.findByRole('img');
-        expect(screen.getByText('pages.aiAgent.observation.latestObserved')).toBeVisible();
+        expect(screen.getByText('pages.aiAgent.observation.latestObservedWithAge')).toBeVisible();
         expect(screen.queryByText('pages.aiAgent.observation.freshFrame')).toBeNull();
     });
     it('inserts each screenshot after its tool record and before the next reply', async () => {
