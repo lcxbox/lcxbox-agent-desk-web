@@ -13,6 +13,7 @@ import {
     Shield,
     ShieldCheck,
     SlidersHorizontal,
+    Sparkles,
 } from 'lucide-react';
 import { AiAgentIcon } from '@/components/ai-agent-icon';
 import type { ServerInfo } from '@/services/types';
@@ -36,6 +37,7 @@ const GROUPS: SettingsNavGroup[] = [
         id: 'general',
         labelKey: 'pages.settings.category.general',
         items: [
+            { page: 'setup-wizard', to: '/system/setup-wizard', labelKey: 'menu.settings.setupWizard', icon: Sparkles },
             { page: 'settings', to: '/system/settings', labelKey: 'menu.settings.system', icon: Settings },
             { page: 'log', to: '/system/log', labelKey: 'menu.settings.log', icon: FileText },
         ],

@@ -15,10 +15,10 @@ const pages = (server: ServerInfo) => {
 };
 
 describe('buildSettingsNav', () => {
-    it('groups default mode on Windows into 4 task groups plus flags (16 total)', () => {
+    it('groups default mode on Windows into 4 task groups plus flags (17 total)', () => {
         const result = pages(info(startupModeEnum.default, 'windows'));
         expect(result.groups).toEqual([
-            { id: 'general', pages: ['settings', 'log'] },
+            { id: 'general', pages: ['setup-wizard', 'settings', 'log'] },
             { id: 'network', pages: ['desk-connection', 'signal-token', 'turn', 'device-codes'] },
             { id: 'host', pages: ['security', 'ai-policy', 'virtual-display'] },
             { id: 'ai', pages: ['ai-model', 'approval-model', 'web-search', 'issue-connections', 'agent-skills', 'redaction-rules'] },
@@ -34,10 +34,10 @@ describe('buildSettingsNav', () => {
         expect(result.groups.find(g => g.id === 'host')!.pages).not.toContain('virtual-display');
     });
 
-    it('exposes the exact signaling mode items (13 total)', () => {
+    it('exposes the exact signaling mode items (14 total)', () => {
         const result = pages(info(startupModeEnum.signaling, 'windows'));
         expect(result.groups).toEqual([
-            { id: 'general', pages: ['settings', 'log'] },
+            { id: 'general', pages: ['setup-wizard', 'settings', 'log'] },
             { id: 'network', pages: ['signal-token', 'turn', 'device-codes'] },
             { id: 'host', pages: ['ai-policy'] },
             { id: 'ai', pages: ['ai-model', 'approval-model', 'web-search', 'issue-connections', 'agent-skills', 'redaction-rules'] },
@@ -45,10 +45,10 @@ describe('buildSettingsNav', () => {
         expect(result.advanced).toBe('flags');
     });
 
-    it('hides the AI group on desk-server and keeps host settings (6 non-Windows / 7 Windows)', () => {
+    it('hides the AI group on desk-server and keeps host settings (7 non-Windows / 8 Windows)', () => {
         const linux = pages(info(startupModeEnum['desk-server'], 'linux'));
         expect(linux.groups).toEqual([
-            { id: 'general', pages: ['settings', 'log'] },
+            { id: 'general', pages: ['setup-wizard', 'settings', 'log'] },
             { id: 'network', pages: ['desk-connection'] },
             { id: 'host', pages: ['security', 'ai-policy'] },
         ]);

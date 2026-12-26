@@ -179,6 +179,10 @@ pub struct SystemSettings {
     /// endpoint without TLS. A plain `bool` (not `Option`) so an update payload
     /// that omits it fails secure to `true`.
     pub require_secure_signaling: bool,
+
+    /// Whether the post-login setup wizard has been opened or dismissed. Stored
+    /// in `config.toml` so it survives runtime SQLite rebuilds.
+    pub setup_wizard_visited: bool,
 }
 
 /// Render an `Option<String>` secret for `Debug`: keep the `Some`/`None`
@@ -257,6 +261,7 @@ impl std::fmt::Debug for SystemSettings {
                 "webrtc_ice_failed_timeout_secs",
                 &self.webrtc_ice_failed_timeout_secs,
             )
+            .field("setup_wizard_visited", &self.setup_wizard_visited)
             .field("require_secure_signaling", &self.require_secure_signaling)
             .finish()
     }
@@ -357,6 +362,7 @@ impl Default for SystemSettings {
             agent_session_upload_dir: None,
             webrtc_ice_disconnected_timeout_secs: None,
             webrtc_ice_failed_timeout_secs: None,
+            setup_wizard_visited: false,
             // Secure by default: refuse public plaintext signaling dials.
             require_secure_signaling: true,
         }
@@ -372,6 +378,21 @@ mod tests {
         assert!(SystemSettings::default().host_access_indicator_enabled);
         let decoded: SystemSettings = toml::from_str("").expect("decode defaults");
         assert!(decoded.host_access_indicator_enabled);
+    }
+
+    #[test]
+    fn setup_wizard_visited_defaults_false_and_round_trips() {
+        assert!(!SystemSettings::default().setup_wizard_visited);
+        let decoded: SystemSettings = toml::from_str("").expect("decode defaults");
+        assert!(!decoded.setup_wizard_visited);
+
+        let settings = SystemSettings {
+            setup_wizard_visited: true,
+            ..SystemSettings::default()
+        };
+        let toml_str = toml::to_string(&settings).expect("serialize");
+        let reparsed: SystemSettings = toml::from_str(&toml_str).expect("deserialize");
+        assert!(reparsed.setup_wizard_visited);
     }
 
     #[test]

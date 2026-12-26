@@ -71,6 +71,10 @@
 
 <code>host_access_indicator_enabled</code> 控制 Tauri 被控端是否显示持续远程访问状态卡、托盘活动徽标和首次会话通知，默认 <code>true</code>。关闭只会隐藏这些提示，不会改变审批、权限或已经建立的会话；该本机偏好不能由 Manager 远程修改。见[被控端远程访问状态指示器](/zh/features/host-access-indicator)。
 
+### 设置向导
+
+<code>setup_wizard_visited</code>（<code>bool</code>，默认 <code>false</code>）记录登录后<strong>设置向导</strong>首次提示弹窗是否已打开或跳过。该标记保存在 <code>config.toml</code> 的 <code>[system]</code> 段中，重建 SQLite 运行库后不会重新弹框。
+
 ## 日志 `[log]`
 
 - `log_level`——日志级别（`error`、`warn`、`info`、`debug`、`trace`）。
@@ -202,7 +206,7 @@ gop = 90
 
 对入站远程会话的按能力访问控制。每项能力为三态：未设置表示“每次询问本地用户”（文件默认），`true` 表示“始终允许”，`false` 表示“始终拒绝”。
 
-向导预选允许，可按能力选择询问、允许或拒绝。选择询问后，如果没有可用的本机审批界面，请求会被拒绝。使用[访问码](/zh/guide/access-codes)的会话还受到访问码能力上限和现场审批结果的限制。
+全新初始化后，各项能力默认保持未设置（询问，fail-closed）。登录后可在**设置向导**（或**设置 → 安全设置**）中逐项选择询问、允许或拒绝，或一键预填全部允许。选择询问后，如果没有可用的本机审批界面，请求会被拒绝。使用[访问码](/zh/guide/access-codes)的会话还受到访问码能力上限和现场审批结果的限制。
 
 - `allow_remote_control`——鼠标 / 键盘输入。
 - `allow_clipboard_sync`——剪贴板同步。

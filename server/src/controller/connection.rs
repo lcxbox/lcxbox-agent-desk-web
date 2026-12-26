@@ -22,23 +22,14 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use actix_session::Session;
-use actix_web::{Error as AWError, HttpRequest, HttpResponse, post, web};
-use desk_server_user::{model::CurrentUser, service::UserSessionAccessor};
+use actix_web::{Error as AWError, HttpResponse, post, web};
 use desk_signal_facade::model::probe::{SIGNALING_PROBE_HEADER, SIGNALING_PROBE_HEADER_VALUE};
 use desk_utils::{error::DeskErrorCode, rest::RestResponse};
 use log::debug;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-use crate::{
-    model::settings::SharedSettings,
-    service::{
-        bootstrap::BootstrapToken,
-        client_ip::ClientIpExtractor,
-        rate_limit::{AuthRateLimiter, BootstrapAttempt, QuotaDecision},
-    },
-};
+use crate::model::settings::SharedSettings;
 
 pub const TAG: &str = "Connection";
 
@@ -62,10 +53,6 @@ pub struct ConnectionVerifyParams {
     /// API token to authenticate the probe. Omitted during pure scheme resolution
     /// (domain-field blur), supplied when checking whether the token is accepted.
     pub token: Option<String>,
-    /// Deployment bootstrap token used only while the standalone server is not
-    /// initialized and was started with `LAD_BOOTSTRAP_TOKEN`.
-    #[serde(default)]
-    pub bootstrap_token: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, ToSchema, Clone, Debug, Default)]
@@ -472,34 +459,19 @@ async fn resolve_bare_host(
         (status = 200, description = "Verification result", body = RestResponse<ConnectionVerifyResult>),
     ),
 )]
-#[post("/api/connection/verify")]
+#[post("/connection/verify")]
 pub async fn verify_connection(
-    req: HttpRequest,
     request_json: web::Json<ConnectionVerifyParams>,
     settings: web::Data<SharedSettings>,
-    bootstrap: web::Data<BootstrapToken>,
-    client_ip: web::Data<ClientIpExtractor>,
-    rate_limiter: web::Data<Arc<AuthRateLimiter>>,
-    session: Session,
 ) -> Result<HttpResponse, AWError> {
     let mut params = request_json.into_inner();
 
-    // Self-authentication + SSRF posture. This endpoint dials the host's own
-    // signaling server / manager, which is legitimately reached over a private /
-    // LAN address in self-hosted and private-cloud deployments (e.g. a manager on
-    // `192.168.x.x`). So it uses `Relaxed` — private / LAN targets are allowed
-    // while the cloud-metadata hard floor (169.254.169.254 etc.) stays blocked —
-    // regardless of init state. This differs from the model-provider guard, whose
-    // `Strict` public posture does not fit host↔manager wiring. Access control is
-    // orthogonal: before the system is initialized the onboarding wizard runs with
-    // no account so the endpoint is open; once initialized it requires a logged-in
-    // session.
-    let (initialized, require_secure_signaling, input) = {
+    // Mounted inside `/api` behind `enforce_device_scope`, so only authenticated
+    // owners reach this handler. Outbound dials use `Relaxed` SSRF checks so
+    // private/LAN self-hosted targets remain reachable while cloud-metadata
+    // ranges stay blocked.
+    let (require_secure_signaling, input) = {
         let s = settings.read().await;
-        let initialized = s.user.login_password_hash.is_some();
-        if initialized && session.get_current_user::<CurrentUser>()?.is_none() {
-            return Err(actix_web::error::ErrorUnauthorized("Unauthorized"));
-        }
         super::settings::applicable(super::settings::has_host(&s.args.startup_mode))?;
         let manager = match params.target.as_str() {
             "manager" => true,
@@ -513,7 +485,7 @@ pub async fn verify_connection(
             }
         };
         let input = if let Some(revision) = &params.expected_revision {
-            if !initialized || params.input.is_some() || params.token.is_some() {
+            if params.input.is_some() || params.token.is_some() {
                 return Err(crate::error::DeskError::new_custom_error(
                     DeskErrorCode::INVALID_PARAMS,
                     "Saved credentials require a configured target only",
@@ -542,7 +514,7 @@ pub async fn verify_connection(
                 .trim()
                 .to_string()
         };
-        (initialized, s.system.require_secure_signaling, input)
+        (s.system.require_secure_signaling, input)
     };
     if input.is_empty() {
         return Ok(HttpResponse::Ok().json(
@@ -552,43 +524,6 @@ pub async fn verify_connection(
                 None,
             ),
         ));
-    }
-    if !initialized {
-        let network_key = client_ip.network_key(&req);
-        match bootstrap.evaluate(
-            rate_limiter.get_ref().as_ref(),
-            network_key,
-            params.bootstrap_token.as_deref(),
-        ) {
-            BootstrapAttempt::Allowed => {}
-            BootstrapAttempt::Invalid => {
-                return Ok(HttpResponse::Ok().json(
-                    RestResponse::<ConnectionVerifyResult>::failed_with_data(
-                        DeskErrorCode::PERMISSION_ERROR,
-                        Some("Invalid bootstrap token".to_string()),
-                        None,
-                    ),
-                ));
-            }
-            BootstrapAttempt::Limited => {
-                return Ok(HttpResponse::Ok().json(
-                    RestResponse::<ConnectionVerifyResult>::failed_with_data(
-                        DeskErrorCode::TOO_MANY_ATTEMPTS,
-                        Some("Too many attempts. Please try again later.".to_string()),
-                        None,
-                    ),
-                ));
-            }
-        }
-        if rate_limiter.consume_probe(network_key) == QuotaDecision::Limited {
-            return Ok(HttpResponse::Ok().json(
-                RestResponse::<ConnectionVerifyResult>::failed_with_data(
-                    DeskErrorCode::TOO_MANY_ATTEMPTS,
-                    Some("Too many connection probes. Please try again later.".to_string()),
-                    None,
-                ),
-            ));
-        }
     }
     let token = params.token.as_deref().filter(|t| !t.is_empty());
     let is_manager = params.target.eq_ignore_ascii_case("manager");
@@ -935,16 +870,12 @@ mod tests {
         assert_eq!(p_ptr, std::ptr::from_ref(&plain));
     }
 
-    fn settings_for_verify(initialized: bool) -> web::Data<SharedSettings> {
+    fn settings_for_verify() -> web::Data<SharedSettings> {
         use crate::model::settings::{Args, Settings};
         let mut settings = Settings::default();
-        if initialized {
-            settings.user.login_user_name = "admin".to_string();
-            settings.user.login_password_hash =
-                Some(crate::service::password::hash_sync("pw").unwrap());
-        } else {
-            settings.user.login_password_hash = None;
-        }
+        settings.user.login_user_name = "admin".to_string();
+        settings.user.login_password_hash =
+            Some(crate::service::password::hash_sync("pw").unwrap());
         let mut temp_path = std::env::temp_dir();
         temp_path.push(format!("desk_verify_test_{}.toml", uuid::Uuid::new_v4()));
         settings.args = Args {
@@ -954,58 +885,22 @@ mod tests {
         web::Data::new(SharedSettings::from(settings))
     }
 
-    fn verify_auth_data() -> (
-        web::Data<BootstrapToken>,
-        web::Data<ClientIpExtractor>,
-        web::Data<Arc<AuthRateLimiter>>,
-    ) {
-        (
-            web::Data::new(BootstrapToken::disabled()),
-            web::Data::new(ClientIpExtractor::default()),
-            web::Data::new(Arc::new(AuthRateLimiter::new(64))),
-        )
-    }
-
     #[actix_web::test]
     async fn saved_probe_requires_owner_target_and_current_revision() {
-        use actix_session::{SessionMiddleware, storage::CookieSessionStore};
-        use actix_web::{App, cookie::Key, test};
+        use actix_web::{App, test};
         use serde_json::{Value, json};
-        let (bootstrap, client_ip, limiter) = verify_auth_data();
-        let settings = settings_for_verify(false);
+        let settings = settings_for_verify();
         let app = test::init_service(
             App::new()
                 .app_data(settings.clone())
-                .app_data(bootstrap)
-                .app_data(client_ip)
-                .app_data(limiter)
-                .wrap(SessionMiddleware::new(
-                    CookieSessionStore::default(),
-                    Key::generate(),
-                ))
-                .route(
-                    "/owner",
-                    web::post().to(|session: Session| async move {
-                        session
-                            .set_current_user(&CurrentUser::new_admin("owner"))
-                            .unwrap();
-                        HttpResponse::Ok().finish()
-                    }),
-                )
-                .service(verify_connection),
+                .service(web::scope("/api").service(verify_connection)),
         )
         .await;
         let verify = |body: Value| {
             test::TestRequest::post()
                 .uri("/api/connection/verify")
-                .peer_addr("192.0.2.1:1234".parse().unwrap())
                 .set_json(body)
         };
-        let manager = settings.read().await.outbound_versions.revision(true);
-        let saved = json!({"target":"manager","expected_revision":manager});
-        let result: Value =
-            test::call_and_read_body_json(&app, verify(saved.clone()).to_request()).await;
-        assert_eq!(result["code"], DeskErrorCode::INVALID_PARAMS.code());
         {
             let mut s = settings.write().await;
             s.args.startup_mode = crate::model::settings::StartupMode::Signaling;
@@ -1016,16 +911,13 @@ mod tests {
         )
         .await;
         assert_eq!(result["code"], DeskErrorCode::PRECONDITION_FAILED.code());
+        let manager = settings.read().await.outbound_versions.revision(true);
         {
             let mut s = settings.write().await;
             s.args.startup_mode = crate::model::settings::StartupMode::Default;
-            s.user.login_password_hash = Some("initialized".into());
             s.system.manager_url = Some("wss://169.254.169.254".into());
             s.system.manager_api_token = Some("saved-secret".into());
         }
-        let login =
-            test::call_service(&app, test::TestRequest::post().uri("/owner").to_request()).await;
-        let cookie = login.response().cookies().next().unwrap().into_owned();
         for (body, code) in [
             (
                 json!({"target":"manager","expected_revision":manager,"input":"localhost"}),
@@ -1044,181 +936,64 @@ mod tests {
                 DeskErrorCode::REVISION_CONFLICT,
             ),
         ] {
-            let result: Value = test::call_and_read_body_json(
-                &app,
-                verify(body).cookie(cookie.clone()).to_request(),
-            )
-            .await;
+            let result: Value =
+                test::call_and_read_body_json(&app, verify(body).to_request()).await;
             assert_eq!(result["code"], code.code(), "{result}");
             assert!(!result.to_string().contains("saved-secret"));
         }
     }
 
     #[actix_web::test]
-    async fn verify_requires_session_once_initialized() {
-        use actix_session::{SessionMiddleware, storage::CookieSessionStore};
-        use actix_web::{App, cookie::Key, test};
-        let (bootstrap, client_ip, limiter) = verify_auth_data();
-        let app = test::init_service(
-            App::new()
-                .app_data(settings_for_verify(true))
-                .app_data(bootstrap)
-                .app_data(client_ip)
-                .app_data(limiter)
-                .wrap(SessionMiddleware::new(
-                    CookieSessionStore::default(),
-                    Key::generate(),
-                ))
-                .service(verify_connection),
-        )
-        .await;
-        // Initialized system + no session cookie -> 401 (self-auth), before any
-        // outbound probe.
-        let params = ConnectionVerifyParams {
-            target: "signaling".to_string(),
-            input: Some("1.2.3.4".to_string()),
-            expected_revision: None,
-            token: None,
-            bootstrap_token: None,
-        };
-        let req = test::TestRequest::post()
-            .peer_addr("192.0.2.1:1234".parse().unwrap())
-            .uri("/api/connection/verify")
-            .set_json(&params)
-            .to_request();
-        let resp = test::call_service(&app, req).await;
-        assert_eq!(resp.status(), actix_web::http::StatusCode::UNAUTHORIZED);
-    }
-
-    #[actix_web::test]
-    async fn verify_uninitialized_is_open_but_blocks_metadata() {
-        use actix_session::{SessionMiddleware, storage::CookieSessionStore};
-        use actix_web::{App, cookie::Key, test};
-        // The probe client builds a rustls config; production installs the process
-        // default provider at startup, so mirror that here (idempotent).
+    async fn verify_blocks_metadata_and_allows_private_target() {
+        use actix_web::{App, test};
         let _ = rustls::crypto::ring::default_provider().install_default();
-        let (bootstrap, client_ip, limiter) = verify_auth_data();
         let app = test::init_service(
             App::new()
-                .app_data(settings_for_verify(false))
-                .app_data(bootstrap)
-                .app_data(client_ip)
-                .app_data(limiter)
-                .wrap(SessionMiddleware::new(
-                    CookieSessionStore::default(),
-                    Key::generate(),
-                ))
-                .service(verify_connection),
+                .app_data(settings_for_verify())
+                .service(web::scope("/api").service(verify_connection)),
         )
         .await;
-        // Uninitialized: the endpoint is open (no 401). Even under Relaxed the
-        // cloud-metadata hard floor still blocks this address at connect time, so
-        // it is never reached.
-        let params = ConnectionVerifyParams {
+        let metadata = ConnectionVerifyParams {
             target: "signaling".to_string(),
             input: Some("169.254.169.254".to_string()),
             expected_revision: None,
             token: None,
-            bootstrap_token: None,
         };
-        let req = test::TestRequest::post()
-            .peer_addr("192.0.2.2:1234".parse().unwrap())
-            .uri("/api/connection/verify")
-            .set_json(&params)
-            .to_request();
-        let resp = test::call_service(&app, req).await;
+        let resp = test::call_service(
+            &app,
+            test::TestRequest::post()
+                .uri("/api/connection/verify")
+                .set_json(&metadata)
+                .to_request(),
+        )
+        .await;
         assert_eq!(resp.status(), actix_web::http::StatusCode::OK);
         let body: RestResponse<ConnectionVerifyResult> = test::read_body_json(resp).await;
         let result = body.data.expect("result");
         assert!(!result.reached, "metadata address must never be reached");
         assert!(!result.ok);
-    }
 
-    #[actix_web::test]
-    async fn wrong_bootstrap_token_does_not_consume_probe_quota() {
-        use actix_session::{SessionMiddleware, storage::CookieSessionStore};
-        use actix_web::{App, cookie::Key, test};
-        let limiter = Arc::new(AuthRateLimiter::new(64));
-        let extractor = ClientIpExtractor::default();
-        let peer = "192.0.2.44:1234".parse().unwrap();
-        let app = test::init_service(
-            App::new()
-                .app_data(settings_for_verify(false))
-                .app_data(web::Data::new(BootstrapToken::required("correct-token")))
-                .app_data(web::Data::new(extractor.clone()))
-                .app_data(web::Data::new(Arc::clone(&limiter)))
-                .wrap(SessionMiddleware::new(
-                    CookieSessionStore::default(),
-                    Key::generate(),
-                ))
-                .service(verify_connection),
-        )
-        .await;
-        let params = ConnectionVerifyParams {
-            target: "signaling".to_string(),
-            input: Some("169.254.169.254".to_string()),
-            expected_revision: None,
-            token: None,
-            bootstrap_token: Some("wrong-token".to_string()),
-        };
-        let req = test::TestRequest::post()
-            .peer_addr(peer)
-            .uri("/api/connection/verify")
-            .set_json(&params)
-            .to_request();
-        let response = test::call_service(&app, req).await;
-        let body: RestResponse<ConnectionVerifyResult> = test::read_body_json(response).await;
-        assert_eq!(body.code, DeskErrorCode::PERMISSION_ERROR.code());
-        let request = test::TestRequest::default()
-            .peer_addr(peer)
-            .to_http_request();
-        assert_eq!(limiter.probe_count(&extractor.network_key(&request)), 0);
-    }
-
-    #[actix_web::test]
-    async fn verify_uninitialized_allows_private_target() {
-        use actix_session::{SessionMiddleware, storage::CookieSessionStore};
-        use actix_web::{App, cookie::Key, test};
-        let _ = rustls::crypto::ring::default_provider().install_default();
-        let (bootstrap, client_ip, limiter) = verify_auth_data();
-        let app = test::init_service(
-            App::new()
-                .app_data(settings_for_verify(false))
-                .app_data(bootstrap)
-                .app_data(client_ip)
-                .app_data(limiter)
-                .wrap(SessionMiddleware::new(
-                    CookieSessionStore::default(),
-                    Key::generate(),
-                ))
-                .service(verify_connection),
-        )
-        .await;
-        // Uninitialized onboarding wizard pointing at a private / LAN manager (the
-        // self-hosted case). A full `ws://` URL on loopback avoids any TLS
-        // handshake and hits a port with no listener, so the probe fails with
-        // "unreachable" — crucially NOT "blocked": the private address is allowed
-        // past the SSRF guard (Relaxed), which is the regression this guards.
-        let params = ConnectionVerifyParams {
+        let private = ConnectionVerifyParams {
             target: "manager".to_string(),
             input: Some("ws://127.0.0.1:9/api/desk/signaling".to_string()),
             expected_revision: None,
             token: None,
-            bootstrap_token: None,
         };
-        let req = test::TestRequest::post()
-            .peer_addr("192.0.2.3:1234".parse().unwrap())
-            .uri("/api/connection/verify")
-            .set_json(&params)
-            .to_request();
-        let resp = test::call_service(&app, req).await;
+        let resp = test::call_service(
+            &app,
+            test::TestRequest::post()
+                .uri("/api/connection/verify")
+                .set_json(&private)
+                .to_request(),
+        )
+        .await;
         assert_eq!(resp.status(), actix_web::http::StatusCode::OK);
         let body: RestResponse<ConnectionVerifyResult> = test::read_body_json(resp).await;
         let result = body.data.expect("result");
         assert_ne!(
             result.error_code,
             DeskErrorCode::CONNECTION_TARGET_BLOCKED.code(),
-            "a private LAN target must not be blocked by the SSRF guard in the wizard"
+            "a private LAN target must not be blocked by the SSRF guard"
         );
     }
 }

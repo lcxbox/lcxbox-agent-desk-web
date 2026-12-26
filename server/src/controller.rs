@@ -15,6 +15,7 @@ pub mod service_mgmt;
 pub mod settings;
 pub mod settings_catalog;
 pub mod settings_flags;
+pub mod setup_wizard;
 pub mod support;
 pub mod turn;
 pub mod user;

@@ -69,6 +69,7 @@ describe('SettingsLayout', () => {
     it('renders grouped sidebar navigation with separate signal-token and turn links', () => {
         renderLayout(['/system/settings']);
         const aside = screen.getByRole('complementary');
+        expect(within(aside).getByRole('link', { name: 'Setup Wizard' })).toHaveAttribute('href', '/system/setup-wizard');
         expect(within(aside).getByRole('link', { name: 'Signal Access Token' })).toHaveAttribute('href', '/system/signal-token');
         expect(within(aside).getByRole('link', { name: 'Turn Settings' })).toHaveAttribute('href', '/system/turn');
         expect(within(aside).getByRole('link', { name: 'Advanced settings' })).toHaveAttribute('href', '/system/flags');

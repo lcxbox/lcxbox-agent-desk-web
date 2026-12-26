@@ -1,11 +1,12 @@
-import { describe, it, expect, vi, beforeEach } from "vitest"
-import { render, screen, fireEvent, waitFor } from "@testing-library/react"
+import { beforeEach, describe, expect, it, vi } from "vitest"
+import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 
 vi.mock("react-i18next", () => import("@/test-utils/i18n-mock").then((m) => m.reactI18nextMock()))
 
 const h = vi.hoisted(() => ({
     initSystem: vi.fn(async (_request: { data: Record<string, unknown> }) => ({ success: true })),
-    navigate: vi.fn(), hostRequired: true,
+    navigate: vi.fn(),
+    bootstrapTokenRequired: false,
 }))
 
 vi.mock("react-router-dom", () => ({ useNavigate: () => h.navigate }))
@@ -24,65 +25,74 @@ vi.mock("@/services/hooks/systemController/useInitSystem", () => ({
 }))
 vi.mock("@/services/hooks/systemController/useInitRequirements", () => ({
     useInitRequirements: () => ({
-        data: { data: { bootstrap_token_required: false, host_required: h.hostRequired } },
+        data: { data: { bootstrap_token_required: h.bootstrapTokenRequired } },
         isLoading: false,
         isError: false,
         refetch: vi.fn(),
     }),
 }))
-vi.mock("@/services/hooks/connectionController/useVerifyConnection", () => ({
-    useVerifyConnection: () => ({ mutateAsync: vi.fn() }),
-}))
 
 import InitPage from "./init-page"
 
-/** Fill the account step and skip the manager step to reach the last step. */
-function reachTheSecurityStep() {
-    render(<InitPage />)
+function fillAccountFields() {
     fireEvent.change(screen.getByPlaceholderText("Admin Username"), { target: { value: "owner" } })
     fireEvent.change(screen.getByPlaceholderText("Admin Password"), { target: { value: "secret1" } })
     fireEvent.change(screen.getByPlaceholderText("Confirm Password"), { target: { value: "secret1" } })
     fireEvent.click(screen.getByText("accept agreement"))
-    fireEvent.click(screen.getByText("Next"))
-    if (h.hostRequired) fireEvent.click(screen.getByText("Skip"))
-}
-
-function submittedPayload() {
-    return h.initSystem.mock.calls[0][0].data
 }
 
 beforeEach(() => {
     h.initSystem.mockClear()
-    h.hostRequired = true
+    h.navigate.mockClear()
+    h.bootstrapTokenRequired = false
 })
 
 describe("InitPage", () => {
-    it("skips all host choices for standalone signaling", async () => {
-        h.hostRequired = false
-        reachTheSecurityStep()
+    it("renders a single-step form with no manager or host security controls", async () => {
+        render(<InitPage />)
         expect(screen.queryByText("Skip")).not.toBeInTheDocument()
+        expect(screen.queryByText("Next")).not.toBeInTheDocument()
         expect(screen.queryByRole("switch")).not.toBeInTheDocument()
-        fireEvent.click(screen.getByText("Finish"))
-        await waitFor(() => expect(h.initSystem).toHaveBeenCalled())
-        expect(submittedPayload().host).toBeUndefined()
+
+        fillAccountFields()
+        fireEvent.click(screen.getByRole("button", { name: "Finish" }))
+
+        await waitFor(() => expect(h.initSystem).toHaveBeenCalledTimes(1))
+        expect(h.initSystem).toHaveBeenCalledWith({
+            data: {
+                username: "owner",
+                password: "secret1",
+                telemetry_consent: true,
+                bootstrap_token: undefined,
+            },
+        })
+        expect("host" in h.initSystem.mock.calls[0][0].data).toBe(false)
+        expect(h.navigate).toHaveBeenCalledWith("/")
     })
 
-    it("offers AI commands on and submits the switch", async () => {
-        reachTheSecurityStep()
-        const commands = screen.getByRole("switch", { name: "Allow AI to run commands" })
-        expect(commands).toBeChecked()
+    it("requires bootstrap token when enabled and submits telemetry opt-out", async () => {
+        h.bootstrapTokenRequired = true
+        render(<InitPage />)
+        fillAccountFields()
 
-        fireEvent.click(screen.getByText("Finish"))
-        await waitFor(() => expect(h.initSystem).toHaveBeenCalled())
-        expect((submittedPayload().host as {ai_exec_enabled: boolean}).ai_exec_enabled).toBe(true)
-    })
+        const finishButton = screen.getByRole("button", { name: "Finish" })
+        expect(finishButton).toBeDisabled()
 
-    it("submits AI commands off when the owner turns the switch off", async () => {
-        reachTheSecurityStep()
-        fireEvent.click(screen.getByRole("switch", { name: "Allow AI to run commands" }))
+        fireEvent.change(screen.getByLabelText("Deployment initialization token"), {
+            target: { value: "deploy-secret" },
+        })
+        fireEvent.click(screen.getByRole("checkbox"))
+        expect(finishButton).toBeEnabled()
 
-        fireEvent.click(screen.getByText("Finish"))
-        await waitFor(() => expect(h.initSystem).toHaveBeenCalled())
-        expect((submittedPayload().host as {ai_exec_enabled: boolean}).ai_exec_enabled).toBe(false)
+        fireEvent.click(finishButton)
+        await waitFor(() => expect(h.initSystem).toHaveBeenCalledTimes(1))
+        expect(h.initSystem).toHaveBeenCalledWith({
+            data: {
+                username: "owner",
+                password: "secret1",
+                telemetry_consent: false,
+                bootstrap_token: "deploy-secret",
+            },
+        })
     })
 })

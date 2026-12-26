@@ -22,11 +22,11 @@ There are three ways to get LCXBOX Agent Desk running. Pick the one that matches
    - **Windows / Linux** — unpack the zip and launch `lcxbox-agent-desk-tauri`. The archive holds that executable plus `lcxbox-agent-desk-server` and a `static/` directory (the web console assets); **keep all three side by side**.
    - **macOS** — open the `.dmg` and drag **LCXBOX Agent Desk** into Applications, then launch it.
 
-3. Create an administrator account in the console opened by the desktop app. Connect a manager if needed. Choose whether to allow AI commands on this device (preselected on) and whether to share telemetry. Review each permission, including remote control, terminal and files. The wizard preselects allow. Choose ask, allow or deny for each one. If you choose ask, a local user must approve the request. Without a local approval interface the request is denied.
+3. In the console opened by the desktop app, create the administrator account, accept the agreements, and choose telemetry consent. After signing in, open the **Setup Wizard** (offered once on first entry and always available under **Settings → General → Setup Wizard**) to grant desktop permissions, optionally connect a Manager, configure remote access permissions (fail-closed `ask` by default) and the device's **Allow AI to run commands** switch (off by default), set up AI and approval models, configure TURN relay if needed, and optionally install the OS system service in the final **Summary & Service** step. If a permission is set to ask, a local user must approve the request; without a local approval interface the request is denied.
 4. On another machine on the same LAN, open `http://<host-address>:8081`. Sign in and search for settings in [`/system/flags`](/config/config-toml#advanced-settings) or use the individual settings pages.
 
 ::: tip No public IP, but the device can reach the internet?
-In the wizard's connection step — or the **Outbound Connection** settings page afterwards — set the manager domain to the public server `lcxbox.app` and paste an API token created in its console. It handles signaling and NAT traversal, and control ends then reach the device through `https://lcxbox.app`.
+In the post-login **Setup Wizard** outbound step — or the **Outbound Connection** settings page afterwards — set the manager domain to the public server `lcxbox.app` and paste an API token created in its console. It handles signaling and NAT traversal, and control ends then reach the device through `https://lcxbox.app`.
 
 That public server currently runs in the United States, so **access from outside the US may be slow or fail outright**. If latency matters or the link is unreliable, self-host signaling with Option 2 instead.
 :::
@@ -44,7 +44,7 @@ Use this when the controlled device has no public IP and you want to own the who
    docker compose up -d
    ```
 
-2. Open `http://<vps-address>:8081`. In the first step, enter the deployment token saved in `.env`, create the admin account, and accept the agreements. Keep `.env` after initialization because Compose validates the required variable on every startup. Standalone `signaling` mode skips manager setup and device permissions. Configure both on the device running the host.
+2. Open `http://<vps-address>:8081`. Enter the deployment token saved in `.env`, create the admin account, accept the agreements, and choose telemetry consent. Keep `.env` after initialization because Compose validates the required variable on every startup. After signing in, the **Setup Wizard** automatically hides host-only steps in standalone `signaling` mode and focuses on AI & approval models and TURN relay. Configure Manager connection and device permissions on each device running the host.
 
 3. Harden the endpoint before relying on it: TLS on a reverse proxy, TURN interfaces and relay ports, and the `LAD_*` variables are all covered in [Deployment](/guide/deployment).
 

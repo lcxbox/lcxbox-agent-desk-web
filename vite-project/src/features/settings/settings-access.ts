@@ -5,6 +5,7 @@ export function canOpenSetting(info: ServerInfo, page: string) {
     if (mode === "session-worker") return false
     switch (page) {
         case "":
+        case "setup-wizard":
         case "flags":
         case "settings":
         case "log":

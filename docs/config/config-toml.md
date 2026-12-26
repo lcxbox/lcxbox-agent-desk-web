@@ -78,6 +78,14 @@ indicators; it does not change approvals, permissions or established sessions.
 This host-local preference is not remotely configurable by manager. See
 [Remote Access Indicator](/features/host-access-indicator).
 
+### Setup wizard
+
+<code>setup_wizard_visited</code> (<code>bool</code>, default <code>false</code>)
+records whether the post-login <strong>Setup Wizard</strong> prompt has already
+been opened or dismissed. It is stored under <code>[system]</code> in
+<code>config.toml</code> so rebuilding the runtime SQLite database does not
+re-trigger the prompt.
+
 ## Log `[log]`
 
 - `log_level` — logging level (`error`, `warn`, `info`, `debug`, `trace`).
@@ -112,7 +120,7 @@ settings, so a change to the values above would not reach them.
 ## User `[user]`
 
 - `login_user_name` — initial login username.
-- `login_password_hash` stores the Argon2id hash, including a fresh random salt each time you set the password. Set the initial password in the setup wizard.
+- `login_password_hash` stores the Argon2id hash, including a fresh random salt each time you set the password. Set the initial password on the initialization page.
 - `password_reset_code` appears temporarily during local browser recovery. The eight-digit code expires after five minutes. Cancellation, five incorrect guesses, or a successful reset clears it.
 
 Open the account login page on the host through its loopback address and select **Forgot password**. Read the code from the `[user]` section of the configuration file shown on the page, or from the native dialog on an embedded desktop host. Enter the code and the new password twice, then sign in again. Restrict the configuration file and its directory to the trusted service account and system administrators.
@@ -242,7 +250,7 @@ Per-capability access control for inbound remote sessions. Each capability is
 tri-state: unset means "ask the local user each time" (the file default), `true`
 means "always allow", `false` means "always deny".
 
-The setup wizard preselects allow. Choose ask, allow or deny for each capability. Requests that require a prompt are denied if no local approval interface is available. Sessions using an [access code](/guide/access-codes) also respect the code's capability limits and live approval decisions.
+New installations keep every capability unset (ask) after `/init` (fail-closed). Open the post-login **Setup Wizard** (or **Settings → Security**) to choose ask, allow or deny for each capability, or apply the one-click unattended preset. Requests that require a prompt are denied if no local approval interface is available. Sessions using an [access code](/guide/access-codes) also respect the code's capability limits and live approval decisions.
 
 - `allow_remote_control` — mouse / keyboard input.
 - `allow_clipboard_sync` — clipboard synchronization.

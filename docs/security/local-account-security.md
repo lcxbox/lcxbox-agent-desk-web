@@ -26,11 +26,11 @@ Select **Forgot password** on the account login page. When you connect through a
 ## Initialization token
 
 Set `LAD_BOOTSTRAP_TOKEN` before the first initialization to prevent an
-unauthorized first visitor from claiming the administrator account. Only wrong
-tokens consume the shared `/api/init` and pre-initialization connection-verify
-budget: 20 failures per 10 minutes. Authorized external connection probes have
-a separate budget of 60 per 10 minutes and are counted only immediately before
-network access.
+unauthorized first visitor from claiming the administrator account. Wrong
+tokens consume the `/api/init` bootstrap budget: 20 failures per 10 minutes.
+External connection probing (`POST /api/connection/verify`) is available only
+to authenticated administrator sessions after initialization and has a separate
+budget of 60 per 10 minutes, counted only immediately before network access.
 
 Both security quotas fail closed when their bounded tables are full. If an
 attack has stopped but first-run setup remains blocked, restart the process or

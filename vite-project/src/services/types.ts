@@ -7754,11 +7754,6 @@ export type ConnectionSettingsEffect = ConnectionSettingsEffectEnumKey;
 
 export type ConnectionVerifyParams = {
     /**
-     * @description Deployment bootstrap token used only while the standalone server is not\ninitialized and was started with `LAD_BOOTSTRAP_TOKEN`.
-     * @type string,null
-    */
-    bootstrap_token?: string | null;
-    /**
      * @description Probe the configured target and token together when supplied.
      * @type string,null
     */
@@ -10674,35 +10669,11 @@ export type HostFlagsPatch = {
     x264_encoder_quality?: number | null;
 };
 
-export type InitHostParams = {
-    /**
-     * @description The device\'s AI command switch. The setup wizard offers it on; a device\nset up any other way keeps the switch off.
-     * @type boolean
-    */
-    ai_exec_enabled: boolean;
-    /**
-     * @type boolean
-    */
-    host_access_indicator_enabled: boolean;
-    /**
-     * @description Optional manager API token paired with `manager_url`.
-     * @type string,null
-    */
-    manager_api_token?: string | null;
-    /**
-     * @description Optional manager signaling URL to connect on first run (the wizard\'s\nresolved `ws(s)://.../signaling` URL). Skipping the manager step leaves it\n`None`.
-     * @type string,null
-    */
-    manager_url?: string | null;
-    security?: (null | SecuritySettings);
-};
-
 export type InitParams = {
     /**
      * @type string,null
     */
     bootstrap_token?: string | null;
-    host?: (null | InitHostParams);
     /**
      * @type string
     */
@@ -10722,10 +10693,6 @@ export type InitRequirementsDto = {
      * @type boolean
     */
     bootstrap_token_required: boolean;
-    /**
-     * @type boolean
-    */
-    host_required: boolean;
 };
 
 /**
@@ -17708,10 +17675,6 @@ export type RestResponseInitRequirementsDto = {
          * @type boolean
         */
         bootstrap_token_required: boolean;
-        /**
-         * @type boolean
-        */
-        host_required: boolean;
     };
     /**
      * @type string,null
@@ -19500,6 +19463,30 @@ export type RestResponseSettingsCatalog = {
          * @type array
         */
         entries: CatalogEntry[];
+    };
+    /**
+     * @type string,null
+    */
+    message?: string | null;
+    /**
+     * @type boolean
+    */
+    success: boolean;
+};
+
+export type RestResponseSetupWizardStatusDto = {
+    /**
+     * @type integer, int32
+    */
+    code: number;
+    /**
+     * @type object | undefined
+    */
+    data?: {
+        /**
+         * @type boolean
+        */
+        visited: boolean;
     };
     /**
      * @type string,null
@@ -23012,6 +22999,13 @@ export type SettingsCatalog = {
      * @type array
     */
     entries: CatalogEntry[];
+};
+
+export type SetupWizardStatusDto = {
+    /**
+     * @type boolean
+    */
+    visited: boolean;
 };
 
 /**
@@ -28871,6 +28865,30 @@ export type UninstallServiceMutationResponse = UninstallService202;
 export type UninstallServiceMutation = {
     Response: UninstallService202;
     Errors: UninstallService503;
+};
+
+/**
+ * @description Setup wizard status updated
+*/
+export type MarkSetupWizardVisited200 = RestResponseSetupWizardStatusDto;
+
+export type MarkSetupWizardVisitedMutationResponse = MarkSetupWizardVisited200;
+
+export type MarkSetupWizardVisitedMutation = {
+    Response: MarkSetupWizardVisited200;
+    Errors: any;
+};
+
+/**
+ * @description Setup wizard status
+*/
+export type GetSetupWizardStatus200 = RestResponseSetupWizardStatusDto;
+
+export type GetSetupWizardStatusQueryResponse = GetSetupWizardStatus200;
+
+export type GetSetupWizardStatusQuery = {
+    Response: GetSetupWizardStatus200;
+    Errors: any;
 };
 
 /**

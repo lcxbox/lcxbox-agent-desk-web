@@ -1,0 +1,1 @@
+{"type":"object","required":["visited"],"properties":{"visited":{"type":"boolean"}},"x-readme-ref-name":"SetupWizardStatusDto"}

@@ -65,6 +65,7 @@ use crate::{
             update_log_settings, update_security_settings, update_settings,
             update_telemetry_consent, update_turn_client_settings, update_turn_settings,
         },
+        setup_wizard::{get_setup_wizard_status, mark_setup_wizard_visited},
         support::{start_support, stop_support, support_status},
         turn::{get_turn_info, get_turn_metrics, get_turn_session_statistics},
         user::{enforce_device_scope, get_current_user},
@@ -307,11 +308,7 @@ pub fn configure_api_surface(
         .service(uninstall_service)
         .service(query_service_operation)
         .service(init_requirements)
-        .service(init_system)
-        // Connection-verify performs its own self-authentication (open before the
-        // system is initialized, session-gated after), so it is registered outside
-        // the `/api` scope to bypass `enforce_device_scope`, like signaling.
-        .service(verify_connection);
+        .service(init_system);
 
     // Signaling WS is registered at the top level (outside the `/api` scope) so
     // it bypasses `enforce_device_scope` — the handler performs its own
@@ -339,6 +336,9 @@ pub fn configure_api_surface(
             .service(authorize_wayland)
             .service(cancel_wayland)
             .service(request_macos_permissions)
+            .service(verify_connection)
+            .service(get_setup_wizard_status)
+            .service(mark_setup_wizard_visited)
             .configure(move |cfg| {
                 // Host signaling-token issuance is only meaningful where a
                 // co-located signaling server exists for the host to connect to

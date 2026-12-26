@@ -52,6 +52,7 @@ export default {
   'menu.editor.mind': 'Mind Editor',
   'menu.editor.koni': 'Koni Editor',
   'menu.settings': 'Settings',
+  'menu.settings.setupWizard': 'Setup Wizard',
   'menu.settings.account': 'Account Settings',
   'menu.settings.system': 'System Settings',
   'menu.settings.turn': 'Turn Settings',

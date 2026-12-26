@@ -12,6 +12,7 @@ import { Outlet } from "react-router-dom"
 import RequireAuth from "@/features/auth/require-auth"
 import { ShellBreadcrumb } from "./shell-breadcrumb"
 import { ShellHeaderProvider, ShellStatusSlot } from "./shell-header"
+import { SetupWizardPrompt } from "./setup-wizard-prompt"
 
 function Layout() {
     const [statusTarget, setStatusTarget] = useState<HTMLElement | null>(null)
@@ -38,6 +39,7 @@ function Layout() {
                         </div>
                     </div>
                 </SidebarInset>
+                <SetupWizardPrompt />
             </SidebarProvider>
         </ShellHeaderProvider>
     )

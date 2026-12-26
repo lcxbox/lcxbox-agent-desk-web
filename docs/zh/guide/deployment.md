@@ -110,7 +110,7 @@ Computer Use 总开关及桌面与应用能力在被控端 **设置 → 本地 A
 把 server 暴露到公网时（通常置于终结 TLS 的反向代理之后），注意：
 
 - **`LAD_COOKIE_SECURE`**——控制会话 Cookie 的 `Secure` 属性。默认 `false`，以便本地 / 局域网 HTTP 访问保留会话。HTTPS 部署应设 `LAD_COOKIE_SECURE=true`，使 Cookie 仅经 HTTPS 发送。
-- **`LAD_BOOTSTRAP_TOKEN`**——在 Compose 示例以外是可选项；配置后，初始化向导及初始化前的连接探测都必须携带该值。变量存在但为空会导致启动失败。请使用至少 32 个随机字节，不要放入 URL 或日志。Compose 示例通过 `${...:?}` 强制要求它。
+- **`LAD_BOOTSTRAP_TOKEN`**——在 Compose 示例以外是可选项；配置后，`/api/init` 必须携带该值。连接探测接口（`POST /api/connection/verify`）已收紧至登录后管理员鉴权作用域，初始化前不再开放。变量存在但为空会导致启动失败。请使用至少 32 个随机字节，不要放入 URL 或日志。Compose 示例通过 `${...:?}` 强制要求它。
 - **`LAD_TRUSTED_PROXIES`**——逗号分隔的代理 IP/CIDR。默认信任回环地址（`127.0.0.0/8`、`::1`），其他代理或容器网段必须显式配置。只有可信 peer 才能提供 `X-Forwarded-For`。除非服务器只能经会覆盖 XFF 的代理访问，否则不要使用 `*`。
 - **`LAD_AUTH_IPV6_PREFIX_LEN`**——IPv6 限流前缀，默认 `64`，合法范围 `1..=128`；IPv4 固定为 `/32`。
 - **`LAD_AUTH_RATE_LIMIT_MAX_BUCKETS`**——登录和 redeem 的有界容量档位，默认 `65536`，普通部署无需调整。

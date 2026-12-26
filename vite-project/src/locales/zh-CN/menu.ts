@@ -52,6 +52,7 @@ export default {
   'menu.editor.mind': '脑图编辑器',
   'menu.editor.koni': '拓扑编辑器',
   'menu.settings': '设置',
+  'menu.settings.setupWizard': '设置向导',
   'menu.settings.account': '个人设置',
   'menu.settings.system': '系统设置',
   'menu.settings.turn': 'TURN 设置',

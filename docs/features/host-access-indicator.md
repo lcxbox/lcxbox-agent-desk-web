@@ -60,8 +60,8 @@ old notifications.
 ## Local Setting
 
 <code>[system].host_access_indicator_enabled</code> defaults to <code>true</code>.
-It is available as **Show remote access status (recommended)** in the
-initialization wizard and the host's local System Settings page.
+It is available as **Show remote access status (recommended)** in the post-login
+**Setup Wizard** and the host's local System Settings page.
 
 Turning it off requires confirmation and only hides the persistent card, tray
 activity badge and first notification. It does **not** change approvals,

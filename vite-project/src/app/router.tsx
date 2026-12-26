@@ -146,6 +146,13 @@ export const router = createBrowserRouter([
                         element: <Navigate to="/system/settings" replace />,
                     },
                     {
+                        path: 'setup-wizard',
+                        handle: crumbs({ titleKey: 'menu.settings.setupWizard' }),
+                        lazy: async () => ({
+                            Component: (await import('@/features/settings/setup-wizard')).SetupWizard,
+                        }),
+                    },
+                    {
                         path: 'flags',
                         handle: crumbs({ titleKey: 'flags.title' }),
                         lazy: async () => ({ Component: (await import('@/features/flags/host-flags')).default }),

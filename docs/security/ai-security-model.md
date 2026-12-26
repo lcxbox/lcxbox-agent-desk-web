@@ -12,7 +12,7 @@ The capability protocol describes **what can be done to a device**, independent 
 
 ## Central Grant and Local Ceiling
 
-Commands are controlled by two switches. The open-source Signal has a central **Allow AI to run commands** switch, on by default; each device has its own switch of the same name, off by default and turned on by the setup wizard. A command runs only while both are on: turning off either one stops new commands, including ones already previewed or approved. Turning a switch on never skips approval: apart from [template commands](#template-commands-without-approval), every command still needs the approval its conversation requires.
+Commands are controlled by two switches. The open-source Signal has a central **Allow AI to run commands** switch, on by default; each device has its own switch of the same name, off by default after `/init` (enable it in the post-login **Setup Wizard** or **Settings → Local AI Policy**). A command runs only while both are on: turning off either one stops new commands, including ones already previewed or approved. Turning a switch on never skips approval: apart from [template commands](#template-commands-without-approval), every command still needs the approval its conversation requires.
 
 Opening the agent from a terminal uses the same single-device conversation, approval mode and device policy. Including terminal output grants no command execution rights. Command completion fills in a suggestion for you to review and submit.
 
