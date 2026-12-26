@@ -23,7 +23,7 @@ pub(super) async fn configure_model(
     config.model = Some("owner-model".into());
     config.base_url = Some(base_url.into());
     config.api_key = Some("private-fixture-credential".into());
-    config.max_context_bytes = Some(131072);
+    config.max_context_tokens = Some(131072);
     config.runtime_max_output_tokens = 16_384;
     crate::model_provider::save(db, config).await.unwrap();
     crate::model_provider::load(db).await.unwrap()

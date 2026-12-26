@@ -39,7 +39,7 @@ async fn publication_gateway_keeps_the_exact_original_issue_proof() {
             model: Some("fake-model".into()),
             base_url: Some(format!("http://{address}/v1")),
             api_key: Some("fixture-key".into()),
-            max_context_bytes: Some(131_072),
+            max_context_tokens: Some(131_072),
             runtime_max_output_tokens: 4096,
             ..Default::default()
         },
@@ -331,7 +331,7 @@ async fn the_model_entry_rewrites_a_reused_call_id() {
             model: Some("fake-model".into()),
             base_url: Some(format!("http://{address}/v1")),
             api_key: Some("fixture-key".into()),
-            max_context_bytes: Some(131_072),
+            max_context_tokens: Some(131_072),
             runtime_max_output_tokens: 4096,
             ..Default::default()
         },
@@ -563,7 +563,7 @@ async fn host_model_egress_policy_history_recall_exports_current_and_filters_cro
             model: Some("fake-model".into()),
             base_url: Some("http://127.0.0.1:9/v1".into()),
             api_key: Some("fixture-key".into()),
-            max_context_bytes: Some(131_072),
+            max_context_tokens: Some(131_072),
             runtime_max_output_tokens: 4096,
             ..Default::default()
         },

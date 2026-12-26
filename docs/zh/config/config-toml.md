@@ -231,14 +231,14 @@ OSS 的 AI 网关、审批网关、搜索和策略配置与主机设置保存在
 | --- | --- |
 | `[device_codes]` | `length`：新设备码生成长度，默认 `8`，范围 `6`～`64`；只影响首次分配和主动重新生成，保留现有码 |
 | `[access_code_protection]` | 访问码请求频率与失败退避设置；也可在设备码设置页修改 |
-| `[ai_gateway]` | `wire_protocol`、`base_url`、`model`、`api_key`、`supports_image_input`、`native_tool_loading`；`profile_schema_version`、`reasoning_contract`、`anthropic_prefix_binding`、`request_options_json`、`output_limit_field`、`runtime_max_output_tokens`、`max_context_bytes`；`response_format`、`exec_enabled`、`max_steps_per_turn`（`1–1000`，默认 200）、`max_same_tool_calls_per_turn`（`1–500`，默认 100，不得大于 `max_steps_per_turn`）、`exec_approval_timeout_secs`（秒）、`application_scope_default_uses`（`1–16`，默认 8） |
-| `[ai_gateway_profiles]` | `revision`、可选 `active_profile_id`（UUIDv4），以及最多 32 条 `[[ai_gateway_profiles.profiles]]`（含 `id`、`name`、`wire_protocol`、`model`、`supports_image_input`、`base_url`、可选 `api_key`、`reasoning_contract`、`anthropic_prefix_binding`、`profile_schema_version`、`request_options_json`、`output_limit_field`、`runtime_max_output_tokens`、`max_context_bytes`、`response_format`；仅接受 `request_options_json` 并拒绝双写） |
+| `[ai_gateway]` | `wire_protocol`、`base_url`、`model`、`api_key`、`supports_image_input`、`native_tool_loading`；`profile_schema_version`、`reasoning_contract`、`anthropic_prefix_binding`、`request_options_json`、`output_limit_field`、`runtime_max_output_tokens`、`max_context_tokens`；`response_format`、`exec_enabled`、`max_steps_per_turn`（`1–1000`，默认 200）、`max_same_tool_calls_per_turn`（`1–500`，默认 100，不得大于 `max_steps_per_turn`）、`exec_approval_timeout_secs`（秒）、`application_scope_default_uses`（`1–16`，默认 8） |
+| `[ai_gateway_profiles]` | `revision`、可选 `active_profile_id`（UUIDv4），以及最多 32 条 `[[ai_gateway_profiles.profiles]]`（含 `id`、`name`、`wire_protocol`、`model`、`supports_image_input`、`base_url`、可选 `api_key`、`reasoning_contract`、`anthropic_prefix_binding`、`profile_schema_version`、`request_options_json`、`output_limit_field`、`runtime_max_output_tokens`、`max_context_tokens`、`response_format`；仅接受 `request_options_json` 并拒绝双写） |
 | `[approval_gateway]` | `enabled`；独立模型配置位于 `[approval_gateway.gateway]`，字段沿用主网关。OSS 不包含价格、货币或记账配置 |
 | `[approval_gateway_profiles]` | `revision`、可选 `active_profile_id`（UUIDv4），以及最多 32 条 `[[approval_gateway_profiles.profiles]]`（沿用 `[approval_gateway.gateway]` 的连接与档案字段，不含 `supports_image_input`、`response_format` 和 `native_tool_loading`） |
 | `[web_search]` | `schema_version`、`provider`（`duck_duck_go` / `brave` / `tavily`）、可选 `api_key` |
 | `[agent_skill_settings]` | `enable_remote_skill_fetch` 默认开启，设为 `false` 可关闭从 GitHub 公开仓库导入 Skill。 |
 | `[agent_bundled_skills]` | `revision`、`disabled`：本服务停用的随产品 Skill 名称（可选 `issue-analysis`、`gmail-web`、`slack-web`），例如 `["issue-analysis"]`，默认为空；名称未知时拒绝加载。可在 **设置 → 平台 Skill** 修改 |
-| `[context_management]` | `schema_version`、`revision`、`summary_max_output_tokens`、`compression_history_target_percent`（1–99，默认 50） |
+| `[context_management]` | `schema_version`、`revision`、`summary_max_output_tokens`、`compression_trigger_percent`（50–95，默认 80）、`compression_history_target_percent`（1–99，默认 50） |
 | `[redaction]` | `revision`、`rules`：追加的凭据识别规则，每条为 `{ kind, pattern }`（正则表达式）或 `{ kind, field }`（字段名），最多 64 条；默认为空。规则无效时拒绝加载。可在 **设置 → 凭据识别规则** 修改，规则与检查见[凭据不发给模型](/zh/security/ai-security-model#credential-redaction) |
 | `[subagent_policy.limits]` | `maxSubagentsPerRoot` 为每个主会话可保留的子智能体数，1 到 32，默认 2。`activationModelCalls` 与 `activationToolCalls` 为子智能体每收到一个任务或一条消息后可用的模型调用与工具调用次数，默认 1000 与 2000 |
 | `[automation_policy]` | `schemaVersion`、`revision`、`autoTriggerEnabled`（后台命令或任务的结果返回后是否自动继续，默认 `true`；为 `false` 时结果仍写入对话，不再自动继续）、`maxAutoTurnsPerChain`（一次请求最多自动继续的次数，`1–500`，默认 100）。可在 **设置 → 高级设置**（`/system/flags#automation_policy.auto_trigger_enabled`）修改 |
@@ -260,7 +260,7 @@ wire_protocol = "anthropic_messages"
 base_url = "https://model.example/v1"
 model = "example-model"
 api_key = "replace-with-your-key"
-max_context_bytes = 131072
+max_context_tokens = 128000
 request_options_json = '{"thinking":{"type":"adaptive","display":null}}'
 
 [approval_gateway]

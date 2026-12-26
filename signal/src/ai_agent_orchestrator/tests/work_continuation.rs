@@ -146,7 +146,7 @@ async fn finished_command_continues_with_history_and_tools_then_drains_its_trigg
             model: Some("continuation-model".into()),
             base_url: Some(format!("http://{address}")),
             api_key: Some("test-only".into()),
-            max_context_bytes: Some(131_072),
+            max_context_tokens: Some(131_072),
             runtime_max_output_tokens: 4096,
             ..Default::default()
         },
@@ -304,7 +304,7 @@ async fn seeded_conversation(
             model: Some("continuation-model".into()),
             base_url: Some(format!("http://{}", listener.local_addr().unwrap())),
             api_key: Some("test-only".into()),
-            max_context_bytes: Some(131_072),
+            max_context_tokens: Some(131_072),
             runtime_max_output_tokens: 4096,
             ..Default::default()
         },

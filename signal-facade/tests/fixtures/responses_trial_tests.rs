@@ -108,9 +108,9 @@ async fn responses_trials_keep_preflight_full_and_only_remove_the_redundancy() {
         &expected["input"].as_array().unwrap()[..3],
         omitted["input"].as_array().unwrap()
     );
-    let full_cost = native_batch_bytes(&request).unwrap();
+    let full_cost = native_batch_tokens(&request).unwrap();
     trial::run(3, async {
-        assert_eq!(native_batch_bytes(&request), Some(full_cost));
+        assert_eq!(native_batch_tokens(&request), Some(full_cost));
         assert_eq!(
             trial::run(0, async { body(&request, CONTRACT) }).await,
             full

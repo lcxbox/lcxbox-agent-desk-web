@@ -39,7 +39,7 @@ async fn live_database() -> DatabaseConnection {
             api_key: Some(std::env::var("LAD_LIVE_DEEPSEEK_API_KEY").unwrap()),
             request_options: json!({"thinking":{"type":"disabled"}}),
             runtime_max_output_tokens: 4096,
-            max_context_bytes: Some(131_072),
+            max_context_tokens: Some(131_072),
             ..Default::default()
         },
     )

@@ -17,7 +17,7 @@ fn source() -> ModelProviderConfig {
         request_options: Some(serde_json::json!({"reasoning_effort": "high"})),
         output_limit_field: Some(OutputLimitField::MaxCompletionTokens),
         runtime_max_output_tokens: Some(8192),
-        max_context_bytes: Some(262_144),
+        max_context_tokens: Some(262_144),
         supports_image_input: Some(true),
         ..Default::default()
     });
@@ -109,7 +109,7 @@ async fn copies_credentials_and_profile_but_preserves_independent_approval_setti
             OutputLimitField::MaxCompletionTokens
         );
         assert_eq!(gateway.runtime_max_output_tokens, 8192);
-        assert_eq!(gateway.max_context_bytes, Some(262_144));
+        assert_eq!(gateway.max_context_tokens, Some(262_144));
         assert_eq!(
             gateway.profile_schema_version,
             source().profile_schema_version

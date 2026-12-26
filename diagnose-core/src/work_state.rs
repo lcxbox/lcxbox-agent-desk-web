@@ -1500,16 +1500,16 @@ mod tests {
         let policy = PinnedContextPolicy::checkpoint_summary(
             source.clone(),
             1,
-            crate::MIN_MODEL_CONTEXT_BYTES * 8,
+            crate::MIN_MODEL_CONTEXT_TOKENS * 8,
             0,
         )
         .unwrap()
-        .with_request_overhead_bytes(crate::MIN_MODEL_CONTEXT_BYTES * 4)
+        .with_request_overhead_tokens(crate::MIN_MODEL_CONTEXT_TOKENS * 4)
         .unwrap();
 
         let owner = crate::model_message_labels::model_bound_user_message(
             "m-owner".into(),
-            "x".repeat(17000),
+            "x".repeat(17000 * 4),
             dest,
         )
         .unwrap();
@@ -2055,11 +2055,11 @@ mod tests {
         let policy = PinnedContextPolicy::checkpoint_summary(
             source.clone(),
             1,
-            crate::MIN_MODEL_CONTEXT_BYTES * 8,
+            crate::MIN_MODEL_CONTEXT_TOKENS * 8,
             0,
         )
         .unwrap()
-        .with_request_overhead_bytes(crate::MIN_MODEL_CONTEXT_BYTES * 4)
+        .with_request_overhead_tokens(crate::MIN_MODEL_CONTEXT_TOKENS * 4)
         .unwrap();
         let owner = crate::model_message_labels::model_bound_user_message(
             "m-owner".into(),
@@ -2080,7 +2080,8 @@ mod tests {
             },
         );
         batch_call.set_label(owner.data_envelope.clone());
-        let batch_res = ChatMessage::tool_result("m-res-unconsumed", "tc-1", "p".repeat(17_000));
+        let batch_res =
+            ChatMessage::tool_result("m-res-unconsumed", "tc-1", "p".repeat(17_000 * 4));
         session.conversation = vec![owner, batch_call, batch_res];
 
         let ContextBuildPlan::NeedsCompression(plan) = plan_model_context(

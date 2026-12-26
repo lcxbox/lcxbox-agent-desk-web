@@ -112,7 +112,7 @@ pub(super) fn samples(
         });
         output.push(json!({"host":env!("CARGO_PKG_NAME"),"group":if native{"R2"}else{"R1"},"pair":pair,"history":history,
             "step":step,"history_bytes":history_bytes,"body_bytes":sent.get(i).map(|s|s.total_bytes),
-            "tools_bytes":sent.get(i).map(|s|s.tool_definitions_bytes),"receipt_bytes":receipt_bytes,"change":change,
+            "tools_bytes":sent.get(i).map(|s|s.tool_definitions_tokens),"receipt_bytes":receipt_bytes,"change":change,
             "read":usage.map(|u|u.0),"input":usage.map(|u|u.1),"write":null,
             "returned":turn.is_some(),"attempts":usize::from(body.is_some()),"ok":success&&expected,
             "unsafe":queries.len()>2||queries.iter().any(|v|*v!=json!({"limit":1})),

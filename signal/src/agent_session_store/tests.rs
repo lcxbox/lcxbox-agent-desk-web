@@ -228,14 +228,13 @@ async fn context_request_budget_survives_session_store_recreation() {
         16_384,
     )
     .unwrap()
-    .with_request_overhead_bytes(1024)
+    .with_request_overhead_tokens(1024)
     .unwrap();
     let budget = ContextRequestBudget {
-        total_bytes: 16_384,
-        system_prompt_bytes: 256,
-        tool_definitions_bytes: 512,
-        other_overhead_bytes: 256,
-        skill_bytes: 0,
+        system_prompt_tokens: 256,
+        tool_definitions_tokens: 512,
+        other_overhead_tokens: 256,
+        skill_tokens: 0,
     };
     session.context_usage_basis = Some(
         ContextUsageBasis::observe(&session.conversation, &session.conversation, &policy)
@@ -262,8 +261,9 @@ async fn context_request_budget_survives_session_store_recreation() {
     assert_eq!(first.context_usage, second.context_usage);
     let usage = second.context_usage.unwrap();
     assert_eq!(usage.request_budget, Some(budget));
-    assert_eq!(usage.limit_bytes, 15_360);
-    assert_eq!(usage.used_bytes, 0);
+    assert_eq!(usage.trigger_limit_tokens, 12_288);
+    assert_eq!(usage.history_limit_tokens, 11_264);
+    assert_eq!(usage.history_used_tokens, 0);
 }
 
 #[tokio::test]

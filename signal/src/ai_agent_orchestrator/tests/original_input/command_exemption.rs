@@ -71,7 +71,7 @@ pub(super) async fn new_host_with(
             model: Some("exempt-host-fixture".into()),
             base_url: Some("http://127.0.0.1:9".into()),
             api_key: Some("test-only-key".into()),
-            max_context_bytes: Some(131_072),
+            max_context_tokens: Some(131_072),
             exec_enabled: true,
             ..Default::default()
         },
@@ -636,7 +636,7 @@ async fn a_template_command_after_a_free_one_runs_exempt_after_the_decision() {
             model: Some("mixed-command-fixture".into()),
             base_url: Some(format!("http://{}", listener.local_addr().unwrap())),
             api_key: Some("test-only-key".into()),
-            max_context_bytes: Some(131_072),
+            max_context_tokens: Some(131_072),
             exec_enabled: true,
             ..Default::default()
         },

@@ -56,7 +56,7 @@ async fn save_model(db: &DatabaseConnection, listener: &TcpListener, model: Opti
             model: Some(model.to_owned()),
             base_url: Some(format!("http://{}", listener.local_addr().unwrap())),
             api_key: Some("test-only-key".into()),
-            max_context_bytes: Some(131_072),
+            max_context_tokens: Some(131_072),
             ..Default::default()
         },
         None => crate::model_provider::ModelProviderConfig::default(),
@@ -271,7 +271,7 @@ async fn a_turn_that_fails_after_admission_keeps_its_session_failure() {
             model: Some("activation-model".into()),
             base_url: Some(format!("http://{address}")),
             api_key: Some("test-only-key".into()),
-            max_context_bytes: Some(131_072),
+            max_context_tokens: Some(131_072),
             ..Default::default()
         },
     )
@@ -345,7 +345,7 @@ async fn persistent_coordination_failure_exhausts_coordination_not_activation() 
             model: Some("activation-model".into()),
             base_url: Some(format!("http://{address}")),
             api_key: Some("test-only-key".into()),
-            max_context_bytes: Some(131_072),
+            max_context_tokens: Some(131_072),
             ..Default::default()
         },
     )
@@ -428,7 +428,7 @@ async fn refuse_model_calls(db: &DatabaseConnection) {
             model: Some("activation-model".into()),
             base_url: Some(format!("http://{address}")),
             api_key: Some("test-only-key".into()),
-            max_context_bytes: Some(131_072),
+            max_context_tokens: Some(131_072),
             ..Default::default()
         },
     )

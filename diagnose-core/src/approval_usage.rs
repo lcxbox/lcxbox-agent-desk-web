@@ -4,28 +4,37 @@ use serde::{Deserialize, Serialize};
 
 const APPROVAL_REVIEW_FRAME_BYTE_RESERVE: u64 = 8 * 1_024;
 
-/// Bound the complete reviewer request before dialing a provider. Every
-/// message is measured after the wire projection, including credential
-/// placeholders from the request's own rule snapshot, as the provider
-/// receives it; a fixed reserve covers the protocol framing.
+/// Bound the complete reviewer request before dialing a provider.
+/// The context-fit gate checks estimated tokens against `model_context_tokens`
+/// and wire bytes against `MAX_WIRE_REQUEST_BYTES`; the returned reservation
+/// keeps a conservative financial upper bound.
 pub fn reviewer_token_reservation(
     request: &crate::seam::ModelRequest,
-    model_context_bytes: u64,
+    model_context_tokens: u64,
     runtime_max_output_tokens: u64,
 ) -> Option<u64> {
-    if runtime_max_output_tokens == 0 {
+    if runtime_max_output_tokens == 0 || model_context_tokens == 0 {
         return None;
     }
-    let input_upper = crate::ui_model_ids::project_request(request)
-        .messages
-        .iter()
-        .try_fold(0u64, |total, message| {
-            total.checked_add(u64::try_from(message.text.len()).ok()?)
-        })?
-        .checked_add(APPROVAL_REVIEW_FRAME_BYTE_RESERVE)?;
-    if input_upper > model_context_bytes {
+    let projected = crate::ui_model_ids::project_request(request);
+    let mut raw_bytes = 0u64;
+    let mut estimated_input_tokens = 0u64;
+    for message in &projected.messages {
+        raw_bytes = raw_bytes.checked_add(u64::try_from(message.text.len()).ok()?)?;
+        estimated_input_tokens = estimated_input_tokens.checked_add(
+            u64::try_from(
+                crate::token_estimate::estimate_text_tokens(&message.text)
+                    .saturating_add(crate::token_estimate::MESSAGE_FRAME_TOKENS),
+            )
+            .ok()?,
+        )?;
+    }
+    if raw_bytes > crate::MAX_WIRE_REQUEST_BYTES as u64
+        || estimated_input_tokens > model_context_tokens
+    {
         return None;
     }
+    let input_upper = raw_bytes.checked_add(APPROVAL_REVIEW_FRAME_BYTE_RESERVE)?;
     input_upper.checked_add(runtime_max_output_tokens)
 }
 
@@ -150,17 +159,21 @@ mod tests {
     fn reservations_measure_the_prompt_after_credential_placeholders() {
         let prompt = "password=x\n".repeat(100);
         let none = crate::redaction::CustomRules::none();
-        let redacted = crate::redaction::redact_model_text(&prompt, &none).len() as u64;
-        assert!(redacted > prompt.len() as u64);
+        let redacted = crate::redaction::redact_model_text(&prompt, &none);
+        assert!(redacted.len() > prompt.len());
         let request = review_request(&prompt);
         let system = request.messages[0].text.len() as u64;
         let fixed = system + APPROVAL_REVIEW_FRAME_BYTE_RESERVE;
         assert_eq!(
             reviewer_token_reservation(&request, 32768, 2048),
-            Some(redacted + fixed + 2048)
+            Some(redacted.len() as u64 + fixed + 2048)
         );
-        // A prompt that fits only before replacement grows past the context.
-        assert!(reviewer_token_reservation(&request, prompt.len() as u64 + fixed, 2048).is_none());
+        // Small token window (8192) still succeeds because the byte frame reserve
+        // is decoupled from the token context-fit gate.
+        assert!(reviewer_token_reservation(&request, 8192, 2048).is_some());
+        // A prompt whose redacted token estimate exceeds the configured token window fails.
+        let raw_tokens = crate::token_estimate::estimate_text_tokens(&prompt) as u64;
+        assert!(reviewer_token_reservation(&request, raw_tokens, 2048).is_none());
     }
 
     #[test]

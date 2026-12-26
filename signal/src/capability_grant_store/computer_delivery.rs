@@ -828,11 +828,11 @@ mod tests {
         let policy = PinnedContextPolicy::checkpoint_summary(
             source.clone(),
             1,
-            desk_diagnose_core::MIN_MODEL_CONTEXT_BYTES * 8,
+            desk_diagnose_core::MIN_MODEL_CONTEXT_TOKENS * 8,
             0,
         )
         .unwrap()
-        .with_request_overhead_bytes(desk_diagnose_core::MIN_MODEL_CONTEXT_BYTES * 4)
+        .with_request_overhead_tokens(desk_diagnose_core::MIN_MODEL_CONTEXT_TOKENS * 4)
         .unwrap();
         let mut session = PersistedAgentSession::new(
             "conv-cd",
@@ -854,7 +854,7 @@ mod tests {
         };
         let owner = desk_diagnose_core::model_message_labels::model_bound_user_message(
             "owner".into(),
-            "x".repeat(17000),
+            "x".repeat(17_000 * 4),
             dest,
         )
         .unwrap();

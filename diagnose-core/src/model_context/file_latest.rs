@@ -260,7 +260,7 @@ mod tests {
                 "1",
             ),
             1,
-            crate::MIN_MODEL_CONTEXT_BYTES * 8,
+            crate::MIN_MODEL_CONTEXT_TOKENS * 8,
         )
         .unwrap();
         let mut session = crate::file_handles::tests::session();

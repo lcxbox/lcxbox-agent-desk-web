@@ -54,6 +54,7 @@ pub(super) fn append(config: &GlobalConfig, mut add: impl FnMut(&str, &str, Sett
                     model_metrics.storage_budget_bytes,
                     context_management.summary_max_output_tokens,
                     context_management.compression_history_target_percent,
+                    context_management.compression_trigger_percent,
                     schedule_budget_policy.maximum.max_runs_per_utc_day,
                     schedule_budget_policy.maximum.max_calls_per_run,
                     schedule_budget_policy.maximum.max_model_tokens_per_run,
@@ -218,10 +219,10 @@ pub(super) fn append(config: &GlobalConfig, mut add: impl FnMut(&str, &str, Sett
         // leave the context budget unset.
         add(
             group,
-            &format!("{prefix}.max_context_bytes"),
-            match initial.max_context_bytes {
-                Some(_) => fixed(model.max_context_bytes != initial.max_context_bytes),
-                None => from_override(model.max_context_bytes.is_some()),
+            &format!("{prefix}.max_context_tokens"),
+            match initial.max_context_tokens {
+                Some(_) => fixed(model.max_context_tokens != initial.max_context_tokens),
+                None => from_override(model.max_context_tokens.is_some()),
             },
         );
         add(
@@ -322,7 +323,7 @@ mod tests {
         c.agent_data_settings.automatic_memory_enabled = false;
         c.ai_gateway.exec_enabled = false;
         c.ai_gateway.model = Some("private-model-name".into());
-        c.approval_gateway.gateway.max_context_bytes = Some(65536);
+        c.approval_gateway.gateway.max_context_tokens = Some(65536);
         c.automation_policy.auto_trigger_enabled = false;
         c.context_management.summary_max_output_tokens += 1;
         c.goal_budget_policy.limits.model_calls = None;
@@ -338,7 +339,7 @@ mod tests {
             "agent_data_settings.automatic_memory_enabled",
             "ai_gateway.exec_enabled",
             "ai_gateway.model",
-            "approval_gateway.max_context_bytes",
+            "approval_gateway.max_context_tokens",
             "automation_policy.auto_trigger_enabled",
             "context_management.summary_max_output_tokens",
             "goal_budget_policy.limits.model_calls",
@@ -454,7 +455,7 @@ mod tests {
                 model: "never-leak-main-model".into(),
                 base_url: "https://never-leak-main.example/v1".into(),
                 output_limit_field: OutputLimitField::MaxTokens,
-                max_context_bytes: 131_072,
+                max_context_tokens: 131_072,
                 api_key: Some("never-leak-main-profile-key".into()),
                 supports_image_input: false,
                 reasoning_contract: Default::default(),
@@ -475,7 +476,7 @@ mod tests {
                 model: "never-leak-approval-model".into(),
                 base_url: "https://never-leak-approval.example".into(),
                 output_limit_field: OutputLimitField::MaxTokens,
-                max_context_bytes: 131_072,
+                max_context_tokens: 131_072,
                 api_key: Some("never-leak-approval-profile-key".into()),
                 reasoning_contract: Default::default(),
                 anthropic_prefix_binding: false,

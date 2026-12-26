@@ -1050,7 +1050,7 @@ async fn queued_subscription() -> (
             model: Some("subscription-model".into()),
             base_url: Some(format!("http://{address}")),
             api_key: Some("test-only-key".into()),
-            max_context_bytes: Some(131_072),
+            max_context_tokens: Some(131_072),
             ..Default::default()
         },
     )

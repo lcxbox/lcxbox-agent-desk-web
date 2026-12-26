@@ -1,7 +1,8 @@
 import { changedFields, markSaved } from './settings-payload';
 import { useSettingsDraft } from '@/features/flags/settings-drafts';
 import {
-    isProfilePresetSelectable, loadingProfileChanged, modelProtocols as PROVIDERS, outputLimitFields,
+    CONTEXT_WINDOW_TOKEN_PRESETS, isProfilePresetSelectable, loadingProfileChanged, MAX_MODEL_CONTEXT_TOKENS,
+    MIN_MODEL_CONTEXT_TOKENS, modelProtocols as PROVIDERS, outputLimitFields,
     presetContract, presetProfile, presetProtocol, PROFILE_PRESETS, responsePreview, supportsNativeToolLoading,
 } from '@/lib/model-protocol-options';
 import {
@@ -71,7 +72,7 @@ const providerSchema = z.object({
     reasoning_contract: z.string(),
     anthropic_prefix_binding: z.boolean(),
     native_tool_loading: z.boolean(),
-    max_context_bytes: z.number().int().min(4096).max(16777216),
+    max_context_tokens: z.number().int().min(MIN_MODEL_CONTEXT_TOKENS).max(MAX_MODEL_CONTEXT_TOKENS),
     // The preset is an editor convenience, not part of the persisted profile.
     // Radix Select can briefly unregister it during hydration, so preserve the
     // hydrated custom-profile semantics instead of blocking an otherwise valid save.
@@ -151,7 +152,7 @@ function formValuesFromActive(active?: ModelProviderPublic): ProviderFormValues 
         api_key: "",
         clear_api_key: false,
         supports_image_input: active?.supports_image_input ?? false,
-        max_context_bytes: active?.max_context_bytes ?? 0,
+        max_context_tokens: active?.max_context_tokens ?? 0,
         reasoning_contract: active?.reasoning_contract ?? "conservative",
         anthropic_prefix_binding: active?.anthropic_prefix_binding ?? false,
         native_tool_loading: active?.native_tool_loading ?? false,
@@ -181,7 +182,7 @@ function formValuesFromProfile(profile: SavedMainGatewayProfilePublic, active?: 
         api_key: "",
         clear_api_key: false,
         supports_image_input: profile.supports_image_input,
-        max_context_bytes: profile.max_context_bytes,
+        max_context_tokens: profile.max_context_tokens,
         reasoning_contract: profile.reasoning_contract,
         anthropic_prefix_binding: profile.anthropic_prefix_binding,
         request_options_text: JSON.stringify(profile.request_options ?? {}, null, 2),
@@ -199,7 +200,7 @@ function buildActiveDiffPayload(
     profiles: ModelProviderProfilesPublic,
 ): ModelProviderUpdate {
     const api_key = pendingApiKey(values)
-    const initialEmpty = !hydrated.wire_protocol || !hydrated.model || !hydrated.base_url || hydrated.max_context_bytes == null
+    const initialEmpty = !hydrated.wire_protocol || !hydrated.model || !hydrated.base_url || hydrated.max_context_tokens == null
     const diff = changedFields(baseline, values)
     const payload: ModelProviderUpdate = {
         expected_connection_revision: hydrated.connection_revision,
@@ -213,7 +214,7 @@ function buildActiveDiffPayload(
     if (include("model")) payload.model = values.model
     if (include("base_url")) payload.base_url = values.base_url
     if (include("supports_image_input")) payload.supports_image_input = values.supports_image_input
-    if (include("max_context_bytes")) payload.max_context_bytes = values.max_context_bytes
+    if (include("max_context_tokens")) payload.max_context_tokens = values.max_context_tokens
     if (include("reasoning_contract")) payload.reasoning_contract = values.reasoning_contract
     if (include("anthropic_prefix_binding")) payload.anthropic_prefix_binding = values.anthropic_prefix_binding
     if (include("output_limit_field")) payload.output_limit_field = values.output_limit_field
@@ -384,7 +385,7 @@ function ProviderEditor({
                         anthropic_prefix_binding: values.anthropic_prefix_binding,
                         output_limit_field: values.output_limit_field,
                         runtime_max_output_tokens: values.runtime_max_output_tokens,
-                        max_context_bytes: values.max_context_bytes,
+                        max_context_tokens: values.max_context_tokens,
                         response_format: values.response_format as ResponseFormatMode,
                     },
                 })
@@ -396,7 +397,7 @@ function ProviderEditor({
                         wire_protocol: values.wire_protocol,
                         model: values.model,
                         base_url: values.base_url,
-                        max_context_bytes: values.max_context_bytes,
+                        max_context_tokens: values.max_context_tokens,
                         request_options: JSON.parse(values.request_options_text),
                         reasoning_contract: values.reasoning_contract,
                         anthropic_prefix_binding: values.anthropic_prefix_binding,
@@ -474,7 +475,7 @@ function ProviderEditor({
                     anthropic_prefix_binding: values.anthropic_prefix_binding,
                     output_limit_field: values.output_limit_field,
                     runtime_max_output_tokens: values.runtime_max_output_tokens,
-                    max_context_bytes: values.max_context_bytes,
+                    max_context_tokens: values.max_context_tokens,
                     response_format: values.response_format as ResponseFormatMode,
                 },
             })
@@ -584,7 +585,7 @@ function ProviderEditor({
                     anthropic_prefix_binding: values.anthropic_prefix_binding,
                     output_limit_field: values.output_limit_field,
                     runtime_max_output_tokens: values.runtime_max_output_tokens,
-                    max_context_bytes: values.max_context_bytes,
+                    max_context_tokens: values.max_context_tokens,
                     response_format: values.response_format as ResponseFormatMode,
                 }
                 : {
@@ -598,7 +599,7 @@ function ProviderEditor({
                     anthropic_prefix_binding: values.anthropic_prefix_binding,
                     output_limit_field: values.output_limit_field,
                     runtime_max_output_tokens: values.runtime_max_output_tokens,
-                    max_context_bytes: values.max_context_bytes,
+                    max_context_tokens: values.max_context_tokens,
                     response_format: values.response_format as ResponseFormatMode,
                     ...(typedKey ? { api_key: typedKey } : {}),
                 }
@@ -698,7 +699,7 @@ function ProviderEditor({
                     PROVIDERS.includes(draft.wire_protocol as (typeof PROVIDERS)[number])
                     && !!draft.model.trim()
                     && !!draft.base_url.trim()
-                    && draft.max_context_bytes >= 4096
+                    && draft.max_context_tokens >= MIN_MODEL_CONTEXT_TOKENS
                 }
                 onSelectTarget={handleSelectTarget}
                 onCreateProfile={handleCreateProfile}
@@ -1016,22 +1017,36 @@ function ProviderEditor({
                                 />
                                 <FormField
                                     control={form.control}
-                                    name="max_context_bytes"
+                                    name="max_context_tokens"
                                     render={({ field }) => (
                                         <FormItem>
-                                            <FormLabel>{t("pages.aiModel.settings.maxContextBytes")}</FormLabel>
+                                            <FormLabel>{t("pages.aiModel.settings.maxContextTokens")}</FormLabel>
                                             <FormControl>
                                                 <Input
                                                     type="number"
-                                                    min={4096}
-                                                    max={16777216}
+                                                    min={MIN_MODEL_CONTEXT_TOKENS}
+                                                    max={MAX_MODEL_CONTEXT_TOKENS}
                                                     {...field}
                                                     value={field.value ?? ""}
                                                     onChange={e => field.onChange(e.target.value === "" ? 0 : Number(e.target.value))}
                                                 />
                                             </FormControl>
+                                            <div className="flex flex-wrap gap-1.5 pt-1">
+                                                {CONTEXT_WINDOW_TOKEN_PRESETS.map(preset => (
+                                                    <Button
+                                                        key={preset.value}
+                                                        type="button"
+                                                        size="sm"
+                                                        variant={field.value === preset.value ? "default" : "outline"}
+                                                        className="h-7 px-2 text-xs"
+                                                        onClick={() => field.onChange(preset.value)}
+                                                    >
+                                                        {preset.label}
+                                                    </Button>
+                                                ))}
+                                            </div>
                                             <FormDescription>
-                                                {t("pages.aiModel.settings.maxContextBytes.description")}
+                                                {t("pages.aiModel.settings.maxContextTokens.description")}
                                             </FormDescription>
                                             <FormMessage />
                                         </FormItem>

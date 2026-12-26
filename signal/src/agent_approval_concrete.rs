@@ -50,7 +50,7 @@ struct PreparedReview {
     authorized: Option<AuthorizedApprovalReview>,
     destination: desk_agent_protocol::data_lineage::DestinationIdentity,
     model_config_revision: u64,
-    max_context_bytes: u64,
+    max_context_tokens: u64,
     runtime_max_output_tokens: u64,
 }
 
@@ -361,7 +361,7 @@ async fn prepare_on_inner(
         desk_diagnose_core::approval_review::fit_review_context(
             &mut candidate,
             &session,
-            usize::try_from(config.gateway.max_context_bytes.ok_or_else(invalid)?)
+            usize::try_from(config.gateway.max_context_tokens.ok_or_else(invalid)?)
                 .map_err(|_| invalid())?,
         )
         .map_err(|_| invalid())?;
@@ -443,7 +443,7 @@ async fn prepare_on_inner(
         authorized,
         destination,
         model_config_revision,
-        max_context_bytes: u64::try_from(config.gateway.max_context_bytes.ok_or_else(invalid)?)
+        max_context_tokens: u64::try_from(config.gateway.max_context_tokens.ok_or_else(invalid)?)
             .map_err(|_| invalid())?,
         runtime_max_output_tokens: u64::try_from(config.gateway.runtime_max_output_tokens)
             .map_err(|_| invalid())?,
@@ -560,7 +560,7 @@ async fn claim_inner(
         &authorized
             .model_request_for_attempt(candidate, &Default::default())
             .map_err(|_| invalid())?,
-        prepared.max_context_bytes,
+        prepared.max_context_tokens,
         prepared.runtime_max_output_tokens,
     )
     .ok_or_else(invalid)?;

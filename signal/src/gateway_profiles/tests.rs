@@ -93,7 +93,7 @@ fn four_layer_transition_allows_cache_history_toggle_and_tracks_response_format(
         model: Some("claude-sonnet".into()),
         base_url: Some("https://api.anthropic.com".into()),
         api_key: Some("synthetic-key".into()),
-        max_context_bytes: Some(131_072),
+        max_context_tokens: Some(131_072),
         request_options: serde_json::json!({
             "prompt_cache": { "mode": "anthropic_explicit", "cache_history": false }
         }),

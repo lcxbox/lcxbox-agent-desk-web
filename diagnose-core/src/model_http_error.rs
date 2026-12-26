@@ -19,6 +19,9 @@ pub fn safe_provider_error_metadata(body: &[u8]) -> Option<String> {
     {
         return Some("category=unsupported param=tool_choice".to_owned());
     }
+    if is_context_limit_exceeded_object(object) {
+        return Some("category=context_limit_exceeded".to_owned());
+    }
     let category_for = |value: &str| match value.to_ascii_lowercase().as_str() {
         "invalid_request" | "invalid_request_error" | "bad_request" => "invalid_request",
         "authentication_error" | "invalid_api_key" | "unauthorized" => "authentication",
@@ -83,6 +86,75 @@ pub(crate) fn rejects_required_tool_choice_message(message: &str) -> bool {
         ]
         .iter()
         .any(|term| message.contains(term))
+}
+
+/// Closed-set detector for provider HTTP 400 context-window-exceeded responses.
+/// Never reflects upstream message text into diagnostics.
+pub fn is_context_limit_exceeded_body(body: &[u8]) -> bool {
+    let Ok(root) = serde_json::from_slice::<serde_json::Value>(body) else {
+        return false;
+    };
+    let Some(object) = root
+        .get("error")
+        .and_then(serde_json::Value::as_object)
+        .or_else(|| root.as_object())
+    else {
+        return false;
+    };
+    is_context_limit_exceeded_object(object)
+}
+
+fn is_context_limit_exceeded_object(object: &serde_json::Map<String, serde_json::Value>) -> bool {
+    for field in ["code", "type"] {
+        if object
+            .get(field)
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|v| {
+                matches!(
+                    v.to_ascii_lowercase().as_str(),
+                    "context_length_exceeded"
+                        | "string_above_max_length"
+                        | "model_context_window_exceeded"
+                        | "prompt_too_long"
+                )
+            })
+        {
+            return true;
+        }
+    }
+    object
+        .get("message")
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|message| {
+            let m = message.to_ascii_lowercase();
+            [
+                "context_length_exceeded",
+                "maximum context length",
+                "context length exceeded",
+                "prompt is too long",
+                "input is too long",
+                "exceeds the maximum number of tokens",
+                "exceeds model's maximum context",
+                "too many tokens",
+                "token limit exceeded",
+            ]
+            .iter()
+            .any(|pattern| m.contains(pattern))
+        })
+}
+
+/// Classify a provider HTTP error status and optional body without reflecting
+/// raw upstream text. Context-limit 400 responses carry `AI_CONTEXT_LIMIT_EXCEEDED`.
+pub fn from_status_and_body(
+    status: u16,
+    body: Option<&[u8]>,
+    message: impl Into<String>,
+) -> AgentError {
+    let mut error = from_status(status, message);
+    if status == 400 && body.is_some_and(is_context_limit_exceeded_body) {
+        error.error_code = Some(desk_utils::error::DeskErrorCode::AI_CONTEXT_LIMIT_EXCEEDED.code());
+    }
+    error
 }
 
 pub fn from_status(status: u16, message: impl Into<String>) -> AgentError {
@@ -173,5 +245,27 @@ mod tests {
             Some(1_445_412_480_000)
         );
         assert_eq!(retry_after_unix_ms("a long error body", 1_000), None);
+    }
+
+    #[test]
+    fn context_limit_exceeded_is_classified_without_reflecting_secrets() {
+        let openai = br#"{"error":{"code":"context_length_exceeded","message":"sk-secret maximum context length"}}"#;
+        let anthropic = br#"{"error":{"type":"invalid_request_error","message":"prompt is too long: 210000 tokens > 200000 maximum sk-secret"}}"#;
+        let other = br#"{"error":{"type":"invalid_request_error","message":"invalid temperature sk-secret"}}"#;
+        assert!(is_context_limit_exceeded_body(openai));
+        assert!(is_context_limit_exceeded_body(anthropic));
+        assert!(!is_context_limit_exceeded_body(other));
+        assert_eq!(
+            safe_provider_error_metadata(openai).as_deref(),
+            Some("category=context_limit_exceeded")
+        );
+        let err = from_status_and_body(400, Some(anthropic), "context limit");
+        assert_eq!(
+            err.error_code,
+            Some(desk_utils::error::DeskErrorCode::AI_CONTEXT_LIMIT_EXCEEDED.code())
+        );
+        assert!(!err.message.contains("sk-secret"));
+        let err_500 = from_status_and_body(500, Some(openai), "server error");
+        assert_eq!(err_500.error_code, None);
     }
 }

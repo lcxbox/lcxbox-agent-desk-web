@@ -21,7 +21,7 @@ async fn legacy_file_calls_are_refused_before_approval_or_dispatch_on_signal() {
             model: Some("legacy-file-fixture".into()),
             base_url: Some(format!("http://{}", listener.local_addr().unwrap())),
             api_key: Some("test-only-key".into()),
-            max_context_bytes: Some(131_072),
+            max_context_tokens: Some(131_072),
             ..Default::default()
         },
     )

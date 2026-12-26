@@ -9,6 +9,8 @@ pub struct ContextManagementDto {
     pub summary_max_output_tokens: u32,
     #[schema(minimum = 1, maximum = 99)]
     pub compression_history_target_percent: u8,
+    #[schema(minimum = 50, maximum = 95)]
+    pub compression_trigger_percent: u8,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -18,4 +20,6 @@ pub struct UpdateContextManagementRequest {
     pub summary_max_output_tokens: u32,
     #[schema(minimum = 1, maximum = 99)]
     pub compression_history_target_percent: u8,
+    #[schema(minimum = 50, maximum = 95)]
+    pub compression_trigger_percent: u8,
 }

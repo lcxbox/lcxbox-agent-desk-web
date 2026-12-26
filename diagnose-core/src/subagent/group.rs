@@ -161,7 +161,7 @@ mod tests {
                     tool_calls: 200,
                     tokens: None,
                 },
-                max_context_bytes: crate::MIN_MODEL_CONTEXT_BYTES as u64,
+                max_context_tokens: crate::MIN_MODEL_CONTEXT_TOKENS as u64,
             },
             budget: Default::default(),
             version: 1,

@@ -38,11 +38,23 @@ export function presetContract(preset: string): ReasoningContract {
 }
 
 // A confirmation applies only to the connection and model profile shown when the editor opened.
+export const CONTEXT_WINDOW_TOKEN_PRESETS = [
+    { value: 64_000, label: '64K' },
+    { value: 128_000, label: '128K' },
+    { value: 200_000, label: '200K' },
+    { value: 256_000, label: '256K' },
+    { value: 1_000_000, label: '1M' },
+] as const;
+
+export const MIN_MODEL_CONTEXT_TOKENS = 4_096;
+export const MAX_MODEL_CONTEXT_TOKENS = 10_000_000;
+export const DEFAULT_MODEL_CONTEXT_TOKENS = 128_000;
+
 export function loadingProfileChanged<T extends object>(initial: Partial<T> | undefined, draft: T) {
     return !initial || (Object.keys(draft) as (keyof T)[]).some(key =>
         ['wire_protocol', 'base_url', 'model', 'api_key', 'clear_api_key', 'role', 'supports_image_input',
             'reasoning_contract', 'anthropic_prefix_binding', 'request_options_text', 'output_limit_field',
-            'runtime_max_output_tokens', 'max_context_bytes'].includes(String(key)) && initial[key] !== draft[key]);
+            'runtime_max_output_tokens', 'max_context_tokens'].includes(String(key)) && initial[key] !== draft[key]);
 }
 
 export function responsePreview(protocol: string | undefined, contract: string, safety = false) {

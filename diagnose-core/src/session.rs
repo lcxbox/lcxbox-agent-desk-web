@@ -7881,11 +7881,11 @@ mod tests {
         let policy = PinnedContextPolicy::checkpoint_summary(
             source.clone(),
             1,
-            crate::MIN_MODEL_CONTEXT_BYTES * 8,
+            crate::MIN_MODEL_CONTEXT_TOKENS * 8,
             0,
         )
         .unwrap()
-        .with_request_overhead_bytes(crate::MIN_MODEL_CONTEXT_BYTES * 4)
+        .with_request_overhead_tokens(crate::MIN_MODEL_CONTEXT_TOKENS * 4)
         .unwrap();
         let scope = desk_agent_protocol::AgentScope {
             granted: Vec::new(),
@@ -7916,7 +7916,7 @@ mod tests {
         let mut tool = ChatMessage::tool_result("m-tool", "call-1", "running in background");
         tool.background_task_id = Some("req-1".into());
         session.conversation = vec![
-            ChatMessage::text("m-user", ChatRole::User, "x".repeat(17000)),
+            ChatMessage::text("m-user", ChatRole::User, "x".repeat(17000 * 4)),
             assistant,
             tool.clone(),
         ];
@@ -7974,7 +7974,7 @@ mod tests {
                 "test",
             ),
             1,
-            crate::MIN_MODEL_CONTEXT_BYTES * 8,
+            crate::MIN_MODEL_CONTEXT_TOKENS * 8,
             0,
         )
         .unwrap();

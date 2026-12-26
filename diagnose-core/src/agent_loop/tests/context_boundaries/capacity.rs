@@ -92,7 +92,7 @@ async fn replay(maximum: usize, overhead: usize, batches: &[(usize, usize)]) -> 
         .context_policy(crate::model_capability::ModelRequirements::TEXT_ONLY)
         .await
         .unwrap()
-        .with_request_overhead_bytes(overhead)
+        .with_request_overhead_tokens(overhead)
         .unwrap();
     let mut session = crate::file_handles::tests::session();
     let mut traffic = Traffic::default();
@@ -142,13 +142,13 @@ async fn replay(maximum: usize, overhead: usize, batches: &[(usize, usize)]) -> 
         };
         let mut messages = vec![ChatMessage::public_system(
             "sys",
-            "s".repeat(overhead - 2048),
+            "s".repeat(overhead.saturating_sub(512) * 4),
         )];
         messages.extend(view.messages);
         let mut request = ModelRequest::text_only(messages, ResponseFormatSpec::None);
         request.ui_references = Some(session.ui_references.clone());
         let prepared = model.prepare_request(&request).unwrap().unwrap();
-        traffic.sizes.push(prepared.context_bytes);
+        traffic.sizes.push(prepared.estimated_input_tokens);
         prepared.require_fit().unwrap();
         request.preparation = Some(Box::new(prepared));
         ModelRequestPreparation::verify_send(&model.body(&request), &request, maximum).unwrap();
@@ -177,22 +177,22 @@ async fn replay(maximum: usize, overhead: usize, batches: &[(usize, usize)]) -> 
 
 #[tokio::test]
 async fn file_capacity_replay() {
-    let small = replay(65536, 4096, &[(1, 256)]).await;
+    let small = replay(20480, 1024, &[(1, 256)]).await;
     assert_eq!(
         (small.sent.len(), small.repeated, small.compressions),
         (1, 0, 0)
     );
-    let old = replay(65536, 4096, &[(1, 13200); 12]).await;
+    let old = replay(20480, 1024, &[(1, 13200); 12]).await;
     assert!(old.compressions >= 2 && old.repeated > old.first);
-    let burst = replay(256000, 70000, &[(1, 32000), (1, 32000), (4, 32000)]).await;
+    let burst = replay(80000, 17500, &[(1, 32000), (1, 32000), (4, 32000)]).await;
     assert_eq!(burst.compressions, 1);
     assert_eq!(burst.sent.len(), 2);
 }
 
 #[tokio::test]
 async fn accepted_views_reduce_pressure_and_remain_retrievable() {
-    optimized(65536, 4096, &[(1, 13200); 12], false).await;
-    optimized(256000, 70000, &[(1, 32000), (1, 32000), (4, 32000)], true).await;
+    optimized(20480, 1024, &[(1, 13200); 12], false).await;
+    optimized(80000, 17500, &[(1, 32000), (1, 32000), (4, 32000)], true).await;
 }
 
 async fn optimized(maximum: usize, overhead: usize, batches: &[(usize, usize)], partial: bool) {
@@ -205,7 +205,7 @@ async fn optimized(maximum: usize, overhead: usize, batches: &[(usize, usize)], 
         .context_policy(crate::model_capability::ModelRequirements::TEXT_ONLY)
         .await
         .unwrap()
-        .with_request_overhead_bytes(overhead)
+        .with_request_overhead_tokens(overhead)
         .unwrap();
     let mut session = crate::file_handles::tests::session();
     let store = MemSession::default();
@@ -223,7 +223,7 @@ async fn optimized(maximum: usize, overhead: usize, batches: &[(usize, usize)], 
         let mut template = ModelRequest::text_only(
             vec![ChatMessage::public_system(
                 "sys",
-                "s".repeat(overhead - 2048),
+                "s".repeat(overhead.saturating_sub(512) * 4),
             )],
             ResponseFormatSpec::None,
         );
@@ -256,7 +256,7 @@ async fn optimized(maximum: usize, overhead: usize, batches: &[(usize, usize)], 
             &session.ui_references,
             &Default::default(),
             0,
-            policy.history_context_bytes(),
+            policy.history_context_tokens(),
         )
         .unwrap()
         .request;
@@ -273,7 +273,7 @@ async fn optimized(maximum: usize, overhead: usize, batches: &[(usize, usize)], 
         }
         let prepared = model.prepare_request(&request).unwrap().unwrap();
         prepared.require_fit().unwrap();
-        traffic.sizes.push(prepared.context_bytes);
+        traffic.sizes.push(prepared.estimated_input_tokens);
         request.preparation = Some(Box::new(prepared));
         ModelRequestPreparation::verify_send(&model.body(&request), &request, maximum).unwrap();
         let visible = project_request(&request);
@@ -449,7 +449,7 @@ mod result_overlap;
 
 #[tokio::test]
 async fn ui_latest_fits_fifty_observations_without_a_checkpoint_or_early_commit() {
-    for maximum in [65536, 40960] {
+    for maximum in [24576, 10240] {
         ui_fifty_observations(maximum, false).await;
         ui_fifty_observations(maximum, true).await;
     }
@@ -468,13 +468,13 @@ async fn ui_fifty_observations(maximum: usize, folded: bool) {
         ui_latest::tests::{batch, folded_batch},
     };
 
-    let overhead = 4096;
+    let overhead = 1024;
     let model = capacity_model(maximum);
     let policy = model
         .context_policy(crate::model_capability::ModelRequirements::TEXT_ONLY)
         .await
         .unwrap()
-        .with_request_overhead_bytes(overhead)
+        .with_request_overhead_tokens(overhead)
         .unwrap();
     let mut session = crate::file_handles::tests::session();
     let store = MemSession::default();
@@ -536,7 +536,7 @@ async fn ui_fifty_observations(maximum: usize, folded: bool) {
         .unwrap()
     };
     // The compact full view now fits the original budget even without history.
-    if maximum == 65536 {
+    if maximum == 24576 {
         assert!(matches!(assess(None), Some(ContextBuildPlan::Ready(_))));
         assert!(matches!(assess(Some(0)), Some(ContextBuildPlan::Ready(_))));
     } else {
@@ -555,7 +555,7 @@ async fn ui_fifty_observations(maximum: usize, folded: bool) {
         &session.ui_references,
         &Default::default(),
         0,
-        policy.history_context_bytes(),
+        policy.history_context_tokens(),
     )
     .unwrap()
     .request;
@@ -633,7 +633,7 @@ async fn changed_queries_compare_tree_and_request_bytes_per_model_call() {
         .context_policy(crate::model_capability::ModelRequirements::TEXT_ONLY)
         .await
         .unwrap()
-        .with_request_overhead_bytes(4096)
+        .with_request_overhead_tokens(4096)
         .unwrap();
     let mut session = crate::file_handles::tests::session();
     let store = MemSession::default();
@@ -709,14 +709,14 @@ async fn changed_queries_compare_tree_and_request_bytes_per_model_call() {
                 &session.ui_references,
                 &Default::default(),
                 0,
-                policy.history_context_bytes(),
+                policy.history_context_tokens(),
             )
             .unwrap()
             .request;
             sync_projection(&mut request, &reg, &ready.view, true);
             let prepared = model.prepare_request(&request).unwrap().unwrap();
             prepared.require_fit().unwrap();
-            let size = prepared.context_bytes;
+            let size = prepared.estimated_input_tokens;
             request.preparation = Some(Box::new(prepared));
             ModelRequestPreparation::verify_send(&model.body(&request), &request, maximum).unwrap();
             let projected = project_request(&request);
@@ -775,13 +775,13 @@ async fn check_ui_recall_cost(truncated: bool) {
     use crate::conversation_history::conversation_history_tool_registry;
     use crate::model_context::{tool_history::Replay, ui_latest::tests::batch};
     let maximum = 256000;
-    let overhead = 4096;
+    let overhead = 1024;
     let model = capacity_model(maximum);
     let policy = model
         .context_policy(crate::model_capability::ModelRequirements::TEXT_ONLY)
         .await
         .unwrap()
-        .with_request_overhead_bytes(overhead)
+        .with_request_overhead_tokens(overhead)
         .unwrap();
     let mut session = crate::file_handles::tests::session();
     let store = MemSession::default();

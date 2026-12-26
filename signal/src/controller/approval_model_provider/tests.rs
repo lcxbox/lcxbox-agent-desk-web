@@ -149,7 +149,7 @@ async fn approval_profiles_crud_probe_candidate_only_and_stale_race() {
             anthropic_prefix_binding: None,
             output_limit_field: OutputLimitField::MaxTokens,
             runtime_max_output_tokens: DEFAULT_RUNTIME_MAX_OUTPUT_TOKENS,
-            max_context_bytes: 131_072,
+            max_context_tokens: 131_072,
         },
     )
     .await
@@ -176,7 +176,7 @@ async fn approval_profiles_crud_probe_candidate_only_and_stale_race() {
             anthropic_prefix_binding: None,
             output_limit_field: OutputLimitField::MaxTokens,
             runtime_max_output_tokens: DEFAULT_RUNTIME_MAX_OUTPUT_TOKENS,
-            max_context_bytes: 131_072,
+            max_context_tokens: 131_072,
         },
     )
     .await
@@ -211,7 +211,7 @@ async fn approval_profiles_crud_probe_candidate_only_and_stale_race() {
             anthropic_prefix_binding: false,
             output_limit_field: OutputLimitField::MaxTokens,
             runtime_max_output_tokens: DEFAULT_RUNTIME_MAX_OUTPUT_TOKENS,
-            max_context_bytes: 131_072,
+            max_context_tokens: 131_072,
         },
     )
     .unwrap();
@@ -231,7 +231,7 @@ async fn approval_profiles_crud_probe_candidate_only_and_stale_race() {
             anthropic_prefix_binding: false,
             output_limit_field: OutputLimitField::MaxTokens,
             runtime_max_output_tokens: DEFAULT_RUNTIME_MAX_OUTPUT_TOKENS,
-            max_context_bytes: 131_072,
+            max_context_tokens: 131_072,
         },
     )
     .unwrap();
@@ -298,7 +298,7 @@ async fn approval_profile_update_delete_and_conflict_branches() {
             anthropic_prefix_binding: None,
             output_limit_field: OutputLimitField::MaxTokens,
             runtime_max_output_tokens: DEFAULT_RUNTIME_MAX_OUTPUT_TOKENS,
-            max_context_bytes: 131_072,
+            max_context_tokens: 131_072,
         },
     )
     .await
@@ -325,7 +325,7 @@ async fn approval_profile_update_delete_and_conflict_branches() {
             anthropic_prefix_binding: None,
             output_limit_field: OutputLimitField::MaxOutputTokens,
             runtime_max_output_tokens: DEFAULT_RUNTIME_MAX_OUTPUT_TOKENS,
-            max_context_bytes: 131_072,
+            max_context_tokens: 131_072,
         },
     )
     .await
@@ -362,7 +362,7 @@ async fn approval_profile_update_delete_and_conflict_branches() {
                 anthropic_prefix_binding: None,
                 output_limit_field: OutputLimitField::MaxTokens,
                 runtime_max_output_tokens: DEFAULT_RUNTIME_MAX_OUTPUT_TOKENS,
-                max_context_bytes: 131_072,
+                max_context_tokens: 131_072,
             },
         )
         .await
@@ -402,7 +402,7 @@ async fn approval_profile_update_delete_and_conflict_branches() {
             anthropic_prefix_binding: false,
             output_limit_field: OutputLimitField::MaxOutputTokens,
             runtime_max_output_tokens: DEFAULT_RUNTIME_MAX_OUTPUT_TOKENS,
-            max_context_bytes: 65_536,
+            max_context_tokens: 65_536,
         },
     )
     .await
@@ -445,7 +445,7 @@ async fn approval_profile_update_delete_and_conflict_branches() {
             anthropic_prefix_binding: false,
             output_limit_field: OutputLimitField::MaxTokens,
             runtime_max_output_tokens: DEFAULT_RUNTIME_MAX_OUTPUT_TOKENS,
-            max_context_bytes: 65_536,
+            max_context_tokens: 65_536,
         },
     )
     .await
@@ -473,7 +473,7 @@ async fn approval_profile_update_delete_and_conflict_branches() {
                     anthropic_prefix_binding: false,
                     output_limit_field: OutputLimitField::MaxTokens,
                     runtime_max_output_tokens: DEFAULT_RUNTIME_MAX_OUTPUT_TOKENS,
-                    max_context_bytes: 131_072,
+                    max_context_tokens: 131_072,
                 },
             )
             .is_err()
@@ -532,7 +532,7 @@ async fn approval_profile_update_delete_and_conflict_branches() {
             anthropic_prefix_binding: None,
             output_limit_field: OutputLimitField::MaxTokens,
             runtime_max_output_tokens: DEFAULT_RUNTIME_MAX_OUTPUT_TOKENS,
-            max_context_bytes: 131_072,
+            max_context_tokens: 131_072,
         },
     )
     .await
@@ -556,7 +556,7 @@ async fn approval_profile_update_delete_and_conflict_branches() {
             anthropic_prefix_binding: false,
             output_limit_field: OutputLimitField::MaxTokens,
             runtime_max_output_tokens: DEFAULT_RUNTIME_MAX_OUTPUT_TOKENS,
-            max_context_bytes: 131_072,
+            max_context_tokens: 131_072,
         },
     )
     .await

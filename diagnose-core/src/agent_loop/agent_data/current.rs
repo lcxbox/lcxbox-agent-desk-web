@@ -98,15 +98,16 @@ pub(in crate::agent_loop) async fn prepare_with_prepared(
         },
     };
     baseline.require_fit()?;
-    let available = baseline
-        .maximum_context_bytes
-        .saturating_sub(baseline.context_bytes);
+    let available_tokens = baseline
+        .maximum_input_tokens
+        .saturating_sub(baseline.estimated_input_tokens);
     let summary_cap = session.agent_data.as_ref().map_or(usize::MAX, |data| {
         data.limits.memory.current_summary_bytes as usize
     });
-    let mut maximum = available
-        .min(baseline.maximum_context_bytes / 2)
-        .min(summary_cap);
+    let mut maximum = crate::token_estimate::tokens_to_conservative_bytes(
+        available_tokens.min(baseline.maximum_input_tokens / 2),
+    )
+    .min(summary_cap);
     if maximum == 0 {
         omit(deps, session, request, base).await?;
         return Ok((0, Some(baseline)));
@@ -174,15 +175,17 @@ pub(in crate::agent_loop) async fn prepare_with_prepared(
             .timing
             .measure("memory_prepare", || deps.model.prepare_request(&candidate))?
             .ok_or_else(|| changed("current memory lost the exact model projection"))?;
-        if after.maximum_context_bytes != baseline.maximum_context_bytes {
+        if after.maximum_input_tokens != baseline.maximum_input_tokens {
             return Err(changed(
                 "current memory changed the pinned model context budget",
             ));
         }
-        if after.context_bytes > after.maximum_context_bytes {
+        if after.estimated_input_tokens > after.maximum_input_tokens {
+            let excess_tokens = after.estimated_input_tokens - after.maximum_input_tokens;
+            let shrink_bytes = crate::token_estimate::tokens_to_conservative_bytes(excess_tokens);
             maximum = current_memory::framed_bytes(&message.text)
                 .map_err(changed)?
-                .saturating_sub(after.context_bytes - after.maximum_context_bytes);
+                .saturating_sub(shrink_bytes);
             if maximum == 0 {
                 break;
             }
@@ -224,7 +227,9 @@ pub(in crate::agent_loop) async fn prepare_with_prepared(
         if request.ui_references.is_some() {
             request.ui_references = Some(session.ui_references.clone());
         }
-        let added = after.context_bytes.saturating_sub(baseline.context_bytes);
+        let added = after
+            .estimated_input_tokens
+            .saturating_sub(baseline.estimated_input_tokens);
         let reusable_after = (!registered && refs_same).then_some(after);
         return Ok((added, reusable_after));
     }

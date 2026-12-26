@@ -10,7 +10,7 @@ fn profile(contract: ReasoningContract) -> ModelRequestProfile {
         request_options: json!({}),
         output_limit_field: OutputLimitField::MaxOutputTokens,
         runtime_max_output_tokens: 4096,
-        max_context_bytes: 131072,
+        max_context_tokens: 131072,
         profile_revision: 1,
     }
 }
@@ -163,11 +163,12 @@ fn responses_mixed_batches_preserve_order_and_do_not_duplicate_anchors() {
             let mut delta = request.clone();
             delta.messages.drain(..2);
             delta.native_tools.as_mut().unwrap().initial.clear();
-            let added = native_batch_bytes(&delta).unwrap();
-            use desk_diagnose_core::prompt_cache::wire_context_bytes;
-            assert_eq!(
-                added,
-                wire_context_bytes(&second) - wire_context_bytes(&first)
+            let added = native_batch_tokens(&delta).unwrap();
+            use desk_diagnose_core::token_estimate::estimate_value_tokens;
+            let diff = estimate_value_tokens(&second) - estimate_value_tokens(&first);
+            assert!(
+                added.abs_diff(diff) <= 1,
+                "added={added} diff={diff}"
             );
             let Some(ReplayDisposition::Present { envelope }) =
                 &mut delta.messages[0].replay_disposition
@@ -175,9 +176,11 @@ fn responses_mixed_batches_preserve_order_and_do_not_duplicate_anchors() {
                 panic!("missing replay");
             };
             envelope.payload["items"][0]["encrypted_content"] = json!("x".repeat(4096));
-            assert_eq!(
-                native_batch_bytes(&delta),
-                Some(added + 4096 - "protected".len())
+            let grown = native_batch_tokens(&delta).unwrap();
+            let expected_growth = (4096 - "protected".len()) / 4;
+            assert!(
+                grown.abs_diff(added + expected_growth) <= 1,
+                "grown={grown} added={added} expected_growth={expected_growth}"
             );
             assert_eq!(first["tools"], second["tools"]);
             let items = second["input"].as_array().unwrap();
@@ -276,7 +279,9 @@ fn responses_interleaved_deltas_are_never_concatenated_with_snapshots() {
     assert!(second.get("store").is_none());
     assert_eq!(
         desk_diagnose_core::trim::model_context_cost(&assistant),
-        second["input"].to_string().len()
+        desk_diagnose_core::token_estimate::estimate_serialized_tokens(&second["input"])
+            .unwrap()
+            .saturating_add(desk_diagnose_core::token_estimate::MESSAGE_FRAME_TOKENS)
     );
 }
 

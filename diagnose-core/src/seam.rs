@@ -519,7 +519,7 @@ pub trait ModelSeam {
     }
     /// Measure only the new, possibly incomplete native tool batch. This is a
     /// local rendering operation and must never admit or send the request.
-    fn native_batch_bytes(&self, _request: &ModelRequest) -> Option<usize> {
+    fn native_batch_tokens(&self, _request: &ModelRequest) -> Option<usize> {
         None
     }
 

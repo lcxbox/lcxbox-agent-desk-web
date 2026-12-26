@@ -33,7 +33,7 @@ impl Default for ApprovalModelConfig {
         let gateway = ModelProviderConfig {
             exec_enabled: false,
             supports_image_input: false,
-            max_context_bytes: Some(131_072),
+            max_context_tokens: Some(131_072),
             ..Default::default()
         };
         Self {
@@ -63,7 +63,7 @@ pub struct ApprovalModelPublic {
     #[schema(value_type = String)]
     pub output_limit_field: OutputLimitField,
     pub runtime_max_output_tokens: i64,
-    pub max_context_bytes: Option<i64>,
+    pub max_context_tokens: Option<i64>,
     #[schema(value_type = String)]
     pub connection_revision: String,
     #[schema(value_type = String)]
@@ -104,7 +104,7 @@ pub struct ApprovalModelUpdate {
     #[schema(value_type = Option<String>)]
     pub output_limit_field: Option<OutputLimitField>,
     pub runtime_max_output_tokens: Option<i64>,
-    pub max_context_bytes: Option<i64>,
+    pub max_context_tokens: Option<i64>,
 }
 
 impl ApprovalModelConfig {
@@ -122,7 +122,7 @@ impl ApprovalModelConfig {
             anthropic_prefix_binding: self.gateway.anthropic_prefix_binding,
             output_limit_field: self.gateway.output_limit_field,
             runtime_max_output_tokens: self.gateway.runtime_max_output_tokens,
-            max_context_bytes: self.gateway.max_context_bytes,
+            max_context_tokens: self.gateway.max_context_tokens,
             connection_revision: self.gateway.connection_revision.to_string(),
             profile_revision: self.gateway.profile_revision.to_string(),
             probe_observation: self.probe_observation.clone(),
@@ -189,7 +189,7 @@ impl ApprovalModelConfig {
             anthropic_prefix_binding: update.anthropic_prefix_binding,
             output_limit_field: update.output_limit_field,
             runtime_max_output_tokens: update.runtime_max_output_tokens,
-            max_context_bytes: update.max_context_bytes,
+            max_context_tokens: update.max_context_tokens,
             response_format: Some(crate::model_provider::ResponseFormatMode::JsonObject),
             native_tool_loading: Some(false),
             ..Default::default()
@@ -245,7 +245,7 @@ impl ApprovalModelConfig {
         candidate.gateway.request_options = options;
         candidate.gateway.output_limit_field = source.output_limit_field;
         candidate.gateway.runtime_max_output_tokens = source.runtime_max_output_tokens;
-        candidate.gateway.max_context_bytes = source.max_context_bytes;
+        candidate.gateway.max_context_tokens = source.max_context_tokens;
         candidate.gateway.response_format = crate::model_provider::ResponseFormatMode::JsonObject;
         let transition =
             crate::gateway_profiles::transition_gateway(&self.gateway, &mut candidate.gateway)?;
@@ -818,7 +818,7 @@ mod tests {
                 ..Default::default()
             },
             ApprovalModelUpdate {
-                max_context_bytes: Some(65536),
+                max_context_tokens: Some(65536),
                 ..Default::default()
             },
         ] {

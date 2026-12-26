@@ -225,7 +225,7 @@ async fn callable_tools_beyond_the_definition_budget_do_not_fail_the_turn() {
         // The granted, callable tool's definition alone exceeds the byte budget.
         let mut target = target;
         target.spec.description.push_str(
-            &" ".repeat(crate::capability_disclosure::MAX_ADVERTISED_PROVIDER_TOOL_BYTES),
+            &" ".repeat(crate::capability_disclosure::MAX_ADVERTISED_PROVIDER_TOOL_TOKENS * 4 + 16),
         );
         let tools = GrantTools {
             snapshot: RefCell::new(snapshot),
@@ -1358,9 +1358,9 @@ async fn decided_direct_call(approved: bool) {
             let disclosure = &mut saved.as_mut().unwrap().capability_disclosure;
             disclosure.record_use(&[target.name().into()]);
             disclosure.record_model_use(target.name(), true);
-            target.spec.description.push_str(
-                &" ".repeat(crate::capability_disclosure::MAX_ADVERTISED_PROVIDER_TOOL_BYTES),
-            );
+            target.spec.description.push_str(&" ".repeat(
+                crate::capability_disclosure::MAX_ADVERTISED_PROVIDER_TOOL_TOKENS * 4 + 16,
+            ));
         }
         let requests = Rc::new(RefCell::new(vec![]));
         let model = ScriptModel {

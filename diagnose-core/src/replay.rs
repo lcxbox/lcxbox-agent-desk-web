@@ -232,7 +232,7 @@ impl ReplayDisposition {
     pub fn model_context_cost(&self) -> usize {
         match self {
             Self::Present { envelope } => {
-                serde_json::to_vec(&envelope.payload).map_or(0, |bytes| bytes.len())
+                crate::token_estimate::estimate_value_tokens(&envelope.payload)
             }
             _ => 0,
         }

@@ -120,7 +120,9 @@ pub(super) async fn apply_checkpoint(
         let mut request =
             build_compression_request(deps, &session.conversation_id, &plan, messages);
         if let Some(prepared) = deps.model.prepare_request(&request)? {
-            if prepared.context_bytes > prepared.maximum_context_bytes {
+            if prepared.estimated_input_tokens > prepared.maximum_input_tokens
+                || prepared.total_bytes > prepared.max_wire_bytes
+            {
                 match plan
                     .drop_oldest_for_request(&model_conversation, Some(template))
                     .map_err(model_context_error)?
@@ -362,7 +364,8 @@ pub(super) async fn apply_checkpoint(
                 build_compression_request(deps, &session.conversation_id, &plan, retry_messages);
             let fits = match deps.model.prepare_request(&retry_request) {
                 Ok(Some(prepared)) => {
-                    let ok = prepared.context_bytes <= prepared.maximum_context_bytes;
+                    let ok = prepared.estimated_input_tokens <= prepared.maximum_input_tokens
+                        && prepared.total_bytes <= prepared.max_wire_bytes;
                     if ok {
                         retry_request.preparation = Some(Box::new(prepared));
                     }
@@ -487,7 +490,7 @@ pub(super) async fn apply_checkpoint(
         template,
         &view,
         session,
-        plan.policy.history_context_bytes(),
+        plan.policy.history_context_tokens(),
     );
     let mut committed_omitted_anchors = Vec::new();
     let candidate_check = preview_anchors.and_then(|anchors| {
@@ -537,7 +540,7 @@ pub(super) async fn apply_checkpoint(
             &preview_refs,
             unavailable_attachment_ids,
             now_ms,
-            plan.policy.history_context_bytes(),
+            plan.policy.history_context_tokens(),
         )?
         .request;
         if let Some(prepared) = deps.model.prepare_request(&request)? {
@@ -612,6 +615,9 @@ pub(super) async fn apply_checkpoint(
     }
     if let Some(observation) = &mut session.latest_model_context {
         observation.stale = true;
+    }
+    if let Some(basis) = &mut session.context_usage_basis {
+        basis.clear_anchor();
     }
     session.record_context_notice(
         crate::model_context::ContextNotice::compacted(turn_id, generation, covered_message_count),

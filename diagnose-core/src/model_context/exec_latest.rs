@@ -263,7 +263,7 @@ mod tests {
                 "1",
             ),
             1,
-            crate::MIN_MODEL_CONTEXT_BYTES * 8,
+            crate::MIN_MODEL_CONTEXT_TOKENS * 8,
         )
         .unwrap();
         let make_batch = |idx: &str, args: &str, out_len: usize, normalized: bool| {

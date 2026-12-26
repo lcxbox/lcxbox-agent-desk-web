@@ -20,7 +20,7 @@ async fn scenario() {
             model: Some("fake-model".into()),
             base_url: Some(format!("http://{}", listener.local_addr().unwrap())),
             api_key: Some("test-only-key".into()),
-            max_context_bytes: Some(131_072),
+            max_context_tokens: Some(131_072),
             ..Default::default()
         },
     )

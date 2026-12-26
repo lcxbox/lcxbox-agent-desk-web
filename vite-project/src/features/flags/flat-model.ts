@@ -76,7 +76,7 @@ export const modelSource: Resolver = ({ key }, { t }) => {
             }
         }
         // State 1 initialization and endpoint mutations stay on the dedicated gateway settings page.
-        if (!current.wire_protocol || !current.model || !current.base_url || current.max_context_bytes == null) {
+        if (!current.wire_protocol || !current.model || !current.base_url || current.max_context_tokens == null) {
             for (const field of Object.values(fields)) Object.assign(field, { disabled: true, hint: redirectHint });
         }
         const draftScope = [

@@ -553,7 +553,7 @@ impl SignalModelSeam {
                 );
             }
         })?;
-        let max_context_bytes = self.profile.max_context_bytes().map_err(|error| {
+        let maximum_input_tokens = self.profile.default_input_token_limit().map_err(|error| {
             if let Some(preflight) = preflight.as_deref_mut() {
                 preflight.reason(
                     desk_diagnose_core::model_observability::NotStartedReason::RequestValidation,
@@ -565,7 +565,7 @@ impl SignalModelSeam {
             desk_diagnose_core::model_preparation::ModelRequestPreparation::verify_send_and_encode(
                 &projected.body,
                 request,
-                max_context_bytes,
+                maximum_input_tokens,
             )
             .inspect_err(|_| {
                 if let Some(preflight) = preflight {
@@ -764,8 +764,9 @@ impl SignalModelSeam {
                 None => format!("model gateway returned status {}", status.as_u16()),
             };
             log::warn!("[model-dial] {message}");
-            return Err(desk_diagnose_core::model_http_error::from_status(
+            return Err(desk_diagnose_core::model_http_error::from_status_and_body(
                 status.as_u16(),
+                Some(&err_body),
                 message,
             ));
         }
@@ -1077,12 +1078,12 @@ impl ModelSeam for SignalModelSeam {
     fn supports_image_input(&self) -> bool {
         self.capabilities.image_input
     }
-    fn native_batch_bytes(&self, request: &ModelRequest) -> Option<usize> {
+    fn native_batch_tokens(&self, request: &ModelRequest) -> Option<usize> {
         if self.is_responses() {
-            return responses::native_batch_bytes(request);
+            return responses::native_batch_tokens(request);
         }
         let body = self.projected_body(request).ok()?.body;
-        Some(desk_diagnose_core::native_tools::appended_context_bytes(
+        Some(desk_diagnose_core::native_tools::appended_context_tokens(
             body,
         ))
     }
@@ -1097,7 +1098,7 @@ impl ModelSeam for SignalModelSeam {
             &body,
             request,
             self.profile
-                .max_context_bytes()
+                .default_input_token_limit()
                 .map_err(|error| config_error(error.to_string()))?,
         )
         .map(Some)
@@ -1231,7 +1232,7 @@ impl ModelSeam for SignalModelSeam {
                         self.source_context_key.clone(),
                         self.profile.profile_revision,
                         self.profile
-                            .max_context_bytes()
+                            .max_context_tokens()
                             .map_err(|e| config_error(e.to_string()))?,
                     )
                     .map(|policy| {
@@ -1580,7 +1581,10 @@ fn build_openai_body_profiled(
 ) -> Result<Value, desk_diagnose_core::model_profile::ProfileError> {
     let body =
         render_openai_body_profiled(model, request, protocol, profile, effective_output_limit)?;
-    desk_diagnose_core::prompt_cache::validate_wire_budget(&body, profile.max_context_bytes()?)?;
+    desk_diagnose_core::prompt_cache::validate_wire_budget(
+        &body,
+        desk_diagnose_core::MAX_WIRE_REQUEST_BYTES,
+    )?;
     Ok(body)
 }
 
@@ -1936,7 +1940,10 @@ fn build_anthropic_body_profiled(
         request.pinned_source_context_key.as_ref(),
     )?
     .body;
-    desk_diagnose_core::prompt_cache::validate_wire_budget(&body, profile.max_context_bytes()?)?;
+    desk_diagnose_core::prompt_cache::validate_wire_budget(
+        &body,
+        desk_diagnose_core::MAX_WIRE_REQUEST_BYTES,
+    )?;
     Ok(body)
 }
 
@@ -2339,7 +2346,7 @@ mod tests {
             api_key: Some("test-key".into()),
             model: Some("model".into()),
             wire_protocol: Some(WireProtocol::AnthropicMessages),
-            max_context_bytes: Some(131_072),
+            max_context_tokens: Some(131_072),
             ..Default::default()
         })
         .unwrap();
@@ -2395,7 +2402,7 @@ mod tests {
                 native_tool_loading: request.native_tools.is_some(),
                 output_limit_field:
                     desk_diagnose_core::model_profile::OutputLimitField::MaxOutputTokens,
-                max_context_bytes: Some(131072),
+                max_context_tokens: Some(131072),
                 ..Default::default()
             };
             SignalModelSeam::from_config(&config)
@@ -2431,7 +2438,7 @@ mod tests {
                     } else {
                         WireProtocol::OpenAiChatCompletions
                     }),
-                    max_context_bytes: Some(131072),
+                    max_context_tokens: Some(131072),
                     ..Default::default()
                 };
                 let seam = SignalModelSeam::from_config(&config).unwrap();
@@ -2555,7 +2562,7 @@ mod tests {
             model: Some("test".into()),
             api_key: Some("test-only".into()),
             wire_protocol: Some(WireProtocol::OpenAiChatCompletions),
-            max_context_bytes: Some(131_072),
+            max_context_tokens: Some(131_072),
             ..Default::default()
         };
         let key = |config: &ModelProviderConfig| {
@@ -2581,7 +2588,7 @@ mod tests {
             model: Some("test".into()),
             api_key: Some("test-only".into()),
             wire_protocol: Some(WireProtocol::OpenAiChatCompletions),
-            max_context_bytes: Some(131_072),
+            max_context_tokens: Some(131_072),
             ..Default::default()
         };
         let seam = SignalModelSeam::from_config(&config).unwrap();
@@ -2621,21 +2628,21 @@ mod tests {
                 model: Some("test-model".into()),
                 wire_protocol: Some(protocol),
                 runtime_max_output_tokens: 65536,
-                max_context_bytes: Some(16384),
+                max_context_tokens: Some(16384),
                 ..Default::default()
             };
             let seam = SignalModelSeam::from_config(&config).unwrap();
-            let maximum = seam.profile.max_context_bytes().unwrap();
+            let maximum = seam.profile.max_context_tokens().unwrap();
             let request = ModelRequest::text_only(
                 vec![ChatMessage::text(
                     "oversized-source",
                     ChatRole::User,
-                    "x".repeat(maximum + 500),
+                    "x".repeat((maximum + 500) * 4),
                 )],
                 ResponseFormatSpec::None,
             );
             let measured = seam.prepare_request(&request).unwrap().unwrap();
-            assert!(measured.context_bytes > maximum);
+            assert!(measured.estimated_input_tokens > maximum);
             assert!(measured.require_fit().is_err());
             assert!(seam.model_output_token_limit(&request).unwrap() > 0);
             assert!(seam.compression_call_key.borrow().is_none());
@@ -2807,7 +2814,7 @@ mod tests {
                 api_key: Some("private-api-key".into()),
                 model: Some("test".into()),
                 wire_protocol: Some(WireProtocol::OpenAiChatCompletions),
-                max_context_bytes: Some(131_072),
+                max_context_tokens: Some(131_072),
                 ..Default::default()
             };
             let mut plain = SignalModelSeam::from_config(&config).unwrap();
@@ -2910,7 +2917,7 @@ mod tests {
             model: Some("test".into()),
             api_key: Some("test-only".into()),
             wire_protocol: Some(WireProtocol::OpenAiChatCompletions),
-            max_context_bytes: Some(131_072),
+            max_context_tokens: Some(131_072),
             ..Default::default()
         };
         let seam = SignalModelSeam::from_config(&config).unwrap();
@@ -2921,10 +2928,10 @@ mod tests {
                 131_072,
             )
             .unwrap()
-            .with_request_overhead_bytes(20_000)
+            .with_request_overhead_tokens(20_000)
             .unwrap();
         seam.context_policy.set(policy.clone()).unwrap();
-        let conversation = [("old", 60_000), ("recent", 60_000)]
+        let conversation = [("old", 46_000 * 4), ("recent", 46_000 * 4)]
             .into_iter()
             .map(|(id, size)| {
                 ChatMessage::text(id, ChatRole::User, "x".repeat(size))
@@ -3037,7 +3044,7 @@ mod tests {
             model: Some("test".into()),
             api_key: Some("test-only".into()),
             wire_protocol: Some(WireProtocol::OpenAiChatCompletions),
-            max_context_bytes: Some(131_072),
+            max_context_tokens: Some(131_072),
             ..Default::default()
         };
         let mut seam = SignalModelSeam::from_config(&config).unwrap();
@@ -3052,6 +3059,7 @@ mod tests {
             &db,
             &desk_signal_facade::context_management::UpdateContextManagementRequest {
                 compression_history_target_percent: 50,
+                compression_trigger_percent: 80,
                 expected_revision: 0,
                 summary_max_output_tokens: 4096,
             },
@@ -3085,7 +3093,7 @@ mod tests {
             request_options: json!({}),
             output_limit_field: desk_diagnose_core::model_profile::OutputLimitField::MaxTokens,
             runtime_max_output_tokens: 4096,
-            max_context_bytes: 131_072,
+            max_context_tokens: 131_072,
             profile_revision: 1,
         }
     }
@@ -3287,7 +3295,7 @@ mod tests {
                 model: Some("test".into()),
                 api_key: Some("test-only".into()),
                 wire_protocol: Some(WireProtocol::OpenAiChatCompletions),
-                max_context_bytes: Some(131_072),
+                max_context_tokens: Some(131_072),
                 ..Default::default()
             };
             let seam = SignalModelSeam::from_config(&config)
@@ -3404,7 +3412,7 @@ mod tests {
                 model: Some("test".into()),
                 api_key: Some("test-only".into()),
                 wire_protocol: Some(WireProtocol::OpenAiChatCompletions),
-                max_context_bytes: Some(131_072),
+                max_context_tokens: Some(131_072),
                 ..Default::default()
             },
         )
@@ -3492,7 +3500,7 @@ mod tests {
                 request_options: options,
                 output_limit_field: field,
                 runtime_max_output_tokens: 8192,
-                max_context_bytes: Some(131_072),
+                max_context_tokens: Some(131_072),
                 ..Default::default()
             };
             let agent = SignalModelSeam::from_config(&gateway).unwrap();
@@ -3527,7 +3535,7 @@ mod tests {
             model: Some("same-model".into()),
             api_key: Some("test-only".into()),
             wire_protocol: Some(WireProtocol::OpenAiChatCompletions),
-            max_context_bytes: Some(131_072),
+            max_context_tokens: Some(131_072),
             ..Default::default()
         };
         let agent = SignalModelSeam::from_config(&gateway).unwrap();
@@ -3561,7 +3569,7 @@ mod tests {
         cfg.base_url = Some("https://api.example.com".to_string());
         cfg.model = Some("gpt-test".to_string());
         cfg.wire_protocol = Some(WireProtocol::OpenAiChatCompletions);
-        cfg.max_context_bytes = Some(131_072);
+        cfg.max_context_tokens = Some(131_072);
         // Still missing api_key.
         assert!(SignalModelSeam::from_config(&cfg).is_err());
         cfg.api_key = Some("sk-secret".to_string());
@@ -3578,7 +3586,7 @@ mod tests {
             supports_image_input: true,
             base_url: Some("https://api.anthropic.com/".to_string()),
             api_key: Some("sk-ant".to_string()),
-            max_context_bytes: Some(131_072),
+            max_context_tokens: Some(131_072),
             ..Default::default()
         };
         let seam = SignalModelSeam::from_config(&cfg).expect("seam builds");
@@ -3823,7 +3831,7 @@ mod tests {
         ] {
             assert!(
                 serde_json::to_vec(&body).unwrap().len()
-                    > test_profile().max_context_bytes as usize
+                    > test_profile().max_context_tokens as usize
             );
             assert_eq!(
                 body.pointer(pointer).and_then(Value::as_str),
@@ -4354,7 +4362,7 @@ mod tests {
             base_url: Some("https://api.deepseek.com".into()),
             api_key: Some(api_key),
             request_options: json!({"thinking": {"type": "disabled"}}),
-            max_context_bytes: Some(128 * 1024),
+            max_context_tokens: Some(128 * 1024),
             ..Default::default()
         };
         let seam = SignalModelSeam::from_config(&config).unwrap();
@@ -4548,7 +4556,7 @@ mod tests {
             &CapabilityLoadContext {
                 registry: &registry,
                 inventory: &inventory,
-                max_context_bytes: 128 * 1024,
+                max_context_tokens: 128 * 1024,
                 callable_tools: &[],
                 permission_candidates: &all_tools,
                 deferred_builtin_tools: &[],
@@ -4663,7 +4671,7 @@ mod tests {
             base_url: Some(base_url),
             api_key: Some(api_key),
             request_options: json!({"thinking": {"type": "disabled"}}),
-            max_context_bytes: Some(128 * 1024),
+            max_context_tokens: Some(128 * 1024),
             ..Default::default()
         };
         let seam = SignalModelSeam::from_config(&config).unwrap();
@@ -4704,7 +4712,7 @@ mod tests {
             base_url: Some(base_url),
             api_key: Some(api_key),
             request_options,
-            max_context_bytes: Some(128 * 1024),
+            max_context_tokens: Some(128 * 1024),
             ..Default::default()
         };
         let seam = SignalModelSeam::from_config(&config).unwrap();
@@ -4740,7 +4748,7 @@ mod tests {
             LONG_EVAL_CONTEXT_BYTES,
         )
         .unwrap()
-        .with_request_overhead_bytes(request_overhead)
+        .with_request_overhead_tokens(request_overhead)
         .unwrap();
         let state = ModelContextState::default();
         let version = conversation.len() as i64;
@@ -5014,7 +5022,7 @@ mod tests {
             &CapabilityLoadContext {
                 registry: &registry,
                 inventory: &inventory,
-                max_context_bytes: LONG_EVAL_CONTEXT_BYTES,
+                max_context_tokens: LONG_EVAL_CONTEXT_BYTES,
                 callable_tools: &[],
                 permission_candidates: &all_tools,
                 deferred_builtin_tools: &[],
@@ -5245,7 +5253,7 @@ mod tests {
             ),
             api_key: Some(api_key),
             request_options: json!({"thinking": {"type": "disabled"}}),
-            max_context_bytes: Some(128 * 1024),
+            max_context_tokens: Some(128 * 1024),
             ..Default::default()
         };
         let seam = SignalModelSeam::from_config(&config).unwrap();
@@ -5287,7 +5295,7 @@ mod tests {
             base_url: Some(base_url),
             api_key: Some(api_key),
             request_options,
-            max_context_bytes: Some(128 * 1024),
+            max_context_tokens: Some(128 * 1024),
             ..Default::default()
         };
         let seam = SignalModelSeam::from_config(&config).unwrap();
@@ -5309,7 +5317,7 @@ mod tests {
             supports_image_input: true,
             base_url: Some(base_url),
             api_key: Some(api_key),
-            max_context_bytes: Some(128 * 1024),
+            max_context_tokens: Some(128 * 1024),
             ..Default::default()
         };
         let seam = SignalModelSeam::from_config(&config).unwrap();
@@ -5427,7 +5435,7 @@ mod tests {
                 model: Some("m".into()),
                 base_url: Some(bad.into()),
                 api_key: Some("k".into()),
-                max_context_bytes: Some(131_072),
+                max_context_tokens: Some(131_072),
                 ..Default::default()
             };
             assert!(
@@ -5475,7 +5483,7 @@ mod tests {
                 model: Some("test-model".into()),
                 base_url: Some(format!("http://{redirect_addr}/v1")),
                 api_key: Some("secret-key".into()),
-                max_context_bytes: Some(131_072),
+                max_context_tokens: Some(131_072),
                 output_limit_field: match protocol {
                     WireProtocol::OpenAiResponses => {
                         desk_diagnose_core::model_profile::OutputLimitField::MaxOutputTokens

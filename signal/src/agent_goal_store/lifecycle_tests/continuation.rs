@@ -1522,7 +1522,7 @@ async fn directed_goal_reply_proposes_a_revision_and_requires_the_owner_decision
         db.config_context()
             .update::<_, DbErr, _>(|file| {
                 file.ai_gateway.base_url = Some("http://127.0.0.1:1".into());
-                file.ai_gateway.max_context_bytes = Some(1_048_576);
+                file.ai_gateway.max_context_tokens = Some(1_048_576);
                 file.ai_gateway.model = Some("revision-model".into());
                 file.ai_gateway.api_key = Some("fixture-key".into());
                 file.ai_gateway.wire_protocol =

@@ -120,7 +120,7 @@ async fn periodic_run_offers_its_task_tools(fixed: bool, max_runs: u32) {
             model: Some("periodic-fixture".into()),
             base_url: Some(format!("http://{}", listener.local_addr().unwrap())),
             api_key: Some("test-only-key".into()),
-            max_context_bytes: Some(131_072),
+            max_context_tokens: Some(131_072),
             ..Default::default()
         },
     )

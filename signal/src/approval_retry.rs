@@ -135,7 +135,8 @@ pub(crate) async fn advance(
             .authorized
             .model_request_for_attempt(candidate, &next)
             .map_err(|_| invalid())?,
-        u64::try_from(config.gateway.max_context_bytes.unwrap_or(131072)).map_err(|_| invalid())?,
+        u64::try_from(config.gateway.max_context_tokens.unwrap_or(131072))
+            .map_err(|_| invalid())?,
         output,
     )
     .ok_or_else(invalid)?;

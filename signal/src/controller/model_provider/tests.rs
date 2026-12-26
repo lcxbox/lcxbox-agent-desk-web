@@ -67,7 +67,7 @@ fn stored_main() -> ModelProviderConfig {
         supports_image_input: false,
         base_url: Some("https://saved.example/v1".into()),
         api_key: Some("saved-key".into()),
-        max_context_bytes: Some(131_072),
+        max_context_tokens: Some(131_072),
         ..Default::default()
     }
 }
@@ -92,7 +92,7 @@ fn draft_probe_rejects_endpoint_drift_without_new_key_and_rejects_clear_key() {
             request_options: serde_json::json!({}),
             output_limit_field: OutputLimitField::MaxTokens,
             runtime_max_output_tokens: DEFAULT_RUNTIME_MAX_OUTPUT_TOKENS,
-            max_context_bytes: 131_072,
+            max_context_tokens: 131_072,
             response_format: ResponseFormatMode::JsonObject,
             api_key: None,
         },
@@ -116,7 +116,7 @@ fn draft_probe_rejects_endpoint_drift_without_new_key_and_rejects_clear_key() {
             request_options: serde_json::json!({}),
             output_limit_field: OutputLimitField::MaxTokens,
             runtime_max_output_tokens: DEFAULT_RUNTIME_MAX_OUTPUT_TOKENS,
-            max_context_bytes: 131_072,
+            max_context_tokens: 131_072,
             response_format: ResponseFormatMode::JsonSchema,
             api_key: None,
         },
@@ -140,7 +140,7 @@ fn draft_probe_rejects_endpoint_drift_without_new_key_and_rejects_clear_key() {
                 request_options: serde_json::json!({}),
                 output_limit_field: OutputLimitField::MaxTokens,
                 runtime_max_output_tokens: DEFAULT_RUNTIME_MAX_OUTPUT_TOKENS,
-                max_context_bytes: 131_072,
+                max_context_tokens: 131_072,
                 response_format: ResponseFormatMode::JsonObject,
                 api_key: None,
             },
@@ -164,7 +164,7 @@ fn draft_probe_rejects_endpoint_drift_without_new_key_and_rejects_clear_key() {
                 request_options: serde_json::json!({}),
                 output_limit_field: OutputLimitField::MaxTokens,
                 runtime_max_output_tokens: DEFAULT_RUNTIME_MAX_OUTPUT_TOKENS,
-                max_context_bytes: 131_072,
+                max_context_tokens: 131_072,
                 response_format: ResponseFormatMode::JsonObject,
                 api_key: Some(String::new()),
             },
@@ -188,7 +188,7 @@ fn probe_request_enum_rejects_unknown_fields_and_saved_profile_forbids_unkeyed_b
             "anthropic_prefix_binding": false,
             "output_limit_field": "max_tokens",
             "runtime_max_output_tokens": 4096,
-            "max_context_bytes": 131072,
+            "max_context_tokens": 131072,
             "response_format": "json_object"
         }))
         .is_err()
@@ -206,7 +206,7 @@ fn probe_request_enum_rejects_unknown_fields_and_saved_profile_forbids_unkeyed_b
             model: "m".into(),
             base_url: "https://saved.example/v1".into(),
             output_limit_field: OutputLimitField::MaxTokens,
-            max_context_bytes: 131_072,
+            max_context_tokens: 131_072,
             api_key: None,
             supports_image_input: false,
             reasoning_contract: Default::default(),
@@ -232,7 +232,7 @@ fn probe_request_enum_rejects_unknown_fields_and_saved_profile_forbids_unkeyed_b
                 anthropic_prefix_binding: false,
                 output_limit_field: OutputLimitField::MaxTokens,
                 runtime_max_output_tokens: 4096,
-                max_context_bytes: 131_072,
+                max_context_tokens: 131_072,
                 response_format: ResponseFormatMode::JsonObject,
             },
         )
@@ -252,7 +252,7 @@ fn shared_oss_profile_rejects_manual_thinking_above_completion_cap() {
         }),
         output_limit_field: OutputLimitField::MaxTokens,
         runtime_max_output_tokens: 4096,
-        max_context_bytes: Some(131_072),
+        max_context_tokens: Some(131_072),
         ..Default::default()
     };
 
@@ -556,7 +556,7 @@ async fn gateway_profiles_crud_large_revisions_state2_policies_and_same_content_
                 anthropic_prefix_binding: None,
                 output_limit_field: OutputLimitField::MaxTokens,
                 runtime_max_output_tokens: DEFAULT_RUNTIME_MAX_OUTPUT_TOKENS,
-                max_context_bytes: 131_072,
+                max_context_tokens: 131_072,
                 response_format: ResponseFormatMode::JsonObject,
             },
         )
@@ -586,7 +586,7 @@ async fn gateway_profiles_crud_large_revisions_state2_policies_and_same_content_
             anthropic_prefix_binding: None,
             output_limit_field: OutputLimitField::MaxTokens,
             runtime_max_output_tokens: DEFAULT_RUNTIME_MAX_OUTPUT_TOKENS,
-            max_context_bytes: 131_072,
+            max_context_tokens: 131_072,
             response_format: ResponseFormatMode::JsonObject,
         },
     )
@@ -619,7 +619,7 @@ async fn gateway_profiles_crud_large_revisions_state2_policies_and_same_content_
             anthropic_prefix_binding: false,
             output_limit_field: OutputLimitField::MaxTokens,
             runtime_max_output_tokens: DEFAULT_RUNTIME_MAX_OUTPUT_TOKENS,
-            max_context_bytes: 131_072,
+            max_context_tokens: 131_072,
             response_format: ResponseFormatMode::JsonObject,
         },
     )
@@ -669,7 +669,7 @@ async fn gateway_profiles_crud_large_revisions_state2_policies_and_same_content_
             anthropic_prefix_binding: None,
             output_limit_field: OutputLimitField::MaxTokens,
             runtime_max_output_tokens: DEFAULT_RUNTIME_MAX_OUTPUT_TOKENS,
-            max_context_bytes: 131_072,
+            max_context_tokens: 131_072,
             response_format: ResponseFormatMode::JsonObject,
         },
     )
@@ -784,7 +784,7 @@ async fn gateway_profiles_crud_large_revisions_state2_policies_and_same_content_
                 anthropic_prefix_binding: None,
                 output_limit_field: OutputLimitField::MaxTokens,
                 runtime_max_output_tokens: DEFAULT_RUNTIME_MAX_OUTPUT_TOKENS,
-                max_context_bytes: 131_072,
+                max_context_tokens: 131_072,
                 response_format: ResponseFormatMode::JsonObject,
             },
         )
@@ -818,7 +818,7 @@ async fn controlled_probe_race_marks_observation_stale_when_active_gateway_chang
             anthropic_prefix_binding: None,
             output_limit_field: OutputLimitField::MaxTokens,
             runtime_max_output_tokens: DEFAULT_RUNTIME_MAX_OUTPUT_TOKENS,
-            max_context_bytes: 131_072,
+            max_context_tokens: 131_072,
             response_format: ResponseFormatMode::JsonObject,
         },
     )
@@ -847,7 +847,7 @@ async fn controlled_probe_race_marks_observation_stale_when_active_gateway_chang
             anthropic_prefix_binding: false,
             output_limit_field: OutputLimitField::MaxTokens,
             runtime_max_output_tokens: DEFAULT_RUNTIME_MAX_OUTPUT_TOKENS,
-            max_context_bytes: 131_072,
+            max_context_tokens: 131_072,
             response_format: ResponseFormatMode::JsonObject,
         },
     )
@@ -920,7 +920,7 @@ async fn update_profile_syncs_active_clears_key_and_rejects_stale_revisions() {
             anthropic_prefix_binding: None,
             output_limit_field: OutputLimitField::MaxTokens,
             runtime_max_output_tokens: DEFAULT_RUNTIME_MAX_OUTPUT_TOKENS,
-            max_context_bytes: 131_072,
+            max_context_tokens: 131_072,
             response_format: ResponseFormatMode::JsonObject,
         },
     )
@@ -951,7 +951,7 @@ async fn update_profile_syncs_active_clears_key_and_rejects_stale_revisions() {
             anthropic_prefix_binding: None,
             output_limit_field: OutputLimitField::MaxOutputTokens,
             runtime_max_output_tokens: DEFAULT_RUNTIME_MAX_OUTPUT_TOKENS,
-            max_context_bytes: 131_072,
+            max_context_tokens: 131_072,
             response_format: ResponseFormatMode::JsonSchema,
         },
     )
@@ -990,7 +990,7 @@ async fn update_profile_syncs_active_clears_key_and_rejects_stale_revisions() {
                 anthropic_prefix_binding: None,
                 output_limit_field: OutputLimitField::MaxTokens,
                 runtime_max_output_tokens: DEFAULT_RUNTIME_MAX_OUTPUT_TOKENS,
-                max_context_bytes: 131_072,
+                max_context_tokens: 131_072,
                 response_format: ResponseFormatMode::JsonObject,
             },
         )
@@ -1034,7 +1034,7 @@ async fn update_profile_syncs_active_clears_key_and_rejects_stale_revisions() {
             anthropic_prefix_binding: false,
             output_limit_field: OutputLimitField::MaxOutputTokens,
             runtime_max_output_tokens: DEFAULT_RUNTIME_MAX_OUTPUT_TOKENS,
-            max_context_bytes: 131_072,
+            max_context_tokens: 131_072,
             response_format: ResponseFormatMode::JsonSchema,
         },
     )
@@ -1087,7 +1087,7 @@ async fn update_profile_syncs_active_clears_key_and_rejects_stale_revisions() {
             anthropic_prefix_binding: false,
             output_limit_field: OutputLimitField::MaxTokens,
             runtime_max_output_tokens: DEFAULT_RUNTIME_MAX_OUTPUT_TOKENS,
-            max_context_bytes: 65_536,
+            max_context_tokens: 65_536,
             response_format: ResponseFormatMode::JsonSchema,
         },
     )
@@ -1125,7 +1125,7 @@ async fn update_profile_syncs_active_clears_key_and_rejects_stale_revisions() {
                     anthropic_prefix_binding: false,
                     output_limit_field: OutputLimitField::MaxTokens,
                     runtime_max_output_tokens: DEFAULT_RUNTIME_MAX_OUTPUT_TOKENS,
-                    max_context_bytes: 131_072,
+                    max_context_tokens: 131_072,
                     response_format: ResponseFormatMode::JsonObject,
                 },
             )
@@ -1155,7 +1155,7 @@ async fn update_profile_syncs_active_clears_key_and_rejects_stale_revisions() {
             anthropic_prefix_binding: false,
             output_limit_field: OutputLimitField::MaxTokens,
             runtime_max_output_tokens: DEFAULT_RUNTIME_MAX_OUTPUT_TOKENS,
-            max_context_bytes: 65_536,
+            max_context_tokens: 65_536,
             response_format: ResponseFormatMode::JsonSchema,
         },
     )

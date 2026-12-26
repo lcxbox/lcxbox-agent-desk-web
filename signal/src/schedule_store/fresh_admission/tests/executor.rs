@@ -96,7 +96,7 @@ async fn exercise(model_budget: u64) {
             model: Some("fresh-executor-test".into()),
             base_url: Some(format!("http://{address}/v1")),
             api_key: Some("synthetic-test-key".into()),
-            max_context_bytes: Some(131_072),
+            max_context_tokens: Some(131_072),
             // Exercise both finite-quota cases independently of product defaults.
             runtime_max_output_tokens: 4096,
             ..Default::default()

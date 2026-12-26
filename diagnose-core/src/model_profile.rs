@@ -11,7 +11,7 @@ use std::str::FromStr;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::{MAX_MODEL_CONTEXT_BYTES, MIN_MODEL_CONTEXT_BYTES};
+use crate::{MAX_MODEL_CONTEXT_TOKENS, MIN_MODEL_CONTEXT_TOKENS};
 
 pub const DEFAULT_RUNTIME_MAX_OUTPUT_TOKENS: i64 = 64 * 1024;
 
@@ -295,7 +295,7 @@ pub struct ModelRequestProfile {
     pub request_options: Value,
     pub output_limit_field: OutputLimitField,
     pub runtime_max_output_tokens: i64,
-    pub max_context_bytes: i64,
+    pub max_context_tokens: i64,
     pub profile_revision: i64,
 }
 
@@ -311,10 +311,12 @@ impl ModelRequestProfile {
             return Err(ProfileError::InvalidProfileRevision(self.profile_revision));
         }
         PositiveOutputLimit::new(self.runtime_max_output_tokens)?;
-        let context = usize::try_from(self.max_context_bytes)
-            .map_err(|_| ProfileError::InvalidMaxContextBytes(self.max_context_bytes))?;
-        if !(MIN_MODEL_CONTEXT_BYTES..=MAX_MODEL_CONTEXT_BYTES).contains(&context) {
-            return Err(ProfileError::InvalidMaxContextBytes(self.max_context_bytes));
+        let context = usize::try_from(self.max_context_tokens)
+            .map_err(|_| ProfileError::InvalidMaxContextTokens(self.max_context_tokens))?;
+        if !(MIN_MODEL_CONTEXT_TOKENS..=MAX_MODEL_CONTEXT_TOKENS).contains(&context) {
+            return Err(ProfileError::InvalidMaxContextTokens(
+                self.max_context_tokens,
+            ));
         }
         if !self.request_options.is_object() {
             return Err(ProfileError::RequestOptionsMustBeObject);
@@ -329,8 +331,16 @@ impl ModelRequestProfile {
         options.validate_limits(self.runtime_max_output_tokens)
     }
 
-    pub fn max_context_bytes(&self) -> Result<usize, ProfileError> {
-        self.validate_context_bytes()
+    pub fn max_context_tokens(&self) -> Result<usize, ProfileError> {
+        self.validate_context_tokens()
+    }
+
+    pub fn default_input_token_limit(&self) -> Result<usize, ProfileError> {
+        let context = self.validate_context_tokens()?;
+        Ok(crate::token_estimate::default_input_token_limit(
+            context,
+            self.runtime_max_output_tokens,
+        ))
     }
 
     /// Validate the profile against the output ceiling that a concrete request
@@ -353,11 +363,13 @@ impl ModelRequestProfile {
         Ok(effective)
     }
 
-    fn validate_context_bytes(&self) -> Result<usize, ProfileError> {
-        let value = usize::try_from(self.max_context_bytes)
-            .map_err(|_| ProfileError::InvalidMaxContextBytes(self.max_context_bytes))?;
-        if !(MIN_MODEL_CONTEXT_BYTES..=MAX_MODEL_CONTEXT_BYTES).contains(&value) {
-            return Err(ProfileError::InvalidMaxContextBytes(self.max_context_bytes));
+    fn validate_context_tokens(&self) -> Result<usize, ProfileError> {
+        let value = usize::try_from(self.max_context_tokens)
+            .map_err(|_| ProfileError::InvalidMaxContextTokens(self.max_context_tokens))?;
+        if !(MIN_MODEL_CONTEXT_TOKENS..=MAX_MODEL_CONTEXT_TOKENS).contains(&value) {
+            return Err(ProfileError::InvalidMaxContextTokens(
+                self.max_context_tokens,
+            ));
         }
         Ok(value)
     }
@@ -733,7 +745,7 @@ pub enum ProfileError {
     UnsupportedProfileSchemaVersion(u16),
     InvalidProfileRevision(i64),
     OutputLimitMustBePositive(i64),
-    InvalidMaxContextBytes(i64),
+    InvalidMaxContextTokens(i64),
     RequestOptionsMustBeObject,
     ReservedRequestOption(&'static str),
     InvalidRequestOption(String),
@@ -767,9 +779,9 @@ impl fmt::Display for ProfileError {
             Self::OutputLimitMustBePositive(value) => {
                 write!(f, "output limit must be positive, got {value}")
             }
-            Self::InvalidMaxContextBytes(value) => write!(
+            Self::InvalidMaxContextTokens(value) => write!(
                 f,
-                "max_context_bytes must be in {MIN_MODEL_CONTEXT_BYTES}..={MAX_MODEL_CONTEXT_BYTES}, got {value}"
+                "max_context_tokens must be in {MIN_MODEL_CONTEXT_TOKENS}..={MAX_MODEL_CONTEXT_TOKENS}, got {value}"
             ),
             Self::RequestOptionsMustBeObject => f.write_str("request_options must be an object"),
             Self::ReservedRequestOption(key) => {
@@ -817,7 +829,7 @@ mod tests {
             request_options: options,
             output_limit_field: OutputLimitField::MaxTokens,
             runtime_max_output_tokens: 4096,
-            max_context_bytes: 131_072,
+            max_context_tokens: 131_072,
             profile_revision: 1,
         }
     }
@@ -1018,13 +1030,13 @@ mod tests {
     #[test]
     fn validates_context_application_bounds() {
         let mut candidate = profile(json!({}));
-        candidate.max_context_bytes = (MIN_MODEL_CONTEXT_BYTES - 1) as i64;
+        candidate.max_context_tokens = (MIN_MODEL_CONTEXT_TOKENS - 1) as i64;
         assert!(
             candidate
                 .validate(WireProtocol::OpenAiChatCompletions)
                 .is_err()
         );
-        candidate.max_context_bytes = MAX_MODEL_CONTEXT_BYTES as i64 + 1;
+        candidate.max_context_tokens = MAX_MODEL_CONTEXT_TOKENS as i64 + 1;
         assert!(
             candidate
                 .validate(WireProtocol::OpenAiChatCompletions)

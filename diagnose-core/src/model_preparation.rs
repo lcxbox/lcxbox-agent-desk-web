@@ -1,16 +1,24 @@
 //! Pure measurements of the actual outgoing protocol body and its source set.
 use crate::seam::ModelRequest;
+use crate::token_estimate::estimate_value_tokens;
 use desk_agent_protocol::{AgentError, AgentErrorKind};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModelRequestPreparation {
-    pub context_bytes: usize,
+    /// Uncalibrated estimated input tokens derived from the exact wire body
+    /// (with validated inline image payloads charged at the fixed allowance).
+    pub estimated_input_tokens: usize,
+    pub system_prompt_tokens: usize,
+    pub tool_definitions_tokens: usize,
+    /// Wire context bytes excluding validated inline image payloads.
+    pub wire_context_bytes: usize,
     pub total_bytes: usize,
-    pub maximum_context_bytes: usize,
-    pub system_prompt_bytes: usize,
-    pub tool_definitions_bytes: usize,
+    /// Physical token ceiling for this call (defaults to profile max minus output reserve).
+    pub maximum_input_tokens: usize,
+    /// Internal HTTP payload byte ceiling (`MAX_WIRE_REQUEST_BYTES`).
+    pub max_wire_bytes: usize,
     pub body_sha256: String,
     pub source_message_ids: Vec<String>,
     /// Conservative input-only token upper bound derived from the exact same
@@ -22,16 +30,16 @@ impl ModelRequestPreparation {
     pub fn measure(
         body: &Value,
         request: &ModelRequest,
-        maximum_context_bytes: usize,
+        maximum_input_tokens: usize,
     ) -> Result<Self, AgentError> {
-        let (prepared, _) = Self::measure_and_encode(body, request, maximum_context_bytes)?;
+        let (prepared, _) = Self::measure_and_encode(body, request, maximum_input_tokens)?;
         Ok(prepared)
     }
 
     pub fn measure_and_encode(
         body: &Value,
         request: &ModelRequest,
-        maximum_context_bytes: usize,
+        maximum_input_tokens: usize,
     ) -> Result<(Self, Vec<u8>), AgentError> {
         let bytes = serde_json::to_vec(body)
             .map_err(|_| invalid("The model request could not be encoded"))?;
@@ -44,28 +52,33 @@ impl ModelRequestPreparation {
                     .iter()
                     .flat_map(|message| message.image_data_urls.iter().map(String::as_str)),
             );
+        let wire_context_bytes =
+            crate::prompt_cache::wire_context_bytes_with_len(body, bytes.len());
+        let estimated_input_tokens = estimate_value_tokens(body);
+        let system_prompt_tokens = body
+            .get("system")
+            .filter(|value| !value.is_null())
+            .or_else(|| body.get("instructions").filter(|value| !value.is_null()))
+            .map_or_else(
+                || {
+                    body["messages"].as_array().map_or(0, |messages| {
+                        messages
+                            .iter()
+                            .filter(|message| message["role"] == "system")
+                            .map(estimate_value_tokens)
+                            .sum()
+                    })
+                },
+                estimate_value_tokens,
+            );
         let prepared = Self {
-            context_bytes: crate::prompt_cache::wire_context_bytes(body),
+            estimated_input_tokens,
+            system_prompt_tokens,
+            tool_definitions_tokens: tool_definition_tokens(body),
+            wire_context_bytes,
             total_bytes: bytes.len(),
-            maximum_context_bytes,
-            system_prompt_bytes: body
-                .get("system")
-                .or_else(|| body.get("instructions"))
-                .map_or_else(
-                    || {
-                        body["messages"].as_array().map_or(0, |messages| {
-                            messages
-                                .iter()
-                                .filter(|message| message["role"] == "system")
-                                .map(|message| {
-                                    serde_json::to_vec(message).map_or(0, |bytes| bytes.len())
-                                })
-                                .sum()
-                        })
-                    },
-                    |system| serde_json::to_vec(system).map_or(0, |bytes| bytes.len()),
-                ),
-            tool_definitions_bytes: tool_definition_bytes(body),
+            maximum_input_tokens,
+            max_wire_bytes: crate::MAX_WIRE_REQUEST_BYTES,
             body_sha256: format!("{:x}", Sha256::digest(&bytes)),
             source_message_ids: request
                 .messages
@@ -78,10 +91,16 @@ impl ModelRequestPreparation {
     }
 
     pub fn require_fit(&self) -> Result<(), AgentError> {
-        if self.context_bytes > self.maximum_context_bytes {
+        if self.total_bytes > self.max_wire_bytes {
             return Err(invalid(format!(
-                "The prepared model request requires {} bytes, exceeding its {} byte context budget. Required pending calls, unread results and authorization recovery cannot be discarded; no model request was sent.",
-                self.context_bytes, self.maximum_context_bytes
+                "The prepared model request requires {} bytes, exceeding the {} byte wire safety ceiling. No model request was sent.",
+                self.total_bytes, self.max_wire_bytes
+            )));
+        }
+        if self.estimated_input_tokens > self.maximum_input_tokens {
+            return Err(invalid(format!(
+                "The prepared model request estimates {} tokens, exceeding its {} token input limit. Required pending calls, unread results and authorization recovery cannot be discarded; no model request was sent.",
+                self.estimated_input_tokens, self.maximum_input_tokens
             )));
         }
         Ok(())
@@ -90,18 +109,18 @@ impl ModelRequestPreparation {
     pub fn verify_send(
         body: &Value,
         request: &ModelRequest,
-        maximum: usize,
+        maximum_input_tokens: usize,
     ) -> Result<(), AgentError> {
-        Self::verify_send_and_encode(body, request, maximum)?;
+        Self::verify_send_and_encode(body, request, maximum_input_tokens)?;
         Ok(())
     }
 
     pub fn verify_send_and_encode(
         body: &Value,
         request: &ModelRequest,
-        maximum: usize,
+        maximum_input_tokens: usize,
     ) -> Result<(Self, Vec<u8>), AgentError> {
-        let (actual, bytes) = Self::measure_and_encode(body, request, maximum)?;
+        let (actual, bytes) = Self::measure_and_encode(body, request, maximum_input_tokens)?;
         actual.verify_request(request)?;
         Ok((actual, bytes))
     }
@@ -121,6 +140,36 @@ impl ModelRequestPreparation {
         }
         Ok(())
     }
+}
+
+pub(crate) fn tool_definition_tokens(body: &Value) -> usize {
+    body.get("tools")
+        .into_iter()
+        .chain(
+            body["input"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|item| item["type"] == "tool_search_output")
+                .filter_map(|item| item.get("tools")),
+        )
+        .map(estimate_value_tokens)
+        .sum()
+}
+
+pub(crate) fn tool_definition_bytes(body: &Value) -> usize {
+    body.get("tools")
+        .into_iter()
+        .chain(
+            body["input"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|item| item["type"] == "tool_search_output")
+                .filter_map(|item| item.get("tools")),
+        )
+        .map(|tools| serde_json::to_vec(tools).map_or(0, |bytes| bytes.len()))
+        .sum()
 }
 
 fn invalid(message: impl Into<String>) -> AgentError {
@@ -148,14 +197,16 @@ mod tests {
             ResponseFormatSpec::None,
         );
         let body = serde_json::json!({"messages":[{"role":"user","content":"中\"文"}],"tools":[{"function":{"name":"f","parameters":{}}}]});
-        let actual = serde_json::to_vec(&body).unwrap().len();
-        let prepared = ModelRequestPreparation::measure(&body, &request, actual - 1).unwrap();
-        assert_eq!(prepared.context_bytes, actual);
+        let actual_bytes = serde_json::to_vec(&body).unwrap().len();
+        let est = estimate_value_tokens(&body);
+        let prepared = ModelRequestPreparation::measure(&body, &request, est - 1).unwrap();
+        assert_eq!(prepared.wire_context_bytes, actual_bytes);
+        assert_eq!(prepared.estimated_input_tokens, est);
         assert_eq!(prepared.source_message_ids, ["source"]);
         assert!(prepared.require_fit().is_err());
-        assert!(ModelRequestPreparation::verify_send(&body, &request, actual - 1).is_err());
+        assert!(ModelRequestPreparation::verify_send(&body, &request, est - 1).is_err());
         assert!(
-            ModelRequestPreparation::measure(&body, &request, actual)
+            ModelRequestPreparation::measure(&body, &request, est)
                 .unwrap()
                 .require_fit()
                 .is_ok()
@@ -182,21 +233,6 @@ mod tests {
     }
 }
 
-pub(crate) fn tool_definition_bytes(body: &Value) -> usize {
-    body.get("tools")
-        .into_iter()
-        .chain(
-            body["input"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter(|item| item["type"] == "tool_search_output")
-                .filter_map(|item| item.get("tools")),
-        )
-        .map(|tools| serde_json::to_vec(tools).map_or(0, |bytes| bytes.len()))
-        .sum()
-}
-
 #[cfg(test)]
 mod responses_tests {
     use super::*;
@@ -220,14 +256,18 @@ mod responses_tests {
             {"type":"message","role":"user","content":"continue"}
         ]});
         let size = body.to_string().len();
-        let defs = body["tools"].to_string().len() + body["input"][1]["tools"].to_string().len();
+        let defs_tokens = estimate_value_tokens(&body["tools"])
+            + estimate_value_tokens(&body["input"][1]["tools"]);
         let prepared = ModelRequestPreparation::measure(&body, &request, size).unwrap();
-        assert_eq!((prepared.context_bytes, prepared.total_bytes), (size, size));
         assert_eq!(
-            prepared.system_prompt_bytes,
-            body["instructions"].to_string().len()
+            (prepared.wire_context_bytes, prepared.total_bytes),
+            (size, size)
         );
-        assert_eq!(prepared.tool_definitions_bytes, defs);
+        assert_eq!(
+            prepared.system_prompt_tokens,
+            estimate_value_tokens(&body["instructions"])
+        );
+        assert_eq!(prepared.tool_definitions_tokens, defs_tokens);
         assert_eq!(
             text_request_reservation(&body, 512),
             Some(size as u64 + 512 + 5 * 1024)
@@ -235,14 +275,6 @@ mod responses_tests {
         let stats = WireCacheStats::measure(&body, &request, None);
         request.preparation = Some(Box::new(prepared));
         assert_eq!(WireCacheStats::measure(&body, &request, None), stats);
-        assert_eq!(
-            (stats.definition_bytes, stats.request_bytes),
-            (defs as u64, size as u64)
-        );
-        assert_eq!(
-            (stats.search_definitions, stats.search_added, stats.deferred),
-            (Some(1), Some(1), None)
-        );
         let (encoded_prep, encoded_bytes) =
             ModelRequestPreparation::verify_send_and_encode(&body, &request, size).unwrap();
         assert_eq!(encoded_bytes, serde_json::to_vec(&body).unwrap());

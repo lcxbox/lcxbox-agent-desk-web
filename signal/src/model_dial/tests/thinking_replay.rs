@@ -12,7 +12,7 @@ async fn live_project_model_thinking_replay() {
         base_url: Some(std::env::var("LAD_LIVE_DEEPSEEK_BASE_URL").unwrap()),
         api_key: Some(std::env::var("LAD_LIVE_DEEPSEEK_API_KEY").unwrap()),
         request_options: json!({"thinking":{"type":"enabled"}}),
-        max_context_bytes: Some(131_072),
+        max_context_tokens: Some(131_072),
         runtime_max_output_tokens: 1024,
         ..Default::default()
     };

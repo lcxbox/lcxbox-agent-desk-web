@@ -186,8 +186,8 @@ it('validates instructions by UTF-8 bytes and preserves unrelated preferences', 
     });
 });
 
-it('saves one limit while preserving the other context limit', async () => {
-    const limits = { summaryMaxOutputTokens: 100, compressionHistoryTargetPercent: 50 };
+it('saves one limit while preserving the other context limits', async () => {
+    const limits = { summaryMaxOutputTokens: 100, compressionHistoryTargetPercent: 50, compressionTriggerPercent: 80 };
     vi.mocked(api.getContextManagement).mockResolvedValue(ok({ revision: 8, ...limits }));
     vi.mocked(api.updateContextManagement).mockResolvedValue(ok({}));
     const key = 'context_management.compression_history_target_percent';
@@ -195,6 +195,11 @@ it('saves one limit while preserving the other context limit', async () => {
     expect(row.value).toBe(50);
     await row.save!(65, confirm);
     expect(api.updateContextManagement).toHaveBeenCalledWith({ expectedRevision: 8, ...limits, compressionHistoryTargetPercent: 65 });
+    const triggerKey = 'context_management.compression_trigger_percent';
+    const triggerRow = (await fields(triggerKey))[triggerKey];
+    expect(triggerRow.value).toBe(80);
+    await triggerRow.save!(75, confirm);
+    expect(api.updateContextManagement).toHaveBeenCalledWith({ expectedRevision: 8, ...limits, compressionTriggerPercent: 75 });
 });
 
 it('limits custom rules and replaces the revisioned list', async () => {

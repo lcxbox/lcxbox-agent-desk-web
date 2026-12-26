@@ -68,7 +68,7 @@ async fn save_search(
         &CapabilityLoadContext {
             registry: ai_agent_provider_registry_ref(),
             inventory: &[],
-            max_context_bytes: 262_144,
+            max_context_tokens: 262_144,
             callable_tools: &[],
             permission_candidates: &[],
             deferred_builtin_tools: &proposal::registry(),

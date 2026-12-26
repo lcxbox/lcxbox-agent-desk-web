@@ -96,7 +96,7 @@ beforeEach(() => {
         wire_protocol: "open_ai_chat_completions",
         model: "gpt-4o-mini",
         base_url: "https://api.example/v1",
-        max_context_bytes: 131072,
+        max_context_tokens: 131072,
         request_options: {},
         output_limit_field: "max_tokens",
         runtime_max_output_tokens: 4096,
@@ -155,19 +155,19 @@ describe("AiModelSettings", () => {
         })
     })
 
-    it("keeps the context byte budget field focused while a value is typed", async () => {
+    it("keeps the context window field focused while a value is typed", async () => {
         render(<AiModelSettings />)
         await waitFor(() => expect(screen.getByDisplayValue("gpt-4o-mini")).toBeInTheDocument())
-        const field = screen.getByLabelText("Local request byte budget (bytes)")
+        const field = screen.getByLabelText("Context window (tokens)")
         field.focus()
         for (const value of ["1", "12", "120", "1200", "12000", "120000"]) {
             fireEvent.change(field, { target: { value } })
-            expect(screen.getByLabelText("Local request byte budget (bytes)")).toBe(field)
+            expect(screen.getByLabelText("Context window (tokens)")).toBe(field)
             expect(document.activeElement).toBe(field)
         }
         fireEvent.click(screen.getAllByText("Save Settings")[0])
         await waitFor(() => expect(h.providerMutateAsync).toHaveBeenCalledOnce())
-        expect(lastProviderPayload().max_context_bytes).toBe(120000)
+        expect(lastProviderPayload().max_context_tokens).toBe(120000)
     })
 
     it("uses saved decimal-string (>2^53) revisions on subsequent saves without losing edits", async () => {
@@ -310,7 +310,7 @@ describe("AiModelSettings", () => {
             request_options: {},
             output_limit_field: "max_tokens",
             runtime_max_output_tokens: 4096,
-            max_context_bytes: 131072,
+            max_context_tokens: 131072,
             response_format: "json_schema",
         }
         h.profilesData = { revision: "7", active_profile_id: profile.id, profiles: [profile] }
@@ -359,7 +359,7 @@ describe("AiModelSettings", () => {
             request_options: {},
             output_limit_field: "max_tokens",
             runtime_max_output_tokens: 4096,
-            max_context_bytes: 131072,
+            max_context_tokens: 131072,
             response_format: "json_schema",
         }
         h.createProfileMutateAsync.mockResolvedValueOnce({
@@ -481,7 +481,7 @@ describe("AiModelSettings", () => {
             request_options: {},
             output_limit_field: "max_tokens",
             runtime_max_output_tokens: 4096,
-            max_context_bytes: 131072,
+            max_context_tokens: 131072,
             response_format: "json_schema",
         }
         h.profilesData = { revision: "1", active_profile_id: null, profiles: [secondaryProfile] }
@@ -575,7 +575,7 @@ describe("AiModelSettings", () => {
             request_options: {},
             output_limit_field: "max_tokens",
             runtime_max_output_tokens: 4096,
-            max_context_bytes: 131072,
+            max_context_tokens: 131072,
             response_format: "json_schema",
         }
         const savedWithKey = {

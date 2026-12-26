@@ -191,7 +191,7 @@ mod tests {
             model: Some("fixture-model".into()),
             api_key: Some("fixture-only".into()),
             wire_protocol: Some(WireProtocol::OpenAiChatCompletions),
-            max_context_bytes: Some(131_072),
+            max_context_tokens: Some(131_072),
             ..Default::default()
         };
         for poll_cancelled in [false, true] {
@@ -279,7 +279,7 @@ mod tests {
             model: Some("fixture".into()),
             api_key: Some("fixture-only".into()),
             wire_protocol: Some(WireProtocol::OpenAiChatCompletions),
-            max_context_bytes: Some(131_072),
+            max_context_tokens: Some(131_072),
             ..Default::default()
         };
         let seam = SignalModelSeam::from_config(&config).unwrap();

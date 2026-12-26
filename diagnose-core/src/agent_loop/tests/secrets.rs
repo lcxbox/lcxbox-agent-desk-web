@@ -127,7 +127,7 @@ async fn only_a_known_secret_in_a_command_script_is_dispatched() {
     projected.prepared_context_cost.0 = None;
     projected.redact_credentials(&crate::redaction::CustomRules::none(), &secrets);
     assert_eq!(
-        user.prepared_context_cost.0.as_ref().unwrap().bytes,
+        user.prepared_context_cost.0.as_ref().unwrap().tokens,
         crate::trim::model_context_cost(&projected)
     );
 }

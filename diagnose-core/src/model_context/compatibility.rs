@@ -186,7 +186,7 @@ mod tests {
     fn durable_overflow_requires_a_checkpoint() {
         let policy = policy("model", 4096);
         let conversation = vec![
-            ChatMessage::text("old", ChatRole::User, "old fact".repeat(600)),
+            ChatMessage::text("old", ChatRole::User, "old fact".repeat(2_400)),
             ChatMessage::text("new", ChatRole::User, "continue"),
         ];
         let state = ModelContextState::default();

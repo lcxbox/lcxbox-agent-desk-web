@@ -7,8 +7,9 @@ use sha2::{Digest, Sha256};
 
 use crate::chat::{ChatMessage, ChatRole};
 use crate::replay::{ReplayDisposition, SourceContextKey};
+use crate::token_estimate::default_input_token_limit;
 use crate::trim::model_context_cost;
-use crate::{MAX_MODEL_CONTEXT_BYTES, MIN_MODEL_CONTEXT_BYTES};
+use crate::{MAX_MODEL_CONTEXT_TOKENS, MIN_MODEL_CONTEXT_TOKENS};
 
 mod checkpoint;
 
@@ -23,21 +24,30 @@ pub const CONTEXT_STRATEGY_SCHEMA_VERSION: u16 = 1;
 pub const PLATFORM_CONTEXT_POLICY_SCHEMA_VERSION: u32 = 2;
 pub const DEFAULT_SUMMARY_MAX_OUTPUT_TOKENS: u32 = 16 * 1024;
 pub const DEFAULT_COMPRESSION_HISTORY_TARGET_PERCENT: u8 = 50;
+pub const DEFAULT_COMPRESSION_TRIGGER_PERCENT: u8 = 80;
+pub const MIN_COMPRESSION_TRIGGER_PERCENT: u8 = 50;
+pub const MAX_COMPRESSION_TRIGGER_PERCENT: u8 = 95;
 
 pub const fn default_compression_history_target_percent() -> u8 {
     DEFAULT_COMPRESSION_HISTORY_TARGET_PERCENT
+}
+
+pub const fn default_compression_trigger_percent() -> u8 {
+    DEFAULT_COMPRESSION_TRIGGER_PERCENT
 }
 
 /// Request-local planning options, deliberately absent from checkpoint provenance.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ContextPlanningOptions {
     pub compression_history_target_percent: u8,
+    pub compression_trigger_percent: u8,
 }
 
 impl Default for ContextPlanningOptions {
     fn default() -> Self {
         Self {
             compression_history_target_percent: DEFAULT_COMPRESSION_HISTORY_TARGET_PERCENT,
+            compression_trigger_percent: DEFAULT_COMPRESSION_TRIGGER_PERCENT,
         }
     }
 }
@@ -47,10 +57,15 @@ impl ContextPlanningOptions {
         if !(1..=99).contains(&self.compression_history_target_percent) {
             return Err(ModelContextError::InvalidBudget(0));
         }
+        if !(MIN_COMPRESSION_TRIGGER_PERCENT..=MAX_COMPRESSION_TRIGGER_PERCENT)
+            .contains(&self.compression_trigger_percent)
+        {
+            return Err(ModelContextError::InvalidBudget(0));
+        }
         Ok(self)
     }
 
-    pub fn history_target_bytes(self, budget: usize) -> usize {
+    pub fn history_target_tokens(self, budget: usize) -> usize {
         budget / 100 * usize::from(self.compression_history_target_percent)
             + budget % 100 * usize::from(self.compression_history_target_percent) / 100
     }
@@ -67,6 +82,8 @@ pub struct PlatformContextPolicy {
     pub summary_max_output_tokens: u32,
     #[serde(default = "default_compression_history_target_percent")]
     pub compression_history_target_percent: u8,
+    #[serde(default = "default_compression_trigger_percent")]
+    pub compression_trigger_percent: u8,
 }
 
 impl Default for PlatformContextPolicy {
@@ -76,6 +93,7 @@ impl Default for PlatformContextPolicy {
             revision: 0,
             summary_max_output_tokens: DEFAULT_SUMMARY_MAX_OUTPUT_TOKENS,
             compression_history_target_percent: DEFAULT_COMPRESSION_HISTORY_TARGET_PERCENT,
+            compression_trigger_percent: DEFAULT_COMPRESSION_TRIGGER_PERCENT,
         }
     }
 }
@@ -91,6 +109,11 @@ impl PlatformContextPolicy {
         if !(1..=99).contains(&self.compression_history_target_percent) {
             return Err("compression history target must be between 1 and 99 percent");
         }
+        if !(MIN_COMPRESSION_TRIGGER_PERCENT..=MAX_COMPRESSION_TRIGGER_PERCENT)
+            .contains(&self.compression_trigger_percent)
+        {
+            return Err("compression trigger percent must be between 50 and 95");
+        }
         Ok(())
     }
 
@@ -98,6 +121,7 @@ impl PlatformContextPolicy {
         &self,
         summary_max_output_tokens: u32,
         compression_history_target_percent: u8,
+        compression_trigger_percent: u8,
     ) -> Result<Self, &'static str> {
         self.validate()?;
         if summary_max_output_tokens == 0 {
@@ -108,6 +132,7 @@ impl PlatformContextPolicy {
             revision: self.revision.checked_add(1).ok_or("revision overflow")?,
             summary_max_output_tokens,
             compression_history_target_percent,
+            compression_trigger_percent,
         };
         candidate.validate()?;
         Ok(candidate)
@@ -116,6 +141,7 @@ impl PlatformContextPolicy {
     pub fn planning_options(&self) -> ContextPlanningOptions {
         ContextPlanningOptions {
             compression_history_target_percent: self.compression_history_target_percent,
+            compression_trigger_percent: self.compression_trigger_percent,
         }
     }
 
@@ -123,12 +149,13 @@ impl PlatformContextPolicy {
         &self,
         source: SourceContextKey,
         profile_revision: i64,
-        budget: usize,
+        max_context_tokens: usize,
     ) -> Result<PinnedContextPolicy, ModelContextError> {
         self.validate()
             .map_err(|_| ModelContextError::UnsupportedStrategy)?;
-        let mut policy = PinnedContextPolicy::new(source, profile_revision, budget)?;
+        let mut policy = PinnedContextPolicy::new(source, profile_revision, max_context_tokens)?;
         policy.summary_max_output_tokens = self.summary_max_output_tokens;
+        policy.compression_trigger_percent = self.compression_trigger_percent;
         policy.platform_context_policy_revision = self.revision;
         Ok(policy)
     }
@@ -150,7 +177,8 @@ impl ContextPolicyKey {
             policy.profile_revision.to_string(),
             policy.reasoning_contract.as_str().to_string(),
             policy.anthropic_prefix_binding.to_string(),
-            policy.max_context_bytes.to_string(),
+            policy.max_context_tokens.to_string(),
+            policy.compression_trigger_percent.to_string(),
             policy.summary_max_output_tokens.to_string(),
             policy.platform_context_policy_revision.to_string(),
             policy.context_strategy_schema_version.to_string(),
@@ -187,27 +215,38 @@ pub struct PinnedContextPolicy {
     pub wire_protocol: Option<crate::model_profile::WireProtocol>,
     pub source_context_key: SourceContextKey,
     pub profile_revision: i64,
-    pub max_context_bytes: usize,
-    /// Bytes reserved for the per-step system prompt, API tool specifications
-    /// and request framing. This is ephemeral and deliberately excluded from
-    /// the persisted policy key.
-    pub request_overhead_bytes: usize,
+    pub max_context_tokens: usize,
+    #[serde(default = "default_compression_trigger_percent")]
+    pub compression_trigger_percent: u8,
+    #[serde(default = "default_runtime_max_output_tokens")]
+    pub runtime_max_output_tokens: i64,
+    /// Ephemeral cap applied during a single bounded HTTP 400 fallback retry.
+    /// Deliberately excluded from `ContextPolicyKey::derive` and persistence.
+    #[serde(skip)]
+    pub ephemeral_input_limit_tokens: Option<usize>,
+    /// Tokens reserved for the per-step system prompt, API tool specifications
+    /// and request framing. Ephemeral and excluded from the persisted policy key.
+    pub request_overhead_tokens: usize,
     pub summary_max_output_tokens: u32,
     pub platform_context_policy_revision: u64,
     pub context_strategy_schema_version: u16,
+}
+
+const fn default_runtime_max_output_tokens() -> i64 {
+    crate::model_profile::DEFAULT_RUNTIME_MAX_OUTPUT_TOKENS
 }
 
 impl PinnedContextPolicy {
     pub fn new(
         source_context_key: SourceContextKey,
         profile_revision: i64,
-        max_context_bytes: usize,
+        max_context_tokens: usize,
     ) -> Result<Self, ModelContextError> {
         if profile_revision < 1 {
             return Err(ModelContextError::InvalidProfileRevision(profile_revision));
         }
-        if !(MIN_MODEL_CONTEXT_BYTES..=MAX_MODEL_CONTEXT_BYTES).contains(&max_context_bytes) {
-            return Err(ModelContextError::InvalidBudget(max_context_bytes));
+        if !(MIN_MODEL_CONTEXT_TOKENS..=MAX_MODEL_CONTEXT_TOKENS).contains(&max_context_tokens) {
+            return Err(ModelContextError::InvalidBudget(max_context_tokens));
         }
         Ok(Self {
             preserve_history: false,
@@ -217,8 +256,11 @@ impl PinnedContextPolicy {
             wire_protocol: None,
             source_context_key,
             profile_revision,
-            max_context_bytes,
-            request_overhead_bytes: 0,
+            max_context_tokens,
+            compression_trigger_percent: DEFAULT_COMPRESSION_TRIGGER_PERCENT,
+            runtime_max_output_tokens: crate::model_profile::DEFAULT_RUNTIME_MAX_OUTPUT_TOKENS,
+            ephemeral_input_limit_tokens: None,
+            request_overhead_tokens: 0,
             summary_max_output_tokens: DEFAULT_SUMMARY_MAX_OUTPUT_TOKENS,
             platform_context_policy_revision: 1,
             context_strategy_schema_version: CONTEXT_STRATEGY_SCHEMA_VERSION,
@@ -228,10 +270,10 @@ impl PinnedContextPolicy {
     pub fn checkpoint_summary(
         source_context_key: SourceContextKey,
         profile_revision: i64,
-        max_context_bytes: usize,
+        max_context_tokens: usize,
         platform_context_policy_revision: u64,
     ) -> Result<Self, ModelContextError> {
-        let mut policy = Self::new(source_context_key, profile_revision, max_context_bytes)?;
+        let mut policy = Self::new(source_context_key, profile_revision, max_context_tokens)?;
         policy.platform_context_policy_revision = platform_context_policy_revision;
         Ok(policy)
     }
@@ -242,6 +284,23 @@ impl PinnedContextPolicy {
     ) -> Self {
         self.reasoning_contract = profile.reasoning_contract;
         self.anthropic_prefix_binding = profile.anthropic_prefix_binding;
+        self.runtime_max_output_tokens = profile.runtime_max_output_tokens;
+        self
+    }
+
+    pub fn with_compression_trigger_percent(
+        mut self,
+        percent: u8,
+    ) -> Result<Self, ModelContextError> {
+        if !(MIN_COMPRESSION_TRIGGER_PERCENT..=MAX_COMPRESSION_TRIGGER_PERCENT).contains(&percent) {
+            return Err(ModelContextError::InvalidBudget(0));
+        }
+        self.compression_trigger_percent = percent;
+        Ok(self)
+    }
+
+    pub fn with_ephemeral_input_limit_tokens(mut self, cap: Option<usize>) -> Self {
+        self.ephemeral_input_limit_tokens = cap;
         self
     }
 
@@ -249,24 +308,54 @@ impl PinnedContextPolicy {
         ContextPolicyKey::derive(self)
     }
 
-    pub const fn low_watermark_bytes(&self) -> usize {
-        let budget = self.history_context_bytes();
+    /// Input token trigger ceiling before applying any ephemeral 400 fallback cap.
+    pub const fn base_input_limit_tokens(&self) -> usize {
+        let trigger_cap = self.max_context_tokens / 100
+            * (self.compression_trigger_percent as usize)
+            + self.max_context_tokens % 100 * (self.compression_trigger_percent as usize) / 100;
+        let output_cap =
+            default_input_token_limit(self.max_context_tokens, self.runtime_max_output_tokens);
+        let limit = if trigger_cap < output_cap {
+            trigger_cap
+        } else {
+            output_cap
+        };
+        if limit == 0 { 1 } else { limit }
+    }
+
+    /// Effective input token ceiling including any ephemeral 400 fallback cap.
+    pub const fn effective_input_limit_tokens(&self) -> usize {
+        let base = self.base_input_limit_tokens();
+        match self.ephemeral_input_limit_tokens {
+            Some(cap) if cap < base => {
+                if cap == 0 {
+                    1
+                } else {
+                    cap
+                }
+            }
+            _ => base,
+        }
+    }
+
+    pub const fn low_watermark_tokens(&self) -> usize {
+        let budget = self.history_context_tokens();
         budget - budget / 4
     }
 
-    pub const fn history_context_bytes(&self) -> usize {
-        self.max_context_bytes
-            .saturating_sub(self.request_overhead_bytes)
+    pub const fn history_context_tokens(&self) -> usize {
+        self.effective_input_limit_tokens()
+            .saturating_sub(self.request_overhead_tokens)
     }
 
-    pub fn with_request_overhead_bytes(
+    pub fn with_request_overhead_tokens(
         mut self,
-        request_overhead_bytes: usize,
+        request_overhead_tokens: usize,
     ) -> Result<Self, ModelContextError> {
-        self.request_overhead_bytes = request_overhead_bytes;
-        if self.history_context_bytes() == 0 {
+        self.request_overhead_tokens = request_overhead_tokens;
+        if self.history_context_tokens() == 0 {
             return Err(ModelContextError::InvalidBudget(
-                self.history_context_bytes(),
+                self.history_context_tokens(),
             ));
         }
         Ok(self)
@@ -816,15 +905,20 @@ mod tests {
     fn compression_targets_are_global_defaults_and_bounded_without_mutating_checkpoints() {
         let initial = PlatformContextPolicy::default();
         assert_eq!(initial.compression_history_target_percent, 50);
+        assert_eq!(initial.compression_trigger_percent, 80);
         for target in [0, 100, 255] {
-            assert!(initial.candidate(16384, target).is_err());
+            assert!(initial.candidate(16384, target, 80).is_err());
+        }
+        for trigger in [0, 49, 96, 100] {
+            assert!(initial.candidate(16384, 50, trigger).is_err());
         }
         for target in [1, 50, 99] {
-            let saved = initial.candidate(16384, target).unwrap();
+            let saved = initial.candidate(16384, target, 75).unwrap();
             assert_eq!(
                 saved.planning_options().compression_history_target_percent,
                 target
             );
+            assert_eq!(saved.planning_options().compression_trigger_percent, 75);
             assert_eq!(saved.revision, initial.revision + 1);
         }
         let mut value = serde_json::to_value(&initial).unwrap();
@@ -832,10 +926,23 @@ mod tests {
             .as_object_mut()
             .unwrap()
             .remove("compression_history_target_percent");
+        value
+            .as_object_mut()
+            .unwrap()
+            .remove("compression_trigger_percent");
         assert_eq!(
             serde_json::from_value::<PlatformContextPolicy>(value).unwrap(),
             initial
         );
+    }
+
+    #[test]
+    fn ephemeral_input_limit_does_not_change_policy_key() {
+        let base = PinnedContextPolicy::new(source("same"), 1, 128_000).unwrap();
+        let capped = base.clone().with_ephemeral_input_limit_tokens(Some(64_000));
+        assert_eq!(base.key(), capped.key());
+        assert_eq!(capped.effective_input_limit_tokens(), 64_000);
+        assert_eq!(base.effective_input_limit_tokens(), 102_400);
     }
 
     #[test]
@@ -875,16 +982,24 @@ mod tests {
 
     #[test]
     fn per_step_request_overhead_reduces_history_without_changing_policy_identity() {
-        let base = policy("overhead", MIN_MODEL_CONTEXT_BYTES * 2);
+        let base = policy("overhead", MIN_MODEL_CONTEXT_TOKENS * 2);
         let key = base.key();
         let reserved = base
             .clone()
-            .with_request_overhead_bytes(MIN_MODEL_CONTEXT_BYTES)
+            .with_request_overhead_tokens(MIN_MODEL_CONTEXT_TOKENS)
             .unwrap();
         assert_eq!(reserved.key(), key);
-        assert_eq!(reserved.history_context_bytes(), MIN_MODEL_CONTEXT_BYTES);
+        assert_eq!(
+            reserved.history_context_tokens(),
+            reserved
+                .effective_input_limit_tokens()
+                .saturating_sub(MIN_MODEL_CONTEXT_TOKENS)
+        );
 
-        let conversation = vec![user("old", MIN_MODEL_CONTEXT_BYTES), user("new", 512)];
+        let conversation = vec![
+            user("old", MIN_MODEL_CONTEXT_TOKENS * 4),
+            user("new", 512 * 4),
+        ];
         let state = ModelContextState::default();
         let plan = plan_model_context(&conversation, &state, &reserved, 1);
         assert!(!matches!(plan, Ok(ContextBuildPlan::Ready(_))));
@@ -893,11 +1008,11 @@ mod tests {
 
     #[test]
     fn pressure_never_advances_floor_without_a_checkpoint() {
-        let policy = policy("same", MIN_MODEL_CONTEXT_BYTES * 6);
+        let policy = policy("same", MIN_MODEL_CONTEXT_TOKENS * 6);
         let state = ModelContextState::default();
         let conversation = vec![
-            user("old", MIN_MODEL_CONTEXT_BYTES * 4),
-            user("new", MIN_MODEL_CONTEXT_BYTES * 3),
+            user("old", MIN_MODEL_CONTEXT_TOKENS * 16),
+            user("new", MIN_MODEL_CONTEXT_TOKENS * 12),
         ];
         assert!(matches!(
             plan_model_context(&conversation, &state, &policy, 1),
@@ -918,7 +1033,7 @@ mod tests {
         let conversation = vec![user("u1", 10)];
         let mut state = ModelContextState::default();
         for revision in 1..=9 {
-            let mut policy = policy("same", MIN_MODEL_CONTEXT_BYTES);
+            let mut policy = policy("same", MIN_MODEL_CONTEXT_TOKENS);
             policy.profile_revision = revision;
             let ContextBuildPlan::Ready(ready) =
                 plan_model_context(&conversation, &state, &policy, revision).unwrap()
@@ -946,37 +1061,37 @@ mod tests {
         );
         assert_eq!(platform.revision, 0);
         let zero =
-            PinnedContextPolicy::checkpoint_summary(source("same"), 1, MIN_MODEL_CONTEXT_BYTES, 0)
+            PinnedContextPolicy::checkpoint_summary(source("same"), 1, MIN_MODEL_CONTEXT_TOKENS, 0)
                 .unwrap();
         let one =
-            PinnedContextPolicy::checkpoint_summary(source("same"), 1, MIN_MODEL_CONTEXT_BYTES, 1)
+            PinnedContextPolicy::checkpoint_summary(source("same"), 1, MIN_MODEL_CONTEXT_TOKENS, 1)
                 .unwrap();
         assert_ne!(zero.key(), one.key());
         let larger = PlatformContextPolicy::default()
-            .candidate(32768, 50)
+            .candidate(32768, 50, 80)
             .unwrap();
         let frozen = larger
-            .pin(source("same"), 1, MIN_MODEL_CONTEXT_BYTES)
+            .pin(source("same"), 1, MIN_MODEL_CONTEXT_TOKENS)
             .unwrap();
         assert_eq!(frozen.summary_max_output_tokens, 32768);
         assert_ne!(frozen.key(), one.key());
-        assert!(larger.candidate(0, 50).is_err());
-        let window = platform.candidate(4096, 50).unwrap();
+        assert!(larger.candidate(0, 50, 80).is_err());
+        let window = platform.candidate(4096, 50, 80).unwrap();
         assert_eq!(window.revision, 1);
         let pinned = window
-            .pin(source("same"), 1, MIN_MODEL_CONTEXT_BYTES)
+            .pin(source("same"), 1, MIN_MODEL_CONTEXT_TOKENS)
             .unwrap();
         assert_ne!(pinned.key(), zero.key());
         let mut invalid = platform.clone();
         invalid.schema_version += 1;
         assert!(
             invalid
-                .pin(source("same"), 1, MIN_MODEL_CONTEXT_BYTES)
+                .pin(source("same"), 1, MIN_MODEL_CONTEXT_TOKENS)
                 .is_err()
         );
         invalid = platform;
         invalid.revision = u64::MAX;
-        assert!(invalid.candidate(4096, 50).is_err());
+        assert!(invalid.candidate(4096, 50, 80).is_err());
     }
 
     #[test]

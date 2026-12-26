@@ -135,7 +135,7 @@ async fn scenario(stack_bytes: usize) {
             model: Some("upload-model".into()),
             base_url: Some(format!("http://{addr}/v1")),
             api_key: Some("test-only-key".into()),
-            max_context_bytes: Some(131_072),
+            max_context_tokens: Some(131_072),
             ..Default::default()
         },
     )

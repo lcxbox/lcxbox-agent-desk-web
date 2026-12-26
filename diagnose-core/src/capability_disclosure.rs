@@ -25,8 +25,8 @@ pub const LOAD_CAPABILITY_DETAILS_TOOL_NAME: &str = "describe_tools";
 /// room while making registry growth fail loudly rather than silently hiding a
 /// capability.
 pub const MAX_CAPABILITY_INDEX_BYTES: usize = 8 * 1024;
-pub const MAX_LOADED_CAPABILITY_DETAIL_BYTES: usize = 32 * 1024;
-pub const MAX_ADVERTISED_PROVIDER_TOOL_BYTES: usize = 128 * 1024;
+pub const MAX_LOADED_CAPABILITY_DETAIL_TOKENS: usize = 8 * 1024;
+pub const MAX_ADVERTISED_PROVIDER_TOOL_TOKENS: usize = 32 * 1024;
 pub const DETAIL_CONTEXT_RATIO_DENOMINATOR: usize = 4;
 pub const PROACTIVE_ADVERTISED_CONTEXT_RATIO_DENOMINATOR: usize = 8;
 
@@ -141,7 +141,7 @@ impl CapabilityDisclosureState {
         authorized: &[String],
         extra_recent_names: &[&str],
         pin_loaded: bool,
-        max_context_bytes: usize,
+        max_context_tokens: usize,
     ) -> Result<DefinitionSelection, CapabilityDisclosureError> {
         use sha2::{Digest, Sha256};
         let mut schemas = available.iter().map(|tool| &tool.spec).collect::<Vec<_>>();
@@ -149,7 +149,7 @@ impl CapabilityDisclosureState {
         let fingerprint = format!(
             "{:x}",
             Sha256::digest(
-                serde_json::to_vec(&(schemas, max_context_bytes))
+                serde_json::to_vec(&(schemas, max_context_tokens))
                     .expect("tool definitions serialize")
             )
         );
@@ -194,22 +194,22 @@ impl CapabilityDisclosureState {
                 tool.name(),
             )
         });
-        let pin_maximum = MAX_ADVERTISED_PROVIDER_TOOL_BYTES
-            .min(max_context_bytes / DETAIL_CONTEXT_RATIO_DENOMINATOR);
-        let proactive_maximum = MAX_ADVERTISED_PROVIDER_TOOL_BYTES
-            .min(max_context_bytes / PROACTIVE_ADVERTISED_CONTEXT_RATIO_DENOMINATOR);
+        let pin_maximum = MAX_ADVERTISED_PROVIDER_TOOL_TOKENS
+            .min(max_context_tokens / DETAIL_CONTEXT_RATIO_DENOMINATOR);
+        let proactive_maximum = MAX_ADVERTISED_PROVIDER_TOOL_TOKENS
+            .min(max_context_tokens / PROACTIVE_ADVERTISED_CONTEXT_RATIO_DENOMINATOR);
         let mut selected = candidates
             .iter()
             .filter(|tool| pins.iter().any(|name| name == tool.name()))
             .copied()
             .collect::<Vec<_>>();
-        let mut budget = AdvertisedBytes::measure(selected.iter().copied(), pin_maximum)?;
+        let mut budget = AdvertisedTokens::measure(selected.iter().copied(), pin_maximum)?;
         let mut budget_omitted = BTreeSet::new();
         for tool in candidates {
             if named(&pins, tool) {
                 continue;
             }
-            if budget.0 <= proactive_maximum && budget.add(tool, proactive_maximum).is_ok() {
+            if budget.tokens() <= proactive_maximum && budget.add(tool, proactive_maximum).is_ok() {
                 selected.push(tool);
             } else {
                 budget_omitted.insert(tool.name().to_owned());
@@ -600,30 +600,37 @@ fn detail_entries(
         .collect()
 }
 
-fn detail_budget(max_context_bytes: usize) -> usize {
-    MAX_LOADED_CAPABILITY_DETAIL_BYTES.min(max_context_bytes / DETAIL_CONTEXT_RATIO_DENOMINATOR)
+fn detail_budget(max_context_tokens: usize) -> usize {
+    MAX_LOADED_CAPABILITY_DETAIL_TOKENS.min(max_context_tokens / DETAIL_CONTEXT_RATIO_DENOMINATOR)
 }
 
-/// Exact length of the projected JSON array. Trial admission never clones the
-/// already accepted prefix, and a rejected candidate leaves the count intact.
-struct AdvertisedBytes(usize);
+/// Exact token estimate of the projected JSON array. Trial admission never
+/// clones or allocates a serialized buffer for the accepted prefix, and a
+/// rejected candidate leaves the byte counts intact.
+struct AdvertisedTokens(crate::token_estimate::TokenCountWriter);
 
-impl AdvertisedBytes {
+impl AdvertisedTokens {
+    fn tokens(&self) -> usize {
+        self.0.finish()
+    }
+
     fn measure<'a>(
         tools: impl IntoIterator<Item = &'a RegisteredTool>,
         maximum: usize,
     ) -> Result<Self, CapabilityDisclosureError> {
-        let mut bytes = Self(2);
+        let counts = crate::token_estimate::TokenCountWriter {
+            ascii_bytes: 2, // `[]`
+            ..Default::default()
+        };
+        let mut total = Self(counts);
         for tool in tools {
-            bytes.add(tool, maximum)?;
+            total.add(tool, maximum)?;
         }
-        if bytes.0 > maximum {
-            return Err(CapabilityDisclosureError::AdvertisedToolsTooLarge {
-                actual: bytes.0,
-                maximum,
-            });
+        let actual = total.tokens();
+        if actual > maximum {
+            return Err(CapabilityDisclosureError::AdvertisedToolsTooLarge { actual, maximum });
         }
-        Ok(bytes)
+        Ok(total)
     }
 
     fn add(
@@ -633,15 +640,21 @@ impl AdvertisedBytes {
     ) -> Result<(), CapabilityDisclosureError> {
         let mut spec = tool.spec.clone();
         crate::ui_model_ids::project_advertised_tool(&mut spec);
-        let length = serde_json::to_vec(&spec).map_or(usize::MAX, |bytes| bytes.len());
-        let actual = self
-            .0
-            .saturating_add(usize::from(self.0 > 2))
-            .saturating_add(length);
+        let mut next = self.0;
+        if next.ascii_bytes > 2 || next.non_ascii_bytes > 0 {
+            next.ascii_bytes = next.ascii_bytes.saturating_add(1);
+        }
+        serde_json::to_writer(&mut next, &spec).map_err(|_| {
+            CapabilityDisclosureError::AdvertisedToolsTooLarge {
+                actual: usize::MAX,
+                maximum,
+            }
+        })?;
+        let actual = next.finish();
         if actual > maximum {
             return Err(CapabilityDisclosureError::AdvertisedToolsTooLarge { actual, maximum });
         }
-        self.0 = actual;
+        self.0 = next;
         Ok(())
     }
 }
@@ -652,9 +665,9 @@ pub fn select_advertised_tools(
     tools: &[RegisteredTool],
     focus: &[String],
     required: &[String],
-    max_context_bytes: usize,
+    max_context_tokens: usize,
 ) -> Result<Vec<String>, CapabilityDisclosureError> {
-    select_advertised_tools_with_extra(tools, focus, required, &[], max_context_bytes)
+    select_advertised_tools_with_extra(tools, focus, required, &[], max_context_tokens)
 }
 
 fn select_advertised_tools_with_extra(
@@ -662,15 +675,15 @@ fn select_advertised_tools_with_extra(
     focus: &[String],
     required: &[String],
     extra_pinned: &[&RegisteredTool],
-    max_context_bytes: usize,
+    max_context_tokens: usize,
 ) -> Result<Vec<String>, CapabilityDisclosureError> {
-    let maximum = MAX_ADVERTISED_PROVIDER_TOOL_BYTES
-        .min(max_context_bytes / DETAIL_CONTEXT_RATIO_DENOMINATOR);
+    let maximum = MAX_ADVERTISED_PROVIDER_TOOL_TOKENS
+        .min(max_context_tokens / DETAIL_CONTEXT_RATIO_DENOMINATOR);
     let mut selected = tools
         .iter()
         .filter(|t| required.iter().any(|n| n == t.name()))
         .collect::<Vec<_>>();
-    let mut budget = AdvertisedBytes::measure(
+    let mut budget = AdvertisedTokens::measure(
         selected.iter().copied().chain(extra_pinned.iter().copied()),
         maximum,
     )?;
@@ -705,7 +718,7 @@ pub fn project_capability_disclosure(
     deferred_builtin_tools: &[RegisteredTool],
     required_pins: &[String],
     state: &CapabilityDisclosureState,
-    max_context_bytes: usize,
+    max_context_tokens: usize,
 ) -> Result<CapabilityDisclosureProjection, CapabilityDisclosureError> {
     project_loaded_candidate(
         registry,
@@ -715,7 +728,7 @@ pub fn project_capability_disclosure(
         deferred_builtin_tools,
         required_pins,
         state,
-        max_context_bytes,
+        max_context_tokens,
         None,
     )
 }
@@ -729,7 +742,7 @@ fn project_loaded_candidate(
     deferred_builtin_tools: &[RegisteredTool],
     required_pins: &[String],
     state: &CapabilityDisclosureState,
-    max_context_bytes: usize,
+    max_context_tokens: usize,
     entry: Option<bool>,
 ) -> Result<CapabilityDisclosureProjection, CapabilityDisclosureError> {
     let loaded = canonical_names(
@@ -756,7 +769,7 @@ fn project_loaded_candidate(
         &loaded,
         &pins,
         &loaded_or_pinned_builtins,
-        max_context_bytes,
+        max_context_tokens,
     )?;
     let mut advertised: BTreeSet<_> = active_working_set.iter().map(String::as_str).collect();
     if entry.is_some() {
@@ -771,7 +784,7 @@ fn project_loaded_candidate(
         deferred_builtin_tools,
         state,
         &advertised,
-        max_context_bytes,
+        max_context_tokens,
         entry.unwrap_or(false),
     )
 }
@@ -786,7 +799,7 @@ pub(crate) fn project_advertised(
     deferred_builtin_tools: &[RegisteredTool],
     state: &CapabilityDisclosureState,
     advertised: &BTreeSet<&str>,
-    max_context_bytes: usize,
+    max_context_tokens: usize,
     search: bool,
 ) -> Result<CapabilityDisclosureProjection, CapabilityDisclosureError> {
     let loaded = canonical_names(
@@ -821,10 +834,11 @@ pub(crate) fn project_advertised(
             serde_json::to_string(&details).expect("capability details are serializable")
         )
     };
-    let maximum = detail_budget(max_context_bytes);
-    if detail_prompt.len() > maximum {
+    let maximum = detail_budget(max_context_tokens);
+    let detail_tokens = crate::token_estimate::estimate_text_tokens(&detail_prompt);
+    if detail_tokens > maximum {
         return Err(CapabilityDisclosureError::DetailTooLarge {
-            actual: detail_prompt.len(),
+            actual: detail_tokens,
             maximum,
         });
     }
@@ -873,7 +887,7 @@ pub fn capability_discovery_tool_registry() -> Vec<RegisteredTool> {
 pub struct CapabilityLoadContext<'a> {
     pub registry: &'a ProviderRegistry,
     pub inventory: &'a [CapabilityAvailability],
-    pub max_context_bytes: usize,
+    pub max_context_tokens: usize,
     pub callable_tools: &'a [RegisteredTool],
     pub permission_candidates: &'a [RegisteredTool],
     pub deferred_builtin_tools: &'a [RegisteredTool],
@@ -985,7 +999,7 @@ pub(crate) fn apply_offered_load(
         context.deferred_builtin_tools,
         &[],
         &candidate,
-        context.max_context_bytes,
+        context.max_context_tokens,
         Some(budget.as_ref().is_some_and(|b| b.search)),
     )
     .map_err(|error| load_error(error, state, input_revision))?;
@@ -1098,7 +1112,7 @@ mod tests {
         assert_eq!(before, state);
     }
 
-    fn advertised_bytes(tools: &[&RegisteredTool]) -> usize {
+    fn advertised_tokens(tools: &[&RegisteredTool]) -> usize {
         let specs = tools
             .iter()
             .map(|tool| {
@@ -1107,7 +1121,7 @@ mod tests {
                 spec
             })
             .collect::<Vec<_>>();
-        serde_json::to_vec(&specs).unwrap().len()
+        crate::token_estimate::estimate_serialized_tokens(&specs).unwrap()
     }
 
     #[test]
@@ -1119,13 +1133,13 @@ mod tests {
             .registered_tool();
         let mut larger = file.clone();
         larger.spec.description = "中文😀".repeat(512);
-        let limit = advertised_bytes(&[&file, &file]);
-        let mut budget = AdvertisedBytes::measure([&file], limit).unwrap();
+        let limit = advertised_tokens(&[&file, &file]);
+        let mut budget = AdvertisedTokens::measure([&file], limit).unwrap();
         assert!(budget.add(&larger, limit).is_err());
         budget.add(&file, limit).unwrap();
-        assert_eq!(budget.0, limit);
+        assert_eq!(budget.tokens(), limit);
         assert!(budget.add(&file, limit).is_err());
-        assert_eq!(budget.0, limit);
+        assert_eq!(budget.tokens(), limit);
     }
 
     #[test]
@@ -1161,10 +1175,10 @@ mod tests {
                 details[0]["input_schema"], wire.tools[0].parameters_schema,
                 "{name}"
             );
-            let size = serde_json::to_vec(&wire.tools).unwrap().len();
-            assert!(AdvertisedBytes::measure([&tool], size).is_ok());
+            let size = crate::token_estimate::estimate_serialized_tokens(&wire.tools).unwrap();
+            assert!(AdvertisedTokens::measure([&tool], size).is_ok());
             assert!(
-                matches!(AdvertisedBytes::measure([&tool],size-1), Err(CapabilityDisclosureError::AdvertisedToolsTooLarge{actual,..}) if actual==size)
+                matches!(AdvertisedTokens::measure([&tool],size-1), Err(CapabilityDisclosureError::AdvertisedToolsTooLarge{actual,..}) if actual==size)
             );
         }
     }
@@ -1180,12 +1194,12 @@ mod tests {
             crate::seam::ModelRequest::text_only(vec![], crate::prompt::ResponseFormatSpec::None);
         request.tools.push(tool.spec.clone());
         let wire = crate::ui_model_ids::project_request(&request);
-        let size = serde_json::to_vec(&wire.tools).unwrap().len();
+        let size = crate::token_estimate::estimate_serialized_tokens(&wire.tools).unwrap();
         assert!(!crate::request_devices::has_target_selector(&wire.tools[0]));
         assert!(crate::request_devices::has_target_selector(&tool.spec));
-        assert!(AdvertisedBytes::measure([&tool], size).is_ok());
+        assert!(AdvertisedTokens::measure([&tool], size).is_ok());
         assert!(matches!(
-            AdvertisedBytes::measure([&tool], size - 1),
+            AdvertisedTokens::measure([&tool], size - 1),
             Err(CapabilityDisclosureError::AdvertisedToolsTooLarge { actual, .. }) if actual == size
         ));
     }
@@ -1199,7 +1213,7 @@ mod tests {
             .map(|tool| tool.name().to_string())
             .collect::<Vec<_>>();
         let authorized = callable[3..].to_vec();
-        let budget = advertised_bytes(&[&offered[3], &offered[4]]);
+        let budget = advertised_tokens(&[&offered[3], &offered[4]]);
         let mut state = CapabilityDisclosureState::default();
         let selected = state
             .select_definitions(
@@ -1258,7 +1272,7 @@ mod tests {
     fn loaded_tools_never_displace_a_released_call() {
         let (_, _, tools) = every_capability_ready();
         let released = vec![tools[0].name().to_string()];
-        let budget = advertised_bytes(&[&tools[0]]) * DETAIL_CONTEXT_RATIO_DENOMINATOR;
+        let budget = advertised_tokens(&[&tools[0]]) * DETAIL_CONTEXT_RATIO_DENOMINATOR;
         let mut state = CapabilityDisclosureState {
             loaded_tool_names: vec![tools[1].name().into(), tools[2].name().into()],
             ..Default::default()
@@ -1450,7 +1464,7 @@ mod tests {
             &CapabilityLoadContext {
                 registry: &registry,
                 inventory: &inventory,
-                max_context_bytes: 131_072,
+                max_context_tokens: 131_072,
                 callable_tools: &callable,
                 permission_candidates: &[],
                 deferred_builtin_tools: &[],
@@ -1474,7 +1488,7 @@ mod tests {
                 &CapabilityLoadContext {
                     registry: &registry,
                     inventory: &inventory,
-                    max_context_bytes: 131_072,
+                    max_context_tokens: 131_072,
                     callable_tools: &callable,
                     permission_candidates: &[],
                     deferred_builtin_tools: &[],
@@ -1490,7 +1504,7 @@ mod tests {
         let oversized = RegisteredTool {
             spec: ToolSpec {
                 name: "oversized".into(),
-                description: "x".repeat(MAX_ADVERTISED_PROVIDER_TOOL_BYTES),
+                description: "x".repeat(MAX_ADVERTISED_PROVIDER_TOOL_TOKENS * 4 + 16),
                 parameters_schema: json!({"type": "object"}),
             },
             required_device_capability: Some(Capability::SystemInfo),
@@ -1498,7 +1512,7 @@ mod tests {
         };
 
         assert!(matches!(
-            AdvertisedBytes::measure([&oversized], MAX_ADVERTISED_PROVIDER_TOOL_BYTES),
+            AdvertisedTokens::measure([&oversized], MAX_ADVERTISED_PROVIDER_TOOL_TOKENS),
             Err(CapabilityDisclosureError::AdvertisedToolsTooLarge { .. })
         ));
     }
@@ -1534,7 +1548,7 @@ mod tests {
             &CapabilityLoadContext {
                 registry: &registry,
                 inventory: &inventory,
-                max_context_bytes: 262_144,
+                max_context_tokens: 262_144,
                 callable_tools: tools,
                 permission_candidates: &[],
                 deferred_builtin_tools: &[],
@@ -1551,7 +1565,7 @@ mod tests {
         let context = CapabilityLoadContext {
             registry: &registry,
             inventory: &inventory,
-            max_context_bytes: 262_144,
+            max_context_tokens: 262_144,
             callable_tools: &callable,
             permission_candidates: &[],
             deferred_builtin_tools: &[],
@@ -1633,26 +1647,26 @@ mod tests {
     fn merged_load_capacity_failure_keeps_the_set_until_explicit_replacement() {
         let (registry, inventory, tools) = every_capability_ready();
         let names = ["read_system_info", "read_process_list"];
-        let mut single_bytes = Vec::new();
+        let mut single_tokens = Vec::new();
         for name in names {
             let state = CapabilityDisclosureState {
                 loaded_tool_names: vec![name.into()],
                 ..Default::default()
             };
-            single_bytes.push(
-                project_capability_disclosure(
-                    &registry,
-                    &inventory,
-                    &[],
-                    &tools,
-                    &[],
-                    &[],
-                    &state,
-                    1_048_576,
-                )
-                .unwrap()
-                .detail_utf8_bytes,
-            );
+            let proj = project_capability_disclosure(
+                &registry,
+                &inventory,
+                &[],
+                &tools,
+                &[],
+                &[],
+                &state,
+                1_048_576,
+            )
+            .unwrap();
+            single_tokens.push(crate::token_estimate::estimate_text_tokens(
+                &proj.detail_prompt,
+            ));
         }
         let context = CapabilityLoadContext {
             registry: &registry,
@@ -1660,7 +1674,7 @@ mod tests {
             callable_tools: &[],
             permission_candidates: &tools,
             deferred_builtin_tools: &[],
-            max_context_bytes: (single_bytes.into_iter().max().unwrap() + 16)
+            max_context_tokens: (single_tokens.into_iter().max().unwrap() + 16)
                 * DETAIL_CONTEXT_RATIO_DENOMINATOR,
         };
         let mut state = CapabilityDisclosureState::default();
@@ -1705,7 +1719,7 @@ mod tests {
         let context = CapabilityLoadContext {
             registry: &registry,
             inventory: &inventory,
-            max_context_bytes: 262_144,
+            max_context_tokens: 262_144,
             callable_tools: &callable,
             permission_candidates: &[],
             deferred_builtin_tools: &[],
@@ -1751,7 +1765,7 @@ mod tests {
                 &CapabilityLoadContext {
                     registry: &registry,
                     inventory: &inventory,
-                    max_context_bytes: 262_144,
+                    max_context_tokens: 262_144,
                     callable_tools: &callable,
                     permission_candidates: &[],
                     deferred_builtin_tools: &[],
@@ -1781,7 +1795,7 @@ mod tests {
                 &CapabilityLoadContext {
                     registry: &registry,
                     inventory: &inventory,
-                    max_context_bytes: 262_144,
+                    max_context_tokens: 262_144,
                     callable_tools: &callable,
                     permission_candidates: &[],
                     deferred_builtin_tools: &[],
@@ -1875,7 +1889,7 @@ mod tests {
                 effect: ToolEffect::ReadOnly,
             }
         }
-        fn projected_bytes(tools: &[&RegisteredTool]) -> usize {
+        fn projected_tokens(tools: &[&RegisteredTool]) -> usize {
             let specs = tools
                 .iter()
                 .map(|tool| {
@@ -1884,10 +1898,10 @@ mod tests {
                     spec
                 })
                 .collect::<Vec<_>>();
-            serde_json::to_vec(&specs).unwrap().len()
+            crate::token_estimate::estimate_serialized_tokens(&specs).unwrap()
         }
 
-        let max_context = 256_000usize; // 1/8 = 32,000 B; 1/4 = 64,000 B
+        let max_context = 64_000usize; // 1/8 = 8,000 tokens; 1/4 = 16,000 tokens
         let restore = crate::ai_agent::ai_agent_provider_registry_ref()
             .capability_for_tool("restore_changes")
             .expect("restore_changes tool")
@@ -1902,14 +1916,21 @@ mod tests {
         );
 
         let pin = restore.clone();
-        let base_overhead = projected_bytes(&[&pin, &sized_tool("cand", 0)]);
-        assert!(base_overhead < 32_000);
-        let exact_fit = sized_tool("cand", 32_000 - base_overhead);
-        assert_eq!(projected_bytes(&[&pin, &exact_fit]), 32_000);
-        let one_over = sized_tool("cand", 32_001 - base_overhead);
-        assert_eq!(projected_bytes(&[&pin, &one_over]), 32_001);
+        let base_overhead = projected_tokens(&[&pin, &sized_tool("cand", 0)]);
+        assert!(base_overhead < 8_000);
+        let mut exact_extra = (8_000 - base_overhead) * 4;
+        while projected_tokens(&[&pin, &sized_tool("cand", exact_extra)]) > 8_000 {
+            exact_extra -= 1;
+        }
+        while projected_tokens(&[&pin, &sized_tool("cand", exact_extra + 1)]) == 8_000 {
+            exact_extra += 1;
+        }
+        let exact_fit = sized_tool("cand", exact_extra);
+        assert_eq!(projected_tokens(&[&pin, &exact_fit]), 8_000);
+        let one_over = sized_tool("cand", exact_extra + 4);
+        assert_eq!(projected_tokens(&[&pin, &one_over]), 8_001);
 
-        // Exactly 32,000 B: proactive candidate is appended.
+        // Exactly 8,000 tokens: proactive candidate is appended.
         let mut state = CapabilityDisclosureState::default();
         let selected = state
             .select_definitions(
@@ -1925,7 +1946,7 @@ mod tests {
             .advertised;
         assert_eq!(selected, vec!["cand", pin.name()]);
 
-        // 32,001 B: proactive candidate is NOT appended.
+        // 8,001 tokens: proactive candidate is NOT appended.
         let mut state = CapabilityDisclosureState::default();
         let selected = state
             .select_definitions(
@@ -1941,8 +1962,8 @@ mod tests {
             .advertised;
         assert_eq!(selected, vec![pin.name()]);
 
-        // Pins between 32,000 B and 64,000 B succeed without proactively appending anything.
-        let big_pin = sized_tool("big_pin", 40_000);
+        // Pins between 8,000 and 16,000 tokens succeed without proactively appending anything.
+        let big_pin = sized_tool("big_pin", 10_000 * 4);
         let tiny_cand = sized_tool("tiny", 10);
         let mut state = CapabilityDisclosureState::default();
         let selected = state
@@ -1959,8 +1980,8 @@ mod tests {
             .advertised;
         assert_eq!(selected, vec!["big_pin"]);
 
-        // Pins exceeding 64,000 B fail loudly.
-        let over_pin = sized_tool("over_pin", 64_001);
+        // Pins exceeding 16,000 tokens fail loudly.
+        let over_pin = sized_tool("over_pin", 16_001 * 4);
         let mut state = CapabilityDisclosureState::default();
         assert!(
             state
@@ -2186,7 +2207,7 @@ mod tests {
         let context = CapabilityLoadContext {
             registry: &registry,
             inventory: &inventory,
-            max_context_bytes: 262_144,
+            max_context_tokens: 262_144,
             callable_tools: &callable,
             permission_candidates: &[],
             deferred_builtin_tools: &deferred,

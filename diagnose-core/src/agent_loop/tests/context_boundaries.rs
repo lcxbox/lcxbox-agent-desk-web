@@ -71,7 +71,7 @@ impl RebuildingModel<'_> {
         } else {
             request
         };
-        serde_json::json!({"protocol_framing": if self.policy.is_some() && request.use_case == crate::model_profile::ModelUseCase::Agent { "p".repeat(5000) } else { String::new() }, "messages": request.messages.iter().map(|message| serde_json::json!({
+        serde_json::json!({"protocol_framing": if self.policy.is_some() && request.use_case == crate::model_profile::ModelUseCase::Agent { "p".repeat(5000 * 4) } else { String::new() }, "messages": request.messages.iter().map(|message| serde_json::json!({
             "role": message.role.as_str(), "content": message.text, "tool_calls": message.tool_calls,
             "tool_call_id": message.tool_call_id,
         })).collect::<Vec<_>>(), "tools": request.tools, "max_tokens": request.caller_output_hard_cap.unwrap_or(65536)})
@@ -129,7 +129,7 @@ impl ModelSeam for RebuildingModel<'_> {
                 .iter()
                 .any(|message| message.role == ChatRole::ContextSummary)
         {
-            body["unavoidable_protocol_overhead"] = "x".repeat(self.maximum).into();
+            body["unavoidable_protocol_overhead"] = "x".repeat(self.maximum * 4).into();
         }
         ModelRequestPreparation::measure(&body, request, self.maximum).map(Some)
     }
@@ -266,7 +266,7 @@ fn seeded_history() -> PersistedAgentSession {
     session.conversation.push(ChatMessage::text(
         "consumed-old-answer",
         ChatRole::Assistant,
-        "old fact ".repeat(950),
+        "old fact ".repeat(950 * 4),
     ));
     session
 }
@@ -289,7 +289,7 @@ async fn one_long_turn_can_compress_two_new_prefixes_without_replaying_tools() {
     let calls = Rc::new(RefCell::new(vec![]));
     let tools = RecordingTools {
         calls: calls.clone(),
-        reply: "x".repeat(12_800),
+        reply: "x".repeat(11_000 * 4),
     };
     let registry = vec![read_tool("bulk_read", Capability::SystemInfo)];
     let clock = || "2026-06-20T00:00:01Z".to_string();
@@ -298,7 +298,7 @@ async fn one_long_turn_can_compress_two_new_prefixes_without_replaying_tools() {
         "system",
         format!(
             "Follow the existing task and report actual results. {}",
-            "p".repeat(2_500)
+            "p".repeat(2_500 * 4)
         ),
     );
     let outcome = run_agent_turn(
@@ -365,7 +365,7 @@ async fn an_unsendable_compression_candidate_never_advances_the_durable_floor() 
     let calls = Rc::new(RefCell::new(vec![]));
     let tools = RecordingTools {
         calls: calls.clone(),
-        reply: "x".repeat(15_000),
+        reply: "x".repeat(15_000 * 4),
     };
     let registry = vec![read_tool("bulk_read", Capability::SystemInfo)];
     let clock = || "2026-06-20T00:00:01Z".to_string();
@@ -522,7 +522,7 @@ async fn run_permission_compaction_case(mutation: u8) {
         ChatMessage::text(
             "consumed-history",
             ChatRole::Assistant,
-            "old fact ".repeat(2800),
+            "old fact ".repeat(2400 * 4),
         ),
     ];
     for message in &mut initial.conversation {
@@ -949,13 +949,13 @@ async fn pressure_rebuilds_the_step_and_compresses_only_if_the_receipt_still_doe
         session.conversation.push(ChatMessage::text(
             "previous-evidence",
             ChatRole::Assistant,
-            "earlier fact ".repeat(850),
+            "earlier fact ".repeat(850 * 4),
         ));
         if needs_summary {
             session.conversation.push(ChatMessage::text(
                 "more-evidence",
                 ChatRole::User,
-                "another fact ".repeat(210),
+                "another fact ".repeat(210 * 4),
             ));
         }
         append_consumed_page(

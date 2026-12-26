@@ -885,8 +885,8 @@ mod tests {
         let mut page = ChatMessage::tool_result("page", "a", &body);
         page.attachment_read = Some(Box::new(receipt));
         page.prepared_context_cost.0 = Some(crate::trim::PreparedMessageCost {
-            bytes: 9_000,
-            replay_bytes: 0,
+            tokens: 9_000,
+            replay_tokens: 0,
         });
         let mut history = vec![
             ChatMessage::agent_tool_calls(

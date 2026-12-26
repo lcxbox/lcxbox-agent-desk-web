@@ -62,7 +62,7 @@ impl Allowance {
 #[serde(deny_unknown_fields)]
 pub struct DelegationLimits {
     pub total: Allowance,
-    pub max_context_bytes: u64,
+    pub max_context_tokens: u64,
 }
 
 impl DelegationLimits {
@@ -70,8 +70,8 @@ impl DelegationLimits {
         if self.total.model_calls == 0
             || self.total.tool_calls == 0
             || self.total.tokens == Some(0)
-            || self.max_context_bytes < crate::MIN_MODEL_CONTEXT_BYTES as u64
-            || self.max_context_bytes > crate::MAX_MODEL_CONTEXT_BYTES as u64
+            || self.max_context_tokens < crate::MIN_MODEL_CONTEXT_TOKENS as u64
+            || self.max_context_tokens > crate::MAX_MODEL_CONTEXT_TOKENS as u64
         {
             return Err("invalid delegation limits");
         }
@@ -242,7 +242,7 @@ mod tests {
                 tool_calls: 20,
                 tokens: Some(100),
             },
-            max_context_bytes: crate::MIN_MODEL_CONTEXT_BYTES as u64,
+            max_context_tokens: crate::MIN_MODEL_CONTEXT_TOKENS as u64,
         };
         let call = Usage {
             model_calls: 1,
@@ -276,7 +276,7 @@ mod tests {
             ledger
                 .reserve(
                     DelegationLimits {
-                        max_context_bytes: 0,
+                        max_context_tokens: 0,
                         ..limits
                     },
                     call

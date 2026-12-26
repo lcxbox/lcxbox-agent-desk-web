@@ -3,14 +3,18 @@
 use serde::Serialize;
 
 use crate::chat::{ChatMessage, ChatRole, ToolCallRef, frame_context_summary};
+use crate::token_estimate::{
+    IMAGE_CONTEXT_TOKEN_ESTIMATE, MESSAGE_FRAME_TOKENS, estimate_serialized_tokens,
+    estimate_text_tokens, estimate_value_tokens,
+};
 
-/// The serialized byte cost charged against the budget for one message. Uses the
-/// JSON encoding (what actually crosses to the gateway) and falls back to the text
-/// length if encoding somehow fails.
+/// Uncalibrated estimated token cost charged against the budget for one message.
+/// Always stores raw uncalibrated tokens so session calibration updates never
+/// invalidate incremental `cost_start` caches.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PreparedMessageCost {
-    pub bytes: usize,
-    pub replay_bytes: usize,
+    pub tokens: usize,
+    pub replay_tokens: usize,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -30,26 +34,33 @@ pub fn model_replay_cost(msg: &ChatMessage) -> usize {
                 .as_ref()
                 .map_or(0, crate::replay::ReplayDisposition::model_context_cost)
         },
-        |cost| cost.replay_bytes,
+        |cost| cost.replay_tokens,
     )
 }
 
 pub fn model_context_cost(msg: &ChatMessage) -> usize {
     if let Some(cost) = msg.prepared_context_cost.0 {
-        return cost.bytes;
+        return cost.tokens;
     }
+    let image_tokens = msg
+        .image_data_urls
+        .len()
+        .saturating_mul(IMAGE_CONTEXT_TOKEN_ESTIMATE);
     if let Some(crate::replay::ReplayDisposition::Present { envelope }) = &msg.replay_disposition
         && envelope.codec == crate::replay::ReplayCodec::OpenAiResponsesItems
         && let Some(items) = envelope.resolve_output_anchors(msg)
     {
-        return serde_json::to_vec(&items).map_or(0, |v| v.len());
+        return estimate_serialized_tokens(&items)
+            .unwrap_or(0)
+            .saturating_add(MESSAGE_FRAME_TOKENS)
+            .saturating_add(image_tokens);
     }
     if let Some(crate::replay::ReplayDisposition::Present { envelope }) = &msg.replay_disposition
         && envelope.codec == crate::replay::ReplayCodec::AnthropicContentBlocks
     {
-        return serde_json::json!({"role":msg.role,"content":envelope.payload})
-            .to_string()
-            .len();
+        return estimate_value_tokens(&envelope.payload)
+            .saturating_add(MESSAGE_FRAME_TOKENS)
+            .saturating_add(image_tokens);
     }
     #[derive(Serialize)]
     struct ModelContextCostView<'a> {
@@ -66,20 +77,21 @@ pub fn model_context_cost(msg: &ChatMessage) -> usize {
     let framed_summary =
         (msg.role == ChatRole::ContextSummary).then(|| frame_context_summary(&msg.text));
     let model_text = framed_summary.as_deref().unwrap_or(&msg.text);
-    let base = serde_json::to_string(&ModelContextCostView {
+    let base = estimate_serialized_tokens(&ModelContextCostView {
         role: msg.role,
         text: model_text,
         tool_calls: &msg.tool_calls,
         tool_call_id: &msg.tool_call_id,
         background_task_id: &msg.background_task_id,
     })
-    .map(|s| s.len())
-    .unwrap_or(msg.text.len());
-    base.saturating_add(
-        msg.replay_disposition
-            .as_ref()
-            .map_or(0, crate::replay::ReplayDisposition::model_context_cost),
-    )
+    .unwrap_or_else(|| estimate_text_tokens(&msg.text));
+    base.saturating_add(MESSAGE_FRAME_TOKENS)
+        .saturating_add(image_tokens)
+        .saturating_add(
+            msg.replay_disposition
+                .as_ref()
+                .map_or(0, crate::replay::ReplayDisposition::model_context_cost),
+        )
 }
 
 #[cfg(test)]
@@ -102,14 +114,14 @@ mod tests {
         )
     }
     #[test]
-    fn context_cost_ignores_server_id_and_image_payload() {
+    fn context_cost_ignores_server_id_and_uses_fixed_image_allowance() {
         let base = user("short-id", "same model content");
         let mut metadata_heavy = base
             .clone()
             .with_image(format!("data:image/png;base64,{}", "A".repeat(100_000)));
         metadata_heavy.message_id = "server-only-id".repeat(1000);
         assert_eq!(
-            model_context_cost(&base),
+            model_context_cost(&base).saturating_add(IMAGE_CONTEXT_TOKEN_ESTIMATE),
             model_context_cost(&metadata_heavy)
         );
     }
@@ -119,6 +131,6 @@ mod tests {
         let short = calls("a1", "c1");
         let mut long = short.clone();
         long.tool_calls[0].arguments_json = format!("{{\"value\":\"{}\"}}", "x".repeat(1000));
-        assert!(model_context_cost(&long) > model_context_cost(&short) + 900);
+        assert!(model_context_cost(&long) > model_context_cost(&short) + 200);
     }
 }

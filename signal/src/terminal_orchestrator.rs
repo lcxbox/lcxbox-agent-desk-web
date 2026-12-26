@@ -254,7 +254,7 @@ mod tests {
                 model: Some("completion-test".into()),
                 api_key: Some("synthetic-key".into()),
                 runtime_max_output_tokens: 128000,
-                max_context_bytes: Some(131072),
+                max_context_tokens: Some(131072),
                 ..Default::default()
             },
         )
@@ -398,7 +398,7 @@ mod tests {
                 model: Some("completion-test".into()),
                 api_key: Some("synthetic-key".into()),
                 runtime_max_output_tokens: 4096,
-                max_context_bytes: Some(131072),
+                max_context_tokens: Some(131072),
                 ..Default::default()
             },
         )
@@ -466,7 +466,7 @@ mod tests {
                 base_url: Some(url.clone()),
                 model: Some("before-switch".into()),
                 api_key: Some("sk-before".into()),
-                max_context_bytes: Some(131_072),
+                max_context_tokens: Some(131_072),
                 ..Default::default()
             },
         )

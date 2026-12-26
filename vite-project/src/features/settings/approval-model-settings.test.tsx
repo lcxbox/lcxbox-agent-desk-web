@@ -58,7 +58,7 @@ beforeEach(() => {
         wire_protocol: 'open_ai_chat_completions', model: 'review-model', base_url: 'https://example.test/v1',
         reasoning_contract: 'conservative', anthropic_prefix_binding: false,
         request_options: {}, output_limit_field: 'max_tokens',
-        runtime_max_output_tokens: 4096, max_context_bytes: 131072,
+        runtime_max_output_tokens: 4096, max_context_tokens: 131072,
     };
     profiles = { revision: '2', active_profile_id: null, profiles: [] };
     h.get.mockImplementation(async () => ({ success: true, data: approvalSnap() }));
@@ -81,7 +81,7 @@ beforeEach(() => {
             wire_protocol: gateway.wire_protocol, model: gateway.model, base_url: gateway.base_url, api_key_set: true,
             reasoning_contract: gateway.reasoning_contract, anthropic_prefix_binding: gateway.anthropic_prefix_binding,
             request_options: gateway.request_options, runtime_max_output_tokens: gateway.runtime_max_output_tokens,
-            output_limit_field: gateway.output_limit_field, max_context_bytes: gateway.max_context_bytes,
+            output_limit_field: gateway.output_limit_field, max_context_tokens: gateway.max_context_tokens,
             configuration_revision: '8', connection_revision: '5', profile_revision: '6',
         }),
     }));
@@ -154,7 +154,7 @@ describe('ApprovalModelSettings', () => {
             request_options: {},
             output_limit_field: 'max_tokens',
             runtime_max_output_tokens: 4096,
-            max_context_bytes: 131072,
+            max_context_tokens: 131072,
         }));
 
         h.test.mockResolvedValueOnce({
@@ -186,7 +186,7 @@ describe('ApprovalModelSettings', () => {
             request_options: {},
             output_limit_field: 'max_tokens',
             runtime_max_output_tokens: 4096,
-            max_context_bytes: 131072,
+            max_context_tokens: 131072,
         };
         profiles = { revision: '10', active_profile_id: prof.id, profiles: [prof] };
         await open();
@@ -201,7 +201,7 @@ describe('ApprovalModelSettings', () => {
             request_options: {},
             output_limit_field: 'max_tokens',
             runtime_max_output_tokens: 4096,
-            max_context_bytes: 131072,
+            max_context_tokens: 131072,
         }));
 
         fireEvent.click(screen.getByRole('switch', { name: 'Clear stored key' }));

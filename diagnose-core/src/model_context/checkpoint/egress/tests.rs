@@ -32,16 +32,16 @@ fn context_policy() -> PinnedContextPolicy {
             "test",
         ),
         1,
-        crate::MIN_MODEL_CONTEXT_BYTES * 8,
+        crate::MIN_MODEL_CONTEXT_TOKENS * 8,
         1,
     )
     .unwrap()
-    .with_request_overhead_bytes(crate::MIN_MODEL_CONTEXT_BYTES * 4)
+    .with_request_overhead_tokens(crate::MIN_MODEL_CONTEXT_TOKENS * 4)
     .unwrap()
 }
 
 fn user(id: &str, size: usize) -> ChatMessage {
-    model_bound_user_message(id.into(), "x".repeat(size), policy().destination)
+    model_bound_user_message(id.into(), "x".repeat(size * 4), policy().destination)
         .unwrap()
         .with_turn_id(format!("turn-{id}"))
 }
@@ -547,7 +547,7 @@ fn canonical_summary_retains_receipt_metadata_without_expiring_history() {
     envelope.sensitivity = Sensitivity::Sensitive;
     envelope.content = ContentRef::EphemeralObservation {
         observation_id: "old-observation".into(),
-        size_bytes: 9000,
+        size_bytes: 9000 * 4,
         expires_at_unix_ms: 5000,
     };
     let plan = plan(&conversation, &ModelContextState::default());
@@ -759,7 +759,7 @@ fn exercise_revised_destination_generation() {
     conversation.push(
         model_bound_user_message(
             "next-a".into(),
-            "x".repeat(9000),
+            "x".repeat(9000 * 4),
             revised.destination.clone(),
         )
         .unwrap()
@@ -768,7 +768,7 @@ fn exercise_revised_destination_generation() {
     conversation.push(
         model_bound_user_message(
             "next-b".into(),
-            "x".repeat(8000),
+            "x".repeat(8000 * 4),
             revised.destination.clone(),
         )
         .unwrap()
@@ -817,6 +817,7 @@ fn compression_input_rebuilds_the_plan_with_its_own_planning_options() {
     let conversation = history();
     let options = crate::model_context::ContextPlanningOptions {
         compression_history_target_percent: 30,
+        ..Default::default()
     };
     let ContextBuildPlan::NeedsCompression(frozen) = plan_model_context_with_options(
         &conversation,

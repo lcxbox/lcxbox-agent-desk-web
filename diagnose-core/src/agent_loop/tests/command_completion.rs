@@ -142,7 +142,7 @@ async fn check_completion_usage(with_usage: bool, invalid_count: usize) {
             TEST_MODEL_CONTEXT_BYTES,
         )
         .unwrap()
-        .with_request_overhead_bytes(1024)
+        .with_request_overhead_tokens(1024)
         .unwrap();
         session.context_usage_basis = Some(
             crate::context_usage::ContextUsageBasis::observe(
@@ -151,18 +151,17 @@ async fn check_completion_usage(with_usage: bool, invalid_count: usize) {
                 &policy,
             )
             .with_request_budget(Some(crate::context_usage::ContextRequestBudget {
-                total_bytes: TEST_MODEL_CONTEXT_BYTES,
-                system_prompt_bytes: 256,
-                tool_definitions_bytes: 512,
-                other_overhead_bytes: 256,
-                skill_bytes: 0,
+                system_prompt_tokens: 256,
+                tool_definitions_tokens: 512,
+                other_overhead_tokens: 256,
+                skill_tokens: 0,
             })),
         );
     }
     let original_usage = session.context_usage_basis.clone();
     let used_before = original_usage
         .as_ref()
-        .map(|basis| basis.usage(&session.conversation).unwrap().used_bytes);
+        .map(|basis| basis.usage(&session.conversation).unwrap().used_tokens);
     *sess.inner.borrow_mut() = Some(session);
     let mut turns = std::collections::VecDeque::new();
     for _ in 0..invalid_count {
@@ -282,7 +281,7 @@ async fn check_completion_usage(with_usage: bool, invalid_count: usize) {
                 .unwrap()
                 .usage(&stored.conversation)
                 .unwrap()
-                .used_bytes
+                .used_tokens
                 > used_before
         );
     }

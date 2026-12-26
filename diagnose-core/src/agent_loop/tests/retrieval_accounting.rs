@@ -580,7 +580,7 @@ async fn history_page_reports_accurate_remaining_calls_across_surfaces() {
     let policy = crate::model_context::PinnedContextPolicy::checkpoint_summary(
         SourceContextKey::derive(WireProtocol::OpenAiChatCompletions, "test", "test", "test"),
         1,
-        crate::MIN_MODEL_CONTEXT_BYTES,
+        crate::MIN_MODEL_CONTEXT_TOKENS,
         0,
     )
     .unwrap();

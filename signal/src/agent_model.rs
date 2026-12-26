@@ -40,8 +40,8 @@ impl ModelSeam for MeteredModel {
     fn supports_image_input(&self) -> bool {
         self.inner.supports_image_input()
     }
-    fn native_batch_bytes(&self, request: &ModelRequest) -> Option<usize> {
-        self.inner.native_batch_bytes(request)
+    fn native_batch_tokens(&self, request: &ModelRequest) -> Option<usize> {
+        self.inner.native_batch_tokens(request)
     }
 
     fn prepare_request(

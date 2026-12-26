@@ -675,7 +675,7 @@ fn plan_model_context_inner(
     let checkpoint_and_raw_cost = checkpoint_cost
         .checked_add(raw_cost)
         .ok_or(ModelContextError::ContextCostOverflow)?;
-    let history_budget = policy.history_context_bytes();
+    let history_budget = policy.history_context_tokens();
     if history_budget == 0 {
         return Err(ModelContextError::InvalidBudget(history_budget));
     }
@@ -754,8 +754,10 @@ fn plan_model_context_inner(
             template,
         )?;
         let fits = built.input.summarize_prefix.len() <= egress::MAX_SUMMARY_SOURCES
-            && built.input_canonical_json.len() <= policy.max_context_bytes
-            && built.compression_request_cost <= policy.max_context_bytes;
+            && crate::token_estimate::estimate_text_tokens(&built.input_canonical_json)
+                <= policy.effective_input_limit_tokens()
+            && built.input_canonical_json.len() <= crate::MAX_WIRE_REQUEST_BYTES
+            && built.compression_request_cost <= policy.effective_input_limit_tokens();
         if fits {
             break built;
         }
@@ -763,7 +765,7 @@ fn plan_model_context_inner(
             return Err(ModelContextError::ContextItemTooLarge {
                 group_head_message_id: conversation[groups[must_keep].start].message_id.clone(),
                 cost: built.compression_request_cost,
-                high_watermark: policy.max_context_bytes,
+                high_watermark: policy.effective_input_limit_tokens(),
             });
         }
         input_start += 1;
@@ -1270,7 +1272,7 @@ pub fn parse_validated_context_summary_diagnosed(
             had_code_fence,
             detail: "reason=summary_cost_overflow".into(),
         })?;
-    let max_cost = summary_context_cost_limit(plan.policy.history_context_bytes());
+    let max_cost = summary_context_cost_limit(plan.policy.history_context_tokens());
     if usize::try_from(summary_model_context_cost).unwrap_or(usize::MAX) > max_cost {
         return Err(SummaryParseError {
             error: ModelContextError::SummaryTooLarge,
@@ -1354,10 +1356,10 @@ pub fn apply_validated_checkpoint(
         true,
     )?;
     let final_cost = checked_cost_sum(view.messages.iter().map(model_context_cost))?;
-    if final_cost > plan.policy.history_context_bytes() {
+    if final_cost > plan.policy.history_context_tokens() {
         return Err(ModelContextError::InvalidCheckpoint(format!(
             "checkpoint plus raw suffix exceeds high watermark: {final_cost} > {}",
-            plan.policy.history_context_bytes()
+            plan.policy.history_context_tokens()
         )));
     }
     let final_cost =
@@ -1368,9 +1370,9 @@ pub fn apply_validated_checkpoint(
 pub fn compression_request_messages(plan: &CompressionPlan) -> Vec<ChatMessage> {
     compression_request_messages_for_json(
         &plan.input_canonical_json,
-        plan.policy.history_context_bytes().min(
+        plan.policy.history_context_tokens().min(
             plan.planning_options
-                .history_target_bytes(plan.policy.history_context_bytes())
+                .history_target_tokens(plan.policy.history_context_tokens())
                 .max(1024)
                 .saturating_mul(8),
         ),
@@ -1739,7 +1741,7 @@ pub(crate) fn validate_checkpoint_with_archive(
         ));
     }
     if usize::try_from(cost).unwrap_or(usize::MAX)
-        > summary_context_cost_limit(checkpoint.creation_policy.history_context_bytes())
+        > summary_context_cost_limit(checkpoint.creation_policy.history_context_tokens())
     {
         return Err(ModelContextError::InvalidCheckpoint(
             "summary context cost exceeds the policy limit".into(),
@@ -2249,9 +2251,9 @@ fn build_compression_input_for_range(
     let compression_request_cost = checked_cost_sum(
         compression_request_messages_for_json(
             &input_canonical_json,
-            policy.history_context_bytes().min(
+            policy.history_context_tokens().min(
                 options
-                    .history_target_bytes(policy.history_context_bytes())
+                    .history_target_tokens(policy.history_context_tokens())
                     .max(1024)
                     .saturating_mul(8),
             ),
@@ -2338,13 +2340,17 @@ fn redact_projection_text(value: &str) -> String {
         .text
 }
 
-fn summary_context_cost_limit(high: usize) -> usize {
-    (high / 8).clamp(1024, 64 * 1024)
+fn summary_context_cost_limit(high_tokens: usize) -> usize {
+    (high_tokens / 8).clamp(256, 16 * 1024)
 }
 
-fn summary_json_byte_limit(history_budget: usize) -> usize {
-    let framing = model_context_cost(&ChatMessage::context_summary("checkpoint:validated", ""));
-    summary_context_cost_limit(history_budget).saturating_sub(framing) / 2
+fn summary_json_byte_limit(history_budget_tokens: usize) -> usize {
+    let framing_tokens =
+        model_context_cost(&ChatMessage::context_summary("checkpoint:validated", ""));
+    crate::token_estimate::tokens_to_conservative_bytes(
+        summary_context_cost_limit(history_budget_tokens).saturating_sub(framing_tokens),
+    )
+    .max(512)
 }
 
 fn canonical_json<T: Serialize + ?Sized>(value: &T) -> Result<String, ModelContextError> {
@@ -2380,13 +2386,13 @@ pub fn compacted_history_for_test(
     let policy = PinnedContextPolicy::checkpoint_summary(
         source.clone(),
         1,
-        crate::MIN_MODEL_CONTEXT_BYTES * 8,
+        crate::MIN_MODEL_CONTEXT_TOKENS * 8,
         0,
     )
     .expect("test policy")
-    .with_request_overhead_bytes(crate::MIN_MODEL_CONTEXT_BYTES * 4)
+    .with_request_overhead_tokens(crate::MIN_MODEL_CONTEXT_TOKENS * 4)
     .expect("test policy overhead");
-    let user = |id: &str, size: usize| ChatMessage::text(id, ChatRole::User, "x".repeat(size));
+    let user = |id: &str, size: usize| ChatMessage::text(id, ChatRole::User, "x".repeat(size * 4));
     let conversation = vec![
         user("old-a", 5000),
         user("old-b", 5000),
@@ -2425,7 +2431,7 @@ pub fn compacted_history_for_test(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::MIN_MODEL_CONTEXT_BYTES;
+    use crate::MIN_MODEL_CONTEXT_TOKENS;
     use crate::chat::ToolCallRef;
     use crate::model_profile::WireProtocol;
     use crate::replay::{ProviderReplayEnvelope, ReplayCodec, ReplayDisposition, SourceContextKey};
@@ -2440,14 +2446,14 @@ mod tests {
     }
 
     fn policy() -> PinnedContextPolicy {
-        PinnedContextPolicy::checkpoint_summary(source("same"), 1, MIN_MODEL_CONTEXT_BYTES * 8, 0)
+        PinnedContextPolicy::checkpoint_summary(source("same"), 1, MIN_MODEL_CONTEXT_TOKENS * 8, 0)
             .unwrap()
-            .with_request_overhead_bytes(MIN_MODEL_CONTEXT_BYTES * 4)
+            .with_request_overhead_tokens(MIN_MODEL_CONTEXT_TOKENS * 4)
             .unwrap()
     }
 
     fn user(id: &str, size: usize) -> ChatMessage {
-        ChatMessage::text(id, ChatRole::User, "x".repeat(size))
+        ChatMessage::text(id, ChatRole::User, "x".repeat(size * 4))
     }
 
     fn provenance(turn_id: &str) -> CompressorProvenanceV1 {
@@ -2532,7 +2538,7 @@ mod tests {
 
     #[test]
     fn schema_v1_null_checkpoint_migrates_losslessly() {
-        let policy = PinnedContextPolicy::new(source("same"), 1, MIN_MODEL_CONTEXT_BYTES).unwrap();
+        let policy = PinnedContextPolicy::new(source("same"), 1, MIN_MODEL_CONTEXT_TOKENS).unwrap();
         let old_v1 = ModelContextState {
             schema_version: 1,
             entries: vec![ModelContextEntry {
@@ -2593,6 +2599,7 @@ mod tests {
         let mut conversation = vec![user("old", 9000), user("required", 8000)];
         let options = super::super::ContextPlanningOptions {
             compression_history_target_percent: 1,
+            ..Default::default()
         };
         let ContextBuildPlan::NeedsCompression(plan) = plan_model_context_with_options(
             &conversation,
@@ -2718,8 +2725,8 @@ mod tests {
         for index in 0..4 {
             let mut projected = conversation.clone();
             projected[index].prepared_context_cost.0 = Some(crate::trim::PreparedMessageCost {
-                bytes: 0,
-                replay_bytes: 0,
+                tokens: 0,
+                replay_tokens: 0,
             });
             let resumed = plan_model_context(&projected, &restored, &policy(), 8).unwrap();
             let ContextBuildPlan::Ready(ready) = resumed else {
@@ -2817,29 +2824,29 @@ mod tests {
             PinnedContextPolicy::checkpoint_summary(
                 source("different"),
                 1,
-                policy().max_context_bytes,
+                policy().max_context_tokens,
                 0,
             )
             .unwrap()
-            .with_request_overhead_bytes(policy().request_overhead_bytes)
+            .with_request_overhead_tokens(policy().request_overhead_tokens)
             .unwrap(),
             PinnedContextPolicy::checkpoint_summary(
                 source("same"),
                 2,
-                policy().max_context_bytes,
+                policy().max_context_tokens,
                 0,
             )
             .unwrap()
-            .with_request_overhead_bytes(policy().request_overhead_bytes)
+            .with_request_overhead_tokens(policy().request_overhead_tokens)
             .unwrap(),
             PinnedContextPolicy::checkpoint_summary(
                 source("same"),
                 1,
-                policy().max_context_bytes,
+                policy().max_context_tokens,
                 1,
             )
             .unwrap()
-            .with_request_overhead_bytes(policy().request_overhead_bytes)
+            .with_request_overhead_tokens(policy().request_overhead_tokens)
             .unwrap(),
         ] {
             let ContextBuildPlan::NeedsCompression(replanned) =
@@ -2891,7 +2898,7 @@ mod tests {
         .unwrap();
 
         let window =
-            PinnedContextPolicy::new(source("same"), 1, policy().max_context_bytes).unwrap();
+            PinnedContextPolicy::new(source("same"), 1, policy().max_context_tokens).unwrap();
         let ContextBuildPlan::Ready(rolled_back) =
             plan_model_context(&conversation, &checkpoint_state, &window, 8).unwrap()
         else {
@@ -2917,11 +2924,11 @@ mod tests {
         let reenabled = PinnedContextPolicy::checkpoint_summary(
             source("same"),
             1,
-            policy().max_context_bytes,
+            policy().max_context_tokens,
             2,
         )
         .unwrap()
-        .with_request_overhead_bytes(policy().request_overhead_bytes)
+        .with_request_overhead_tokens(policy().request_overhead_tokens)
         .unwrap();
         let ContextBuildPlan::NeedsCompression(replanned) =
             plan_model_context(&conversation, &rolled_back.next_state, &reenabled, 9).unwrap()
@@ -3130,7 +3137,7 @@ mod tests {
             user("recent", 10),
         ];
         let mut durable =
-            PinnedContextPolicy::new(source("same"), 1, policy().max_context_bytes).unwrap();
+            PinnedContextPolicy::new(source("same"), 1, policy().max_context_tokens).unwrap();
         durable.preserve_history = true;
         assert!(matches!(
             plan_model_context(&conversation, &ModelContextState::default(), &durable, 1,),
@@ -3403,7 +3410,7 @@ mod tests {
                 })
                 .unwrap();
             assert!(
-                final_cost <= policy().max_context_bytes,
+                final_cost <= policy().max_context_tokens,
                 "generation {generation} exceeded the main-model context budget"
             );
             state = next_state;
@@ -3454,7 +3461,7 @@ mod tests {
 
     #[test]
     fn oversized_latest_group_fails_before_a_compression_call() {
-        let high = policy().max_context_bytes;
+        let high = policy().max_context_tokens;
         let conversation = vec![user("old", 100), user("latest", high + 1)];
         assert!(matches!(
             plan_model_context(&conversation, &ModelContextState::default(), &policy(), 1),
@@ -3464,7 +3471,7 @@ mod tests {
 
     #[test]
     fn oversized_early_group_is_dropped_from_compression_input_with_omission_marker() {
-        let high = policy().max_context_bytes;
+        let high = policy().max_context_tokens;
         let conversation = vec![user("oversized-old", high + 1), user("recent", 100)];
         let plan =
             plan_model_context(&conversation, &ModelContextState::default(), &policy(), 1).unwrap();
@@ -3563,7 +3570,7 @@ mod tests {
 
     #[test]
     fn screenshot_coverage_hash_and_omitted_image_survive_save_reload_and_early_drop() {
-        let high = policy().max_context_bytes;
+        let high = policy().max_context_tokens;
         let mut early_img = user("early-img", high + 1);
         early_img.set_image(Some("data:image/png;base64,AAAA".into()));
         let mut kept_img = user("kept-img", 100);
@@ -3628,7 +3635,7 @@ mod tests {
         let mut conversation = (0..260)
             .map(|i| user(&format!("msg-{i:03}"), 80))
             .collect::<Vec<_>>();
-        // Push total over history_budget (16384) without exceeding max_context_bytes (32768).
+        // Push total over history_budget (16384) without exceeding max_context_tokens (32768).
         conversation[259] = user("msg-259", 5000);
         let plan = compression_plan(&conversation);
         assert!(plan.input.summarize_prefix.len() <= egress::MAX_SUMMARY_SOURCES);
@@ -3695,7 +3702,7 @@ mod tests {
     #[test]
     fn summary_quota_tiers_scale_with_budget_and_enforce_small_window_cap() {
         // Tiny budget (~4096 B context): falls into tight tier (< 1024 B JSON limit) and rejects oversized summary.
-        let small_budget = crate::MIN_MODEL_CONTEXT_BYTES / 2;
+        let small_budget = crate::MIN_MODEL_CONTEXT_TOKENS / 2;
         let small_msgs = compression_request_messages_for_json("{}", small_budget);
         assert!(
             small_msgs[0]
@@ -3711,11 +3718,11 @@ mod tests {
         let tiny_policy = PinnedContextPolicy::checkpoint_summary(
             source("same"),
             1,
-            crate::MIN_MODEL_CONTEXT_BYTES * 2,
+            crate::MIN_MODEL_CONTEXT_TOKENS * 2,
             0,
         )
         .unwrap()
-        .with_request_overhead_bytes(crate::MIN_MODEL_CONTEXT_BYTES)
+        .with_request_overhead_tokens(crate::MIN_MODEL_CONTEXT_TOKENS)
         .unwrap();
         let conversation = vec![user("u1", 1500), user("u2", 1500), user("u3", 1500)];
         let ContextBuildPlan::NeedsCompression(plan) = plan_model_context(

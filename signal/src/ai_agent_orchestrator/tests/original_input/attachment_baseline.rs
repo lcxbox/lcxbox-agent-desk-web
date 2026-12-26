@@ -40,7 +40,7 @@ async fn measure() {
         model: Some(std::env::var("LAD_BASELINE_MODEL").unwrap()),
         base_url: Some(std::env::var("LAD_BASELINE_RELAY").unwrap()),
         api_key: Some(std::env::var("LAD_BASELINE_RELAY_TOKEN").unwrap()),
-        max_context_bytes: Some(
+        max_context_tokens: Some(
             std::env::var("LAD_BASELINE_WINDOW")
                 .unwrap()
                 .parse()

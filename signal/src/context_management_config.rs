@@ -33,6 +33,7 @@ pub async fn update(
                 .candidate(
                     request.summary_max_output_tokens,
                     request.compression_history_target_percent,
+                    request.compression_trigger_percent,
                 )
                 .map_err(|_| WriteError::Invalid)?;
             config.context_management = next.clone();

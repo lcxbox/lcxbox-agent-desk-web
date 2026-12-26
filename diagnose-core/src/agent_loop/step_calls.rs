@@ -2040,7 +2040,7 @@ pub(super) async fn run<M: FnMut() -> String>(
                         &crate::capability_disclosure::CapabilityLoadContext {
                             registry: providers,
                             inventory,
-                            max_context_bytes: pinned_context.max_context_bytes,
+                            max_context_tokens: pinned_context.max_context_tokens,
                             callable_tools: raw_provider_exposed,
                             permission_candidates,
                             deferred_builtin_tools,
@@ -2052,7 +2052,7 @@ pub(super) async fn run<M: FnMut() -> String>(
                             &|request| {
                                 request.ui_references = Some(live.ui_references.clone());
                                 request.known_secrets = deps.known_secrets.clone();
-                                deps.model.native_batch_bytes(request)
+                                deps.model.native_batch_tokens(request)
                             },
                         ),
                     );

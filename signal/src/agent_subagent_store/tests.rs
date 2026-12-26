@@ -1319,7 +1319,7 @@ async fn wake_and_fresh_children_compacted_notifications_recall_and_clear_once()
     for i in 1..=260 {
         let mut filler = desk_diagnose_core::model_message_labels::model_bound_user_message(
             format!("fill-u-{i}"),
-            "fill ".repeat(300),
+            "fill ".repeat(700),
             destination(),
         )
         .unwrap();

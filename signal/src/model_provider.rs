@@ -113,7 +113,7 @@ pub struct ModelProviderConfig {
     pub output_limit_field: OutputLimitField,
     pub runtime_max_output_tokens: i64,
     /// Explicit local model-history budget. It is not inferred from the model.
-    pub max_context_bytes: Option<i64>,
+    pub max_context_tokens: Option<i64>,
     pub connection_revision: i64,
     pub profile_revision: i64,
     pub configuration_revision: i64,
@@ -154,7 +154,7 @@ impl Default for ModelProviderConfig {
             request_options: serde_json::json!({}),
             output_limit_field: OutputLimitField::MaxTokens,
             runtime_max_output_tokens: DEFAULT_RUNTIME_MAX_OUTPUT_TOKENS,
-            max_context_bytes: None,
+            max_context_tokens: None,
             connection_revision: 1,
             profile_revision: 1,
             configuration_revision: 1,
@@ -216,9 +216,9 @@ impl ModelProviderConfig {
     }
 
     pub fn request_profile(&self) -> Result<ModelRequestProfile, ProfileError> {
-        let max_context_bytes = self
-            .max_context_bytes
-            .ok_or(ProfileError::InvalidMaxContextBytes(0))?;
+        let max_context_tokens = self
+            .max_context_tokens
+            .ok_or(ProfileError::InvalidMaxContextTokens(0))?;
         let profile = ModelRequestProfile {
             reasoning_contract: self.reasoning_contract,
             anthropic_prefix_binding: self.anthropic_prefix_binding,
@@ -226,7 +226,7 @@ impl ModelProviderConfig {
             request_options: self.request_options.clone(),
             output_limit_field: self.output_limit_field,
             runtime_max_output_tokens: self.runtime_max_output_tokens,
-            max_context_bytes,
+            max_context_tokens,
             profile_revision: self.profile_revision,
         };
         let protocol = self
@@ -262,7 +262,7 @@ impl ModelProviderConfig {
             model: self.model.clone(),
             supports_image_input: self.supports_image_input,
             base_url: self.base_url.clone(),
-            max_context_bytes: self.max_context_bytes,
+            max_context_tokens: self.max_context_tokens,
             reasoning_contract: self.reasoning_contract,
             anthropic_prefix_binding: self.anthropic_prefix_binding,
             profile_schema_version: self.profile_schema_version,
@@ -306,8 +306,8 @@ impl ModelProviderConfig {
             let normalized = crate::gateway_profiles::NormalizedBaseUrl::parse(&base_url)?;
             candidate.base_url = Some(normalized.as_str().to_string());
         }
-        if let Some(max_context_bytes) = update.max_context_bytes {
-            candidate.max_context_bytes = Some(max_context_bytes);
+        if let Some(max_context_tokens) = update.max_context_tokens {
+            candidate.max_context_tokens = Some(max_context_tokens);
         }
         if let Some(value) = update.reasoning_contract {
             candidate.reasoning_contract = value;
@@ -417,7 +417,7 @@ impl fmt::Debug for ModelProviderConfig {
             .field("base_url", &self.base_url)
             // Redact: report presence, never the value.
             .field("api_key", &self.api_key.as_ref().map(|_| "***"))
-            .field("max_context_bytes", &self.max_context_bytes)
+            .field("max_context_tokens", &self.max_context_tokens)
             .field("profile_schema_version", &self.profile_schema_version)
             .field("request_options", &self.request_options)
             .field("output_limit_field", &self.output_limit_field)
@@ -454,7 +454,7 @@ pub struct ModelProviderPublic {
     pub supports_image_input: bool,
     pub base_url: Option<String>,
     #[schema(minimum = 4096, maximum = 16777216)]
-    pub max_context_bytes: Option<i64>,
+    pub max_context_tokens: Option<i64>,
     #[schema(value_type = String)]
     pub reasoning_contract: ReasoningContract,
     pub anthropic_prefix_binding: bool,
@@ -529,7 +529,7 @@ pub struct ModelProviderUpdate {
     pub supports_image_input: Option<bool>,
     pub base_url: Option<String>,
     #[schema(minimum = 4096, maximum = 16777216)]
-    pub max_context_bytes: Option<i64>,
+    pub max_context_tokens: Option<i64>,
     #[schema(value_type = Option<Object>)]
     pub request_options: Option<serde_json::Value>,
     #[schema(value_type = Option<String>)]
@@ -567,7 +567,7 @@ impl fmt::Debug for ModelProviderUpdate {
             .field("model", &self.model)
             .field("supports_image_input", &self.supports_image_input)
             .field("base_url", &self.base_url)
-            .field("max_context_bytes", &self.max_context_bytes)
+            .field("max_context_tokens", &self.max_context_tokens)
             .field("request_options", &self.request_options)
             .field("output_limit_field", &self.output_limit_field)
             .field("runtime_max_output_tokens", &self.runtime_max_output_tokens)
@@ -809,7 +809,7 @@ mod tests {
             supports_image_input: true,
             base_url: Some("https://api.example/v1".into()),
             api_key: Some("sk-secret-value".into()),
-            max_context_bytes: Some(131_072),
+            max_context_tokens: Some(131_072),
             reasoning_contract: Default::default(),
             anthropic_prefix_binding: false,
             native_tool_loading: false,
@@ -966,7 +966,7 @@ mod tests {
         assert_eq!(loaded.model.as_deref(), Some("example-model"));
         assert!(loaded.supports_image_input);
         assert_eq!(loaded.api_key.as_deref(), Some("sk-secret-value"));
-        assert_eq!(loaded.max_context_bytes, Some(131_072));
+        assert_eq!(loaded.max_context_tokens, Some(131_072));
         assert_eq!(loaded.response_format, ResponseFormatMode::JsonSchema);
         assert!(
             !loaded.exec_enabled,

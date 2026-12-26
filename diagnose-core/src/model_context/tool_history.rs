@@ -941,7 +941,12 @@ impl Candidates {
         let raw_len_by_id: std::collections::HashMap<&str, usize> = request
             .messages
             .iter()
-            .map(|m| (m.message_id.as_str(), m.text.len()))
+            .map(|m| {
+                (
+                    m.message_id.as_str(),
+                    crate::token_estimate::estimate_text_tokens(&m.text),
+                )
+            })
             .collect();
         let mut overlap_dependents: std::collections::HashMap<String, Vec<OverlapDependent>> =
             std::collections::HashMap::new();
@@ -952,7 +957,7 @@ impl Candidates {
                 // upper bound for expanding this dependent back to `Replay::Full`.
                 let folded_len = projected_by_id
                     .get(dep_id.as_str())
-                    .map_or(0, |m| m.text.len());
+                    .map_or(0, |m| crate::token_estimate::estimate_text_tokens(&m.text));
                 let full_len = raw_len_by_id
                     .get(dep_id.as_str())
                     .copied()
@@ -1013,11 +1018,12 @@ impl Candidates {
                 let Some(&body) = projected_by_id.get(id.as_str()) else {
                     continue;
                 };
-                let len = body.text.len();
-                if len < 1024 {
+                let len = crate::token_estimate::estimate_text_tokens(&body.text);
+                if len < 256 {
                     continue;
                 }
-                let gain = len.saturating_sub(f.to_string().len() + 64);
+                let gain =
+                    len.saturating_sub(crate::token_estimate::estimate_value_tokens(&f) + 16);
                 if delivered && view.tools.active.contains_key(id) && gain > 0 {
                     old.push(Cut {
                         id: id.clone(),
@@ -1026,7 +1032,7 @@ impl Candidates {
                 }
                 if !delivered
                     && !view.tools.active.contains_key(id)
-                    && gain > 2048
+                    && gain > 512
                     && let Some(call) = batch
                         .iter()
                         .flat_map(|a| &a.tool_calls)
@@ -1120,10 +1126,11 @@ impl Candidates {
             return false;
         }
         let gains = self.new.iter().map(|(_, g)| *g).sum::<usize>();
-        if gains < need + self.new.len() * 512 {
+        if gains < need + self.new.len() * 128 {
             return false;
         }
-        let share = ((gains - need) / self.new.len()).clamp(512, 4096);
+        let token_share = (gains - need) / self.new.len();
+        let share = token_share.saturating_mul(3).clamp(512, 4096);
         for (id, _) in &self.new {
             history.active.insert(
                 id.clone(),
@@ -1661,14 +1668,14 @@ mod tests {
         let k1 = crate::model_context::PinnedContextPolicy::new(
             source.clone(),
             1,
-            crate::MIN_MODEL_CONTEXT_BYTES,
+            crate::MIN_MODEL_CONTEXT_TOKENS,
         )
         .unwrap()
         .key();
         let k2 = crate::model_context::PinnedContextPolicy::new(
             source,
             2,
-            crate::MIN_MODEL_CONTEXT_BYTES,
+            crate::MIN_MODEL_CONTEXT_TOKENS,
         )
         .unwrap()
         .key();
@@ -1845,7 +1852,7 @@ mod tests {
                 "1",
             ),
             1,
-            crate::MIN_MODEL_CONTEXT_BYTES * 8,
+            crate::MIN_MODEL_CONTEXT_TOKENS * 8,
         )
         .unwrap();
         let make_exec_batch = |idx: &str, include_non_eligible: bool| {
@@ -1980,7 +1987,7 @@ mod tests {
                 "1",
             ),
             1,
-            crate::MIN_MODEL_CONTEXT_BYTES,
+            crate::MIN_MODEL_CONTEXT_TOKENS,
         )
         .unwrap();
         let make_batch = |idx: &str| {

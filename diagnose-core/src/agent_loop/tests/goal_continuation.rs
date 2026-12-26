@@ -401,7 +401,7 @@ async fn the_current_complete_call_is_not_its_own_pending_dependency() {
     let without_display = basis
         .usage(&session.conversation[..session.conversation.len() - 1])
         .unwrap();
-    assert_eq!(with_display.used_bytes, without_display.used_bytes);
+    assert_eq!(with_display.used_tokens, without_display.used_tokens);
     let issuer = session
         .conversation
         .iter()

@@ -256,11 +256,11 @@ mod tests {
         let policy = PinnedContextPolicy::checkpoint_summary(
             source.clone(),
             1,
-            crate::MIN_MODEL_CONTEXT_BYTES * 8,
+            crate::MIN_MODEL_CONTEXT_TOKENS * 8,
             0,
         )
         .unwrap()
-        .with_request_overhead_bytes(crate::MIN_MODEL_CONTEXT_BYTES * 4)
+        .with_request_overhead_tokens(crate::MIN_MODEL_CONTEXT_TOKENS * 4)
         .unwrap();
         let dest = DestinationIdentity::Model {
             connection_id: "same".into(),
@@ -270,7 +270,7 @@ mod tests {
         };
         let issuing = crate::model_message_labels::model_bound_user_message(
             "m-user".into(),
-            "x".repeat(17000),
+            "x".repeat(17000 * 4),
             dest,
         )
         .unwrap();

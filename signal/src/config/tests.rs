@@ -184,7 +184,7 @@ fn native_loading_survives_reload_but_not_a_connection_or_profile_edit() {
     config.ai_gateway.model = Some("responses-model".into());
     config.ai_gateway.base_url = Some("https://api.example/v1".into());
     config.ai_gateway.api_key = Some("synthetic-key".into());
-    config.ai_gateway.max_context_bytes = Some(131_072);
+    config.ai_gateway.max_context_tokens = Some(131_072);
     config.ai_gateway.output_limit_field = OutputLimitField::MaxOutputTokens;
     config.ai_gateway.reasoning_contract = ReasoningContract::OpenaiResponses;
     config.ai_gateway.request_options = serde_json::json!({"reasoning":{"effort":"medium"}});
@@ -270,7 +270,7 @@ fn document_preserves_null_options_disabled_limits_and_decimal_revisions() {
         Some(desk_diagnose_core::model_profile::WireProtocol::AnthropicMessages);
     config.ai_gateway.model = Some("claude-test".into());
     config.ai_gateway.base_url = Some("https://api.anthropic.example".into());
-    config.ai_gateway.max_context_bytes = Some(131_072);
+    config.ai_gateway.max_context_tokens = Some(131_072);
     config.ai_gateway.request_options =
         serde_json::json!({"thinking": {"type": "adaptive", "display": null}});
     config.ai_gateway.api_key = Some("synthetic-model-key".into());
@@ -339,7 +339,7 @@ fn file_edits_change_only_relevant_revisions_and_format_changes_do_not() {
         Some(desk_diagnose_core::model_profile::WireProtocol::OpenAiChatCompletions);
     original.ai_gateway.model = Some("format-test-model".into());
     original.ai_gateway.base_url = Some("https://api.example/v1".into());
-    original.ai_gateway.max_context_bytes = Some(131_072);
+    original.ai_gateway.max_context_tokens = Some(131_072);
     original.initialize_metadata().unwrap();
     let encoded = toml::to_string(&original).unwrap();
     let mut decoded: GlobalConfig = toml::from_str(&(encoded + "\n# formatting only\n")).unwrap();
@@ -635,7 +635,7 @@ fn stopped_file_edits_preserve_the_existing_prompt_cache_reset_rules() {
         Some(desk_diagnose_core::model_profile::WireProtocol::AnthropicMessages);
     config.ai_gateway.model = Some("initial-model".into());
     config.ai_gateway.base_url = Some("https://api.anthropic.example".into());
-    config.ai_gateway.max_context_bytes = Some(131_072);
+    config.ai_gateway.max_context_tokens = Some(131_072);
     config.ai_gateway.request_options =
         serde_json::json!({"prompt_cache": {"mode": "anthropic_explicit", "cache_history": true}});
     config.initialize_metadata().unwrap();
@@ -675,7 +675,7 @@ async fn rebuilding_runtime_databases_preserves_the_file_and_rebuilding_metadata
             base_url: Some("https://model.example/v1".into()),
             model: Some("persisted-model".into()),
             api_key: Some("synthetic-restart-key".into()),
-            max_context_bytes: Some(131_072),
+            max_context_tokens: Some(131_072),
             ..Default::default()
         },
     )
@@ -695,6 +695,7 @@ async fn rebuilding_runtime_databases_preserves_the_file_and_rebuilding_metadata
         &db,
         &desk_signal_facade::context_management::UpdateContextManagementRequest {
             compression_history_target_percent: 50,
+            compression_trigger_percent: 80,
             expected_revision: 0,
             summary_max_output_tokens: 128000,
         },
@@ -1075,7 +1076,7 @@ fn gateway_profiles_toml_roundtrip_strict_decoding_and_stopped_edit_unbinding() 
     config.ai_gateway.model = Some("m1".into());
     config.ai_gateway.base_url = Some("https://main.example/v1".into());
     config.ai_gateway.api_key = Some("sk-main".into());
-    config.ai_gateway.max_context_bytes = Some(131_072);
+    config.ai_gateway.max_context_tokens = Some(131_072);
     config.ai_gateway_profiles.active_profile_id = Some(profile_id.clone());
     config
         .ai_gateway_profiles
@@ -1094,7 +1095,7 @@ fn gateway_profiles_toml_roundtrip_strict_decoding_and_stopped_edit_unbinding() 
             request_options: serde_json::json!({"reasoning_effort": "medium"}),
             output_limit_field: OutputLimitField::MaxTokens,
             runtime_max_output_tokens: 4096,
-            max_context_bytes: 131_072,
+            max_context_tokens: 131_072,
             response_format: crate::model_provider::ResponseFormatMode::JsonObject,
         });
     config.approval_gateway_profiles.active_profile_id = Some(approval_id.clone());
@@ -1112,7 +1113,7 @@ fn gateway_profiles_toml_roundtrip_strict_decoding_and_stopped_edit_unbinding() 
             request_options: serde_json::json!({}),
             output_limit_field: OutputLimitField::MaxOutputTokens,
             runtime_max_output_tokens: 2048,
-            max_context_bytes: 131_072,
+            max_context_tokens: 131_072,
         },
     );
     config.initialize_metadata().unwrap();
@@ -1218,7 +1219,7 @@ fn configuration_layer_is_isolated_from_connection_and_profile_revisions_while_r
     base.ai_gateway.model = Some("m".into());
     base.ai_gateway.base_url = Some("https://api.example/v1".into());
     base.ai_gateway.api_key = Some("sk-1".into());
-    base.ai_gateway.max_context_bytes = Some(131_072);
+    base.ai_gateway.max_context_tokens = Some(131_072);
     base.initialize_metadata().unwrap();
 
     let mut next_cfg = base.ai_gateway.clone();

@@ -84,9 +84,9 @@ If data is temporarily unavailable, turn off automatic refresh and check databas
 
 ## Latest main-model context observation
 
-The session panel separates the retained model-view byte budget from the latest main-model input tokens. Reported cache input is included once. Native-clearing counts are shown separately and are never subtracted again. Missing or incomplete usage stays unknown; configuration or summary changes mark an earlier observation stale. Summary calls and cumulative session usage do not replace main-model input, and no provider-window percentage is shown.
+The session panel shows both token-based window occupancy and the latest main-model input tokens. Reported cache input is included once and anchors calibration for subsequent estimates. Native-clearing counts are shown separately and are never subtracted again or treated as estimation drift. Missing or incomplete usage stays unknown; same-model compaction keeps the learned calibration ratio while model/protocol changes reset it.
 
-Thinking replay follows the configured explicit protocol contract. DeepSeek retains full thinking history; Anthropic retains complete signed blocks and can use native clearing where the endpoint supports it. Clearing does not reduce HTTP request bytes, so the local byte budget still applies. UI references use session-owned `s1/a1/w1/e1/o1` and browser `p1/b1` aliases. Observe again when a reference expires or an object changes.
+Thinking replay follows the configured explicit protocol contract. DeepSeek retains full thinking history; Anthropic retains complete signed blocks and can use native clearing where the endpoint supports it. A 16 MiB HTTP wire-body limit remains enforced as an internal transport guard. UI references use session-owned `s1/a1/w1/e1/o1` and browser `p1/b1` aliases. Observe again when a reference expires or an object changes.
 
 ## AI approval statistics
 

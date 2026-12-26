@@ -4059,7 +4059,7 @@ mod tests {
                 model: Some("fake-model".into()),
                 base_url: Some("http://127.0.0.1:9".into()),
                 api_key: Some("test-only-key".into()),
-                max_context_bytes: Some(131_072),
+                max_context_tokens: Some(131_072),
                 ..Default::default()
             },
         )
@@ -4520,7 +4520,7 @@ mod tests {
             model: Some("fake-model".into()),
             base_url: Some(format!("http://{address}")),
             api_key: Some("test-only-key".into()),
-            max_context_bytes: Some(131_072),
+            max_context_tokens: Some(131_072),
             ..Default::default()
         };
         let db = crate::config::test_support::Database::connect("sqlite::memory:")
@@ -4536,6 +4536,7 @@ mod tests {
             &db,
             &desk_signal_facade::context_management::UpdateContextManagementRequest {
                 compression_history_target_percent: 50,
+                compression_trigger_percent: 80,
                 expected_revision: 0,
                 summary_max_output_tokens: 4096,
             },
@@ -4559,10 +4560,10 @@ mod tests {
             .context_policy(desk_diagnose_core::model_capability::ModelRequirements::TEXT_ONLY)
             .await
             .unwrap()
-            .with_request_overhead_bytes(20_000)
+            .with_request_overhead_tokens(20_000)
             .unwrap();
         let policy = model.model_egress_policy().unwrap().unwrap();
-        let conversation = [("old", 60_000), ("recent", 60_000)]
+        let conversation = [("old", 46_000 * 4), ("recent", 46_000 * 4)]
             .into_iter()
             .map(|(id, size)| {
                 model_bound_user_message(id.into(), "x".repeat(size), policy.destination.clone())
@@ -4675,7 +4676,7 @@ mod tests {
             model: Some("fake-model".into()),
             base_url: Some(format!("http://{address}")),
             api_key: Some("test-only-key".into()),
-            max_context_bytes: Some(131_072),
+            max_context_tokens: Some(131_072),
             ..Default::default()
         };
         let db = crate::config::test_support::Database::connect("sqlite::memory:")
@@ -4892,7 +4893,7 @@ mod tests {
             model: Some("fake-model".into()),
             base_url: Some(format!("http://{address}")),
             api_key: Some("test-only-key".into()),
-            max_context_bytes: Some(131_072),
+            max_context_tokens: Some(131_072),
             ..Default::default()
         };
         let db = crate::config::test_support::Database::connect("sqlite::memory:")

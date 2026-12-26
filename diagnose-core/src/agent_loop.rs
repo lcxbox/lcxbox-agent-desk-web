@@ -1940,14 +1940,26 @@ async fn prepare_model_context(
         .measure("base", || deps.model.prepare_request(template))?
     {
         base.require_fit()?;
-        if base.context_bytes == base.maximum_context_bytes
+        let base_limit = planning_policy.effective_input_limit_tokens();
+        if base.estimated_input_tokens >= base_limit
             && deps.model.command_completion_event_id().is_none()
         {
+            if planning_policy.ephemeral_input_limit_tokens.is_some() {
+                return Err(AgentError {
+                    kind: AgentErrorKind::ModelRejected,
+                    message: "The provider rejected this request as exceeding its context window, and required instructions/history cannot be reduced further.".into(),
+                    retryable: false,
+                    safe_for_model: true,
+                    error_code: Some(
+                        desk_utils::error::DeskErrorCode::AI_CONTEXT_LIMIT_EXCEEDED.code(),
+                    ),
+                });
+            }
             return Err(AgentError {
                 kind: AgentErrorKind::InvalidInput,
                 message: format!(
-                    "System instructions, tool definitions and required runtime state already consume the entire {} byte request budget. No room remains for the user requirement or protected tool history; no model request was sent.",
-                    base.maximum_context_bytes
+                    "System instructions, tool definitions and required runtime state already consume the entire {} token input limit. No room remains for the user requirement or protected tool history; no model request was sent.",
+                    base_limit
                 ),
                 retryable: false,
                 safe_for_model: true,
@@ -1957,7 +1969,7 @@ async fn prepare_model_context(
             });
         }
         planning_policy = planning_policy
-            .with_request_overhead_bytes(base.context_bytes)
+            .with_request_overhead_tokens(base.estimated_input_tokens)
             .map_err(model_context_error)?;
     }
     if session.repair_recovery_result_labels()? {
@@ -1969,7 +1981,7 @@ async fn prepare_model_context(
     loop {
         let snapshot = serde_json::to_string(&(
             planning_policy.key(),
-            planning_policy.request_overhead_bytes,
+            planning_policy.request_overhead_tokens,
             session
                 .model_context_state
                 .entries
@@ -2083,6 +2095,17 @@ async fn prepare_model_context(
         };
         let plan = match planned {
             Ok(plan) => plan,
+            Err(_) if planning_policy.ephemeral_input_limit_tokens.is_some() => {
+                return Err(AgentError {
+                    kind: AgentErrorKind::ModelRejected,
+                    message: "The provider rejected this request as exceeding its context window, and no further history could be compacted safely.".into(),
+                    retryable: false,
+                    safe_for_model: true,
+                    error_code: Some(
+                        desk_utils::error::DeskErrorCode::AI_CONTEXT_LIMIT_EXCEEDED.code(),
+                    ),
+                });
+            }
             Err(error)
                 if last_over_budget.is_some()
                     && matches!(
@@ -2141,7 +2164,7 @@ async fn prepare_model_context(
                         &session.ui_references,
                         unavailable_attachment_ids,
                         now_ms,
-                        planning_policy.history_context_bytes(),
+                        planning_policy.history_context_tokens(),
                     )?;
                     pressure::sync_projection(
                         &mut candidate_assembled.request,
@@ -2152,8 +2175,22 @@ async fn prepare_model_context(
                     if let Some(prepared) = template.timing.measure("candidate", || {
                         deps.model.prepare_request(&candidate_assembled.request)
                     })? {
-                        if prepared.context_bytes > prepared.maximum_context_bytes {
-                            let excess = prepared.context_bytes - prepared.maximum_context_bytes;
+                        let permille = session
+                            .context_usage_basis
+                            .as_ref()
+                            .map_or(crate::token_estimate::DEFAULT_CALIBRATION_PERMILLE, |b| {
+                                b.calibration_permille()
+                            });
+                        let est = crate::token_estimate::apply_calibration(
+                            prepared.estimated_input_tokens,
+                            permille,
+                        );
+                        let limit = planning_policy.effective_input_limit_tokens();
+                        if est > limit || prepared.total_bytes > prepared.max_wire_bytes {
+                            if prepared.total_bytes > prepared.max_wire_bytes {
+                                prepared.require_fit()?;
+                            }
+                            let excess = est.saturating_sub(limit).max(1);
                             let retained_cost = ready
                                 .view
                                 .messages
@@ -2161,7 +2198,7 @@ async fn prepare_model_context(
                                 .map(crate::trim::model_context_cost)
                                 .sum::<usize>();
                             let next_overhead = planning_policy
-                                .request_overhead_bytes
+                                .request_overhead_tokens
                                 .checked_add(excess)
                                 .ok_or_else(|| {
                                     model_context_error(
@@ -2169,18 +2206,28 @@ async fn prepare_model_context(
                                     )
                                 })?
                                 .max(
-                                    planning_policy
-                                        .max_context_bytes
+                                    limit
                                         .saturating_sub(retained_cost)
                                         .saturating_add(1),
                                 );
-                            if next_overhead >= planning_policy.max_context_bytes {
+                            if next_overhead >= limit {
+                                if planning_policy.ephemeral_input_limit_tokens.is_some() {
+                                    return Err(AgentError {
+                                        kind: AgentErrorKind::ModelRejected,
+                                        message: "The provider rejected this request as exceeding its context window, and no further history could be compacted safely.".into(),
+                                        retryable: false,
+                                        safe_for_model: true,
+                                        error_code: Some(
+                                            desk_utils::error::DeskErrorCode::AI_CONTEXT_LIMIT_EXCEEDED.code(),
+                                        ),
+                                    });
+                                }
                                 prepared.require_fit()?;
                             }
                             last_over_budget = Some(prepared);
                             planning_policy = planning_policy
                                 .clone()
-                                .with_request_overhead_bytes(next_overhead)
+                                .with_request_overhead_tokens(next_overhead)
                                 .map_err(model_context_error)?;
                             continue;
                         }
@@ -2563,6 +2610,8 @@ async fn run_inner_impl(
         invalid_tool_argument_retries,
         goal_correction_attempted,
         required_tool_choice_rejected,
+        context_limit_fallback_budget: None,
+        context_limit_retried_this_step: false,
         physical_model_attempt,
         exact_mismatch_hinted: HashSet::new(),
         deferred_acks: Vec::new(),
@@ -5370,7 +5419,8 @@ async fn read_conversation_attachment(
             &part,
             &input,
             &call.id,
-            *remaining_budget,
+            crate::token_estimate::tokens_to_conservative_bytes(*remaining_budget)
+                .min(maximum_response_bytes.map_or(usize::MAX, |v| v as usize)),
             maximum_response_bytes,
             observation,
             &custom_redaction,
@@ -5419,7 +5469,7 @@ async fn read_conversation_attachment(
     }
     session
         .focus_epoch
-        .record_history_result(cost)
+        .record_history_result(message.text.len())
         .map_err(invalid)?;
     deps.session_seam
         .read_attachment(session, &input.attachment_id, true)

@@ -351,7 +351,7 @@ pub(super) fn business_values(config: &GlobalConfig) -> Result<BTreeMap<String, 
                 "request_options",
                 "output_limit_field",
                 "runtime_max_output_tokens",
-                "max_context_bytes",
+                "max_context_tokens",
                 "response_format",
             ]),
         );

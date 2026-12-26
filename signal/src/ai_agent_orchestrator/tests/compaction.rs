@@ -22,7 +22,7 @@ async fn changed_retention_on_a_frozen_output_cannot_authorize_reexport() {
             model: Some("fake-model".into()),
             base_url: Some(format!("http://{address}")),
             api_key: Some("test-only-key".into()),
-            max_context_bytes: Some(131_072),
+            max_context_tokens: Some(44_000),
             ..Default::default()
         },
     )
@@ -135,7 +135,7 @@ async fn production_compaction_answers_and_restores_checkpoint_from_sqlite() {
         model: Some("fake-model".into()),
         base_url: Some(format!("http://{address}")),
         api_key: Some("test-only-key".into()),
-        max_context_bytes: Some(131_072),
+        max_context_tokens: Some(44_000),
         ..Default::default()
     };
     crate::model_provider::save(&db, config).await.unwrap();

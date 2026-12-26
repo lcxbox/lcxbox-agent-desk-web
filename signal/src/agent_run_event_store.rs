@@ -4164,7 +4164,7 @@ pub(crate) mod tests {
             model: Some("model".into()),
             base_url: Some("https://example.invalid/v1".into()),
             api_key: Some("fixture-key".into()),
-            max_context_bytes: Some(131_072),
+            max_context_tokens: Some(131_072),
             ..Default::default()
         };
         model_provider::save(&db, config.clone()).await.unwrap();

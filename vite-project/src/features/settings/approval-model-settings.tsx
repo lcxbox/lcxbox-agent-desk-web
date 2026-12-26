@@ -1,7 +1,10 @@
 import { useSettingsDraft } from '@/features/flags/settings-drafts';
 import { ApprovalRuntimeSettingsPanel } from '@/features/approval/runtime-settings';
 import { ApprovalTraceSettingsPanel } from '@/features/approval/settings';
-import { modelProtocols, outputLimitFields } from '@/lib/model-protocol-options';
+import {
+    CONTEXT_WINDOW_TOKEN_PRESETS, MAX_MODEL_CONTEXT_TOKENS, MIN_MODEL_CONTEXT_TOKENS,
+    modelProtocols, outputLimitFields,
+} from '@/lib/model-protocol-options';
 import {
     ACTIVE_GATEWAY_TARGET, type CreateProfileSubmission, endpointMatches, GatewayProfileBar,
 } from '@/components/gateway-profile-bar';
@@ -46,7 +49,7 @@ import { PageTitle } from '@/features/layout/shell-header';
 
 const LIMIT_FIELDS = [
     { name: 'runtime_max_output_tokens', labelKey: 'pages.aiModel.settings.runtimeBudget', minimum: 1, maximum: Number.MAX_SAFE_INTEGER },
-    { name: 'max_context_bytes', labelKey: 'pages.aiModel.settings.maxContextBytes', minimum: 4096, maximum: 16777216 },
+    { name: 'max_context_tokens', labelKey: 'pages.aiModel.settings.maxContextTokens', minimum: MIN_MODEL_CONTEXT_TOKENS, maximum: MAX_MODEL_CONTEXT_TOKENS },
 ] as const;
 
 type Editor = {
@@ -61,7 +64,7 @@ type Editor = {
     anthropic_prefix_binding: boolean;
     output_limit_field: string;
     runtime_max_output_tokens: number;
-    max_context_bytes: number;
+    max_context_tokens: number;
 };
 
 function editorFromActive(config: ApprovalModelPublic): Editor {
@@ -77,7 +80,7 @@ function editorFromActive(config: ApprovalModelPublic): Editor {
         anthropic_prefix_binding: config.anthropic_prefix_binding ?? false,
         output_limit_field: config.output_limit_field,
         runtime_max_output_tokens: config.runtime_max_output_tokens,
-        max_context_bytes: config.max_context_bytes ?? 131072,
+        max_context_tokens: config.max_context_tokens ?? 131072,
     };
 }
 
@@ -94,7 +97,7 @@ function editorFromProfile(profile: SavedApprovalGatewayProfilePublic, active?: 
         anthropic_prefix_binding: profile.anthropic_prefix_binding ?? false,
         output_limit_field: profile.output_limit_field,
         runtime_max_output_tokens: profile.runtime_max_output_tokens,
-        max_context_bytes: profile.max_context_bytes,
+        max_context_tokens: profile.max_context_tokens,
     };
 }
 
@@ -140,7 +143,7 @@ function buildProbeParams(
             anthropic_prefix_binding: editor.anthropic_prefix_binding,
             output_limit_field: editor.output_limit_field,
             runtime_max_output_tokens: editor.runtime_max_output_tokens,
-            max_context_bytes: editor.max_context_bytes,
+            max_context_tokens: editor.max_context_tokens,
         };
     }
     return {
@@ -153,7 +156,7 @@ function buildProbeParams(
         anthropic_prefix_binding: editor.anthropic_prefix_binding,
         output_limit_field: editor.output_limit_field,
         runtime_max_output_tokens: editor.runtime_max_output_tokens,
-        max_context_bytes: editor.max_context_bytes,
+        max_context_tokens: editor.max_context_tokens,
         ...(typedKey ? { api_key: typedKey } : {}),
     };
 }
@@ -176,7 +179,7 @@ function canProbeApprovalTarget(
     if (!targetApiKeySet) return false;
     const editor = selectedProfile
         ? editorFromProfile(selectedProfile, config)
-        : (config && config.wire_protocol && config.max_context_bytes != null ? editorFromActive(config) : null);
+        : (config && config.wire_protocol && config.max_context_tokens != null ? editorFromActive(config) : null);
     if (!editor) return false;
     try {
         buildProbeParams(editor, selectedProfile, profiles);
@@ -335,11 +338,11 @@ export function ApprovalModelSettings() {
                     anthropic_prefix_binding: editor.anthropic_prefix_binding,
                     output_limit_field: editor.output_limit_field,
                     runtime_max_output_tokens: editor.runtime_max_output_tokens,
-                    max_context_bytes: editor.max_context_bytes,
+                    max_context_tokens: editor.max_context_tokens,
                 });
             } else {
                 const diff = changedFields(baseline, editor);
-                const initialEmpty = !config.wire_protocol || !config.model || !config.base_url || config.max_context_bytes == null;
+                const initialEmpty = !config.wire_protocol || !config.model || !config.base_url || config.max_context_tokens == null;
                 const include = <K extends keyof Editor>(field: K) => initialEmpty || field in diff;
                 const payload: ApprovalModelUpdate = {
                     expected_configuration_revision: config.configuration_revision,
@@ -354,7 +357,7 @@ export function ApprovalModelSettings() {
                     ...(include('anthropic_prefix_binding') ? { anthropic_prefix_binding: editor.anthropic_prefix_binding } : {}),
                     ...(include('output_limit_field') ? { output_limit_field: editor.output_limit_field } : {}),
                     ...(include('runtime_max_output_tokens') ? { runtime_max_output_tokens: editor.runtime_max_output_tokens } : {}),
-                    ...(include('max_context_bytes') ? { max_context_bytes: editor.max_context_bytes } : {}),
+                    ...(include('max_context_tokens') ? { max_context_tokens: editor.max_context_tokens } : {}),
                     ...(initialEmpty || JSON.stringify(parseEditorOptions(baseline)) !== JSON.stringify(request_options)
                         ? { request_options }
                         : {}),
@@ -409,7 +412,7 @@ export function ApprovalModelSettings() {
                 anthropic_prefix_binding: editor.anthropic_prefix_binding,
                 output_limit_field: editor.output_limit_field,
                 runtime_max_output_tokens: editor.runtime_max_output_tokens,
-                max_context_bytes: editor.max_context_bytes,
+                max_context_tokens: editor.max_context_tokens,
             });
             if (seq !== requestSeqRef.current) return;
             if (!result.success || !result.data) throw new Error(result.message || t('pages.gatewayProfiles.actionFailed'));
@@ -575,7 +578,7 @@ export function ApprovalModelSettings() {
                 modelProtocols.some(p => p === editor.wire_protocol)
                 && !!editor.model.trim()
                 && !!editor.base_url.trim()
-                && editor.max_context_bytes >= 4096
+                && editor.max_context_tokens >= 4096
             }
             onSelectTarget={handleSelectTarget}
             onCreateProfile={handleCreateProfile}
@@ -653,6 +656,21 @@ export function ApprovalModelSettings() {
                                 <Label htmlFor={`approval-${name}`}>{t(labelKey)}</Label>
                                 <Input id={`approval-${name}`} data-setting-key={`approval_gateway.${name}`} type="number" min={minimum} max={maximum} step={1} required value={editor[name]}
                                     onChange={event => change(name, Number(event.target.value))} />
+                                {name === 'max_context_tokens' && <div className="flex flex-wrap gap-1.5 pt-1">
+                                    {CONTEXT_WINDOW_TOKEN_PRESETS.map(preset => (
+                                        <Button
+                                            key={preset.value}
+                                            type="button"
+                                            size="sm"
+                                            variant={editor.max_context_tokens === preset.value ? 'default' : 'outline'}
+                                            className="h-7 px-2 text-xs"
+                                            disabled={busy}
+                                            onClick={() => change('max_context_tokens', preset.value)}
+                                        >
+                                            {preset.label}
+                                        </Button>
+                                    ))}
+                                </div>}
                             </div>)}
                         </div>
                         <p className="text-sm text-muted-foreground">{t('pages.aiModel.settings.runtimeBudgetHint')}</p>

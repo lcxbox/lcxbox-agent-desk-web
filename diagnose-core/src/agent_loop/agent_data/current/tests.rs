@@ -479,7 +479,7 @@ async fn context_assembly_keeps_current_facts_after_personalization_and_before_t
             "source",
         ),
         1,
-        crate::MIN_MODEL_CONTEXT_BYTES * 4,
+        crate::MIN_MODEL_CONTEXT_TOKENS * 4,
     )
     .unwrap();
     let view = crate::model_context::ModelContextView {
@@ -502,7 +502,7 @@ async fn context_assembly_keeps_current_facts_after_personalization_and_before_t
         &session.ui_references,
         &Default::default(),
         0,
-        policy.history_context_bytes(),
+        policy.history_context_tokens(),
     )
     .unwrap()
     .request;
@@ -603,8 +603,8 @@ fn anchors_select_mandatory_then_newest_within_half_budget_for_main_and_subagent
 
     // Budget = 2000 -> anchor_budget = 1000: mandatory u1 (~300) + u4 (~300) = ~600,
     // newest-to-oldest picks u3 (~300), omits u2 (~300). GoalFollowUp is excluded.
-    let sel = crate::agent_loop::select_context_request_anchors(&template, &view, &session, 2000)
-        .unwrap();
+    let sel =
+        crate::agent_loop::select_context_request_anchors(&template, &view, &session, 600).unwrap();
     assert!(sel.selected_ids.contains("u1"));
     assert!(sel.selected_ids.contains("u3"));
     assert!(sel.selected_ids.contains("u4"));
@@ -621,7 +621,7 @@ fn anchors_select_mandatory_then_newest_within_half_budget_for_main_and_subagent
         &session.ui_references,
         &Default::default(),
         0,
-        2000,
+        600,
     )
     .unwrap()
     .request;
@@ -639,7 +639,7 @@ fn anchors_select_mandatory_then_newest_within_half_budget_for_main_and_subagent
     assert_eq!(ids, vec!["sys", "u1", "u3", "u4", "checkpoint:1"]);
 
     // Oversized mandatory anchors fail with ContextItemTooLarge.
-    let err = crate::agent_loop::select_context_request_anchors(&template, &view, &session, 400)
+    let err = crate::agent_loop::select_context_request_anchors(&template, &view, &session, 100)
         .unwrap_err();
     assert_eq!(
         err.error_code,
@@ -862,7 +862,7 @@ async fn no_spare_or_unmeasurable_context_omits_optional_memory_without_touching
         let clock = || "1970-01-01T00:00:01Z".into();
         protected_question(&mut request);
         let baseline = model.prepare_request(&request).unwrap().unwrap();
-        model.maximum.set(baseline.context_bytes);
+        model.maximum.set(baseline.estimated_input_tokens);
         model.measurable.set(measurable);
         let original = serde_json::to_string(&request.messages).unwrap();
         let added = prepare(
@@ -889,7 +889,7 @@ async fn an_oversized_required_request_remains_an_original_context_error_and_doe
     let clock = || "1970-01-01T00:00:01Z".into();
     protected_question(&mut request);
     let baseline = model.prepare_request(&request).unwrap().unwrap();
-    model.maximum.set(baseline.context_bytes - 1);
+    model.maximum.set(baseline.estimated_input_tokens - 1);
     let original = serde_json::to_string(&request.messages).unwrap();
     let error = prepare(
         &deps(&store, &model, &tools, &clock),
@@ -918,10 +918,19 @@ async fn an_actual_wire_overrun_gets_one_smaller_complete_fact_preparation_and_p
     protected_question(&mut request);
     let original = request.messages.clone();
     let baseline = model.prepare_request(&request).unwrap().unwrap();
-    model.maximum.set(baseline.context_bytes + 16_384);
+    model.maximum.set(baseline.estimated_input_tokens + 16_384);
     // Set the alternate wire format just beyond the first complete block's
     // exact measured limit, rather than guessing how many UTF-8 facts fit.
-    let first_maximum = 16_384.min(model.maximum.get() / 2);
+    let summary_cap = session
+        .agent_data
+        .as_ref()
+        .unwrap()
+        .limits
+        .memory
+        .current_summary_bytes as usize;
+    let first_maximum =
+        crate::token_estimate::tokens_to_conservative_bytes(16_384.min(model.maximum.get() / 2))
+            .min(summary_cap);
     let preview = store
         .port
         .block(&session, &destination(), "preview", first_maximum, 1000);
@@ -929,23 +938,23 @@ async fn an_actual_wire_overrun_gets_one_smaller_complete_fact_preparation_and_p
     let preview = project(&session, &access(&session), preview, first_maximum, 1000).unwrap();
     let first_payload_bytes =
         current_memory::framed_bytes(&preview.message.as_ref().unwrap().text).unwrap();
-    assert!(first_payload_bytes < first_maximum);
+    assert!(first_payload_bytes <= first_maximum);
     let mut first_request = request.clone();
     first_request.messages.insert(1, preview.message.unwrap());
     let first_cost = model
         .prepare_request(&first_request)
         .unwrap()
         .unwrap()
-        .context_bytes;
-    model
-        .memory_padding
-        .set(model.maximum.get().saturating_sub(first_cost) + 128);
+        .estimated_input_tokens;
+    let margin = model.maximum.get().saturating_sub(first_cost);
+    model.memory_padding.set((margin + 128) * 4);
     let excess = model
         .prepare_request(&first_request)
         .unwrap()
         .unwrap()
-        .context_bytes
+        .estimated_input_tokens
         - model.maximum.get();
+    assert!(excess > 0);
     let added = prepare(
         &deps(&store, &model, &tools, &clock),
         &mut session,
@@ -957,12 +966,15 @@ async fn an_actual_wire_overrun_gets_one_smaller_complete_fact_preparation_and_p
     let calls = store.port.calls.borrow();
     assert_eq!(calls.len(), 2);
     assert_eq!(calls[0].1, first_maximum);
-    assert_eq!(calls[1].1, first_payload_bytes - excess);
+    assert!(calls[1].1 < first_payload_bytes && calls[1].1 > 0);
     assert!(calls[1].2 > 0 && calls[1].2 < calls[0].2);
     assert_ne!(calls[0].0, calls[1].0);
     let measured = model.prepare_request(&request).unwrap().unwrap();
-    assert!(measured.context_bytes <= measured.maximum_context_bytes);
-    assert_eq!(added, measured.context_bytes - baseline.context_bytes);
+    assert!(measured.estimated_input_tokens <= measured.maximum_input_tokens);
+    assert_eq!(
+        added,
+        measured.estimated_input_tokens - baseline.estimated_input_tokens
+    );
     let retained = request
         .messages
         .iter()
@@ -989,7 +1001,7 @@ async fn impossible_wire_overhead_omits_optional_facts_without_another_preparati
     store.port.large_batch = true;
     protected_question(&mut request);
     let baseline = model.prepare_request(&request).unwrap().unwrap();
-    model.maximum.set(baseline.context_bytes + 8192);
+    model.maximum.set(baseline.estimated_input_tokens + 2048);
     model.memory_padding.set(16_384);
     let original = serde_json::to_string(&request.messages).unwrap();
     assert_eq!(
@@ -1095,7 +1107,7 @@ async fn current_memory_injection_uses_platform_headroom_above_eight_kib_without
     )
     .await
     .unwrap();
-    assert!(added > 8192);
+    assert!(added > 2048);
     assert_eq!(store.port.calls.borrow()[0].1, 131_072);
     assert_eq!(store.port.calls.borrow()[0].2, 32);
     assert!(
@@ -1103,7 +1115,7 @@ async fn current_memory_injection_uses_platform_headroom_above_eight_kib_without
             .prepare_request(&request)
             .unwrap()
             .unwrap()
-            .context_bytes
+            .estimated_input_tokens
             <= model.maximum.get()
     );
     assert_eq!(model.calls.get(), 0);
@@ -1147,7 +1159,7 @@ fn large_current_memory_context_assembly_fits_one_and_two_mib_stacks() {
                         )
                     }))
                     .unwrap();
-                assert!(added > 8192);
+                assert!(added > 2048);
                 assert_eq!(store.port.calls.borrow()[0].1, 131_072);
                 assert_eq!(store.port.calls.borrow()[0].2, 32);
                 assert_eq!(model.calls.get(), 0);

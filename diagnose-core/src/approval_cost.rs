@@ -56,12 +56,12 @@ impl ApprovalTokenPrices {
 pub fn reviewer_reservation(
     request: &crate::seam::ModelRequest,
     prices: ApprovalTokenPrices,
-    model_context_bytes: u64,
+    model_context_tokens: u64,
     runtime_max_output_tokens: u64,
 ) -> Option<(u64, u64)> {
     let tokens = crate::approval_usage::reviewer_token_reservation(
         request,
-        model_context_bytes,
+        model_context_tokens,
         runtime_max_output_tokens,
     )?;
     let input_upper = tokens.checked_sub(runtime_max_output_tokens)?;

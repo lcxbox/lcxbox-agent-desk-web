@@ -37,7 +37,7 @@ async fn naming(malformed: bool, stack_bytes: Option<usize>) {
             model: Some("title-test-model".into()),
             base_url: Some(format!("http://{address}")),
             api_key: Some("test-only-key".into()),
-            max_context_bytes: Some(131_072),
+            max_context_tokens: Some(131_072),
             runtime_max_output_tokens: 4096,
             ..Default::default()
         },

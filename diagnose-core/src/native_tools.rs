@@ -48,7 +48,7 @@ pub(crate) struct ToolView {
     profile_revision: i64,
     contract: crate::model_profile::ReasoningContract,
     checkpoint: Option<String>,
-    remaining_bytes: Option<usize>,
+    remaining_tokens: Option<usize>,
     baseline: String,
     response_id: String,
     versions: Versions,
@@ -106,9 +106,9 @@ pub(crate) fn load_budget<'a>(
 
 /// Only charge elements appended to the already open history and tools arrays.
 /// The existing model header, instructions and declarations are in the baseline.
-pub fn appended_context_bytes(mut body: serde_json::Value) -> usize {
-    let bytes = crate::prompt_cache::wire_context_bytes(&body);
-    let mut separators = 0;
+pub fn appended_context_tokens(mut body: serde_json::Value) -> usize {
+    let (full, full_images) = crate::token_estimate::value_token_counts(&body);
+    let mut separators = 0usize;
     for key in ["messages", "input", "tools"] {
         if let Some(array) = body.get_mut(key).and_then(serde_json::Value::as_array_mut)
             && !array.is_empty()
@@ -117,7 +117,17 @@ pub fn appended_context_bytes(mut body: serde_json::Value) -> usize {
             array.clear();
         }
     }
-    bytes - crate::prompt_cache::wire_context_bytes(&body) + separators
+    let (empty, empty_images) = crate::token_estimate::value_token_counts(&body);
+    let delta = crate::token_estimate::TokenCountWriter {
+        ascii_bytes: full
+            .ascii_bytes
+            .saturating_sub(empty.ascii_bytes)
+            .saturating_add(separators),
+        non_ascii_bytes: full.non_ascii_bytes.saturating_sub(empty.non_ascii_bytes),
+    };
+    delta
+        .finish()
+        .saturating_add(full_images.saturating_sub(empty_images))
 }
 
 impl LoadBudget<'_> {
@@ -132,9 +142,10 @@ impl LoadBudget<'_> {
         receipt: &str,
     ) -> Result<(), crate::capability_disclosure::CapabilityDisclosureError> {
         use crate::capability_disclosure::CapabilityDisclosureError as Error;
-        let Some(maximum) = self.previous.remaining_bytes else {
+        let Some(remaining_tokens) = self.previous.remaining_tokens else {
             return Ok(());
         };
+        let maximum = remaining_tokens;
         let mut tools = Vec::new();
         for name in names {
             if self.previous.versions.contains_key(name)
@@ -455,10 +466,11 @@ pub(crate) fn candidate(
         profile_revision: policy.profile_revision,
         contract: policy.reasoning_contract,
         checkpoint: projection.as_ref().and_then(|p| p.boundary.clone()),
-        remaining_bytes: request
-            .preparation
-            .as_ref()
-            .map(|p| p.maximum_context_bytes.saturating_sub(p.context_bytes)),
+        remaining_tokens: request.preparation.as_ref().map(|p| {
+            policy
+                .effective_input_limit_tokens()
+                .saturating_sub(p.estimated_input_tokens)
+        }),
         baseline: String::new(),
         response_id: String::new(),
         versions: if projection.is_some() {
@@ -591,7 +603,7 @@ mod tests {
     fn baseline(versions: Versions, projection: NativeTools) -> ToolView {
         let source =
             crate::replay::SourceContextKey::derive(WireProtocol::AnthropicMessages, "a", "x", "y");
-        let key = PinnedContextPolicy::new(source.clone(), 1, crate::MIN_MODEL_CONTEXT_BYTES)
+        let key = PinnedContextPolicy::new(source.clone(), 1, crate::MIN_MODEL_CONTEXT_TOKENS)
             .unwrap()
             .key();
         ToolView {
@@ -603,7 +615,7 @@ mod tests {
             projection: Some(projection),
             baseline: "a".into(),
             checkpoint: None,
-            remaining_bytes: None,
+            remaining_tokens: None,
             response_id: "a".into(),
         }
     }
@@ -643,7 +655,7 @@ mod tests {
         let context = CapabilityLoadContext {
             registry: &registry,
             inventory: &[],
-            max_context_bytes: 262_144,
+            max_context_tokens: 65_536,
             callable_tools: &[],
             permission_candidates: &[],
             deferred_builtin_tools: &deferred,
@@ -673,7 +685,7 @@ mod tests {
                 );
                 Some(2048)
             };
-            previous.remaining_bytes = Some(2047);
+            previous.remaining_tokens = Some(2047);
             let error = apply_offered_load(
                 &call,
                 &mut state,
@@ -689,7 +701,7 @@ mod tests {
             .unwrap_err();
             assert!(error.message.contains("working_set_changed"));
             assert_eq!(state, CapabilityDisclosureState::default());
-            previous.remaining_bytes = Some(2048);
+            previous.remaining_tokens = Some(2048);
             apply_offered_load(
                 &call,
                 &mut state,

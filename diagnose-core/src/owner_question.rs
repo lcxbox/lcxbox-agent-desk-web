@@ -911,11 +911,11 @@ pub(crate) mod tests {
         let policy = PinnedContextPolicy::checkpoint_summary(
             source.clone(),
             1,
-            crate::MIN_MODEL_CONTEXT_BYTES * 4,
+            crate::MIN_MODEL_CONTEXT_TOKENS * 4,
             0,
         )
         .unwrap();
-        let step_bytes = policy.history_context_bytes() / 4;
+        let step_bytes = policy.history_context_tokens();
         let mut session = answered();
         session
             .conversation

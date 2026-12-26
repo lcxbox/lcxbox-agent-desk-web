@@ -419,7 +419,7 @@ impl CreationEnvelope {
                 tool_calls: DEFAULT_GROUP_TOOL_CALLS,
                 tokens: None,
             },
-            max_context_bytes: crate::MAX_MODEL_CONTEXT_BYTES as u64,
+            max_context_tokens: crate::MAX_MODEL_CONTEXT_TOKENS as u64,
         };
         match (&self.source, goal) {
             (DelegationSource::Goal { goal_id }, Some(goal))

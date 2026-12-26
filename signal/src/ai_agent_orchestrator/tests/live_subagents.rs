@@ -44,7 +44,7 @@ async fn database(address: std::net::SocketAddr) -> DatabaseConnection {
             model: Some("synthetic".into()),
             base_url: Some(format!("http://{address}")),
             api_key: Some("test-only-key".into()),
-            max_context_bytes: Some(131072),
+            max_context_tokens: Some(131072),
             ..Default::default()
         },
     )

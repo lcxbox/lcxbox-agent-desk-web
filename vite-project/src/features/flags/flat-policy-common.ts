@@ -36,6 +36,7 @@ const labels: Record<string, string | undefined> = {
     'approval_runtime.format_retry_count': 'approval.formatRetryCount',
     'context_management.summary_max_output_tokens': 'pages.contextManagement.outputTokens',
     'context_management.compression_history_target_percent': 'pages.contextManagement.historyTarget',
+    'context_management.compression_trigger_percent': 'pages.contextManagement.triggerPercent',
     'goal_budget_policy.device_unavailable_max_ms': 'pages.aiAgent.goalBudgetDeviceUnavailableHours',
     'goal_budget_policy.owner_question_timeout_ms': 'pages.aiAgent.goalQuestionTimeoutSeconds',
     'web_research_policy.max_fetch_bytes': 'pages.aiAgent.webResearchPolicyMaxFetch',
@@ -212,9 +213,9 @@ function trace(api: PolicyClients): FlatSource {
 
 function context(api: PolicyClients, t: TFunction): FlatSource {
     return { id: 'context', async load(signal) {
-        const { revision, summaryMaxOutputTokens, compressionHistoryTargetPercent } =
+        const { revision, summaryMaxOutputTokens, compressionHistoryTargetPercent, compressionTriggerPercent } =
             unwrap(await api.getContextManagement({ signal }));
-        const base = { expectedRevision: revision, summaryMaxOutputTokens, compressionHistoryTargetPercent };
+        const base = { expectedRevision: revision, summaryMaxOutputTokens, compressionHistoryTargetPercent, compressionTriggerPercent };
         return {
             'context_management.summary_max_output_tokens': {
                 ...numeric(summaryMaxOutputTokens, 1, 0xffff_ffff,
@@ -225,6 +226,11 @@ function context(api: PolicyClients, t: TFunction): FlatSource {
                 ...numeric(compressionHistoryTargetPercent, 1, 99,
                     v => api.updateContextManagement({ ...base, compressionHistoryTargetPercent: v }).then(unwrap)),
                 hint: t('pages.contextManagement.historyTargetHint'),
+            },
+            'context_management.compression_trigger_percent': {
+                ...numeric(compressionTriggerPercent, 50, 95,
+                    v => api.updateContextManagement({ ...base, compressionTriggerPercent: v }).then(unwrap)),
+                hint: t('pages.contextManagement.triggerPercentHint'),
             },
         };
     } };

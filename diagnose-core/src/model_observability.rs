@@ -441,14 +441,12 @@ impl WireCacheStats {
         } else {
             0
         };
-        let (definitions, request_bytes) = request.preparation.as_deref().map_or_else(
-            || {
-                (
-                    crate::model_preparation::tool_definition_bytes(body),
-                    serde_json::to_vec(body).map_or(0, |bytes| bytes.len()),
-                )
-            },
-            |p| (p.tool_definitions_bytes, p.total_bytes),
+        let (definitions, request_bytes) = (
+            crate::model_preparation::tool_definition_bytes(body),
+            request.preparation.as_deref().map_or_else(
+                || serde_json::to_vec(body).map_or(0, |bytes| bytes.len()),
+                |p| p.total_bytes,
+            ),
         );
         Self {
             change: prefix.map(|p| p.change_reason),

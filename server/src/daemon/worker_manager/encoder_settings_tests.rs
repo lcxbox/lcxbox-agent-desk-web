@@ -213,7 +213,7 @@ fn worker_init_strips_all_four_gateway_sections_and_keys() {
     host.global_config.ai_gateway.model = Some("main-active-model".into());
     host.global_config.ai_gateway.base_url = Some("https://main.example/v1".into());
     host.global_config.ai_gateway.api_key = Some("synthetic-main-active-secret".into());
-    host.global_config.ai_gateway.max_context_bytes = Some(131_072);
+    host.global_config.ai_gateway.max_context_tokens = Some(131_072);
 
     host.global_config.approval_gateway.gateway.wire_protocol =
         Some(WireProtocol::AnthropicMessages);
@@ -224,7 +224,7 @@ fn worker_init_strips_all_four_gateway_sections_and_keys() {
     host.global_config
         .approval_gateway
         .gateway
-        .max_context_bytes = Some(131_072);
+        .max_context_tokens = Some(131_072);
 
     host.global_config
         .ai_gateway_profiles
@@ -236,7 +236,7 @@ fn worker_init_strips_all_four_gateway_sections_and_keys() {
             model: "main-saved-model".into(),
             base_url: "https://main-saved.example/v1".into(),
             output_limit_field: OutputLimitField::MaxOutputTokens,
-            max_context_bytes: 131_072,
+            max_context_tokens: 131_072,
             api_key: Some("synthetic-main-profile-secret".into()),
             supports_image_input: false,
             reasoning_contract: Default::default(),
@@ -256,7 +256,7 @@ fn worker_init_strips_all_four_gateway_sections_and_keys() {
             model: "approval-saved-model".into(),
             base_url: "https://approval-saved.example/v1".into(),
             output_limit_field: OutputLimitField::MaxTokens,
-            max_context_bytes: 131_072,
+            max_context_tokens: 131_072,
             api_key: Some("synthetic-approval-profile-secret".into()),
             reasoning_contract: Default::default(),
             anthropic_prefix_binding: false,

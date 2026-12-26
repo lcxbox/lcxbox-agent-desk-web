@@ -980,7 +980,7 @@ mod tests {
                 session.archived_message_count as usize,
             )
             .expect("usage after archive");
-        assert_eq!(after.used_bytes, before.used_bytes);
+        assert_eq!(after.used_tokens, before.used_tokens);
         assert_eq!(after.breakdown, before.breakdown);
     }
 

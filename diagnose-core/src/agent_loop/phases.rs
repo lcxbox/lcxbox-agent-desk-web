@@ -18,6 +18,8 @@ pub(super) struct LoopState<M> {
     pub invalid_tool_argument_retries: u8,
     pub goal_correction_attempted: bool,
     pub required_tool_choice_rejected: bool,
+    pub context_limit_fallback_budget: Option<usize>,
+    pub context_limit_retried_this_step: bool,
     pub physical_model_attempt: u32,
     /// Tools whose exact-input mismatch was already explained in this turn.
     pub exact_mismatch_hinted: HashSet<String>,
@@ -91,11 +93,9 @@ pub(super) fn sync_history_tool(
     Ok(if tools_changed {
         let mut tools = request.tools.clone();
         crate::ui_model_ids::project_outbound_tools(&mut tools, &request.custom_redaction);
-        serde_json::to_vec(&tools)
-            .map_err(|_| {
-                model_context_error(crate::model_context::ModelContextError::ContextCostOverflow)
-            })?
-            .len()
+        crate::token_estimate::estimate_serialized_tokens(&tools).ok_or_else(|| {
+            model_context_error(crate::model_context::ModelContextError::ContextCostOverflow)
+        })?
     } else {
         tool_spec_bytes
     })
@@ -808,6 +808,7 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
         Err(error) => return Err(error),
     };
     pinned_context.preserve_history = session.surface == AgentSessionSurface::AiAgent;
+    pinned_context.ephemeral_input_limit_tokens = state.context_limit_fallback_budget;
     let mut definition_registry = callable_registry.clone();
     for (tool, callable) in &selected_reads {
         definition_registry.retain(|candidate| candidate.name() != tool.name());
@@ -910,7 +911,7 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                 &authorized,
                 &extra_recent_names,
                 released_tool.is_none(),
-                pinned_context.max_context_bytes,
+                pinned_context.max_context_tokens,
             ).map_err(|error| AgentError {
                 kind: AgentErrorKind::InvalidInput,
                 message: format!("Provider definition byte budget exceeded: {error:?}; narrow the requested tools. Permissions are unchanged."),
@@ -1270,7 +1271,7 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                 deferred_builtin_tools,
                 &session.capability_disclosure,
                 &advertised,
-                pinned_context.max_context_bytes,
+                pinned_context.max_context_tokens,
                 search,
             )
             .map_err(|error| AgentError {
@@ -1684,13 +1685,13 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
             let result_locators = crate::result_model_ids::locators(&session.model_conversation());
             overhead_request.result_locators = result_locators.clone();
             let overhead_request = crate::ui_model_ids::project_request(&overhead_request);
-            let tool_spec_bytes = serde_json::to_vec(&overhead_request.tools)
-                .map_err(|_| {
-                    model_context_error(
-                        crate::model_context::ModelContextError::ContextCostOverflow,
-                    )
-                })?
-                .len();
+            let tool_spec_bytes =
+                crate::token_estimate::estimate_serialized_tokens(&overhead_request.tools)
+                    .ok_or_else(|| {
+                        model_context_error(
+                            crate::model_context::ModelContextError::ContextCostOverflow,
+                        )
+                    })?;
             let mut system_prompt_bytes = Some(0usize);
             // Skill projections are reported separately from the system
             // prompt and other overhead; the parts still sum to the same total.
@@ -1718,7 +1719,7 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                         crate::model_context::ModelContextError::ContextCostOverflow,
                     )
                 })?;
-            let request_overhead_bytes = message_overhead_bytes
+            let request_overhead_tokens = message_overhead_bytes
                 .checked_add(tool_spec_bytes)
                 .and_then(|value| value.checked_add(REQUEST_FRAMING_RESERVE_BYTES))
                 .ok_or_else(|| {
@@ -1728,25 +1729,30 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                 })?;
             let mut history_policy = pinned_context
                 .clone()
-                .with_request_overhead_bytes(request_overhead_bytes)
+                .with_request_overhead_tokens(request_overhead_tokens)
                 .map_err(model_context_error)?;
-            let request_budget = system_prompt_bytes.and_then(|system_prompt_bytes| {
+            let request_budget = system_prompt_bytes.and_then(|system_prompt_tokens| {
                 Some(crate::context_usage::ContextRequestBudget {
-                    total_bytes: pinned_context.max_context_bytes,
-                    system_prompt_bytes,
-                    tool_definitions_bytes: tool_spec_bytes,
-                    other_overhead_bytes: message_overhead_bytes
-                        .checked_sub(system_prompt_bytes)?
+                    system_prompt_tokens,
+                    tool_definitions_tokens: tool_spec_bytes,
+                    other_overhead_tokens: message_overhead_bytes
+                        .checked_sub(system_prompt_tokens)?
                         .checked_sub(skill_system_bytes)?
                         .checked_sub(skill_other_bytes)?
                         .checked_add(REQUEST_FRAMING_RESERVE_BYTES)?,
-                    skill_bytes: skill_system_bytes + skill_other_bytes,
+                    skill_tokens: skill_system_bytes + skill_other_bytes,
                 })
             });
+            let mut source_or_profile_changed = false;
             if let Some(observation) = &mut session.latest_model_context {
-                observation.stale |= observation.source_context_key.as_ref()
+                let changed = observation.source_context_key.as_ref()
                     != Some(&pinned_context.source_context_key)
                     || observation.profile_revision != pinned_context.profile_revision;
+                observation.stale |= changed;
+                source_or_profile_changed = changed;
+            }
+            if source_or_profile_changed && let Some(basis) = &mut session.context_usage_basis {
+                basis.reset_calibration();
             }
             if session.observe_references()? {
                 deps.session_seam.save(session).await?;
@@ -1786,8 +1792,8 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                 for source in &mut session.conversation[cost_start..] {
                     if display.contains(&source.message_id) {
                         source.prepared_context_cost.0 = Some(crate::trim::PreparedMessageCost {
-                            bytes: 0,
-                            replay_bytes: 0,
+                            tokens: 0,
+                            replay_tokens: 0,
                         });
                         continue;
                     }
@@ -1822,8 +1828,8 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                         );
                     }
                     source.prepared_context_cost.0 = Some(crate::trim::PreparedMessageCost {
-                        bytes: crate::trim::model_context_cost(&projected),
-                        replay_bytes: crate::trim::model_replay_cost(&projected),
+                        tokens: crate::trim::model_context_cost(&projected),
+                        replay_tokens: crate::trim::model_replay_cost(&projected),
                     });
                 }
             }
@@ -2137,7 +2143,7 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                         &request,
                         &context_view,
                         session,
-                        history_policy.history_context_bytes(),
+                        history_policy.history_context_tokens(),
                     )?;
                     alias_changed |= crate::work_state::observe_handoff_aliases(
                         &mut session.ui_references,
@@ -2193,7 +2199,7 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                                 &session.ui_references,
                                 &unavailable_attachment_ids,
                                 now_ms,
-                                history_policy.history_context_bytes(),
+                                history_policy.history_context_tokens(),
                             )?
                         };
                     request = assembled.request;
@@ -2253,8 +2259,9 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                     reused_preparation = None;
                 }
                 let mut usage_policy = history_policy.clone();
-                usage_policy.request_overhead_bytes = usage_policy
-                    .request_overhead_bytes
+                usage_policy.ephemeral_input_limit_tokens = None;
+                usage_policy.request_overhead_tokens = usage_policy
+                    .request_overhead_tokens
                     .saturating_sub(tool_spec_bytes)
                     .saturating_sub(removed_latest_input_bytes)
                     .checked_add(actual_tool_spec_bytes)
@@ -2267,9 +2274,9 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                     })?;
                 let mut request_budget = request_budget;
                 if let Some(budget) = request_budget.as_mut() {
-                    budget.tool_definitions_bytes = actual_tool_spec_bytes;
-                    budget.other_overhead_bytes = budget
-                        .other_overhead_bytes
+                    budget.tool_definitions_tokens = actual_tool_spec_bytes;
+                    budget.other_overhead_tokens = budget
+                        .other_overhead_tokens
                         .saturating_sub(removed_latest_input_bytes)
                         .saturating_add(added_work_state_bytes)
                         .saturating_add(current_memory_bytes);
@@ -2312,9 +2319,9 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                             .iter()
                             .map(crate::trim::model_context_cost)
                             .sum::<usize>()
-                            .saturating_add(history_policy.request_overhead_bytes)
+                            .saturating_add(history_policy.request_overhead_tokens)
                     },
-                    |prepared| prepared.context_bytes,
+                    |prepared| prepared.estimated_input_tokens,
                 );
                 let request_message_ids: HashSet<String> = preparation.as_ref().map_or_else(
                     || {
@@ -2385,28 +2392,32 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                             &usage_policy,
                             session.archived_message_count as usize,
                         );
+                    if let Some(existing) = &session.context_usage_basis
+                        && !source_or_profile_changed
+                    {
+                        let mut carried = existing.calibration;
+                        carried.clear_anchor();
+                        basis = basis.with_calibration(carried);
+                    }
                     if let Some(prepared) = &preparation {
-                        let overhead = usage_policy.request_overhead_bytes;
                         let base = base_preparation.as_ref().unwrap_or(prepared);
-                        let tool_bytes = prepared.tool_definitions_bytes;
-                        // Wire bytes have no per-message split; move the measured
-                        // skill share out of the system and other parts.
-                        let system_bytes =
-                            base.system_prompt_bytes.saturating_sub(skill_system_bytes);
-                        let other_bytes = overhead
-                            .saturating_sub(base.system_prompt_bytes)
-                            .saturating_sub(tool_bytes);
-                        let other_without_skills = other_bytes.saturating_sub(skill_other_bytes);
+                        let tool_tokens = prepared.tool_definitions_tokens;
+                        let overhead = usage_policy.request_overhead_tokens;
+                        let system_tokens =
+                            base.system_prompt_tokens.saturating_sub(skill_system_bytes);
+                        let other_tokens = overhead
+                            .saturating_sub(base.system_prompt_tokens)
+                            .saturating_sub(tool_tokens);
+                        let other_without_skills = other_tokens.saturating_sub(skill_other_bytes);
                         basis = basis
-                            .with_wire_projection(prepared, overhead)
+                            .with_wire_projection(prepared)
                             .with_request_budget(Some(
                                 crate::context_usage::ContextRequestBudget {
-                                    total_bytes: pinned_context.max_context_bytes,
-                                    system_prompt_bytes: system_bytes,
-                                    tool_definitions_bytes: tool_bytes,
-                                    other_overhead_bytes: other_without_skills,
-                                    skill_bytes: (base.system_prompt_bytes - system_bytes)
-                                        + (other_bytes - other_without_skills),
+                                    system_prompt_tokens: system_tokens,
+                                    tool_definitions_tokens: tool_tokens,
+                                    other_overhead_tokens: other_without_skills,
+                                    skill_tokens: (base.system_prompt_tokens - system_tokens)
+                                        + (other_tokens - other_without_skills),
                                 },
                             ));
                     } else {
@@ -2419,7 +2430,7 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                 };
                 request.preparation = preparation.map(Box::new);
                 if deps.model.collects_projection_metrics() {
-                    fn json_len<T: serde::Serialize>(value: &T) -> u64 {
+                    fn json_len<T: serde::Serialize + ?Sized>(value: &T) -> u64 {
                         struct CountingWriter(usize);
                         impl std::io::Write for CountingWriter {
                             fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
@@ -2446,22 +2457,14 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                                 .messages
                                 .iter()
                                 .position(crate::runtime_context::is_runtime)
-                                .map_or(0, |start| {
-                                    request.messages[start..]
-                                        .iter()
-                                        .map(|message| {
-                                            crate::trim::model_context_cost(message) as u64
-                                        })
-                                        .sum()
-                                }),
+                                .map_or(0, |start| json_len(&request.messages[start..])),
                             definition_revision: session.capability_disclosure.definition_revision,
                             message_count: u64::try_from(request.messages.len())
                                 .unwrap_or(u64::MAX),
                             message_json_bytes: json_len(&request.messages),
                             advertised_tool_count: u64::try_from(request.tools.len())
                                 .unwrap_or(u64::MAX),
-                            advertised_tool_json_bytes: u64::try_from(actual_tool_spec_bytes)
-                                .unwrap_or(u64::MAX),
+                            advertised_tool_json_bytes: json_len(&request.tools),
                             capability_registry_count: catalog_metrics.registry_count,
                             runtime_ready_count: catalog_metrics.runtime_ready_count,
                             permission_candidate_count: u64::try_from(permission_candidates.len())
@@ -2732,7 +2735,42 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                         );
                         return Ok(PhaseResult::Complete(None));
                     }
+                    if !state.context_limit_retried_this_step
+                        && dial_result.as_ref().err().is_some_and(|error| {
+                            error.error_code
+                                == Some(
+                                    desk_utils::error::DeskErrorCode::AI_CONTEXT_LIMIT_EXCEEDED
+                                        .code(),
+                                )
+                        })
+                        && session.conversation.iter().any(|m| {
+                            m.role != ChatRole::System && m.turn_id.as_deref() != Some(turn_id)
+                        })
+                    {
+                        let effective = pinned_context.effective_input_limit_tokens();
+                        let permille = session
+                            .context_usage_basis
+                            .as_ref()
+                            .map_or(crate::token_estimate::DEFAULT_CALIBRATION_PERMILLE, |b| {
+                                b.calibration_permille()
+                            });
+                        let last_est = request_projection
+                            .as_ref()
+                            .map(|_| {
+                                crate::token_estimate::apply_calibration(
+                                    assembled_request_cost,
+                                    permille,
+                                )
+                            })
+                            .unwrap_or(effective);
+                        let fallback = effective.min(last_est.saturating_mul(80) / 100).max(1);
+                        state.context_limit_retried_this_step = true;
+                        state.context_limit_fallback_budget = Some(fallback);
+                        return Ok(PhaseResult::Complete(None));
+                    }
                     let turn = dial_result?;
+                    state.context_limit_retried_this_step = false;
+                    state.context_limit_fallback_budget = None;
                     model_controls.retain_exported(
                         turn.provider_meta.data_envelope.as_ref(),
                         control_export_authorization.as_deref(),
@@ -3054,7 +3092,10 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                         let mut staged = session.clone_boxed();
                         staged.clear_pending_owner_images(&delivered_owner_image_ids);
                         if let Some(projection) = request_projection {
-                            let (handles, basis) = *projection;
+                            let (handles, mut basis) = *projection;
+                            if let Some(obs) = &turn.provider_meta.context_observation {
+                                basis.apply_provider_observation(obs);
+                            }
                             staged.delivered_handles = handles;
                             staged.context_usage_basis = Some(basis);
                             staged.cache_projection = turn.provider_meta.cache_projection.clone();
@@ -3183,9 +3224,17 @@ async fn prepare_iteration_inner<'a, 'd: 'a, M: FnMut() -> String + 'a>(
                                 model_output.as_deref(),
                             );
                         }
+                        let calibrated_assembled_cost =
+                            crate::token_estimate::apply_calibration(
+                                assembled_request_cost,
+                                session.context_usage_basis.as_ref().map_or(
+                                    crate::token_estimate::DEFAULT_CALIBRATION_PERMILLE,
+                                    |b| b.calibration_permille(),
+                                ),
+                            );
                         let mut attachment_read_budget = pinned_context
-                            .max_context_bytes
-                            .saturating_sub(assembled_request_cost.saturating_add(4096));
+                            .effective_input_limit_tokens()
+                            .saturating_sub(calibrated_assembled_cost.saturating_add(1024));
                         match disposition {
                             TurnDisposition::Answer => {
                                 if session.trigger_origin == TriggerOrigin::GoalContinuation

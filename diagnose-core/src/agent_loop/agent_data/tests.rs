@@ -593,7 +593,7 @@ impl ModelSeam for FollowupModel {
                 "test",
             ),
             1,
-            crate::MIN_MODEL_CONTEXT_BYTES * 4,
+            crate::MIN_MODEL_CONTEXT_TOKENS * 4,
         )
         .map_err(|error| invalid(error.to_string()))
     }

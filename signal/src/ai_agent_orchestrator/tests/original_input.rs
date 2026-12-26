@@ -134,7 +134,7 @@ async fn queued_owner_input_roundtrip(workbench: bool, delete_workbench: bool, w
             model: Some("queue-fixture".into()),
             base_url: Some(format!("http://{}", listener.local_addr().unwrap())),
             api_key: Some("test-only-key".into()),
-            max_context_bytes: Some(131_072),
+            max_context_tokens: Some(131_072),
             ..Default::default()
         },
     )
@@ -1134,7 +1134,7 @@ async fn personal_input_roundtrip(target_refs: Vec<String>, temporary: bool) {
             model: Some("targetless-fixture".into()),
             base_url: Some(format!("http://{address}")),
             api_key: Some("test-only-key".into()),
-            max_context_bytes: Some(131_072),
+            max_context_tokens: Some(131_072),
             ..Default::default()
         },
     )
@@ -1409,7 +1409,7 @@ async fn run_selected_command(finish: SelectedCommandFinish) {
             model: Some("selected-command-fixture".into()),
             base_url: Some(format!("http://{}", listener.local_addr().unwrap())),
             api_key: Some("test-only-key".into()),
-            max_context_bytes: Some(131_072),
+            max_context_tokens: Some(131_072),
             exec_enabled: true,
             ..Default::default()
         },
@@ -2105,7 +2105,7 @@ async fn run_exempt_command(mode: desk_agent_protocol::ai_agent::approval_mode::
             model: Some("exempt-command-fixture".into()),
             base_url: Some(format!("http://{}", listener.local_addr().unwrap())),
             api_key: Some("test-only-key".into()),
-            max_context_bytes: Some(131_072),
+            max_context_tokens: Some(131_072),
             exec_enabled: true,
             ..Default::default()
         },
@@ -2518,7 +2518,7 @@ async fn personal_input_reads_selected_devices_then_runs_the_queued_followup() {
             model: Some("selected-read-model".into()),
             base_url: Some(format!("http://{}", listener.local_addr().unwrap())),
             api_key: Some("test-only-key".into()),
-            max_context_bytes: Some(131_072),
+            max_context_tokens: Some(131_072),
             ..Default::default()
         },
     )
@@ -2919,7 +2919,7 @@ async fn run_selected_device_reads(scenario: SelectedReadScenario) {
             model: Some("selected-desktop-model".into()),
             base_url: Some(format!("http://{}", listener.local_addr().unwrap())),
             api_key: Some("test-only-key".into()),
-            max_context_bytes: Some(131_072),
+            max_context_tokens: Some(131_072),
             supports_image_input: true,
             ..Default::default()
         },
@@ -4162,7 +4162,7 @@ async fn targetless_web_decision_resumes_the_original_model_turn_without_a_host(
             model: Some("targetless-web-fixture".into()),
             base_url: Some(format!("http://{address}")),
             api_key: Some("test-only-key".into()),
-            max_context_bytes: Some(131_072),
+            max_context_tokens: Some(131_072),
             ..Default::default()
         },
     )
@@ -4358,7 +4358,7 @@ async fn personal_input_writes_memory_only_for_the_selected_device() {
             model: Some("selected-memory-fixture".into()),
             base_url: Some(format!("http://{}", listener.local_addr().unwrap())),
             api_key: Some("test-only-key".into()),
-            max_context_bytes: Some(131_072),
+            max_context_tokens: Some(131_072),
             ..Default::default()
         },
     )
@@ -4539,7 +4539,7 @@ async fn owner_memory_turn(update: bool, device_id: &'static str) {
         model: Some("fake-model".into()),
         base_url: Some(format!("http://{address}")),
         api_key: Some("test-only-key".into()),
-        max_context_bytes: Some(131_072),
+        max_context_tokens: Some(131_072),
         ..Default::default()
     };
     crate::model_provider::save(&db, model_config.clone())
@@ -4867,7 +4867,7 @@ async fn production_input_entry_freezes_objects_and_rejects_changed_retry_withou
         model: Some("fake-model".into()),
         base_url: Some(format!("http://{address}")),
         api_key: Some("test-only-key".into()),
-        max_context_bytes: Some(131_072),
+        max_context_tokens: Some(131_072),
         runtime_max_output_tokens: 128_000,
         ..Default::default()
     };
@@ -5163,7 +5163,7 @@ async fn selected_native_flow(automatic: bool, artifact: bool, fixed: bool, rest
             model: Some("selected-browser-model".into()),
             base_url: Some(format!("http://{}", listener.local_addr().unwrap())),
             api_key: Some("test-only-key".into()),
-            max_context_bytes: Some(131_072),
+            max_context_tokens: Some(131_072),
             ..Default::default()
         },
     )
@@ -5801,7 +5801,7 @@ async fn selectable_goal_retains_its_device_across_signal_segments() {
             reasoning_contract: desk_diagnose_core::model_profile::ReasoningContract::DeepseekChat,
             base_url: Some(format!("http://{}", listener.local_addr().unwrap())),
             api_key: Some("test-only-key".into()),
-            max_context_bytes: Some(131_072),
+            max_context_tokens: Some(131_072),
             ..Default::default()
         },
     )

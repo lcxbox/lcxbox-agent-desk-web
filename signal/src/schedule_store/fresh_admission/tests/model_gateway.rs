@@ -63,7 +63,7 @@ async fn fresh_task_gateway_accounts_usage_and_rejects_invalid_authority() {
             model: Some("task-test".into()),
             base_url: Some(format!("http://{address}/v1")),
             api_key: Some("local-fixture-key".into()),
-            max_context_bytes: Some(131_072),
+            max_context_tokens: Some(131_072),
             // Keep the model explicit within this fixture's finite task quota.
             runtime_max_output_tokens: 4096,
             ..Default::default()

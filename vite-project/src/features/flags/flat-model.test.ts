@@ -10,7 +10,7 @@ vi.mock('@/services/clients', () => api);
 
 const initialActive = {
     wire_protocol: 'open_ai_chat_completions', model: 'm-1', base_url: 'https://example.test/v1',
-    max_context_bytes: 8000, connection_revision: '4', profile_revision: '5', configuration_revision: '6',
+    max_context_tokens: 8000, connection_revision: '4', profile_revision: '5', configuration_revision: '6',
     api_key_set: true, request_options: { enable_thinking: true, thinking_budget: 250 },
     output_limit_field: 'max_tokens', runtime_max_output_tokens: 4096,
     reasoning_contract: 'conservative', anthropic_prefix_binding: false,
@@ -71,12 +71,12 @@ describe('flat model gateway', () => {
 
     it('marks all fields read-only in State 1 (unconfigured) with guidance to settings page', async () => {
         api.getModelProvider.mockResolvedValue({
-            data: { active: { ...initialActive, wire_protocol: null, model: null, base_url: null, max_context_bytes: null }, profiles: initialProfiles },
+            data: { active: { ...initialActive, wire_protocol: null, model: null, base_url: null, max_context_tokens: null }, profiles: initialProfiles },
         });
         const fields = await load();
         expect(fields['ai_gateway.wire_protocol'].disabled).toBe(true);
         expect(fields['ai_gateway.model'].disabled).toBe(true);
-        expect(fields['ai_gateway.max_context_bytes'].disabled).toBe(true);
+        expect(fields['ai_gateway.max_context_tokens'].disabled).toBe(true);
         expect(fields['ai_gateway.exec_enabled'].disabled).toBe(true);
         expect(fields['ai_gateway.model'].hint).toContain('flags.hint.gatewayManagedInSettings');
     });

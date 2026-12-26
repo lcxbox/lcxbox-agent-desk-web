@@ -40,6 +40,7 @@ pub use reason_code::ApprovalReasonCode;
 pub const APPROVAL_REVIEW_SCHEMA_VERSION: u16 = 1;
 pub const MAX_APPROVAL_ACTION_BYTES: usize = 64 * 1_024;
 pub const MAX_APPROVAL_CONTEXT_BYTES: usize = 128 * 1_024;
+pub const MAX_APPROVAL_CONTEXT_TOKENS: usize = 65_536;
 pub const MAX_FEEDBACK_BYTES: usize = 512;
 pub const MAX_APPROVAL_REASON_BYTES: usize = 2_048;
 pub const MAX_APPROVAL_REFERENCES: usize = 32;
@@ -1267,14 +1268,14 @@ impl ApprovalReviewCandidate {
     }
 }
 
-/// Select complete auxiliary messages within the configured reviewer budget.
+/// Select complete auxiliary messages within the configured reviewer token budget.
 /// Owner dialogue and the exact action remain complete; omitted history is explicit.
 pub fn fit_review_context(
     candidate: &mut ApprovalReviewCandidate,
     session: &PersistedAgentSession,
-    configured_bytes: usize,
+    configured_tokens: usize,
 ) -> Result<(), ApprovalReviewError> {
-    let budget = configured_bytes.min(MAX_APPROVAL_CONTEXT_BYTES);
+    let budget = configured_tokens.min(MAX_APPROVAL_CONTEXT_TOKENS);
     let owner = session
         .authorization_requirement()
         .ok_or(ApprovalReviewError::InvalidContext)?;
@@ -1310,12 +1311,44 @@ pub fn fit_review_context(
     {
         required.push(answer.message_id.as_str());
     }
+    let prompt_overhead_tokens = crate::token_estimate::estimate_text_tokens(
+        APPROVAL_REVIEW_SYSTEM_PROMPT,
+    )
+    .saturating_add(crate::token_estimate::estimate_text_tokens(
+        "Review this exact candidate. Return one JSON decision with no extra text.\n<candidate_json>\n\n</candidate_json>",
+    ))
+    .saturating_add(format::format_feedback_overhead_bytes().div_ceil(4));
+    let prompt_overhead_bytes = APPROVAL_REVIEW_SYSTEM_PROMPT
+        .len()
+        .saturating_add(format::format_feedback_overhead_bytes())
+        .saturating_add("Review this exact candidate. Return one JSON decision with no extra text.\n<candidate_json>\n\n</candidate_json>".len());
     loop {
-        let bytes = serde_json::to_vec(&ReviewModelView::from_candidate(candidate)?).map_err(|_| ApprovalReviewError::InvalidContext)?.len()
-            .saturating_add(APPROVAL_REVIEW_SYSTEM_PROMPT.len())
-            .saturating_add(format::format_feedback_overhead_bytes())
-            .saturating_add("Review this exact candidate. Return one JSON decision with no extra text.\n<candidate_json>\n\n</candidate_json>".len());
-        if bytes <= budget && candidate.context.linked.fits(candidate, session) {
+        struct DualCount {
+            tokens: crate::token_estimate::TokenCountWriter,
+            bytes: usize,
+        }
+        impl std::io::Write for DualCount {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.tokens.push_bytes(buf);
+                self.bytes = self.bytes.saturating_add(buf.len());
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let mut count = DualCount {
+            tokens: crate::token_estimate::TokenCountWriter::default(),
+            bytes: 0,
+        };
+        serde_json::to_writer(&mut count, &ReviewModelView::from_candidate(candidate)?)
+            .map_err(|_| ApprovalReviewError::InvalidContext)?;
+        let total_tokens = count.tokens.finish().saturating_add(prompt_overhead_tokens);
+        let total_bytes = count.bytes.saturating_add(prompt_overhead_bytes);
+        if total_tokens <= budget
+            && total_bytes <= crate::MAX_WIRE_REQUEST_BYTES
+            && candidate.context.linked.fits(candidate, session)
+        {
             return Ok(());
         }
         if let Some(optional) = candidate
@@ -4704,13 +4737,13 @@ pub(crate) mod tests {
         candidate.context.current_user_requirement = requirement.clone();
         candidate.context.evidence = evidence;
         candidate.context.omitted_evidence_count = omitted;
-        fit_review_context(&mut candidate, &session, 48 * 1024).unwrap();
+        fit_review_context(&mut candidate, &session, 12 * 1024).unwrap();
         assert_eq!(candidate.context.current_user_requirement, requirement);
         assert_eq!(candidate.context.evidence[0].text.len(), 16 * 1024);
         assert_eq!(candidate.context.evidence.len(), 1);
         assert_eq!(candidate.context.omitted_evidence_count, 1);
         assert_eq!(
-            fit_review_context(&mut candidate, &session, 16 * 1024),
+            fit_review_context(&mut candidate, &session, 4 * 1024),
             Err(ApprovalReviewError::ContextCapacity)
         );
     }

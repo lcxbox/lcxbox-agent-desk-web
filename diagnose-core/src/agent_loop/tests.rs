@@ -795,8 +795,8 @@ struct ProjectionMetricsModel {
 // server-authored system prompt and API tool specifications. Keep their normal
 // window realistic; tests that need a deliberately tight checkpoint window use
 // CompressionScriptModel below.
-const TEST_MODEL_CONTEXT_BYTES: usize = crate::MIN_MODEL_CONTEXT_BYTES * 16;
-const PROJECTION_TEST_MODEL_CONTEXT_BYTES: usize = crate::MIN_MODEL_CONTEXT_BYTES * 512;
+const TEST_MODEL_CONTEXT_BYTES: usize = crate::MIN_MODEL_CONTEXT_TOKENS * 8;
+const PROJECTION_TEST_MODEL_CONTEXT_BYTES: usize = crate::MIN_MODEL_CONTEXT_TOKENS * 512;
 
 #[async_trait(?Send)]
 impl ModelSeam for ProjectionMetricsModel {
@@ -840,7 +840,7 @@ struct CompressionScriptModel {
     requests: Rc<RefCell<Vec<ModelRequest>>>,
     audits: Rc<RefCell<Vec<crate::seam::ContextCompressionAuditOutcome>>>,
     source: SourceContextKey,
-    max_context_bytes: usize,
+    max_context_tokens: usize,
 }
 
 struct NoopHeartbeatGuard;
@@ -877,7 +877,7 @@ impl ModelSeam for CompressionScriptModel {
         crate::model_context::PinnedContextPolicy::checkpoint_summary(
             self.source.clone(),
             1,
-            self.max_context_bytes,
+            self.max_context_tokens,
             1,
         )
         .map_err(model_context_error)
@@ -1647,15 +1647,25 @@ async fn conversation_history_is_explicit_bounded_and_charged_to_current_focus()
     };
     let source =
         SourceContextKey::derive(WireProtocol::OpenAiChatCompletions, "test", "test", "test");
-    let max_context_bytes = crate::MIN_MODEL_CONTEXT_BYTES * 8;
+    let max_context_tokens = crate::MIN_MODEL_CONTEXT_TOKENS * 8;
     let seed_policy = crate::model_context::PinnedContextPolicy::checkpoint_summary(
         source.clone(),
         1,
-        max_context_bytes,
+        max_context_tokens,
         1,
     )
     .unwrap()
-    .with_request_overhead_bytes(max_context_bytes - 2048)
+    .with_request_overhead_tokens(
+        crate::model_context::PinnedContextPolicy::checkpoint_summary(
+            source.clone(),
+            1,
+            max_context_tokens,
+            1,
+        )
+        .unwrap()
+        .base_input_limit_tokens()
+            - 2048,
+    )
     .unwrap();
     let mut seeded = PersistedAgentSession::new(
         "conv",
@@ -1672,7 +1682,7 @@ async fn conversation_history_is_explicit_bounded_and_charged_to_current_focus()
         (
             "u-old",
             ChatRole::User,
-            format!("older question {}", "x".repeat(2200)),
+            format!("older question {}", "x".repeat(2200 * 4)),
         ),
         ("a-old", ChatRole::Assistant, "older answer".into()),
     ] {
@@ -1735,7 +1745,7 @@ async fn conversation_history_is_explicit_bounded_and_charged_to_current_focus()
         seeded.version,
     )
     .unwrap();
-    // Re-key the seed checkpoint to the runtime policy key (`request_overhead_bytes`
+    // Re-key the seed checkpoint to the runtime policy key (`request_overhead_tokens`
     // is excluded from `ContextPolicyKey`, so `seed_policy.key()` already matches).
     let _ = &mut state;
     seeded.model_context_state = state;
@@ -1746,7 +1756,7 @@ async fn conversation_history_is_explicit_bounded_and_charged_to_current_focus()
     let requests = Rc::new(RefCell::new(Vec::new()));
     let model = CompressionScriptModel {
         source,
-        max_context_bytes,
+        max_context_tokens,
         turns: RefCell::new(
             [
                 Ok(tool_use_args(
@@ -2834,18 +2844,19 @@ fn history_tool_changes_charge_projected_text_read_definitions() {
     request.tools.push(read.spec.clone());
     let mut exposed = vec![read];
     let history = crate::conversation_history::conversation_history_tool_registry();
-    let projected_bytes = |request: &ModelRequest| {
-        serde_json::to_vec(&crate::ui_model_ids::project_request(request).tools)
-            .unwrap()
-            .len()
+    let projected_tokens = |request: &ModelRequest| {
+        crate::token_estimate::estimate_serialized_tokens(
+            &crate::ui_model_ids::project_request(request).tools,
+        )
+        .unwrap()
     };
-    let base = projected_bytes(&request);
+    let base = projected_tokens(&request);
     let mut size = base;
     for checkpoint in [true, false] {
         size =
             phases::sync_history_tool(&mut request, &mut exposed, &history, checkpoint, true, size)
                 .unwrap();
-        assert_eq!(size, projected_bytes(&request));
+        assert_eq!(size, projected_tokens(&request));
         assert_eq!(size > base, checkpoint);
         assert_eq!(request.tools.len(), 1 + usize::from(checkpoint));
         assert!(crate::request_devices::has_target_selector(
@@ -2871,8 +2882,8 @@ async fn compression_precedes_main_call_and_counts_tokens_but_not_steps() {
         "2026-06-19T00:00:00Z",
     );
     existing.conversation = vec![
-        ChatMessage::text("old-a", ChatRole::User, "a".repeat(2000)),
-        ChatMessage::text("old-b", ChatRole::Assistant, "b".repeat(12000)),
+        ChatMessage::text("old-a", ChatRole::User, "a".repeat(8000)),
+        ChatMessage::text("old-b", ChatRole::Assistant, "b".repeat(48000)),
     ];
     *sess.inner.borrow_mut() = Some(existing);
 
@@ -2909,7 +2920,7 @@ async fn compression_precedes_main_call_and_counts_tokens_but_not_steps() {
         requests: requests.clone(),
         audits: audits.clone(),
         source,
-        max_context_bytes: crate::MIN_MODEL_CONTEXT_BYTES * 6,
+        max_context_tokens: crate::MIN_MODEL_CONTEXT_TOKENS * 6,
     };
     let tools = RecordingTools {
         calls: Rc::new(RefCell::new(vec![])),
@@ -2934,7 +2945,7 @@ async fn compression_precedes_main_call_and_counts_tokens_but_not_steps() {
         ..Default::default()
     };
     let mut loop_deps = deps(&sess, &model, &tools, &reg, &clock);
-    loop_deps.system_prompt = ChatMessage::public_system("sys", "s".repeat(10_000));
+    loop_deps.system_prompt = ChatMessage::public_system("sys", "s".repeat(40000));
     loop_deps.content_safety = crate::content_safety::ContentSafetyMode::Enforced {
         seam: &safety,
         context: safety_context(),
@@ -2958,7 +2969,7 @@ async fn compression_precedes_main_call_and_counts_tokens_but_not_steps() {
         }
     }
     let mut sink = CompressionEvents(Vec::new(), String::new());
-    let current = ChatMessage::text("current", ChatRole::User, "c".repeat(2000));
+    let current = ChatMessage::text("current", ChatRole::User, "c".repeat(8000));
     let outcome = run_agent_turn(&loop_deps, claim(), current, &mut sink)
         .await
         .unwrap();
@@ -3107,8 +3118,8 @@ async fn checkpoint_compression_preserves_disclosure_selection_without_summarizi
         .record_use(&["read_system_info".into()]);
     existing.capability_disclosure.loaded_tool_names = vec![target.name().into()];
     existing.conversation = vec![
-        ChatMessage::text("old-a", ChatRole::User, "a".repeat(15_000)),
-        ChatMessage::text("old-b", ChatRole::Assistant, "b".repeat(43_000)),
+        ChatMessage::text("old-a", ChatRole::User, "a".repeat(15_000 * 4)),
+        ChatMessage::text("old-b", ChatRole::Assistant, "b".repeat(28_500 * 4)),
     ];
     let sess = MemSession {
         inner: RefCell::new(Some(existing)),
@@ -3134,7 +3145,7 @@ async fn checkpoint_compression_preserves_disclosure_selection_without_summarizi
         requests: requests.clone(),
         audits: Rc::new(RefCell::new(Vec::new())),
         source,
-        max_context_bytes: TEST_MODEL_CONTEXT_BYTES,
+        max_context_tokens: 60_000,
     };
     let tools = RecordingTools {
         calls: Rc::new(RefCell::new(Vec::new())),
@@ -3221,8 +3232,8 @@ async fn checkpoint_survives_main_call_failure_and_is_reused_by_the_next_turn() 
         "2026-06-19T00:00:00Z",
     );
     existing.conversation = vec![
-        ChatMessage::text("old-a", ChatRole::User, "a".repeat(2000)),
-        ChatMessage::text("old-b", ChatRole::Assistant, "b".repeat(12000)),
+        ChatMessage::text("old-a", ChatRole::User, "a".repeat(8000)),
+        ChatMessage::text("old-b", ChatRole::Assistant, "b".repeat(48000)),
     ];
     *sess.inner.borrow_mut() = Some(existing);
 
@@ -3258,7 +3269,7 @@ async fn checkpoint_survives_main_call_failure_and_is_reused_by_the_next_turn() 
         requests: failed_requests.clone(),
         audits: Rc::new(RefCell::new(Vec::new())),
         source: source.clone(),
-        max_context_bytes: crate::MIN_MODEL_CONTEXT_BYTES * 6,
+        max_context_tokens: crate::MIN_MODEL_CONTEXT_TOKENS * 6,
     };
     let tools = RecordingTools {
         calls: Rc::new(RefCell::new(vec![])),
@@ -3268,12 +3279,12 @@ async fn checkpoint_survives_main_call_failure_and_is_reused_by_the_next_turn() 
     let clock = || "2026-06-20T00:00:01Z".to_string();
     let mut sink = Collector(Rc::new(RefCell::new(String::new())));
     let mut first_deps = deps(&sess, &first_model, &tools, &registry, &clock);
-    first_deps.system_prompt = ChatMessage::public_system("sys", "s".repeat(10_000));
+    first_deps.system_prompt = ChatMessage::public_system("sys", "s".repeat(40000));
 
     let error = run_agent_turn(
         &first_deps,
         claim(),
-        ChatMessage::text("current", ChatRole::User, "c".repeat(2000)),
+        ChatMessage::text("current", ChatRole::User, "c".repeat(8000)),
         &mut sink,
     )
     .await
@@ -3303,13 +3314,13 @@ async fn checkpoint_survives_main_call_failure_and_is_reused_by_the_next_turn() 
         requests: reused_requests.clone(),
         audits: Rc::new(RefCell::new(Vec::new())),
         source,
-        max_context_bytes: crate::MIN_MODEL_CONTEXT_BYTES * 6,
+        max_context_tokens: crate::MIN_MODEL_CONTEXT_TOKENS * 6,
     };
     let mut second_claim = claim();
     second_claim.turn_id = "turn-2".into();
     second_claim.request_id = Some("req-2".into());
     let mut second_deps = deps(&sess, &second_model, &tools, &registry, &clock);
-    second_deps.system_prompt = ChatMessage::public_system("sys", "s".repeat(10_000));
+    second_deps.system_prompt = ChatMessage::public_system("sys", "s".repeat(40000));
     let outcome = run_agent_turn(
         &second_deps,
         second_claim,
@@ -3360,8 +3371,8 @@ async fn assert_rejected_compression_summary(stop_reason: StopReason) {
         "2026-06-19T00:00:00Z",
     );
     existing.conversation = vec![
-        ChatMessage::text("old-a", ChatRole::User, "a".repeat(2000)),
-        ChatMessage::text("old-b", ChatRole::Assistant, "b".repeat(12000)),
+        ChatMessage::text("old-a", ChatRole::User, "a".repeat(8000)),
+        ChatMessage::text("old-b", ChatRole::Assistant, "b".repeat(48000)),
     ];
     *sess.inner.borrow_mut() = Some(existing);
 
@@ -3392,7 +3403,7 @@ async fn assert_rejected_compression_summary(stop_reason: StopReason) {
         requests: requests.clone(),
         audits: audits.clone(),
         source,
-        max_context_bytes: crate::MIN_MODEL_CONTEXT_BYTES * 6,
+        max_context_tokens: crate::MIN_MODEL_CONTEXT_TOKENS * 6,
     };
     let tools = RecordingTools {
         calls: Rc::new(RefCell::new(vec![])),
@@ -3411,7 +3422,7 @@ async fn assert_rejected_compression_summary(stop_reason: StopReason) {
         ..Default::default()
     };
     let mut loop_deps = deps(&sess, &model, &tools, &reg, &clock);
-    loop_deps.system_prompt = ChatMessage::public_system("sys", "s".repeat(10_000));
+    loop_deps.system_prompt = ChatMessage::public_system("sys", "s".repeat(40000));
     loop_deps.content_safety = crate::content_safety::ContentSafetyMode::Enforced {
         seam: &safety,
         context: safety_context(),
@@ -3420,7 +3431,7 @@ async fn assert_rejected_compression_summary(stop_reason: StopReason) {
     let error = run_agent_turn(
         &loop_deps,
         claim(),
-        ChatMessage::text("current", ChatRole::User, "c".repeat(2000)),
+        ChatMessage::text("current", ChatRole::User, "c".repeat(8000)),
         &mut sink,
     )
     .await
@@ -3444,7 +3455,7 @@ async fn assert_rejected_compression_summary(stop_reason: StopReason) {
     assert_eq!(stored.current_turn_steps, 0);
     assert_eq!(stored.current_turn_tokens.input_tokens, Some(10));
     assert_eq!(stored.current_turn_tokens.output_tokens, Some(5));
-    for (id, text) in [("old-a", "a".repeat(2000)), ("old-b", "b".repeat(12000))] {
+    for (id, text) in [("old-a", "a".repeat(8000)), ("old-b", "b".repeat(48000))] {
         assert_eq!(
             stored
                 .conversation
@@ -3519,8 +3530,8 @@ async fn unhealthy_lease_prevents_compression_dial_and_checkpoint_commit() {
         "2026-06-19T00:00:00Z",
     );
     existing.conversation = vec![
-        ChatMessage::text("old-a", ChatRole::User, "a".repeat(5000)),
-        ChatMessage::text("old-b", ChatRole::User, "b".repeat(6000)),
+        ChatMessage::text("old-a", ChatRole::User, "a".repeat(20000)),
+        ChatMessage::text("old-b", ChatRole::User, "b".repeat(24000)),
     ];
     *sess.inner.borrow_mut() = Some(existing);
     let requests = Rc::new(RefCell::new(Vec::new()));
@@ -3535,7 +3546,7 @@ async fn unhealthy_lease_prevents_compression_dial_and_checkpoint_commit() {
             "test",
             "test",
         ),
-        max_context_bytes: crate::MIN_MODEL_CONTEXT_BYTES * 4,
+        max_context_tokens: crate::MIN_MODEL_CONTEXT_TOKENS * 4,
     };
     let tools = RecordingTools {
         calls: Rc::new(RefCell::new(vec![])),
@@ -3551,7 +3562,7 @@ async fn unhealthy_lease_prevents_compression_dial_and_checkpoint_commit() {
     let error = run_agent_turn(
         &loop_deps,
         claim(),
-        ChatMessage::text("current", ChatRole::User, "c".repeat(7000)),
+        ChatMessage::text("current", ChatRole::User, "c".repeat(28000)),
         &mut sink,
     )
     .await
@@ -3672,11 +3683,11 @@ fn seed_prior_checkpoints(
     let policy = PinnedContextPolicy::checkpoint_summary(
         source.clone(),
         1,
-        crate::MIN_MODEL_CONTEXT_BYTES * 6,
+        crate::MIN_MODEL_CONTEXT_TOKENS * 6,
         1,
     )
     .unwrap()
-    .with_request_overhead_bytes(10_000)
+    .with_request_overhead_tokens(10_000)
     .unwrap();
     // The original requirement stays mandatory across all checkpoints.
     session.conversation.push(ChatMessage::text(
@@ -3690,7 +3701,7 @@ fn seed_prior_checkpoints(
             session.conversation.push(ChatMessage::text(
                 format!("past-{generation}-{part}"),
                 ChatRole::User,
-                "u".repeat(8000),
+                "u".repeat(32000),
             ));
         }
         let ContextBuildPlan::NeedsCompression(plan) = plan_model_context(
@@ -3777,8 +3788,8 @@ async fn context_compression_uses_json_object_and_retries_once_on_format_or_size
             seed_prior_checkpoints(&mut existing, &source, 6);
         }
         existing.conversation.extend([
-            ChatMessage::text("old-a", ChatRole::User, "a".repeat(2000)),
-            ChatMessage::text("old-b", ChatRole::User, "b".repeat(12000)),
+            ChatMessage::text("old-a", ChatRole::User, "a".repeat(8000)),
+            ChatMessage::text("old-b", ChatRole::User, "b".repeat(48000)),
         ]);
         *sess.inner.borrow_mut() = Some(existing);
 
@@ -3821,7 +3832,7 @@ async fn context_compression_uses_json_object_and_retries_once_on_format_or_size
                 requests: requests.clone(),
                 audits: audits.clone(),
                 source: source.clone(),
-                max_context_bytes: crate::MIN_MODEL_CONTEXT_BYTES * 6,
+                max_context_tokens: crate::MIN_MODEL_CONTEXT_TOKENS * 6,
             },
             format_issues: issues.clone(),
         };
@@ -3832,13 +3843,13 @@ async fn context_compression_uses_json_object_and_retries_once_on_format_or_size
         let registry = vec![read_tool("sysinfo", Capability::SystemInfo)];
         let clock = || "2026-06-20T00:00:01Z".to_string();
         let mut loop_deps = deps(&sess, &model, &tools, &registry, &clock);
-        loop_deps.system_prompt = ChatMessage::public_system("sys", "s".repeat(10_000));
+        loop_deps.system_prompt = ChatMessage::public_system("sys", "s".repeat(40000));
         let mut sink = Collector(Rc::new(RefCell::new(String::new())));
 
         let outcome = run_agent_turn(
             &loop_deps,
             claim(),
-            ChatMessage::text("current", ChatRole::User, "c".repeat(2000)),
+            ChatMessage::text("current", ChatRole::User, "c".repeat(8000)),
             &mut sink,
         )
         .await
@@ -3880,7 +3891,7 @@ async fn context_compression_uses_json_object_and_retries_once_on_format_or_size
             let key = crate::model_context::PinnedContextPolicy::checkpoint_summary(
                 source,
                 1,
-                crate::MIN_MODEL_CONTEXT_BYTES * 6,
+                crate::MIN_MODEL_CONTEXT_TOKENS * 6,
                 1,
             )
             .unwrap()
@@ -3930,8 +3941,8 @@ async fn context_compression_stops_after_one_format_retry_and_retains_history() 
         "2026-06-19T00:00:00Z",
     );
     existing.conversation = vec![
-        ChatMessage::text("old-a", ChatRole::User, "a".repeat(2000)),
-        ChatMessage::text("old-b", ChatRole::User, "b".repeat(12000)),
+        ChatMessage::text("old-a", ChatRole::User, "a".repeat(8000)),
+        ChatMessage::text("old-b", ChatRole::User, "b".repeat(48000)),
     ];
     *sess.inner.borrow_mut() = Some(existing);
 
@@ -3966,7 +3977,7 @@ async fn context_compression_stops_after_one_format_retry_and_retains_history() 
                 "test",
                 "test",
             ),
-            max_context_bytes: crate::MIN_MODEL_CONTEXT_BYTES * 4,
+            max_context_tokens: crate::MIN_MODEL_CONTEXT_TOKENS * 4,
         },
         format_issues: issues.clone(),
     };
@@ -3982,7 +3993,7 @@ async fn context_compression_stops_after_one_format_retry_and_retains_history() 
     let error = run_agent_turn(
         &loop_deps,
         claim(),
-        ChatMessage::text("current", ChatRole::User, "c".repeat(4000)),
+        ChatMessage::text("current", ChatRole::User, "c".repeat(16000)),
         &mut sink,
     )
     .await
@@ -4019,7 +4030,7 @@ async fn context_compression_stops_after_one_format_retry_and_retains_history() 
         stored
             .conversation
             .iter()
-            .any(|msg| msg.message_id == "old-a" && msg.text.len() == 2000)
+            .any(|msg| msg.message_id == "old-a" && msg.text.len() == 8000)
     );
 }
 
@@ -4111,8 +4122,8 @@ async fn context_compression_format_retry_preserves_focus_epoch_for_agent_data_p
     existing.latest_input_seq = 1;
     existing.focus_epoch.input_revision = 1;
     existing.conversation = vec![
-        ChatMessage::text("old-a", ChatRole::User, "a".repeat(2000)),
-        ChatMessage::text("old-b", ChatRole::User, "b".repeat(12000)),
+        ChatMessage::text("old-a", ChatRole::User, "a".repeat(8000)),
+        ChatMessage::text("old-b", ChatRole::User, "b".repeat(48000)),
     ];
     let inner = MemSession::default();
     *inner.inner.borrow_mut() = Some(existing);
@@ -4166,7 +4177,7 @@ async fn context_compression_format_retry_preserves_focus_epoch_for_agent_data_p
                 "test",
                 "test",
             ),
-            max_context_bytes: crate::MIN_MODEL_CONTEXT_BYTES * 6,
+            max_context_tokens: crate::MIN_MODEL_CONTEXT_TOKENS * 6,
         },
         format_issues: issues.clone(),
     };
@@ -4178,13 +4189,13 @@ async fn context_compression_format_retry_preserves_focus_epoch_for_agent_data_p
     let clock = || "2026-06-20T00:00:01Z".to_string();
     let mut loop_deps = deps(&sess.inner, &model, &tools, &registry, &clock);
     loop_deps.session_seam = &sess;
-    loop_deps.system_prompt = ChatMessage::public_system("sys", "s".repeat(10_000));
+    loop_deps.system_prompt = ChatMessage::public_system("sys", "s".repeat(20_000));
     let mut sink = Collector(Rc::new(RefCell::new(String::new())));
 
     let outcome = run_agent_turn(
         &loop_deps,
         claim(),
-        ChatMessage::text("current", ChatRole::User, "c".repeat(2000)),
+        ChatMessage::text("current", ChatRole::User, "c".repeat(4000)),
         &mut sink,
     )
     .await
@@ -5157,22 +5168,22 @@ async fn over_budget_requires_checkpoint_before_main_request() {
         s.conversation.push(ChatMessage::text(
             "old1",
             ChatRole::User,
-            "x".repeat(25_000),
+            "x".repeat(35_000),
         ));
         s.conversation.push(ChatMessage::text(
             "old2",
             ChatRole::Assistant,
-            "y".repeat(25_000),
+            "y".repeat(35_000),
         ));
         s.conversation.push(ChatMessage::text(
             "old3",
             ChatRole::User,
-            "z".repeat(25_000),
+            "z".repeat(35_000),
         ));
         s.conversation.push(ChatMessage::text(
             "old4",
             ChatRole::Assistant,
-            "y".repeat(25_000),
+            "y".repeat(35_000),
         ));
         *sess.inner.borrow_mut() = Some(s);
     }
@@ -5194,7 +5205,7 @@ async fn over_budget_requires_checkpoint_before_main_request() {
             "test",
             "test",
         ),
-        max_context_bytes: TEST_MODEL_CONTEXT_BYTES,
+        max_context_tokens: TEST_MODEL_CONTEXT_BYTES,
     };
     let tools = RecordingTools {
         calls: Rc::new(RefCell::new(vec![])),
@@ -5239,7 +5250,7 @@ async fn over_budget_requires_checkpoint_before_main_request() {
             .filter(|m| m.message_id.starts_with("old"))
             .map(|m| m.text.len())
             .sum::<usize>(),
-        100_000
+        140_000
     );
     let usage = session
         .context_usage_basis
@@ -5249,23 +5260,27 @@ async fn over_budget_requires_checkpoint_before_main_request() {
         .unwrap();
     let budget = usage.request_budget.as_ref().unwrap();
     assert_eq!(
-        budget.system_prompt_bytes,
+        budget.system_prompt_tokens,
         crate::trim::model_context_cost(&msgs[0])
     );
     assert_eq!(
-        budget.tool_definitions_bytes,
-        serde_json::to_vec(&request.tools).unwrap().len()
+        budget.tool_definitions_tokens,
+        crate::token_estimate::estimate_serialized_tokens(&request.tools).unwrap()
     );
     let work_state = msgs
         .iter()
         .find(|m| m.message_id.starts_with("runtime-work-state-"))
         .unwrap();
     assert_eq!(
-        budget.other_overhead_bytes,
+        budget.other_overhead_tokens,
         crate::trim::model_context_cost(work_state)
     );
-    assert_eq!(budget.total_bytes, TEST_MODEL_CONTEXT_BYTES);
-    assert!(budget.matches_history_limit(usage.limit_bytes));
+    assert_eq!(usage.max_context_tokens, TEST_MODEL_CONTEXT_BYTES);
+    assert!(budget.matches_history_limit(
+        usage.history_limit_tokens,
+        usage.trigger_limit_tokens,
+        usage.max_context_tokens
+    ));
 }
 
 #[tokio::test]
@@ -5481,7 +5496,7 @@ async fn projection_metrics_preserve_history_and_keep_capability_catalog_bounded
             .filter(|message| !history_ids.contains(&message.message_id))
             .collect::<Vec<_>>();
         assert_eq!(
-            request_budget.system_prompt_bytes,
+            request_budget.system_prompt_tokens,
             reserved_messages
                 .iter()
                 .filter(|message| message.role == ChatRole::System)
@@ -5489,7 +5504,7 @@ async fn projection_metrics_preserve_history_and_keep_capability_catalog_bounded
                 .sum::<usize>()
         );
         assert_eq!(
-            request_budget.other_overhead_bytes,
+            request_budget.other_overhead_tokens,
             reserved_messages
                 .iter()
                 .filter(|message| message.role != ChatRole::System)
@@ -5497,14 +5512,18 @@ async fn projection_metrics_preserve_history_and_keep_capability_catalog_bounded
                 .sum::<usize>()
         );
         assert_eq!(
-            request_budget.tool_definitions_bytes,
-            serde_json::to_vec(&request.tools).unwrap().len()
+            request_budget.tool_definitions_tokens,
+            crate::token_estimate::estimate_serialized_tokens(&request.tools).unwrap()
         );
         assert_eq!(
-            request_budget.total_bytes,
+            usage.max_context_tokens,
             PROJECTION_TEST_MODEL_CONTEXT_BYTES
         );
-        assert!(request_budget.matches_history_limit(usage.limit_bytes));
+        assert!(request_budget.matches_history_limit(
+            usage.history_limit_tokens,
+            usage.trigger_limit_tokens,
+            usage.max_context_tokens
+        ));
         assert!(matches!(
             restored.execution_state,
             ExecutionState::OutcomeUnknown { .. }
@@ -10143,8 +10162,8 @@ fn exercise_g1_compaction_and_recall_pipeline() {
     use desk_agent_protocol::exec::ExecRunMode;
     use std::collections::BTreeSet;
 
-    const BUDGET_BYTES: usize = 256_000;
-    const OVERHEAD_BYTES: usize = 24_000;
+    const BUDGET_BYTES: usize = 64_000;
+    const OVERHEAD_BYTES: usize = 6_000;
 
     let dest = DestinationIdentity::Model {
         connection_id: "deepseek-gw".into(),
@@ -10160,7 +10179,7 @@ fn exercise_g1_compaction_and_recall_pipeline() {
     );
     let mut policy = PinnedContextPolicy::checkpoint_summary(source.clone(), 1, BUDGET_BYTES, 1)
         .unwrap()
-        .with_request_overhead_bytes(OVERHEAD_BYTES)
+        .with_request_overhead_tokens(OVERHEAD_BYTES)
         .unwrap();
     policy.preserve_history = true;
 
@@ -10321,7 +10340,9 @@ fn exercise_g1_compaction_and_recall_pipeline() {
         panic!("expected single-call compression for 285 KB DeepSeek history");
     };
     assert!(plan.summary_omitted_through_message_id.is_some());
-    assert!(plan.input_canonical_json.len() <= BUDGET_BYTES);
+    assert!(
+        crate::token_estimate::estimate_text_tokens(&plan.input_canonical_json) <= BUDGET_BYTES
+    );
     let cited = plan
         .input
         .summarize_only_range
@@ -10376,7 +10397,7 @@ fn exercise_g1_compaction_and_recall_pipeline() {
         .map(|t| t.spec)
         .collect();
     let anchors =
-        select_context_request_anchors(&template, &view, &session, policy.history_context_bytes())
+        select_context_request_anchors(&template, &view, &session, policy.history_context_tokens())
             .unwrap();
     crate::work_state::observe_handoff_aliases(&mut preview_refs, Some(cp), &anchors.omitted_ids)
         .unwrap();
@@ -10389,7 +10410,7 @@ fn exercise_g1_compaction_and_recall_pipeline() {
         &preview_refs,
         &Default::default(),
         10_000,
-        policy.history_context_bytes(),
+        policy.history_context_tokens(),
     )
     .unwrap()
     .request;
@@ -10488,7 +10509,7 @@ fn exercise_g1_compaction_and_recall_pipeline() {
         &reloaded.ui_references,
         &Default::default(),
         10_000,
-        policy.history_context_bytes(),
+        policy.history_context_tokens(),
     )
     .unwrap()
     .request;
@@ -10622,7 +10643,7 @@ fn exercise_p2b_pending_events_compaction_recall_and_clear() {
     );
     let policy = PinnedContextPolicy::checkpoint_summary(source.clone(), 1, 256_000, 1)
         .unwrap()
-        .with_request_overhead_bytes(2_000)
+        .with_request_overhead_tokens(2_000)
         .unwrap();
     let egress = ModelEgressPolicy {
         destination: dest.clone(),
@@ -10820,7 +10841,7 @@ fn exercise_p2b_pending_events_compaction_recall_and_clear() {
         &reloaded.ui_references,
         &BTreeSet::new(),
         10_000,
-        policy.history_context_bytes(),
+        policy.history_context_tokens(),
     )
     .unwrap();
     assert!(
@@ -11214,8 +11235,8 @@ async fn compaction_cas_failure_rolls_back_capability_disclosure_working_set() {
         .record_model_use(target.name(), true);
     existing.capability_disclosure.loaded_tool_names = vec![target.name().into()];
     existing.conversation = vec![
-        ChatMessage::text("old-a", ChatRole::User, "a".repeat(15_000)),
-        ChatMessage::text("old-b", ChatRole::Assistant, "b".repeat(43_000)),
+        ChatMessage::text("old-a", ChatRole::User, "a".repeat(15_000 * 4)),
+        ChatMessage::text("old-b", ChatRole::Assistant, "b".repeat(28_500 * 4)),
     ];
     // Fail on the 3rd save: 1 = initial input persist, 2 = phase capability disclosure save, 3 = compression commit save.
     let sess = MemSession {
@@ -11239,7 +11260,7 @@ async fn compaction_cas_failure_rolls_back_capability_disclosure_working_set() {
         requests: Rc::new(RefCell::new(Vec::new())),
         audits: Rc::new(RefCell::new(Vec::new())),
         source,
-        max_context_bytes: TEST_MODEL_CONTEXT_BYTES,
+        max_context_tokens: 60_000,
     };
     let tools = RecordingTools {
         calls: Rc::new(RefCell::new(Vec::new())),
@@ -12192,4 +12213,235 @@ async fn task_status_finalize_skips_non_final_non_user_and_rolls_back_on_save_er
             .iter()
             .any(|m| m.role == ChatRole::Assistant && m.final_answer)
     );
+}
+
+#[tokio::test]
+async fn context_limit_400_retries_once_with_ephemeral_budget_and_fails_closed() {
+    let context_limit_err = || AgentError {
+        kind: desk_agent_protocol::AgentErrorKind::ModelRejected,
+        message: "context length exceeded".into(),
+        retryable: false,
+        safe_for_model: true,
+        error_code: Some(desk_utils::error::DeskErrorCode::AI_CONTEXT_LIMIT_EXCEEDED.code()),
+    };
+    let source =
+        SourceContextKey::derive(WireProtocol::OpenAiChatCompletions, "test", "test", "test");
+    let base_policy =
+        crate::model_context::PinnedContextPolicy::new(source.clone(), 1, 80_000).unwrap();
+    let expected_policy_key = base_policy.key();
+    let expected_base_trigger_limit = base_policy.base_input_limit_tokens();
+    let compression_turn = |source_id: &str| ModelTurn {
+        text: serde_json::json!({
+            "goals": [{"text": "earlier goal", "source_message_ids": [source_id]}],
+            "historical_constraints": [],
+            "reported_observations": [],
+            "completed_actions": [],
+            "unresolved_questions": [],
+            "next_steps": [],
+            "important_identifiers": [],
+            "omitted_evidence": [],
+        })
+        .to_string(),
+        stop_reason: StopReason::EndTurn,
+        provider_meta: ProviderResponseMeta::without_reasoning(StopReason::EndTurn),
+        ..Default::default()
+    };
+
+    // 1. First 400 compresses once with an ephemeral limit (keeping ContextPolicyKey intact) and succeeds.
+    let mut s_ok = PersistedAgentSession::new(
+        "conv-400-ok",
+        "actor",
+        "device",
+        1,
+        scope(),
+        "2026-12-25T00:00:00Z",
+    );
+    s_ok.conversation = vec![
+        ChatMessage::text("old-a", ChatRole::User, "a".repeat(8_000 * 4)),
+        ChatMessage::text("old-b", ChatRole::Assistant, "b".repeat(8_000 * 4)),
+        ChatMessage::text("recent-u", ChatRole::User, "r".repeat(4_000 * 4)),
+        ChatMessage::text("recent-a", ChatRole::Assistant, "r".repeat(4_000 * 4)),
+    ];
+    let sess_ok = MemSession {
+        inner: RefCell::new(Some(s_ok)),
+        ..Default::default()
+    };
+    let req_ok = Rc::new(RefCell::new(Vec::new()));
+    let model_ok = CompressionScriptModel {
+        turns: RefCell::new(
+            [
+                Err(context_limit_err()),
+                Ok(compression_turn("recent-u")),
+                Ok(answer("recovered")),
+            ]
+            .into(),
+        ),
+        requests: req_ok.clone(),
+        audits: Rc::new(RefCell::new(Vec::new())),
+        source: source.clone(),
+        max_context_tokens: 80_000,
+    };
+    let tools = RecordingTools {
+        calls: Rc::new(RefCell::new(Vec::new())),
+        reply: "unused".into(),
+    };
+    let clock = || "2026-12-25T00:00:01Z".to_string();
+    let build_deps = |session_seam, model| LoopDeps {
+        response_locale: None,
+        interactive_user_home: None,
+        interactive_user_home_incarnation: None,
+        session_seam,
+        model,
+        tools: &tools,
+        content_safety: crate::content_safety::ContentSafetyMode::Disabled,
+        registry: &[],
+        provider_registry: None,
+        capability_inventory: None,
+        capability_permission_candidates: &[],
+        capability_catalog_metrics: None,
+        response_format: ResponseFormatSpec::None,
+        system_prompt: ChatMessage::public_system("sys", "Be concise."),
+        max_steps_per_turn: crate::MAX_STEPS_PER_TURN,
+        max_same_tool_per_turn: crate::MAX_SAME_TOOL_PER_TURN,
+        clock: &clock,
+        heartbeat: None,
+        known_secrets: Default::default(),
+    };
+    let deps_ok = build_deps(&sess_ok, &model_ok);
+    let out = run_agent_turn(
+        &deps_ok,
+        ClaimTurnParams {
+            conversation_id: "conv-400-ok".into(),
+            ..claim()
+        },
+        ChatMessage::text("cur", ChatRole::User, "continue"),
+        &mut NullTurnSink,
+    )
+    .await
+    .unwrap();
+    assert_eq!(out, LoopOutcome::Answered("recovered".into()));
+    {
+        let reqs = req_ok.borrow();
+        assert_eq!(reqs.len(), 3);
+        assert_ne!(
+            reqs[0].use_case,
+            crate::model_profile::ModelUseCase::ContextCompression
+        );
+        assert_eq!(
+            reqs[1].use_case,
+            crate::model_profile::ModelUseCase::ContextCompression
+        );
+        assert_ne!(
+            reqs[2].use_case,
+            crate::model_profile::ModelUseCase::ContextCompression
+        );
+    }
+    {
+        let stored_ok = sess_ok.inner.borrow();
+        let stored_ok = stored_ok.as_ref().unwrap();
+        assert_eq!(stored_ok.model_context_state.entries.len(), 1);
+        assert_eq!(
+            stored_ok.model_context_state.entries[0].policy_key,
+            expected_policy_key
+        );
+        assert_eq!(
+            stored_ok
+                .context_usage_basis
+                .as_ref()
+                .unwrap()
+                .trigger_limit_tokens,
+            expected_base_trigger_limit
+        );
+    }
+
+    // 2. Repeated 400 fails closed with AI_CONTEXT_LIMIT_EXCEEDED after at most one retry.
+    let mut s_twice = PersistedAgentSession::new(
+        "conv-400-twice",
+        "actor",
+        "device",
+        1,
+        scope(),
+        "2026-12-25T00:00:00Z",
+    );
+    s_twice.conversation = vec![
+        ChatMessage::text("old-a", ChatRole::User, "a".repeat(8_000 * 4)),
+        ChatMessage::text("old-b", ChatRole::Assistant, "b".repeat(8_000 * 4)),
+        ChatMessage::text("recent-u", ChatRole::User, "r".repeat(4_000 * 4)),
+        ChatMessage::text("recent-a", ChatRole::Assistant, "r".repeat(4_000 * 4)),
+    ];
+    let sess_twice = MemSession {
+        inner: RefCell::new(Some(s_twice)),
+        ..Default::default()
+    };
+    let req_twice = Rc::new(RefCell::new(Vec::new()));
+    let model_twice = CompressionScriptModel {
+        turns: RefCell::new(
+            [
+                Err(context_limit_err()),
+                Ok(compression_turn("recent-u")),
+                Err(context_limit_err()),
+            ]
+            .into(),
+        ),
+        requests: req_twice.clone(),
+        audits: Rc::new(RefCell::new(Vec::new())),
+        source: source.clone(),
+        max_context_tokens: 80_000,
+    };
+    let deps_twice = build_deps(&sess_twice, &model_twice);
+    let err_twice = run_agent_turn(
+        &deps_twice,
+        ClaimTurnParams {
+            conversation_id: "conv-400-twice".into(),
+            ..claim()
+        },
+        ChatMessage::text("cur", ChatRole::User, "continue"),
+        &mut NullTurnSink,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(
+        err_twice.error_code,
+        Some(desk_utils::error::DeskErrorCode::AI_CONTEXT_LIMIT_EXCEEDED.code())
+    );
+    assert_eq!(req_twice.borrow().len(), 3);
+
+    // 3. Uncompressible single-turn history fails closed preserving AI_CONTEXT_LIMIT_EXCEEDED.
+    let s_uncomp = PersistedAgentSession::new(
+        "conv-400-uncomp",
+        "actor",
+        "device",
+        1,
+        scope(),
+        "2026-12-25T00:00:00Z",
+    );
+    let sess_uncomp = MemSession {
+        inner: RefCell::new(Some(s_uncomp)),
+        ..Default::default()
+    };
+    let req_uncomp = Rc::new(RefCell::new(Vec::new()));
+    let model_uncomp = CompressionScriptModel {
+        turns: RefCell::new([Err(context_limit_err())].into()),
+        requests: req_uncomp.clone(),
+        audits: Rc::new(RefCell::new(Vec::new())),
+        source,
+        max_context_tokens: 80_000,
+    };
+    let deps_uncomp = build_deps(&sess_uncomp, &model_uncomp);
+    let err_uncomp = run_agent_turn(
+        &deps_uncomp,
+        ClaimTurnParams {
+            conversation_id: "conv-400-uncomp".into(),
+            ..claim()
+        },
+        ChatMessage::text("cur", ChatRole::User, "continue"),
+        &mut NullTurnSink,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(
+        err_uncomp.error_code,
+        Some(desk_utils::error::DeskErrorCode::AI_CONTEXT_LIMIT_EXCEEDED.code())
+    );
+    assert_eq!(req_uncomp.borrow().len(), 1);
 }

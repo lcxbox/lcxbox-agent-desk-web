@@ -2658,29 +2658,29 @@ export type ContextNoticeDto = {
 
 export type ContextUsageBreakdownDto = {
     /**
-     * @minLength 0
-     * @type integer, int64
-    */
-    messagesBytes: number;
-    /**
-     * @minLength 0
-     * @type integer, int64
-    */
-    projectedBytes: number;
-    /**
      * @type integer,null, int64
     */
-    protocolBytes?: number | null;
+    calibrationDeltaTokens?: number | null;
     /**
      * @minLength 0
      * @type integer, int64
     */
-    replayBytes: number;
+    messagesTokens: number;
     /**
      * @minLength 0
      * @type integer, int64
     */
-    toolsBytes: number;
+    projectedTokens: number;
+    /**
+     * @minLength 0
+     * @type integer, int64
+    */
+    replayTokens: number;
+    /**
+     * @minLength 0
+     * @type integer, int64
+    */
+    toolsTokens: number;
 };
 
 export type ModelContextObservationDto = {
@@ -2724,29 +2724,33 @@ export type ContextRequestBudgetDto = {
      * @minLength 0
      * @type integer, int64
     */
-    otherOverheadBytes: number;
+    otherOverheadTokens: number;
     /**
      * @description Skill catalogue, instructions and files; not part of the other parts.
      * @minLength 0
      * @type integer, int64
     */
-    skillBytes: number;
+    skillTokens: number;
     /**
      * @minLength 0
      * @type integer, int64
     */
-    systemPromptBytes: number;
+    systemPromptTokens: number;
     /**
      * @minLength 0
      * @type integer, int64
     */
-    toolDefinitionsBytes: number;
-    /**
-     * @minLength 0
-     * @type integer, int64
-    */
-    totalBytes: number;
+    toolDefinitionsTokens: number;
 };
+
+export const contextUsageSourceDtoEnum = {
+    provider_anchored: "provider_anchored",
+    estimated: "estimated"
+} as const;
+
+export type ContextUsageSourceDtoEnumKey = (typeof contextUsageSourceDtoEnum)[keyof typeof contextUsageSourceDtoEnum];
+
+export type ContextUsageSourceDto = ContextUsageSourceDtoEnumKey;
 
 export type ContextUsageDto = {
     /**
@@ -2754,20 +2758,30 @@ export type ContextUsageDto = {
     */
     breakdown: ContextUsageBreakdownDto;
     /**
+     * @minLength 0
+     * @type integer, int32
+    */
+    calibrationPermille: number;
+    /**
      * @type boolean,null
     */
     historyIsEstimated?: boolean | null;
+    /**
+     * @minLength 0
+     * @type integer, int64
+    */
+    historyLimitTokens: number;
+    /**
+     * @minLength 0
+     * @type integer, int64
+    */
+    historyUsedTokens: number;
     latestModelCall?: (null | ModelContextObservationDto);
     /**
      * @minLength 0
      * @type integer, int64
     */
-    limitBytes: number;
-    /**
-     * @minLength 0
-     * @type integer,null, int64
-    */
-    preparedContextBytes?: number | null;
+    maxContextTokens: number;
     /**
      * @minLength 0
      * @type integer,null, int64
@@ -2778,7 +2792,21 @@ export type ContextUsageDto = {
      * @minLength 0
      * @type integer, int64
     */
-    usedBytes: number;
+    triggerLimitTokens: number;
+    /**
+     * @minLength 0
+     * @type integer, int32
+    */
+    triggerPercent: number;
+    /**
+     * @type string
+    */
+    usageSource: ContextUsageSourceDto;
+    /**
+     * @minLength 0
+     * @type integer, int64
+    */
+    usedTokens: number;
 };
 
 export const decisionPauseKindDtoEnum = {
@@ -5788,7 +5816,7 @@ export type ApprovalModelPublic = {
     /**
      * @type integer,null, int64
     */
-    max_context_bytes?: number | null;
+    max_context_tokens?: number | null;
     /**
      * @type string,null
     */
@@ -5846,7 +5874,7 @@ export type SavedApprovalGatewayProfilePublic = {
      * @maxLength 16777216
      * @type integer, int64
     */
-    max_context_bytes: number;
+    max_context_tokens: number;
     /**
      * @type string
     */
@@ -6235,7 +6263,7 @@ export type ApprovalModelProbeParams = ({
      * @maxLength 16777216
      * @type integer, int64
     */
-    max_context_bytes: number;
+    max_context_tokens: number;
     /**
      * @type string
     */
@@ -6282,7 +6310,7 @@ export type ApprovalModelProbeParams = ({
      * @maxLength 16777216
      * @type integer, int64
     */
-    max_context_bytes: number;
+    max_context_tokens: number;
     /**
      * @type string
     */
@@ -6377,7 +6405,7 @@ export type ApprovalModelUpdate = {
     /**
      * @type integer,null, int64
     */
-    max_context_bytes?: number | null;
+    max_context_tokens?: number | null;
     /**
      * @type string,null
     */
@@ -7826,6 +7854,12 @@ export type ContextManagementDto = {
     */
     compressionHistoryTargetPercent: number;
     /**
+     * @minLength 50
+     * @maxLength 95
+     * @type integer, int32
+    */
+    compressionTriggerPercent: number;
+    /**
      * @minLength 0
      * @type integer, int64
     */
@@ -7986,7 +8020,7 @@ export type CreateApprovalGatewayProfileRequest = {
      * @maxLength 16777216
      * @type integer, int64
     */
-    max_context_bytes: number;
+    max_context_tokens: number;
     /**
      * @type string
     */
@@ -8068,7 +8102,7 @@ export type CreateMainGatewayProfileRequest = {
      * @maxLength 16777216
      * @type integer, int64
     */
-    max_context_bytes: number;
+    max_context_tokens: number;
     /**
      * @type string
     */
@@ -12912,7 +12946,7 @@ export type ModelProviderPublic = {
      * @maxLength 16777216
      * @type integer,null, int64
     */
-    max_context_bytes?: number | null;
+    max_context_tokens?: number | null;
     /**
      * @minLength 1
      * @maxLength 500
@@ -12996,7 +13030,7 @@ export type SavedMainGatewayProfilePublic = {
      * @maxLength 16777216
      * @type integer, int64
     */
-    max_context_bytes: number;
+    max_context_tokens: number;
     /**
      * @type string
     */
@@ -13134,7 +13168,7 @@ export type ModelProviderUpdate = {
      * @maxLength 16777216
      * @type integer,null, int64
     */
-    max_context_bytes?: number | null;
+    max_context_tokens?: number | null;
     /**
      * @description Per-turn cap for calls to the same tool name. Valid range: 1..=500.
      * @minLength 1
@@ -13787,7 +13821,7 @@ export type ProviderTestParams = ({
      * @maxLength 16777216
      * @type integer, int64
     */
-    max_context_bytes: number;
+    max_context_tokens: number;
     /**
      * @type string
     */
@@ -13843,7 +13877,7 @@ export type ProviderTestParams = ({
      * @maxLength 16777216
      * @type integer, int64
     */
-    max_context_bytes: number;
+    max_context_tokens: number;
     /**
      * @type string
     */
@@ -16952,6 +16986,12 @@ export type RestResponseContextManagementDto = {
          * @type integer, int32
         */
         compressionHistoryTargetPercent: number;
+        /**
+         * @minLength 50
+         * @maxLength 95
+         * @type integer, int32
+        */
+        compressionTriggerPercent: number;
         /**
          * @minLength 0
          * @type integer, int64
@@ -23874,7 +23914,7 @@ export type UpdateApprovalGatewayProfileRequest = {
      * @maxLength 16777216
      * @type integer, int64
     */
-    max_context_bytes: number;
+    max_context_tokens: number;
     /**
      * @type string
     */
@@ -23930,6 +23970,12 @@ export type UpdateContextManagementRequest = {
      * @type integer, int32
     */
     compressionHistoryTargetPercent: number;
+    /**
+     * @minLength 50
+     * @maxLength 95
+     * @type integer, int32
+    */
+    compressionTriggerPercent: number;
     /**
      * @minLength 0
      * @type integer, int64
@@ -24036,7 +24082,7 @@ export type UpdateMainGatewayProfileRequest = {
      * @maxLength 16777216
      * @type integer, int64
     */
-    max_context_bytes: number;
+    max_context_tokens: number;
     /**
      * @type string
     */

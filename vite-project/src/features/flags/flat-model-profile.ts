@@ -11,7 +11,7 @@ const labels: Record<string, string> = {
     anthropic_prefix_binding: 'pages.aiModel.thinking.prefix',
     output_limit_field: 'pages.aiModel.settings.outputLimitField',
     runtime_max_output_tokens: 'pages.aiModel.settings.runtimeBudget',
-    max_context_bytes: 'pages.aiModel.settings.maxContextBytes',
+    max_context_tokens: 'pages.aiModel.settings.maxContextTokens',
     supports_image_input: 'pages.aiModel.settings.supportsImageInput',
     request_options: 'pages.aiModel.settings.requestOptions',
     enable_thinking: 'flags.enableThinking',
@@ -37,7 +37,7 @@ export const protocols = (t: TFunction) => [
 ];
 
 interface Profile {
-    max_context_bytes?: number | null;
+    max_context_tokens?: number | null;
     runtime_max_output_tokens: number;
     output_limit_field: string;
     reasoning_contract: string;
@@ -75,8 +75,8 @@ export function profileFields(t: TFunction, protocol: string | null | undefined,
         try { decode(v); } catch { return invalid; }
     };
     const fields: Fields = {
-        max_context_bytes: { kind: 'number', value: profile.max_context_bytes ?? null, min: 4096, max: 16777216, required: true,
-            save: async v => save({ max_context_bytes: Number(v) }) },
+        max_context_tokens: { kind: 'number', value: profile.max_context_tokens ?? null, min: 4096, max: 10000000, required: true,
+            save: async v => save({ max_context_tokens: Number(v) }) },
         runtime_max_output_tokens: { kind: 'number', value: profile.runtime_max_output_tokens, min: 1, max: Number.MAX_SAFE_INTEGER, required: true,
             save: async v => save({ runtime_max_output_tokens: Number(v) }) },
         output_limit_field: { kind: 'select', value: profile.output_limit_field,

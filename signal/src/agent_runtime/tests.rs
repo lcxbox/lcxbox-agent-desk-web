@@ -29,7 +29,7 @@ async fn agent_turns_are_normalized_before_the_loop_sees_them() {
         model: Some("fake-model".into()),
         base_url: Some(format!("http://{address}/v1")),
         api_key: Some("fixture-key".into()),
-        max_context_bytes: Some(131_072),
+        max_context_tokens: Some(131_072),
         runtime_max_output_tokens: 4096,
         ..Default::default()
     };
@@ -114,7 +114,7 @@ async fn completion_heartbeat_reports_lost_lease_at_the_next_boundary() {
                 model: Some("fake-model".into()),
                 base_url: Some("http://127.0.0.1/v1".into()),
                 api_key: Some("fixture-key".into()),
-                max_context_bytes: Some(131_072),
+                max_context_tokens: Some(131_072),
                 runtime_max_output_tokens: 4096,
                 ..Default::default()
             },

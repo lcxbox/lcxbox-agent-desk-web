@@ -1482,15 +1482,27 @@ pub struct ModelContextObservationDto {
     pub stale: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ContextUsageSourceDto {
+    ProviderAnchored,
+    Estimated,
+}
+
 #[derive(Debug, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ContextUsageDto {
-    pub prepared_request_bytes: Option<u64>,
-    pub prepared_context_bytes: Option<u64>,
+    pub used_tokens: u64,
+    pub max_context_tokens: u64,
+    pub trigger_limit_tokens: u64,
+    pub trigger_percent: u8,
+    pub history_used_tokens: u64,
+    pub history_limit_tokens: u64,
+    pub calibration_permille: u32,
+    pub usage_source: ContextUsageSourceDto,
     pub history_is_estimated: Option<bool>,
+    pub prepared_request_bytes: Option<u64>,
     pub latest_model_call: Option<ModelContextObservationDto>,
-    pub used_bytes: u64,
-    pub limit_bytes: u64,
     pub breakdown: ContextUsageBreakdownDto,
     pub request_budget: Option<ContextRequestBudgetDto>,
 }
@@ -1498,30 +1510,43 @@ pub struct ContextUsageDto {
 #[derive(Debug, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ContextRequestBudgetDto {
-    pub total_bytes: u64,
-    pub system_prompt_bytes: u64,
-    pub tool_definitions_bytes: u64,
-    pub other_overhead_bytes: u64,
+    pub system_prompt_tokens: u64,
+    pub tool_definitions_tokens: u64,
+    pub other_overhead_tokens: u64,
     /// Skill catalogue, instructions and files; not part of the other parts.
-    pub skill_bytes: u64,
+    pub skill_tokens: u64,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ContextUsageBreakdownDto {
-    pub protocol_bytes: Option<i64>,
-    pub messages_bytes: u64,
-    pub tools_bytes: u64,
-    pub replay_bytes: u64,
-    pub projected_bytes: u64,
+    pub messages_tokens: u64,
+    pub tools_tokens: u64,
+    pub replay_tokens: u64,
+    pub projected_tokens: u64,
+    pub calibration_delta_tokens: Option<i64>,
 }
 
 impl From<desk_diagnose_core::context_usage::ContextUsage> for ContextUsageDto {
     fn from(value: desk_diagnose_core::context_usage::ContextUsage) -> Self {
         Self {
-            prepared_request_bytes: value.prepared_request_bytes.map(|bytes| bytes as u64),
-            prepared_context_bytes: value.prepared_context_bytes.map(|bytes| bytes as u64),
+            used_tokens: value.used_tokens as u64,
+            max_context_tokens: value.max_context_tokens as u64,
+            trigger_limit_tokens: value.trigger_limit_tokens as u64,
+            trigger_percent: value.trigger_percent,
+            history_used_tokens: value.history_used_tokens as u64,
+            history_limit_tokens: value.history_limit_tokens as u64,
+            calibration_permille: value.calibration_permille,
+            usage_source: match value.usage_source {
+                desk_diagnose_core::token_estimate::ContextUsageSource::ProviderAnchored => {
+                    ContextUsageSourceDto::ProviderAnchored
+                }
+                desk_diagnose_core::token_estimate::ContextUsageSource::Estimated => {
+                    ContextUsageSourceDto::Estimated
+                }
+            },
             history_is_estimated: Some(value.history_is_estimated),
+            prepared_request_bytes: value.prepared_request_bytes.map(|bytes| bytes as u64),
             latest_model_call: value
                 .latest_model_call
                 .map(|call| ModelContextObservationDto {
@@ -1533,21 +1558,18 @@ impl From<desk_diagnose_core::context_usage::ContextUsage> for ContextUsageDto {
                     request_bytes: call.request_bytes,
                     stale: call.stale,
                 }),
-            used_bytes: value.used_bytes as u64,
-            limit_bytes: value.limit_bytes as u64,
             breakdown: ContextUsageBreakdownDto {
-                protocol_bytes: Some(value.breakdown.protocol_bytes),
-                messages_bytes: value.breakdown.messages_bytes as u64,
-                tools_bytes: value.breakdown.tools_bytes as u64,
-                replay_bytes: value.breakdown.replay_bytes as u64,
-                projected_bytes: value.breakdown.projected_bytes as u64,
+                messages_tokens: value.breakdown.messages_tokens as u64,
+                tools_tokens: value.breakdown.tools_tokens as u64,
+                replay_tokens: value.breakdown.replay_tokens as u64,
+                projected_tokens: value.breakdown.projected_tokens as u64,
+                calibration_delta_tokens: Some(value.breakdown.calibration_delta_tokens),
             },
             request_budget: value.request_budget.map(|budget| ContextRequestBudgetDto {
-                total_bytes: budget.total_bytes as u64,
-                system_prompt_bytes: budget.system_prompt_bytes as u64,
-                tool_definitions_bytes: budget.tool_definitions_bytes as u64,
-                other_overhead_bytes: budget.other_overhead_bytes as u64,
-                skill_bytes: budget.skill_bytes as u64,
+                system_prompt_tokens: budget.system_prompt_tokens as u64,
+                tool_definitions_tokens: budget.tool_definitions_tokens as u64,
+                other_overhead_tokens: budget.other_overhead_tokens as u64,
+                skill_tokens: budget.skill_tokens as u64,
             }),
         }
     }
@@ -3159,35 +3181,47 @@ mod tests {
     #[test]
     fn context_usage_exposes_only_budget_metadata() {
         let dto = ContextUsageDto::from(desk_diagnose_core::context_usage::ContextUsage {
-            prepared_request_bytes: None,
-            prepared_context_bytes: None,
+            used_tokens: 170,
+            max_context_tokens: 256,
+            trigger_limit_tokens: 204,
+            trigger_percent: 80,
+            history_used_tokens: 42,
+            history_limit_tokens: 76,
+            calibration_permille: 1_000,
+            usage_source: desk_diagnose_core::token_estimate::ContextUsageSource::Estimated,
             history_is_estimated: true,
+            prepared_request_bytes: None,
             latest_model_call: None,
-            used_bytes: 42,
-            limit_bytes: 128,
             breakdown: desk_diagnose_core::context_usage::ContextUsageBreakdown {
-                protocol_bytes: 0,
-                messages_bytes: 12,
-                tools_bytes: 10,
-                replay_bytes: 20,
-                projected_bytes: 0,
+                messages_tokens: 12,
+                tools_tokens: 10,
+                replay_tokens: 20,
+                projected_tokens: 0,
+                calibration_delta_tokens: 0,
             },
             request_budget: Some(desk_diagnose_core::context_usage::ContextRequestBudget {
-                total_bytes: 256,
-                system_prompt_bytes: 64,
-                tool_definitions_bytes: 32,
-                other_overhead_bytes: 24,
-                skill_bytes: 8,
+                system_prompt_tokens: 64,
+                tool_definitions_tokens: 32,
+                other_overhead_tokens: 24,
+                skill_tokens: 8,
             }),
         });
         assert_eq!(
             serde_json::to_value(dto).unwrap(),
             serde_json::json!({
-                "usedBytes": 42, "limitBytes": 128,
-                "preparedRequestBytes": null, "preparedContextBytes": null,
-                "historyIsEstimated": true, "latestModelCall": null,
-                "breakdown": {"messagesBytes": 12, "toolsBytes": 10, "replayBytes": 20, "projectedBytes": 0, "protocolBytes": 0},
-                "requestBudget": {"totalBytes": 256, "systemPromptBytes": 64, "toolDefinitionsBytes": 32, "otherOverheadBytes": 24, "skillBytes": 8}
+                "usedTokens": 170,
+                "maxContextTokens": 256,
+                "triggerLimitTokens": 204,
+                "triggerPercent": 80,
+                "historyUsedTokens": 42,
+                "historyLimitTokens": 76,
+                "calibrationPermille": 1000,
+                "usageSource": "estimated",
+                "historyIsEstimated": true,
+                "preparedRequestBytes": null,
+                "latestModelCall": null,
+                "breakdown": {"messagesTokens": 12, "toolsTokens": 10, "replayTokens": 20, "projectedTokens": 0, "calibrationDeltaTokens": 0},
+                "requestBudget": {"systemPromptTokens": 64, "toolDefinitionsTokens": 32, "otherOverheadTokens": 24, "skillTokens": 8}
             })
         );
     }
@@ -3195,19 +3229,24 @@ mod tests {
     #[test]
     fn unmeasured_request_budget_is_null_instead_of_zero() {
         let dto = ContextUsageDto::from(desk_diagnose_core::context_usage::ContextUsage {
-            prepared_request_bytes: None,
-            prepared_context_bytes: None,
+            used_tokens: 0,
+            max_context_tokens: 256,
+            trigger_limit_tokens: 204,
+            trigger_percent: 80,
+            history_used_tokens: 0,
+            history_limit_tokens: 128,
+            calibration_permille: 1_000,
+            usage_source: desk_diagnose_core::token_estimate::ContextUsageSource::Estimated,
             history_is_estimated: true,
+            prepared_request_bytes: None,
             latest_model_call: None,
-            used_bytes: 0,
-            limit_bytes: 128,
             breakdown: Default::default(),
             request_budget: None,
         });
         let value = serde_json::to_value(dto).unwrap();
         assert!(value["requestBudget"].is_null());
-        assert_eq!(value["limitBytes"], 128);
-        assert_eq!(value["usedBytes"], 0);
+        assert_eq!(value["historyLimitTokens"], 128);
+        assert_eq!(value["usedTokens"], 0);
     }
 
     #[test]

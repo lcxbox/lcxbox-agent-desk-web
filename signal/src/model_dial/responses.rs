@@ -172,7 +172,7 @@ impl Input<'_> {
 
 /// At preflight later siblings in this batch can still be waiting to run.
 /// The final renderer always requires every search to be paired.
-pub(super) fn native_batch_bytes(request: &ModelRequest) -> Option<usize> {
+pub(super) fn native_batch_tokens(request: &ModelRequest) -> Option<usize> {
     let request = desk_diagnose_core::ui_model_ids::project_request(request);
     let input = Input {
         #[cfg(test)]
@@ -185,7 +185,7 @@ pub(super) fn native_batch_bytes(request: &ModelRequest) -> Option<usize> {
     .history(false)
     .ok()?;
     let tools = tool_declarations(&request).ok()?;
-    Some(desk_diagnose_core::native_tools::appended_context_bytes(
+    Some(desk_diagnose_core::native_tools::appended_context_tokens(
         json!({"input": input,"tools": tools}),
     ))
 }

@@ -1938,7 +1938,7 @@ mod tests {
         let mut policy = PinnedContextPolicy::checkpoint_summary(
             anthropic_key.clone(),
             1,
-            crate::MIN_MODEL_CONTEXT_BYTES * 8,
+            crate::MIN_MODEL_CONTEXT_TOKENS * 8,
             1,
         )
         .unwrap();

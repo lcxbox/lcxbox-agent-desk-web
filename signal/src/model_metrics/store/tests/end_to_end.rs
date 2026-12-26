@@ -52,7 +52,7 @@ fn configured_adapter(
             json!({})
         },
         runtime_max_output_tokens: if live.is_some() { 256 } else { 4096 },
-        max_context_bytes: Some(maximum as i64),
+        max_context_tokens: Some(maximum as i64),
         ..Default::default()
     };
     let profile = config.request_profile().unwrap();

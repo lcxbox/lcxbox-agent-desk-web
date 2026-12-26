@@ -116,10 +116,10 @@ impl ModelSeam for Probe {
     fn prepare_request(&self, request: &ModelRequest) -> Result<Option<Prepared>, AgentError> {
         self.parts.model.prepare_request(request)
     }
-    fn native_batch_bytes(&self, request: &ModelRequest) -> Option<usize> {
-        let bytes = self.parts.model.native_batch_bytes(request)?;
-        self.costs.borrow_mut().push(bytes);
-        Some(bytes)
+    fn native_batch_tokens(&self, request: &ModelRequest) -> Option<usize> {
+        let tokens = self.parts.model.native_batch_tokens(request)?;
+        self.costs.borrow_mut().push(tokens);
+        Some(tokens)
     }
     fn context_compression_provenance(
         &self,
@@ -157,9 +157,13 @@ impl ModelSeam for Probe {
             });
         }
         let prepared = request.preparation.as_deref().unwrap();
-        assert_eq!(
-            prepared.maximum_context_bytes,
-            self.parts.policy.max_context_bytes
+        assert!(
+            prepared.maximum_input_tokens
+                >= desk_diagnose_core::token_estimate::default_input_token_limit(
+                    self.parts.policy.max_context_tokens,
+                    self.parts.policy.runtime_max_output_tokens,
+                )
+                && prepared.maximum_input_tokens <= self.parts.policy.max_context_tokens
         );
         self.sent.borrow_mut().push(prepared.clone());
         let inputs: Vec<_> = request
@@ -172,8 +176,8 @@ impl ModelSeam for Probe {
         let result = self.parts.model.call(request, sink).await;
         if let Some(body) = trial::take() {
             assert_eq!(
-                self.sent.borrow().last().unwrap().context_bytes,
-                desk_diagnose_core::prompt_cache::wire_context_bytes(&body)
+                self.sent.borrow().last().unwrap().estimated_input_tokens,
+                desk_diagnose_core::token_estimate::estimate_value_tokens(&body)
             );
             self.bodies.borrow_mut().push(body);
         }
@@ -388,7 +392,7 @@ async fn loads(mode: u8, max: usize, names: &[&str]) -> Boundary {
     let sent = task.model.sent.into_inner();
     let sizes = sent[4..]
         .iter()
-        .map(|p| p.context_bytes)
+        .map(|p| p.estimated_input_tokens)
         .collect::<Vec<_>>();
     let loaded = session.capability_disclosure.loaded_tool_names;
     let compacted = session
@@ -406,8 +410,8 @@ async fn loads(mode: u8, max: usize, names: &[&str]) -> Boundary {
     let mut i = 0;
     for (body, p) in wire.iter().zip(sent).skip(4) {
         assert_eq!(
-            p.context_bytes,
-            desk_diagnose_core::prompt_cache::wire_context_bytes(body)
+            p.estimated_input_tokens,
+            desk_diagnose_core::token_estimate::estimate_value_tokens(body)
         );
         if body["text"]["format"]["type"] == "json_object" {
             assert_eq!(i, names.len(), "no checkpoint before preflight");
@@ -449,6 +453,28 @@ async fn loads(mode: u8, max: usize, names: &[&str]) -> Boundary {
     }
 }
 
+fn max_tokens_for_effective(target: usize) -> usize {
+    let mut max = (target * 100).div_ceil(75);
+    for _ in 0..8 {
+        let probe = PinnedContextPolicy::new(
+            desk_diagnose_core::replay::SourceContextKey::derive(WIRE, "p", "m", "e"),
+            1,
+            max,
+        )
+            .unwrap()
+            .base_input_limit_tokens();
+        if probe == target {
+            return max;
+        }
+        if probe > target {
+            max -= 1;
+        } else {
+            max += 1;
+        }
+    }
+    max
+}
+
 // The optimization is ineligible if the exact same next search changes
 // eligibility. Keep this counterexample even when no trial is shipped.
 #[actix_web::test]
@@ -460,9 +486,9 @@ async fn search_budget_boundary() {
         assert!(base.sizes[i] > smaller.sizes[i]);
         assert_eq!(base.costs, smaller.costs);
         let fits = base.sizes[i] + base.costs[i];
-        let exact = loads(0, fits, names).await;
-        let refused = loads(0, fits - 1, names).await;
-        let accepted = loads(mode, fits - 1, names).await;
+        let exact = loads(0, max_tokens_for_effective(fits), names).await;
+        let refused = loads(0, max_tokens_for_effective(fits - 1), names).await;
+        let accepted = loads(mode, max_tokens_for_effective(fits - 1), names).await;
         assert_eq!(refused.costs, accepted.costs);
         assert_eq!(refused.sizes[i] + refused.costs[i], fits);
         assert!(accepted.sizes[i] + accepted.costs[i] < fits);
@@ -477,7 +503,12 @@ async fn search_budget_boundary() {
 async fn post_load_compression() {
     let names = [LIST, CREATE];
     let base = loads(0, LARGE, &names).await;
-    let exact = loads(0, base.sizes[1] + base.costs[1], &names).await;
+    let exact = loads(
+        0,
+        max_tokens_for_effective(base.sizes[1] + base.costs[1]),
+        &names,
+    )
+    .await;
     assert!(!base.compacted);
     assert!(exact.compacted);
     assert_eq!(exact.loaded, base.loaded);
@@ -583,8 +614,8 @@ async fn continuity(native: bool, rows: Option<usize>) {
     assert_eq!(task.model.costs.borrow().len(), usize::from(native));
     for (index, (body, p)) in wire.iter().zip(&sent).enumerate() {
         assert_eq!(
-            p.context_bytes,
-            desk_diagnose_core::prompt_cache::wire_context_bytes(body)
+            p.estimated_input_tokens,
+            desk_diagnose_core::token_estimate::estimate_value_tokens(body)
         );
         if index < i {
             continue;
@@ -638,7 +669,7 @@ async fn continuity(native: bool, rows: Option<usize>) {
         history.iter().map(String::len).sum::<usize>(),
         sent[i..]
             .iter()
-            .map(|p| p.context_bytes)
+            .map(|p| p.estimated_input_tokens)
             .collect::<Vec<_>>()
     );
 }

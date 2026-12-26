@@ -438,6 +438,32 @@ pub fn record_response(
     }
 }
 
+pub(crate) fn is_validated_inline_image_block(block: &Value) -> bool {
+    match block["type"].as_str() {
+        Some("image_url") => block
+            .pointer("/image_url/url")
+            .and_then(Value::as_str)
+            .is_some_and(|url| crate::image_input::validate_image_data_url(url).is_ok()),
+        Some("input_image") => block["image_url"]
+            .as_str()
+            .is_some_and(|url| crate::image_input::validate_image_data_url(url).is_ok()),
+        Some("image")
+            if block.pointer("/source/type").and_then(Value::as_str) == Some("base64") =>
+        {
+            let Some(media_type) = block.pointer("/source/media_type").and_then(Value::as_str)
+            else {
+                return false;
+            };
+            let Some(data) = block.pointer("/source/data").and_then(Value::as_str) else {
+                return false;
+            };
+            let url = format!("data:{media_type};base64,{data}");
+            crate::image_input::validate_image_data_url(&url).is_ok()
+        }
+        _ => false,
+    }
+}
+
 fn responses_image_bytes(body: &Value) -> usize {
     body["input"]
         .as_array()
@@ -487,11 +513,9 @@ fn inline_image_bytes(block: &Value) -> usize {
     }
 }
 
-/// Validate encoded text, replay and framing after role/schema/cache projection.
-/// Inline image payloads use the independently enforced image budget. Image-like
-/// strings in text, tool arguments and schemas remain charged as text. Cached
-/// input occupies the same context budget as uncached input.
-pub fn wire_context_bytes(body: &Value) -> usize {
+/// Compute wire context bytes from an already serialized body buffer so callers
+/// avoid re-encoding the request JSON.
+pub fn wire_context_bytes_with_len(body: &Value, encoded_len: usize) -> usize {
     let image_bytes = body["messages"].as_array().map_or_else(
         || responses_image_bytes(body),
         |messages| {
@@ -503,10 +527,17 @@ pub fn wire_context_bytes(body: &Value) -> usize {
                 .sum::<usize>()
         },
     );
-    serde_json::to_vec(body)
-        .ok()
-        .and_then(|bytes| bytes.len().checked_sub(image_bytes))
-        .unwrap_or(usize::MAX)
+    encoded_len.checked_sub(image_bytes).unwrap_or(usize::MAX)
+}
+
+/// Validate encoded text, replay and framing after role/schema/cache projection.
+/// Inline image payloads use the independently enforced image budget. Image-like
+/// strings in text, tool arguments and schemas remain charged as text. Cached
+/// input occupies the same context budget as uncached input.
+pub fn wire_context_bytes(body: &Value) -> usize {
+    serde_json::to_vec(body).ok().map_or(usize::MAX, |bytes| {
+        wire_context_bytes_with_len(body, bytes.len())
+    })
 }
 
 pub fn validate_wire_budget(
@@ -516,7 +547,7 @@ pub fn validate_wire_budget(
     let actual = wire_context_bytes(body);
     if actual > maximum {
         return Err(crate::model_profile::ProfileError::InvalidRequestOption(
-            format!("encoded model request exceeds context byte budget ({actual} > {maximum})"),
+            format!("encoded model request exceeds wire byte budget ({actual} > {maximum})"),
         ));
     }
     Ok(())

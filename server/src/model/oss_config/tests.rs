@@ -101,7 +101,7 @@ async fn reused_approval_credentials_survive_reload_and_runtime_database_rebuild
                     api_key: Some("synthetic-main-key".into()),
                     request_options: Some(serde_json::json!({"reasoning_effort": "high"})),
                     runtime_max_output_tokens: Some(8192),
-                    max_context_bytes: Some(262_144),
+                    max_context_tokens: Some(262_144),
                     ..Default::default()
                 });
             Ok(Some(()))
@@ -189,7 +189,7 @@ async fn reused_approval_credentials_survive_reload_and_runtime_database_rebuild
         copied.gateway.request_options,
         serde_json::json!({"reasoning_effort": "high"})
     );
-    assert_eq!(copied.gateway.max_context_bytes, Some(262_144));
+    assert_eq!(copied.gateway.max_context_tokens, Some(262_144));
     assert_eq!(copied.gateway.runtime_max_output_tokens, 8192);
     assert!(copied.probe_observation.is_none());
     rebuilt
@@ -227,7 +227,7 @@ async fn file_updates_and_host_updates_preserve_the_complete_profile_across_data
             config.ai_gateway.api_key = Some("synthetic-main-secret".into());
             config.ai_gateway.wire_protocol =
                 Some(desk_diagnose_core::model_profile::WireProtocol::AnthropicMessages);
-            config.ai_gateway.max_context_bytes = Some(131_072);
+            config.ai_gateway.max_context_tokens = Some(131_072);
             config.ai_gateway.request_options =
                 serde_json::json!({"thinking": {"type": "adaptive", "display": null}});
             config.approval_gateway.enabled = true;
@@ -236,7 +236,7 @@ async fn file_updates_and_host_updates_preserve_the_complete_profile_across_data
             config.approval_gateway.gateway.model = Some("approval-model".into());
             config.approval_gateway.gateway.base_url = Some("https://approval.example/v1".into());
             config.approval_gateway.gateway.api_key = Some("synthetic-approval-secret".into());
-            config.approval_gateway.gateway.max_context_bytes = Some(131_072);
+            config.approval_gateway.gateway.max_context_tokens = Some(131_072);
             config.web_search = config
                 .web_search
                 .candidate(&desk_signal_facade::web_search::SearchConfigUpdate {
@@ -422,7 +422,7 @@ async fn multiple_gateway_profiles_persist_across_reload_and_failed_file_write_k
         cfg.ai_gateway.runtime_max_output_tokens = 8192;
         cfg.ai_gateway.response_format =
             desk_signal::model_provider::ResponseFormatMode::JsonSchema;
-        cfg.ai_gateway.max_context_bytes = Some(131_072);
+        cfg.ai_gateway.max_context_tokens = Some(131_072);
         cfg.ai_gateway_profiles.active_profile_id = Some(main_id_2.clone());
         cfg.ai_gateway_profiles.revision = 2;
         cfg.ai_gateway_profiles.profiles = vec![
@@ -441,7 +441,7 @@ async fn multiple_gateway_profiles_persist_across_reload_and_failed_file_write_k
                 request_options: serde_json::json!({}),
                 output_limit_field: OutputLimitField::MaxTokens,
                 runtime_max_output_tokens: 4096,
-                max_context_bytes: 131_072,
+                max_context_tokens: 131_072,
                 response_format: desk_signal::model_provider::ResponseFormatMode::JsonObject,
             },
             SavedMainGatewayProfile {
@@ -460,7 +460,7 @@ async fn multiple_gateway_profiles_persist_across_reload_and_failed_file_write_k
                 request_options: serde_json::json!({"reasoning": {"effort": "high"}}),
                 output_limit_field: OutputLimitField::MaxOutputTokens,
                 runtime_max_output_tokens: 8192,
-                max_context_bytes: 131_072,
+                max_context_tokens: 131_072,
                 response_format: desk_signal::model_provider::ResponseFormatMode::JsonSchema,
             },
         ];
@@ -468,7 +468,7 @@ async fn multiple_gateway_profiles_persist_across_reload_and_failed_file_write_k
         cfg.approval_gateway.gateway.model = Some("claude-rev".into());
         cfg.approval_gateway.gateway.base_url = Some("https://anthropic.example/v1".into());
         cfg.approval_gateway.gateway.api_key = Some("sk-anth".into());
-        cfg.approval_gateway.gateway.max_context_bytes = Some(131_072);
+        cfg.approval_gateway.gateway.max_context_tokens = Some(131_072);
         cfg.approval_gateway_profiles.active_profile_id = Some(app_id_1.clone());
         cfg.approval_gateway_profiles.revision = 1;
         cfg.approval_gateway_profiles.profiles = vec![SavedApprovalGatewayProfile {
@@ -484,7 +484,7 @@ async fn multiple_gateway_profiles_persist_across_reload_and_failed_file_write_k
             request_options: serde_json::json!({}),
             output_limit_field: OutputLimitField::MaxTokens,
             runtime_max_output_tokens: 4096,
-            max_context_bytes: 131_072,
+            max_context_tokens: 131_072,
         }];
         Ok(Some(()))
     })

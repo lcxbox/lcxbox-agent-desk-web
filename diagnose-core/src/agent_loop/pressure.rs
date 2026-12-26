@@ -203,7 +203,7 @@ pub(super) fn try_fit_with_prepared(
                 &session.ui_references,
                 unavailable,
                 now,
-                policy.history_context_bytes(),
+                policy.history_context_tokens(),
             )?;
             sync_projection(
                 &mut assembled.request,
@@ -310,7 +310,7 @@ pub(super) fn try_fit_with_prepared(
         let Some(full) = measure(&baseline.request)? else {
             return Ok(None);
         };
-        if full.context_bytes <= measured.context_bytes {
+        if full.estimated_input_tokens <= measured.estimated_input_tokens {
             assembled = baseline;
             measured = full;
         } else {
@@ -328,8 +328,17 @@ pub(super) fn try_fit_with_prepared(
         };
         measured = next;
     }
-    let limit = measured.maximum_context_bytes;
-    if measured.context_bytes <= limit {
+    let permille = session
+        .context_usage_basis
+        .as_ref()
+        .map_or(crate::token_estimate::DEFAULT_CALIBRATION_PERMILLE, |b| {
+            b.calibration_permille()
+        });
+    let limit = policy.effective_input_limit_tokens();
+    let est_tokens = |p: &crate::model_preparation::ModelRequestPreparation| -> usize {
+        crate::token_estimate::apply_calibration(p.estimated_input_tokens, permille)
+    };
+    if est_tokens(&measured) <= limit && measured.total_bytes <= measured.max_wire_bytes {
         return Ok(Some(PreparedFit {
             plan: ContextBuildPlan::Ready(ready),
             assembled: Some(assembled),
@@ -350,16 +359,15 @@ pub(super) fn try_fit_with_prepared(
         return Ok(None);
     };
     let history = &mut ready.view.tools;
-    let target = limit.saturating_sub(reserve(&history.growth, policy.history_context_bytes()));
-    let (changed, more) =
-        candidates.shorten(history, measured.context_bytes.saturating_sub(target));
+    let target = limit.saturating_sub(reserve(&history.growth, policy.history_context_tokens()));
+    let (changed, more) = candidates.shorten(history, est_tokens(&measured).saturating_sub(target));
     if changed > 0 {
         assembled = build(&ready.view)?;
         let Some(next) = measure(&assembled.request)? else {
             return Ok(None);
         };
         measured = next;
-        if measured.context_bytes <= limit {
+        if est_tokens(&measured) <= limit && measured.total_bytes <= measured.max_wire_bytes {
             return Ok(Some(PreparedFit {
                 plan: ContextBuildPlan::Ready(ready),
                 assembled: Some(assembled),
@@ -372,13 +380,12 @@ pub(super) fn try_fit_with_prepared(
         model_context::tool_history::clear_retired_overlap_bases(&mut ready.view.tools.active);
         0
     } else {
-        let slack = 12288;
+        let slack = 3_072;
         if !candidates.partial(
             &mut ready.view.tools,
             calls,
             available,
-            measured
-                .context_bytes
+            est_tokens(&measured)
                 .saturating_sub(limit)
                 .saturating_add(slack),
         ) {
@@ -389,7 +396,8 @@ pub(super) fn try_fit_with_prepared(
     };
     assembled = build(&ready.view)?;
     if let Some(next) = measure(&assembled.request)?
-        && next.context_bytes <= limit.saturating_sub(slack)
+        && est_tokens(&next) <= limit.saturating_sub(slack)
+        && next.total_bytes <= next.max_wire_bytes
     {
         return Ok(Some(PreparedFit {
             plan: ContextBuildPlan::Ready(ready),

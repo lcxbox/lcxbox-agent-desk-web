@@ -82,7 +82,7 @@ pub enum ProviderTestParams {
         output_limit_field: OutputLimitField,
         runtime_max_output_tokens: i64,
         #[schema(minimum = 4096, maximum = 16777216)]
-        max_context_bytes: i64,
+        max_context_tokens: i64,
         response_format: ResponseFormatMode,
     },
     Draft {
@@ -100,7 +100,7 @@ pub enum ProviderTestParams {
         output_limit_field: OutputLimitField,
         runtime_max_output_tokens: i64,
         #[schema(minimum = 4096, maximum = 16777216)]
-        max_context_bytes: i64,
+        max_context_tokens: i64,
         response_format: ResponseFormatMode,
         api_key: Option<String>,
     },
@@ -143,7 +143,7 @@ pub struct CreateMainGatewayProfileRequest {
     #[serde(default = "default_runtime_max_output_tokens")]
     pub runtime_max_output_tokens: i64,
     #[schema(minimum = 4096, maximum = 16777216)]
-    pub max_context_bytes: i64,
+    pub max_context_tokens: i64,
     #[serde(default)]
     pub response_format: ResponseFormatMode,
 }
@@ -179,7 +179,7 @@ pub struct UpdateMainGatewayProfileRequest {
     pub output_limit_field: OutputLimitField,
     pub runtime_max_output_tokens: i64,
     #[schema(minimum = 4096, maximum = 16777216)]
-    pub max_context_bytes: i64,
+    pub max_context_tokens: i64,
     pub response_format: ResponseFormatMode,
 }
 
@@ -284,7 +284,7 @@ fn snapshot_matches_probe(stored: &ModelProviderConfig, candidate: &ModelProvide
         && stored.request_options == candidate.request_options
         && stored.output_limit_field == candidate.output_limit_field
         && stored.runtime_max_output_tokens == candidate.runtime_max_output_tokens
-        && stored.max_context_bytes == candidate.max_context_bytes
+        && stored.max_context_tokens == candidate.max_context_tokens
         && stored.response_format == candidate.response_format
 }
 
@@ -306,7 +306,7 @@ fn prepare_probe(
             anthropic_prefix_binding,
             output_limit_field,
             runtime_max_output_tokens,
-            max_context_bytes,
+            max_context_tokens,
             response_format,
         } => {
             let expected_rev =
@@ -340,7 +340,7 @@ fn prepare_probe(
             candidate.anthropic_prefix_binding = anthropic_prefix_binding;
             candidate.output_limit_field = output_limit_field;
             candidate.runtime_max_output_tokens = runtime_max_output_tokens;
-            candidate.max_context_bytes = Some(max_context_bytes);
+            candidate.max_context_tokens = Some(max_context_tokens);
             candidate.response_format = response_format;
 
             profiles.active_profile_id.as_deref() == Some(saved.id.as_str())
@@ -356,7 +356,7 @@ fn prepare_probe(
             anthropic_prefix_binding,
             output_limit_field,
             runtime_max_output_tokens,
-            max_context_bytes,
+            max_context_tokens,
             response_format,
             api_key,
         } => {
@@ -410,7 +410,7 @@ fn prepare_probe(
             candidate.anthropic_prefix_binding = anthropic_prefix_binding;
             candidate.output_limit_field = output_limit_field;
             candidate.runtime_max_output_tokens = runtime_max_output_tokens;
-            candidate.max_context_bytes = Some(max_context_bytes);
+            candidate.max_context_tokens = Some(max_context_tokens);
             candidate.response_format = response_format;
 
             snapshot_matches_probe(stored, &candidate)
@@ -828,7 +828,7 @@ pub(crate) async fn create_model_provider_profile_on(
                 request_options,
                 output_limit_field: req.output_limit_field,
                 runtime_max_output_tokens: req.runtime_max_output_tokens,
-                max_context_bytes: req.max_context_bytes,
+                max_context_tokens: req.max_context_tokens,
                 response_format: req.response_format,
             };
             profile.validate().map_err(invalid_params)?;
@@ -960,7 +960,7 @@ pub(crate) async fn update_model_provider_profile_on(
                 request_options: req.request_options,
                 output_limit_field: req.output_limit_field,
                 runtime_max_output_tokens: req.runtime_max_output_tokens,
-                max_context_bytes: req.max_context_bytes,
+                max_context_tokens: req.max_context_tokens,
                 response_format: req.response_format,
             };
             updated.validate().map_err(invalid_params)?;

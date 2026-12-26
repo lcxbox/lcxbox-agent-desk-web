@@ -97,14 +97,14 @@ async fn strict_compression_loop_keeps_authorized_summaries_after_time_advances(
             scope(),
             "2026-06-19T00:00:00Z",
         );
-        let mut old_b = user("old-b", 12_000);
+        let mut old_b = user("old-b", 12_000 * 4);
         old_b.role = ChatRole::Assistant;
-        existing.conversation = vec![user("old-a", 2000), old_b];
+        existing.conversation = vec![user("old-a", 2000 * 4), old_b];
         if unlabeled_history {
             existing.conversation[0].data_envelope = None;
         }
         *sess.inner.borrow_mut() = Some(existing);
-        let current = user("current", 2000);
+        let current = user("current", 2000 * 4);
         let requests = Rc::new(RefCell::new(Vec::new()));
         let audits = Rc::new(RefCell::new(Vec::new()));
         let mut compression_turn =
@@ -125,7 +125,7 @@ async fn strict_compression_loop_keeps_authorized_summaries_after_time_advances(
                     "test",
                     "test",
                 ),
-                max_context_bytes: crate::MIN_MODEL_CONTEXT_BYTES * 6,
+                max_context_tokens: crate::MIN_MODEL_CONTEXT_TOKENS * 6,
             },
             policy: RefCell::new(policy),
             expire_after_compression,
@@ -222,7 +222,7 @@ async fn a_proposal_the_server_cannot_build_is_reported_as_server_text() {
                 "test",
                 "test",
             ),
-            max_context_bytes: crate::MIN_MODEL_CONTEXT_BYTES * 4,
+            max_context_tokens: crate::MIN_MODEL_CONTEXT_TOKENS * 4,
         },
         policy: RefCell::new(policy),
         expire_after_compression: false,

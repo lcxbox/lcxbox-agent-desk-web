@@ -57,10 +57,13 @@ async fn try_generate(
     agent_data::prepare_request(deps, session, &mut request).await?;
     let context = deps.model.context_policy(request.requirements()).await?;
     let size = deps.model.prepare_request(&request)?.map_or_else(
-        || serde_json::to_vec(&request.messages).map_or(usize::MAX, |value| value.len()),
-        |prepared| prepared.context_bytes,
+        || {
+            crate::token_estimate::estimate_serialized_tokens(&request.messages)
+                .unwrap_or(usize::MAX)
+        },
+        |prepared| prepared.estimated_input_tokens,
     );
-    if size > context.max_context_bytes / 2 {
+    if size > context.max_context_tokens / 2 {
         return Ok(());
     }
     let budget = call_budget::reserve_model(

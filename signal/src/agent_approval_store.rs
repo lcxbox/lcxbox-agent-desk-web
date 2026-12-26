@@ -666,7 +666,7 @@ pub async fn claim_permission_review(
         &authorized
             .model_request_for_attempt(candidate, &Default::default())
             .map_err(|_| invalid())?,
-        u64::try_from(config.gateway.max_context_bytes.ok_or_else(|| invalid())?)
+        u64::try_from(config.gateway.max_context_tokens.ok_or_else(|| invalid())?)
             .map_err(|_| invalid())?,
         u64::try_from(config.gateway.runtime_max_output_tokens).map_err(|_| invalid())?,
     )
@@ -2188,7 +2188,7 @@ pub async fn prepare_permission_review_batch(
     let budget = usize::try_from(
         configured
             .gateway
-            .max_context_bytes
+            .max_context_tokens
             .ok_or_else(|| invalid())?,
     )
     .map_err(|_| invalid())?;
@@ -2963,7 +2963,7 @@ async fn capacity_context(
     let configured = crate::approval_model_provider::load(db)
         .await
         .map_err(|_| failure())?;
-    let budget = usize::try_from(configured.gateway.max_context_bytes.ok_or_else(failure)?)
+    let budget = usize::try_from(configured.gateway.max_context_tokens.ok_or_else(failure)?)
         .map_err(|_| failure())?;
     let goal = goal_row::Entity::find()
         .filter(goal_row::Column::ConversationId.eq(&session.conversation_id))

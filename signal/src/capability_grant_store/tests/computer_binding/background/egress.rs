@@ -335,7 +335,7 @@ async fn exercise(stack_bytes: Option<usize>) {
             model: Some("synthetic-completion".into()),
             base_url: Some(format!("http://{}", listener.local_addr().unwrap())),
             api_key: Some("test-only-never-a-real-key".into()),
-            max_context_bytes: Some(131072),
+            max_context_tokens: Some(131072),
             ..Default::default()
         };
         let directory = tempfile::tempdir().unwrap();

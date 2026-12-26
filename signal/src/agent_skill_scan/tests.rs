@@ -90,7 +90,7 @@ async fn configure_approval_model(db: &DatabaseConnection, base_url: String) {
     config.gateway.output_limit_field =
         desk_diagnose_core::model_profile::OutputLimitField::MaxTokens;
     config.gateway.runtime_max_output_tokens = 4096;
-    config.gateway.max_context_bytes = Some(131_072);
+    config.gateway.max_context_tokens = Some(131_072);
     db.config_context()
         .update::<_, sea_orm::DbErr, _>(|file| {
             file.approval_gateway = config;

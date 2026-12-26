@@ -20,7 +20,7 @@ async fn live_wire_replays_first_receipts_and_returns_correlated_rejections() {
             model: Some("synthetic".into()),
             base_url: Some("https://example.invalid/v1".into()),
             api_key: Some("synthetic-not-a-secret".into()),
-            max_context_bytes: Some(65536),
+            max_context_tokens: Some(65536),
             ..Default::default()
         },
     )

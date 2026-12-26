@@ -212,7 +212,7 @@ pub struct SavedMainGatewayProfile {
     pub model: String,
     pub base_url: String,
     pub output_limit_field: OutputLimitField,
-    pub max_context_bytes: i64,
+    pub max_context_tokens: i64,
     #[serde(default)]
     pub api_key: Option<String>,
     #[serde(default)]
@@ -247,7 +247,7 @@ impl fmt::Debug for SavedMainGatewayProfile {
             .field("request_options", &self.request_options)
             .field("output_limit_field", &self.output_limit_field)
             .field("runtime_max_output_tokens", &self.runtime_max_output_tokens)
-            .field("max_context_bytes", &self.max_context_bytes)
+            .field("max_context_tokens", &self.max_context_tokens)
             .field("response_format", &self.response_format)
             .finish()
     }
@@ -262,7 +262,7 @@ pub struct SavedApprovalGatewayProfile {
     pub model: String,
     pub base_url: String,
     pub output_limit_field: OutputLimitField,
-    pub max_context_bytes: i64,
+    pub max_context_tokens: i64,
     #[serde(default)]
     pub api_key: Option<String>,
     #[serde(default)]
@@ -292,7 +292,7 @@ impl fmt::Debug for SavedApprovalGatewayProfile {
             .field("request_options", &self.request_options)
             .field("output_limit_field", &self.output_limit_field)
             .field("runtime_max_output_tokens", &self.runtime_max_output_tokens)
-            .field("max_context_bytes", &self.max_context_bytes)
+            .field("max_context_tokens", &self.max_context_tokens)
             .finish()
     }
 }
@@ -353,7 +353,7 @@ pub struct SavedMainGatewayProfilePublic {
     pub output_limit_field: OutputLimitField,
     pub runtime_max_output_tokens: i64,
     #[schema(minimum = 4096, maximum = 16777216)]
-    pub max_context_bytes: i64,
+    pub max_context_tokens: i64,
     pub response_format: ResponseFormatMode,
 }
 
@@ -384,7 +384,7 @@ pub struct SavedApprovalGatewayProfilePublic {
     pub output_limit_field: OutputLimitField,
     pub runtime_max_output_tokens: i64,
     #[schema(minimum = 4096, maximum = 16777216)]
-    pub max_context_bytes: i64,
+    pub max_context_tokens: i64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
@@ -415,7 +415,7 @@ impl SavedMainGatewayProfile {
             request_options: self.request_options.clone(),
             output_limit_field: self.output_limit_field,
             runtime_max_output_tokens: self.runtime_max_output_tokens,
-            max_context_bytes: self.max_context_bytes,
+            max_context_tokens: self.max_context_tokens,
             response_format: self.response_format,
         }
     }
@@ -428,7 +428,7 @@ impl SavedMainGatewayProfile {
             request_options: self.request_options.clone(),
             output_limit_field: self.output_limit_field,
             runtime_max_output_tokens: self.runtime_max_output_tokens,
-            max_context_bytes: self.max_context_bytes,
+            max_context_tokens: self.max_context_tokens,
             profile_revision: 1,
         };
         profile
@@ -472,7 +472,7 @@ impl SavedApprovalGatewayProfile {
             request_options: self.request_options.clone(),
             output_limit_field: self.output_limit_field,
             runtime_max_output_tokens: self.runtime_max_output_tokens,
-            max_context_bytes: self.max_context_bytes,
+            max_context_tokens: self.max_context_tokens,
         }
     }
 
@@ -484,7 +484,7 @@ impl SavedApprovalGatewayProfile {
             request_options: self.request_options.clone(),
             output_limit_field: self.output_limit_field,
             runtime_max_output_tokens: self.runtime_max_output_tokens,
-            max_context_bytes: self.max_context_bytes,
+            max_context_tokens: self.max_context_tokens,
             profile_revision: 1,
         };
         profile
@@ -706,7 +706,7 @@ pub fn validate_active_gateway(
             request_options: config.request_options.clone(),
             output_limit_field: config.output_limit_field,
             runtime_max_output_tokens: config.runtime_max_output_tokens,
-            max_context_bytes: config.max_context_bytes.unwrap_or(131_072),
+            max_context_tokens: config.max_context_tokens.unwrap_or(131_072),
             profile_revision: config.profile_revision,
         };
         profile
@@ -812,7 +812,7 @@ pub fn transition_gateway(
         || previous.request_options != candidate.request_options
         || previous.output_limit_field != candidate.output_limit_field
         || previous.runtime_max_output_tokens != candidate.runtime_max_output_tokens
-        || previous.max_context_bytes != candidate.max_context_bytes
+        || previous.max_context_tokens != candidate.max_context_tokens
         || previous.response_format != candidate.response_format;
     if profile_changed {
         candidate.native_tool_loading = false;
@@ -881,7 +881,7 @@ pub fn main_gateway_matches_profile(
         && gateway.request_options == profile.request_options
         && gateway.output_limit_field == profile.output_limit_field
         && gateway.runtime_max_output_tokens == profile.runtime_max_output_tokens
-        && gateway.max_context_bytes == Some(profile.max_context_bytes)
+        && gateway.max_context_tokens == Some(profile.max_context_tokens)
         && gateway.response_format == profile.response_format
 }
 
@@ -917,7 +917,7 @@ pub fn approval_gateway_matches_profile(
         && gateway.request_options == profile.request_options
         && gateway.output_limit_field == profile.output_limit_field
         && gateway.runtime_max_output_tokens == profile.runtime_max_output_tokens
-        && gateway.max_context_bytes == Some(profile.max_context_bytes)
+        && gateway.max_context_tokens == Some(profile.max_context_tokens)
 }
 
 /// Sync saveable fields from an active `ModelProviderConfig` back into a
@@ -953,9 +953,9 @@ pub fn sync_main_profile_from_gateway(
     profile.request_options = gateway.request_options.clone();
     profile.output_limit_field = gateway.output_limit_field;
     profile.runtime_max_output_tokens = gateway.runtime_max_output_tokens;
-    profile.max_context_bytes = gateway
-        .max_context_bytes
-        .ok_or_else(|| "max_context_bytes is required".to_string())?;
+    profile.max_context_tokens = gateway
+        .max_context_tokens
+        .ok_or_else(|| "max_context_tokens is required".to_string())?;
     profile.response_format = gateway.response_format;
     Ok(*profile != before)
 }
@@ -992,9 +992,9 @@ pub fn sync_approval_profile_from_gateway(
     profile.request_options = gateway.request_options.clone();
     profile.output_limit_field = gateway.output_limit_field;
     profile.runtime_max_output_tokens = gateway.runtime_max_output_tokens;
-    profile.max_context_bytes = gateway
-        .max_context_bytes
-        .ok_or_else(|| "max_context_bytes is required".to_string())?;
+    profile.max_context_tokens = gateway
+        .max_context_tokens
+        .ok_or_else(|| "max_context_tokens is required".to_string())?;
     Ok(*profile != before)
 }
 
@@ -1018,7 +1018,7 @@ pub fn replace_main_gateway_from_profile(
         request_options: profile.request_options.clone(),
         output_limit_field: profile.output_limit_field,
         runtime_max_output_tokens: profile.runtime_max_output_tokens,
-        max_context_bytes: Some(profile.max_context_bytes),
+        max_context_tokens: Some(profile.max_context_tokens),
         connection_revision: current.connection_revision,
         profile_revision: current.profile_revision,
         configuration_revision: current.configuration_revision,
@@ -1055,7 +1055,7 @@ pub fn replace_approval_gateway_from_profile(
         request_options: profile.request_options.clone(),
         output_limit_field: profile.output_limit_field,
         runtime_max_output_tokens: profile.runtime_max_output_tokens,
-        max_context_bytes: Some(profile.max_context_bytes),
+        max_context_tokens: Some(profile.max_context_tokens),
         connection_revision: current.connection_revision,
         profile_revision: current.profile_revision,
         configuration_revision: current.configuration_revision,

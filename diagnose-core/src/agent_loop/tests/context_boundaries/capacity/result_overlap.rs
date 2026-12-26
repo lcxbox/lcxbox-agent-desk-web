@@ -58,7 +58,7 @@ fn assemble(
         &session.ui_references,
         &Default::default(),
         0,
-        policy.history_context_bytes(),
+        policy.history_context_tokens(),
     )
     .unwrap()
     .request
@@ -205,7 +205,7 @@ async fn visible_full_base_survives_reload_but_not_eviction_or_compaction() {
         assert!(body(&restored, &third)["content_utf8"].is_string());
     }
     for generation in 1..=2 {
-        let limited = policy.clone().with_request_overhead_bytes(40000).unwrap();
+        let limited = policy.clone().with_request_overhead_tokens(40000).unwrap();
         let ContextBuildPlan::NeedsCompression(plan) = plan_model_context(
             &session.conversation,
             &session.model_context_state,
@@ -261,18 +261,19 @@ async fn visible_full_base_survives_reload_but_not_eviction_or_compaction() {
 
 #[tokio::test]
 async fn no_history_tool_or_quota_required_to_fit() {
-    let model = model();
+    let mut model = model();
+    model.maximum = 48_000;
     let policy = model
         .context_policy(crate::model_capability::ModelRequirements::TEXT_ONLY)
         .await
         .unwrap();
     let mut session = crate::file_handles::tests::session();
-    let text = "阅".repeat(10000);
+    let text = "阅".repeat(10_000);
     let base = append(&mut session, &policy, "a.txt", &text, 1, 1);
     accept(&mut session, &policy);
     let second = append(&mut session, &policy, "a.txt", &text, 1, 1);
     let mut template = ModelRequest::text_only(
-        vec![ChatMessage::public_system("sys", "s".repeat(10000))],
+        vec![ChatMessage::public_system("sys", "s".repeat(19_500 * 4))],
         ResponseFormatSpec::None,
     );
     template.result_locators = crate::result_model_ids::locators(&session.conversation);
@@ -305,7 +306,7 @@ async fn no_history_tool_or_quota_required_to_fit() {
         &session.ui_references,
         &Default::default(),
         0,
-        policy.history_context_bytes(),
+        policy.history_context_tokens(),
     )
     .unwrap()
     .request;
@@ -322,7 +323,7 @@ async fn no_history_tool_or_quota_required_to_fit() {
     assert!(full.require_fit().is_err());
     eprintln!(
         "file overlap full={} reduced={}",
-        full.context_bytes, reduced.context_bytes
+        full.estimated_input_tokens, reduced.estimated_input_tokens
     );
 }
 

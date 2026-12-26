@@ -58,7 +58,7 @@ async fn scenario(stack_bytes: Option<usize>) {
             model: Some("reply-model".into()),
             base_url: Some(gateway.url.clone()),
             api_key: Some("test-only".into()),
-            max_context_bytes: Some(131_072),
+            max_context_tokens: Some(131_072),
             runtime_max_output_tokens: 4096,
             ..Default::default()
         },
@@ -539,7 +539,7 @@ async fn cross_protocol_continuation_covers_all_six_directions_stripping_foreign
                 supports_image_input: true,
                 base_url: Some(gateway.url.clone()),
                 api_key: Some("k-1".into()),
-                max_context_bytes: Some(262_144),
+                max_context_tokens: Some(262_144),
                 runtime_max_output_tokens: 4096,
                 output_limit_field: output_field(first_proto),
                 ..Default::default()
@@ -710,7 +710,7 @@ async fn cross_protocol_continuation_covers_all_six_directions_stripping_foreign
                 supports_image_input: false,
                 base_url: Some(gateway.url.clone()),
                 api_key: Some("k-2".into()),
-                max_context_bytes: Some(65_536),
+                max_context_tokens: Some(65_536),
                 runtime_max_output_tokens: 4096,
                 output_limit_field: output_field(second_proto),
                 ..Default::default()

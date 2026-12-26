@@ -54,7 +54,14 @@ impl ProviderContextObservation {
 
 pub fn normalized_input_tokens(usage: TokenUsage, cache_write_applicable: bool) -> Option<u64> {
     let input = u64::try_from(usage.input_tokens?).ok()?;
-    let read = u64::try_from(usage.cache_read_tokens?).ok()?;
+    let read = if cache_write_applicable {
+        u64::try_from(usage.cache_read_tokens?).ok()?
+    } else {
+        match usage.cache_read_tokens {
+            Some(v) => u64::try_from(v).ok()?,
+            None => 0,
+        }
+    };
     let write = if cache_write_applicable {
         u64::try_from(usage.cache_write_tokens?).ok()?
     } else {
@@ -536,9 +543,9 @@ mod tests {
         assert!(
             crate::trim::model_context_cost(&prepared) < crate::trim::model_context_cost(&original)
         );
-        let expected = json!({"role":"assistant","content":[{"type":"text","text":"done"}]})
-            .to_string()
-            .len();
+        let expected =
+            crate::token_estimate::estimate_value_tokens(&json!([{"type":"text","text":"done"}]))
+                .saturating_add(crate::token_estimate::MESSAGE_FRAME_TOKENS);
         assert_eq!(crate::trim::model_context_cost(&prepared), expected);
         let mut openai = original.clone();
         openai.replay_disposition = Some(ReplayDisposition::Present {

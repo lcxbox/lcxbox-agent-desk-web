@@ -158,7 +158,7 @@ async fn run_desktop_history_case(
         model: Some("fake-model".into()),
         base_url: Some(format!("http://{address}")),
         api_key: Some("test-only-key".into()),
-        max_context_bytes: Some(131_072),
+        max_context_tokens: Some(131_072),
         runtime_max_output_tokens: 128_000,
         ..Default::default()
     };
@@ -1484,7 +1484,7 @@ async fn approve_with_independent_model(
         .update::<_, sea_orm::DbErr, _>(|file| {
             file.approval_gateway.enabled = false;
             file.approval_gateway.configuration_revision += 1;
-            file.approval_gateway.gateway.max_context_bytes = Some(16 * 1024);
+            file.approval_gateway.gateway.max_context_tokens = Some(16 * 1024);
             Ok(Some(()))
         })
         .await
@@ -1572,7 +1572,7 @@ async fn approve_with_independent_model(
     db.config_context()
         .update::<_, sea_orm::DbErr, _>(|file| {
             file.approval_gateway.enabled = true;
-            file.approval_gateway.gateway.max_context_bytes = Some(131_072);
+            file.approval_gateway.gateway.max_context_tokens = Some(131_072);
             Ok(Some(()))
         })
         .await

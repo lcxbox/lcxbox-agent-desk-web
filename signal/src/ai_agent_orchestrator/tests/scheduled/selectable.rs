@@ -21,7 +21,7 @@ async fn selectable_timer_runs_on_original_device_after_owner_clears_selection()
             model: Some("timer-fixture".into()),
             base_url: Some(format!("http://{}", listener.local_addr().unwrap())),
             api_key: Some("test-only-key".into()),
-            max_context_bytes: Some(131_072),
+            max_context_tokens: Some(131_072),
             ..Default::default()
         },
     )
@@ -353,7 +353,7 @@ async fn ai_proposed_timer_runs_on_the_selected_device() {
             model: Some("timer-fixture".into()),
             base_url: Some(format!("http://{}", listener.local_addr().unwrap())),
             api_key: Some("test-only-key".into()),
-            max_context_bytes: Some(131_072),
+            max_context_tokens: Some(131_072),
             ..Default::default()
         },
     )

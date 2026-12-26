@@ -281,14 +281,14 @@ OSS saves AI gateways, search and global policies in the same `config.toml` as h
 | --- | --- |
 | `[device_codes]` | `length`: generated length for new device codes; default `8`, range `6`–`64`. Applies to first assignments and explicit regenerations; existing codes stay unchanged |
 | `[access_code_protection]` | Access-code request limits and failure backoff; also editable on the Device Codes settings page |
-| `[ai_gateway]` | `wire_protocol`, `base_url`, `model`, `api_key`, `supports_image_input`, `native_tool_loading`; `profile_schema_version`, `reasoning_contract`, `anthropic_prefix_binding`, `request_options_json`, `output_limit_field`, `runtime_max_output_tokens`, `max_context_bytes`; `response_format`, `exec_enabled`, `max_steps_per_turn` (`1–1000`, default 200), `max_same_tool_calls_per_turn` (`1–500`, default 100, not above `max_steps_per_turn`), `exec_approval_timeout_secs` (seconds), `application_scope_default_uses` (`1–16`, default 8) |
-| `[ai_gateway_profiles]` | `revision`, optional `active_profile_id` (UUIDv4), and up to 32 `[[ai_gateway_profiles.profiles]]` items (`id`, `name`, `wire_protocol`, `model`, `supports_image_input`, `base_url`, optional `api_key`, `reasoning_contract`, `anthropic_prefix_binding`, `profile_schema_version`, `request_options_json`, `output_limit_field`, `runtime_max_output_tokens`, `max_context_bytes`, `response_format`; rejects raw `request_options` or dual-write) |
+| `[ai_gateway]` | `wire_protocol`, `base_url`, `model`, `api_key`, `supports_image_input`, `native_tool_loading`; `profile_schema_version`, `reasoning_contract`, `anthropic_prefix_binding`, `request_options_json`, `output_limit_field`, `runtime_max_output_tokens`, `max_context_tokens`; `response_format`, `exec_enabled`, `max_steps_per_turn` (`1–1000`, default 200), `max_same_tool_calls_per_turn` (`1–500`, default 100, not above `max_steps_per_turn`), `exec_approval_timeout_secs` (seconds), `application_scope_default_uses` (`1–16`, default 8) |
+| `[ai_gateway_profiles]` | `revision`, optional `active_profile_id` (UUIDv4), and up to 32 `[[ai_gateway_profiles.profiles]]` items (`id`, `name`, `wire_protocol`, `model`, `supports_image_input`, `base_url`, optional `api_key`, `reasoning_contract`, `anthropic_prefix_binding`, `profile_schema_version`, `request_options_json`, `output_limit_field`, `runtime_max_output_tokens`, `max_context_tokens`, `response_format`; rejects raw `request_options` or dual-write) |
 | `[approval_gateway]` | `enabled`; its independent model settings are in `[approval_gateway.gateway]`, with the same fields as the main gateway. OSS has no price, currency or accounting settings |
 | `[approval_gateway_profiles]` | `revision`, optional `active_profile_id` (UUIDv4), and up to 32 `[[approval_gateway_profiles.profiles]]` items (same connection/profile fields as `[approval_gateway.gateway]`; excludes `supports_image_input`, `response_format`, `native_tool_loading`) |
 | `[web_search]` | `schema_version`, `provider` (`duck_duck_go`, `brave`, `tavily`), optional `api_key` |
 | `[agent_skill_settings]` | `enable_remote_skill_fetch` defaults to `true`. Set it to `false` to disable skill imports from public GitHub repositories. |
 | `[agent_bundled_skills]` | `revision`, `disabled`: names of bundled skills turned off for this server (available names: `issue-analysis`, `gmail-web`, `slack-web`), for example `["issue-analysis"]`; default empty. Unknown names reject loading. Editable on **Settings → Platform skills** |
-| `[context_management]` | `schema_version`, `revision`, `summary_max_output_tokens`, `compression_history_target_percent` (1–99, default 50) |
+| `[context_management]` | `schema_version`, `revision`, `summary_max_output_tokens`, `compression_trigger_percent` (50–95, default 80), `compression_history_target_percent` (1–99, default 50) |
 | `[redaction]` | `revision`, `rules`: additional credential rules, each `{ kind, pattern }` (regular expression) or `{ kind, field }` (field name), at most 64; default empty. Invalid rules reject loading. Editable under **Settings → Credential rules**; see [credential redaction](/security/ai-security-model#credential-redaction) for the rules and checks |
 | `[subagent_policy.limits]` | `maxSubagentsPerRoot` is the number of subagents one main conversation can keep, 1 to 32, default 2. `activationModelCalls` and `activationToolCalls` are the model and tool calls a subagent can make after each task or message it receives, default 1000 and 2000 |
 | `[automation_policy]` | `schemaVersion`, `revision`, `autoTriggerEnabled` (whether the agent continues automatically when a background command or task returns its result, default `true`; with `false` the result is still added to the conversation without continuing), `maxAutoTurnsPerChain` (automatic continuations per request, `1–500`, default 100). Editable under **Settings → Advanced settings** (`/system/flags#automation_policy.auto_trigger_enabled`) |
@@ -310,7 +310,7 @@ wire_protocol = "anthropic_messages"
 base_url = "https://model.example/v1"
 model = "example-model"
 api_key = "replace-with-your-key"
-max_context_bytes = 131072
+max_context_tokens = 128000
 request_options_json = '{"thinking":{"type":"adaptive","display":null}}'
 
 [approval_gateway]

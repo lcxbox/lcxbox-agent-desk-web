@@ -76,7 +76,7 @@ pub enum ApprovalModelProbeParams {
         output_limit_field: OutputLimitField,
         runtime_max_output_tokens: i64,
         #[schema(minimum = 4096, maximum = 16777216)]
-        max_context_bytes: i64,
+        max_context_tokens: i64,
     },
     Draft {
         #[schema(value_type = String)]
@@ -93,7 +93,7 @@ pub enum ApprovalModelProbeParams {
         output_limit_field: OutputLimitField,
         runtime_max_output_tokens: i64,
         #[schema(minimum = 4096, maximum = 16777216)]
-        max_context_bytes: i64,
+        max_context_tokens: i64,
     },
 }
 
@@ -143,7 +143,7 @@ pub struct CreateApprovalGatewayProfileRequest {
     #[serde(default = "default_runtime_max_output_tokens")]
     pub runtime_max_output_tokens: i64,
     #[schema(minimum = 4096, maximum = 16777216)]
-    pub max_context_bytes: i64,
+    pub max_context_tokens: i64,
 }
 
 #[derive(Clone, Deserialize, ToSchema)]
@@ -176,7 +176,7 @@ pub struct UpdateApprovalGatewayProfileRequest {
     pub output_limit_field: OutputLimitField,
     pub runtime_max_output_tokens: i64,
     #[schema(minimum = 4096, maximum = 16777216)]
-    pub max_context_bytes: i64,
+    pub max_context_tokens: i64,
 }
 
 #[derive(Clone, Deserialize, ToSchema)]
@@ -566,7 +566,7 @@ pub(crate) async fn create_approval_model_provider_profile_on(
                 request_options,
                 output_limit_field: req.output_limit_field,
                 runtime_max_output_tokens: req.runtime_max_output_tokens,
-                max_context_bytes: req.max_context_bytes,
+                max_context_tokens: req.max_context_tokens,
             };
             profile.validate().map_err(reject_invalid)?;
 
@@ -697,7 +697,7 @@ pub(crate) async fn update_approval_model_provider_profile_on(
                 request_options: req.request_options,
                 output_limit_field: req.output_limit_field,
                 runtime_max_output_tokens: req.runtime_max_output_tokens,
-                max_context_bytes: req.max_context_bytes,
+                max_context_tokens: req.max_context_tokens,
             };
             updated.validate().map_err(reject_invalid)?;
 
@@ -1011,7 +1011,7 @@ fn snapshot_matches_approval_probe(
         && stored.gateway.request_options == candidate.gateway.request_options
         && stored.gateway.output_limit_field == candidate.gateway.output_limit_field
         && stored.gateway.runtime_max_output_tokens == candidate.gateway.runtime_max_output_tokens
-        && stored.gateway.max_context_bytes == candidate.gateway.max_context_bytes
+        && stored.gateway.max_context_tokens == candidate.gateway.max_context_tokens
 }
 
 fn prepare_approval_probe(
@@ -1031,7 +1031,7 @@ fn prepare_approval_probe(
             anthropic_prefix_binding,
             output_limit_field,
             runtime_max_output_tokens,
-            max_context_bytes,
+            max_context_tokens,
         } => {
             let expected_rev =
                 parse_canonical_u64(&expected_profiles_revision).map_err(reject_invalid)?;
@@ -1067,7 +1067,7 @@ fn prepare_approval_probe(
             candidate.gateway.anthropic_prefix_binding = anthropic_prefix_binding;
             candidate.gateway.output_limit_field = output_limit_field;
             candidate.gateway.runtime_max_output_tokens = runtime_max_output_tokens;
-            candidate.gateway.max_context_bytes = Some(max_context_bytes);
+            candidate.gateway.max_context_tokens = Some(max_context_tokens);
 
             profiles.active_profile_id.as_deref() == Some(saved.id.as_str())
                 && snapshot_matches_approval_probe(stored, &candidate)
@@ -1082,7 +1082,7 @@ fn prepare_approval_probe(
             anthropic_prefix_binding,
             output_limit_field,
             runtime_max_output_tokens,
-            max_context_bytes,
+            max_context_tokens,
         } => {
             let normalized_url = NormalizedBaseUrl::parse(&base_url).map_err(reject_invalid)?;
             validate_ssrf_url(&normalized_url)?;
@@ -1137,7 +1137,7 @@ fn prepare_approval_probe(
             candidate.gateway.anthropic_prefix_binding = anthropic_prefix_binding;
             candidate.gateway.output_limit_field = output_limit_field;
             candidate.gateway.runtime_max_output_tokens = runtime_max_output_tokens;
-            candidate.gateway.max_context_bytes = Some(max_context_bytes);
+            candidate.gateway.max_context_tokens = Some(max_context_tokens);
 
             snapshot_matches_approval_probe(stored, &candidate)
         }

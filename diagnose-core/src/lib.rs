@@ -151,6 +151,7 @@ pub mod terminal_completion_policy;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_timing;
 mod text_parse;
+pub mod token_estimate;
 pub mod tool_names;
 pub mod trim;
 pub mod visual_evidence;
@@ -159,21 +160,17 @@ pub mod web_research;
 pub mod work_directory;
 pub(crate) mod work_state;
 
-/// Default model context budget when `max_context_bytes` is unset (128 KB).
-///
-/// This value is retained only for upgrading legacy OSS configurations. New and
-/// edited profiles must provide an explicit value and must not silently use this
-/// constant as a model capability default.
-pub const DEFAULT_MAX_CONTEXT_BYTES: usize = 131_072;
+/// Default model context window in tokens when a new model is initialized (128K).
+pub const DEFAULT_MODEL_CONTEXT_TOKENS: usize = 128_000;
 
-/// Smallest application-supported model history budget (4 KiB).
-pub const MIN_MODEL_CONTEXT_BYTES: usize = 4_096;
+/// Smallest application-supported model context window in tokens (4K).
+pub const MIN_MODEL_CONTEXT_TOKENS: usize = 4_096;
 
-/// Largest application-supported model history budget (16 MiB).
-///
-/// This is a resource-safety ceiling, not a statement about any provider's token
-/// context window.
-pub const MAX_MODEL_CONTEXT_BYTES: usize = 16 * 1_024 * 1_024;
+/// Largest application-supported model context window in tokens (10M).
+pub const MAX_MODEL_CONTEXT_TOKENS: usize = 10_000_000;
+
+/// Internal HTTP wire payload safety ceiling (16 MiB). Not exposed as a user setting.
+pub const MAX_WIRE_REQUEST_BYTES: usize = 16 * 1_024 * 1_024;
 
 /// Default circuit-breaker bound on model reasoning rounds within a single turn.
 ///
