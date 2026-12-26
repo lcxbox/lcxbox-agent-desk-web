@@ -77,7 +77,7 @@ pub trait ContentSafetySeam {
     async fn check_image(&self, request: SafetyImage) -> Result<SafetyVerdict, AgentError>;
 }
 
-/// Typed, retryable fail-closed error for provider, timeout, parse, configuration,
+/// Typed, retryable fail-closed error for provider, timeout, parse,
 /// capability, and policy-version failures.
 pub fn content_safety_unavailable() -> AgentError {
     AgentError {
@@ -86,6 +86,20 @@ pub fn content_safety_unavailable() -> AgentError {
         retryable: true,
         safe_for_model: false,
         error_code: Some(DeskErrorCode::AI_CONTENT_SAFETY_UNAVAILABLE.code()),
+    }
+}
+
+/// Typed, non-retryable fail-closed error when content safety is enabled
+/// without a configured platform safety model.
+pub fn content_safety_not_configured() -> AgentError {
+    AgentError {
+        kind: AgentErrorKind::ContentSafetyUnavailable,
+        message:
+            "Content safety review is enabled, but no platform content safety model is configured."
+                .into(),
+        retryable: false,
+        safe_for_model: false,
+        error_code: Some(DeskErrorCode::AI_CONTENT_SAFETY_NOT_CONFIGURED.code()),
     }
 }
 
@@ -130,12 +144,14 @@ impl ContentSafetyMode<'_> {
 }
 
 /// Collapse arbitrary seam failures to fixed, non-provider-controlled wire
-/// errors. The image-capability code remains distinct; all other details are
-/// deliberately discarded.
+/// errors. The image-capability and missing-model codes remain distinct; all
+/// other details are deliberately discarded.
 pub fn normalize_safety_error(error: &AgentError) -> AgentError {
     let mut normalized =
         if error.error_code == Some(DeskErrorCode::AI_CONTENT_SAFETY_IMAGE_UNSUPPORTED.code()) {
             content_safety_image_unsupported()
+        } else if error.error_code == Some(DeskErrorCode::AI_CONTENT_SAFETY_NOT_CONFIGURED.code()) {
+            content_safety_not_configured()
         } else {
             content_safety_unavailable()
         };
@@ -181,5 +197,23 @@ mod tests {
         let mut terminal = content_safety_unavailable();
         terminal.retryable = false;
         assert!(!normalize_safety_error(&terminal).retryable);
+
+        let not_configured = content_safety_not_configured();
+        assert_eq!(
+            not_configured.kind,
+            AgentErrorKind::ContentSafetyUnavailable
+        );
+        assert!(!not_configured.retryable);
+        assert!(!not_configured.safe_for_model);
+        assert_eq!(
+            not_configured.error_code,
+            Some(DeskErrorCode::AI_CONTENT_SAFETY_NOT_CONFIGURED.code())
+        );
+        let normalized = normalize_safety_error(&not_configured);
+        assert_eq!(
+            normalized.error_code,
+            Some(DeskErrorCode::AI_CONTENT_SAFETY_NOT_CONFIGURED.code())
+        );
+        assert!(!normalized.retryable);
     }
 }

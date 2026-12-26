@@ -5,7 +5,7 @@ import { nextSecretKey, referencedSecretValues, rememberedSecretValues, remember
     serializeSecretTexts, stripUnknownSecretMarkers } from '@/lib/agent-secret-text';
 import { insertAtSelection, SecretInsertButton, useAgentSecretsAvailable } from './agent-secret-input';
 import { AgentSecrets } from './agent-secrets';
-import { agentModelMissing } from './agent-model-readiness';
+import { resolveAgentReadinessBlocked, useAgentReadiness } from './agent-model-readiness';
 import { devicePath } from './device-target-paths';
 import { AgentGoalProposalControls } from './agent-goal-proposal-controls';
 import { ApprovalReviews, useOwnApprovalAccess } from '@/features/approval/reviews';
@@ -444,9 +444,11 @@ export function AiAgentWorkspace({
         sendMessage,
         acceptUnsolicitedPreviews: hasDevice,
     });
-    const provider = useGetModelProvider();
+    const externalReadiness = useAgentReadiness();
+    const hasExternalReadiness = externalReadiness !== undefined;
+    const provider = useGetModelProvider({ query: { enabled: !hasExternalReadiness } });
     const providerConfig = provider.data?.data?.active;
-    const modelMissing = agentModelMissing(provider);
+    const modelMissing = resolveAgentReadinessBlocked(externalReadiness, provider);
     // Inserted secrets: the draft keeps their markers, their values stay in memory.
     const [question, setQuestion] = useState(() => stripUnknownSecretMarkers(readAgentDraft(draftScope), rememberedSecretValues(draftScope)));
     const [selectedSkills, setSelectedSkills] = useState<SelectedSkillDraft[]>([]);
@@ -1312,13 +1314,29 @@ export function AiAgentWorkspace({
                             {t('pages.aiAgent.resumeQueue')}
                         </Button>}
                         <AgentFailedRequests failed={chat.failedRequests} waitingIds={chat.waitingRequestIds} />
-                        {provider.isSuccess && modelMissing && (
-                            <p role="status" className="text-sm text-muted-foreground">
-                                {t('pages.aiAgent.modelNotConfigured')}{' '}
-                                <Link to="/system/ai-model" {...newTab} className="text-primary underline-offset-4 hover:underline">
-                                    {t('pages.aiAgent.configureModel')}
-                                </Link>
-                            </p>
+                        {hasExternalReadiness ? (
+                            !externalReadiness.isPending && !externalReadiness.ready && externalReadiness.message && (
+                                <p role="status" className="text-sm text-muted-foreground">
+                                    {externalReadiness.message}
+                                    {externalReadiness.action && (
+                                        <>
+                                            {' '}
+                                            <Link to={externalReadiness.action.to} {...newTab} className="text-primary underline-offset-4 hover:underline">
+                                                {externalReadiness.action.label}
+                                            </Link>
+                                        </>
+                                    )}
+                                </p>
+                            )
+                        ) : (
+                            provider.isSuccess && modelMissing && (
+                                <p role="status" className="text-sm text-muted-foreground">
+                                    {t('pages.aiAgent.modelNotConfigured')}{' '}
+                                    <Link to="/system/ai-model" {...newTab} className="text-primary underline-offset-4 hover:underline">
+                                        {t('pages.aiAgent.configureModel')}
+                                    </Link>
+                                </p>
+                            )
                         )}
                         <AgentComposerUploads items={uploads.items} limitError={uploads.limitError} onRemove={uploads.removeFile} />
                         <AgentComposerDeviceUploads

@@ -38,6 +38,8 @@ const CODE_TO_KEY: ErrorCodeKeyMap = {
     [deskErrorCodeEnum.AI_CONTENT_BLOCKED]: 'pages.agentError.aiContentBlocked',
     [deskErrorCodeEnum.AI_CONTENT_SAFETY_UNAVAILABLE]:
         'pages.agentError.aiContentSafetyUnavailable',
+    [deskErrorCodeEnum.AI_CONTENT_SAFETY_NOT_CONFIGURED]:
+        'pages.agentError.aiContentSafetyNotConfigured',
     [deskErrorCodeEnum.AI_CONTENT_SAFETY_IMAGE_UNSUPPORTED]:
         'pages.agentError.aiContentSafetyImageUnsupported',
     ...AGENT_SECRET_ERROR_KEYS,

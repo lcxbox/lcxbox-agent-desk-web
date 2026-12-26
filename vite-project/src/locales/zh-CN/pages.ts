@@ -2704,6 +2704,8 @@ export default {
     '临时 AI 响应在完成审核前已撤销，请重试。',
   'pages.agentError.aiContentSafetyUnavailable':
     '内容安全审核暂时不可用，因此本次 AI 请求已停止，请稍后重试。',
+  'pages.agentError.aiContentSafetyNotConfigured':
+    '平台尚未配置默认内容安全模型，请联系管理员完成配置后重试。',
   'pages.agentError.aiContentSafetyImageUnsupported':
     '平台内容安全模型无法审核截图输入，请联系管理员配置支持图片的安全审核模型。',
   'pages.fileError.permissionDenied':

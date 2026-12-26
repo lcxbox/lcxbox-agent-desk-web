@@ -2714,6 +2714,8 @@ export default {
     'The provisional AI response was withdrawn before it could be reviewed. Please try again.',
   'pages.agentError.aiContentSafetyUnavailable':
     'Content safety review is temporarily unavailable, so this AI request was stopped. Please try again.',
+  'pages.agentError.aiContentSafetyNotConfigured':
+    'No default platform content safety model is configured. Ask an administrator to configure one and try again.',
   'pages.agentError.aiContentSafetyImageUnsupported':
     'The platform content safety model cannot review screenshot input. Ask an administrator to configure a safety model with image support.',
   'pages.fileError.permissionDenied':

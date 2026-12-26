@@ -35,6 +35,7 @@ impl GoalStartFailure {
     pub fn classify(error: &AgentError) -> Self {
         match error.kind {
             AgentErrorKind::ModelUnavailable if error.retryable => Self::ModelWait,
+            AgentErrorKind::ContentSafetyUnavailable if !error.retryable => Self::Deterministic,
             AgentErrorKind::ModelRejected => Self::ModelBlocked,
             AgentErrorKind::InvalidInput
             | AgentErrorKind::VersionConflict
@@ -140,6 +141,14 @@ mod tests {
                 "delegation creation does not contain authentic owner input"
             )),
             Deterministic
+        );
+        assert_eq!(
+            GoalStartFailure::classify(&crate::content_safety::content_safety_not_configured()),
+            Deterministic
+        );
+        assert_eq!(
+            GoalStartFailure::classify(&crate::content_safety::content_safety_unavailable()),
+            Transient
         );
         for kind in [
             AgentErrorKind::TransportError,

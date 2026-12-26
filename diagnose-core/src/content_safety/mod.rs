@@ -24,5 +24,5 @@ pub use refusal::{
 pub use seam::{
     ContentSafetyMode, ContentSafetySeam, SafetyContext, SafetyImage, SafetyInput, SafetyModelTurn,
     SafetyToolCall, SafetyVerdict, content_blocked_error, content_safety_image_unsupported,
-    content_safety_unavailable, normalize_safety_error,
+    content_safety_not_configured, content_safety_unavailable, normalize_safety_error,
 };

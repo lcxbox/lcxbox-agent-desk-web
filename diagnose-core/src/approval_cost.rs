@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::chat::TokenUsage;
 
 const TOKENS_PER_PRICE_UNIT: u128 = 1_000_000;
+const HALF_TOKENS_PER_PRICE_UNIT: u128 = TOKENS_PER_PRICE_UNIT / 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -19,33 +20,50 @@ pub struct ApprovalTokenPrices {
 }
 
 impl ApprovalTokenPrices {
-    /// Reserve the full request context and the configured runtime output budget.
+    /// Reserve a strict upper bound for per-dimension half-up billing across
+    /// the full request context and configured runtime output budget.
     /// Cache classes use the maximum of their own configured price and the
     /// ordinary input price because the provider may change cache behavior.
     pub fn reserve(self, max_input_tokens: u64, max_output_tokens: u64) -> Option<u64> {
+        let active_input_classes = u128::from(self.input_micros_per_million > 0)
+            + u128::from(self.cache_read_micros_per_million > 0)
+            + u128::from(self.cache_write_micros_per_million > 0);
         let input_rate = self
             .input_micros_per_million
             .max(self.cache_read_micros_per_million)
             .max(self.cache_write_micros_per_million);
-        rounded_cost(&[
-            (max_input_tokens, input_rate),
-            (max_output_tokens, self.output_micros_per_million),
-        ])
+        let input_bound = if max_input_tokens == 0 || active_input_classes == 0 {
+            0
+        } else {
+            let numerator = u128::from(max_input_tokens).checked_mul(u128::from(input_rate))?;
+            let rounded = numerator
+                .checked_add(active_input_classes * HALF_TOKENS_PER_PRICE_UNIT)?
+                / TOKENS_PER_PRICE_UNIT;
+            u64::try_from(rounded).ok()?
+        };
+        let output_bound = round_half_up_cost(max_output_tokens, self.output_micros_per_million)?;
+        input_bound.checked_add(output_bound)
     }
 
-    /// Charge the four disjoint normalized token classes. Unknown base usage
-    /// returns None so the caller retains the reserved upper-bound charge.
+    /// Charge the four disjoint normalized token classes using per-dimension
+    /// half-up rounding to match online billing ledger settlement exactly.
+    /// Unknown base usage returns None so the caller retains the reserved
+    /// upper-bound charge.
     pub fn actual(self, usage: TokenUsage) -> Option<u64> {
         let input = u64::try_from(usage.input_tokens?).ok()?;
         let output = u64::try_from(usage.output_tokens?).ok()?;
         let cache_read = u64::try_from(usage.cache_read_tokens.unwrap_or(0)).ok()?;
         let cache_write = u64::try_from(usage.cache_write_tokens.unwrap_or(0)).ok()?;
-        rounded_cost(&[
+        let mut total = 0_u64;
+        for (tokens, rate) in [
             (input, self.input_micros_per_million),
             (output, self.output_micros_per_million),
             (cache_read, self.cache_read_micros_per_million),
             (cache_write, self.cache_write_micros_per_million),
-        ])
+        ] {
+            total = total.checked_add(round_half_up_cost(tokens, rate)?)?;
+        }
+        Some(total)
     }
 }
 
@@ -140,11 +158,12 @@ impl ReviewUsageSettlement {
     }
 }
 
-fn rounded_cost(parts: &[(u64, u64)]) -> Option<u64> {
-    let numerator = parts.iter().try_fold(0_u128, |sum, (tokens, rate)| {
-        sum.checked_add(u128::from(*tokens).checked_mul(u128::from(*rate))?)
-    })?;
-    let rounded = numerator.checked_add(TOKENS_PER_PRICE_UNIT - 1)? / TOKENS_PER_PRICE_UNIT;
+fn round_half_up_cost(tokens: u64, rate: u64) -> Option<u64> {
+    if tokens == 0 || rate == 0 {
+        return Some(0);
+    }
+    let numerator = u128::from(tokens).checked_mul(u128::from(rate))?;
+    let rounded = numerator.checked_add(HALF_TOKENS_PER_PRICE_UNIT)? / TOKENS_PER_PRICE_UNIT;
     u64::try_from(rounded).ok()
 }
 
@@ -160,7 +179,7 @@ mod tests {
             cache_read_micros_per_million: 100_000,
             cache_write_micros_per_million: 1_500_000,
         };
-        assert_eq!(prices.reserve(1_000, 200), Some(2_300));
+        assert_eq!(prices.reserve(1_000, 200), Some(2_301));
         assert_eq!(
             prices.actual(TokenUsage {
                 input_tokens: Some(500),
@@ -384,5 +403,51 @@ mod tests {
         assert!(unknown.validate(100, 1).is_none());
         assert!(unknown.validate(0, 0).is_none());
         assert!(ReviewUsageSettlement::from_provider_fact(true, None, None, 0, 0).is_none());
+    }
+
+    #[test]
+    fn per_dimension_half_up_actual_stays_within_reserve_upper_bound() {
+        let half_unit = ApprovalTokenPrices {
+            input_micros_per_million: 500_000,
+            output_micros_per_million: 500_000,
+            cache_read_micros_per_million: 500_000,
+            cache_write_micros_per_million: 500_000,
+        };
+        let usage = TokenUsage {
+            input_tokens: Some(1),
+            output_tokens: Some(1),
+            cache_read_tokens: Some(1),
+            cache_write_tokens: Some(1),
+        };
+        assert_eq!(half_unit.actual(usage), Some(4));
+        assert_eq!(half_unit.reserve(3, 1), Some(4));
+
+        let partial_zero = ApprovalTokenPrices {
+            input_micros_per_million: 500_000,
+            output_micros_per_million: 0,
+            cache_read_micros_per_million: 0,
+            cache_write_micros_per_million: 500_000,
+        };
+        assert_eq!(partial_zero.reserve(0, 100), Some(0));
+        assert!(
+            partial_zero
+                .actual(TokenUsage {
+                    input_tokens: Some(1),
+                    output_tokens: Some(100),
+                    cache_read_tokens: Some(100),
+                    cache_write_tokens: Some(1),
+                })
+                .unwrap()
+                <= partial_zero.reserve(2, 100).unwrap()
+        );
+
+        let free = ApprovalTokenPrices {
+            input_micros_per_million: 0,
+            output_micros_per_million: 0,
+            cache_read_micros_per_million: 0,
+            cache_write_micros_per_million: 0,
+        };
+        assert_eq!(free.reserve(3, 1), Some(0));
+        assert_eq!(free.actual(usage), Some(0));
     }
 }

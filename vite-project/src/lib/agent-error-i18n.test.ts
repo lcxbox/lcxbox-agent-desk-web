@@ -33,6 +33,10 @@ describe('agentErrorMessage', () => {
             'pages.agentError.aiContentSafetyUnavailable',
         ],
         [
+            deskErrorCodeEnum.AI_CONTENT_SAFETY_NOT_CONFIGURED,
+            'pages.agentError.aiContentSafetyNotConfigured',
+        ],
+        [
             deskErrorCodeEnum.AI_CONTENT_SAFETY_IMAGE_UNSUPPORTED,
             'pages.agentError.aiContentSafetyImageUnsupported',
         ],

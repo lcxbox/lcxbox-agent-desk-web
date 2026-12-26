@@ -567,6 +567,11 @@ desk_error_codes! {
     /// The target device is offline, its conversation upload directory is
     /// unavailable, or an uploaded file is no longer present as a regular file.
     AI_DEVICE_UPLOAD_UNAVAILABLE = 134,
+    /// Content safety review is enabled on the platform, but no platform content
+    /// safety model is currently configured. Non-retryable until an administrator
+    /// binds a usable safety model or disables content safety. Rides the
+    /// agent-error wire and REST responses, never an HTTP status.
+    AI_CONTENT_SAFETY_NOT_CONFIGURED = 135,
 
     ACTION_NEED_RETRY = 1001,
 
@@ -825,6 +830,19 @@ mod tests {
         assert_eq!(
             DeskErrorCode::AI_CONTENT_SAFETY_IMAGE_UNSUPPORTED.code(),
             88
+        );
+        assert_eq!(DeskErrorCode::AI_CONTENT_SAFETY_NOT_CONFIGURED.code(), 135);
+        assert_ne!(
+            DeskErrorCode::AI_CONTENT_SAFETY_NOT_CONFIGURED,
+            DeskErrorCode::AI_CONTENT_SAFETY_UNAVAILABLE
+        );
+        assert_ne!(
+            DeskErrorCode::AI_CONTENT_SAFETY_NOT_CONFIGURED,
+            DeskErrorCode::AI_CONTENT_BLOCKED
+        );
+        assert_ne!(
+            DeskErrorCode::AI_CONTENT_SAFETY_NOT_CONFIGURED,
+            DeskErrorCode::AI_DEVICE_UPLOAD_UNAVAILABLE
         );
         assert_ne!(
             DeskErrorCode::AI_CONTENT_SAFETY_IMAGE_UNSUPPORTED,

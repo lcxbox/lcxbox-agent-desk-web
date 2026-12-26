@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, expect, it, vi } from 'vitest';
 import { AiAgentConversationChoices } from './ai-agent-conversations';
+import { AgentReadinessContext } from './agent-model-readiness';
 import { AiAgentWorkspace, PersonalAiAgentPage } from './ai-agent-page';
 import type { SignalingSubscriber } from './use-desk-signaling';
 import { SIGNALING_TYPE_CODE_AI_AGENT_SESSION_SELECTED, SIGNALING_TYPE_CODE_ASK_AI_AGENT, SIGNALING_TYPE_CODE_AI_AGENT_UPDATED } from './constants';
@@ -65,8 +66,12 @@ vi.mock('@/services/hooks/connectionController/useListConnections', () => ({
     useListConnections: () => ({ data: connections }),
 }));
 const provider = vi.hoisted(() => ({ model: 'configured' as string | null, api_key_set: true }));
+const useGetModelProviderMock = vi.hoisted(() => vi.fn((_options?: unknown) => ({
+    isSuccess: true,
+    data: { data: { active: provider, profiles: { revision: '1', active_profile_id: null, profiles: [] } } },
+})));
 vi.mock('@/services/hooks/modelProviderController/useGetModelProvider', () => ({
-    useGetModelProvider: () => ({ isSuccess: true, data: { data: { active: provider, profiles: { revision: '1', active_profile_id: null, profiles: [] } } } }),
+    useGetModelProvider: useGetModelProviderMock,
 }));
 vi.mock('@/services/hooks/systemController/useQueryServerInfo', () => ({
     useQueryServerInfo: () => ({ data: { data: { ai_agent: {
@@ -77,7 +82,7 @@ vi.mock('@/services/hooks/systemController/useQueryServerInfo', () => ({
 }));
 afterEach(() => {
     listeners.clear(); secretSettings.available = false; resetAgentSecretsAvailability(); sessionStorage.clear();
-    vi.unstubAllGlobals(); localStorage.clear(); signaling.sendMessage.mockClear(); connections.data = []; selections.clear();
+    vi.unstubAllGlobals(); localStorage.clear(); signaling.sendMessage.mockClear(); useGetModelProviderMock.mockClear(); connections.data = []; selections.clear();
 });
 
 it('keeps the terminal socket and draft alive when opening agent pages under the console basename', async () => {
@@ -499,4 +504,31 @@ it('moves only the selected queued message into a resumed task and leaves the dr
     expect(queue.queryByText('Second')).toBeNull();
     expect(await screen.findByText('Second')).toBeVisible();
     expect(input).toHaveValue('Separate draft');
+});
+
+it('uses injected AgentReadinessContext and disables local provider query', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => ({ success: true, data: { conversations: [] } }) })));
+    vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
+    render(
+        <QueryClientProvider client={new QueryClient()}>
+            <AgentReadinessContext.Provider value={{
+                isPending: false,
+                ready: false,
+                message: 'Platform safety model is not configured.',
+                action: { label: 'Open model settings', to: '/admin/model-providers' },
+            }}>
+                <MemoryRouter initialEntries={['/ai-agent/conversation?conversation=work']}>
+                    <Routes><Route path="/ai-agent/conversation" element={<PersonalAiAgentPage />} /></Routes>
+                </MemoryRouter>
+            </AgentReadinessContext.Provider>
+        </QueryClientProvider>,
+    );
+    expect(await screen.findByText('Platform safety model is not configured.')).toBeVisible();
+    const link = screen.getByRole('link', { name: 'Open model settings' });
+    expect(link).toHaveAttribute('href', '/admin/model-providers');
+    expect(screen.getByRole('textbox')).toBeDisabled();
+    expect(useGetModelProviderMock).toHaveBeenCalled();
+    expect(useGetModelProviderMock.mock.calls.every(([opts]) =>
+        (opts as { query?: { enabled?: boolean } } | undefined)?.query?.enabled === false,
+    )).toBe(true);
 });
