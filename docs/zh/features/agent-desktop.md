@@ -10,7 +10,7 @@ macOS 上监听本机输入需要授予“输入监控”权限（未授予时�
 
 以设备所有者身份登录被控设备自己的网页控制台后，打开“本地 AI 策略”中的“浏览器扩展与草稿权限”，先读取当前策略，再分别设置浏览器扩展和草稿准备开关并保存。这些开关只在 Computer Use 总开关开启时生效。保存需要设备 确认同一版本，能力列表随后按设备心跳刷新；冲突或未能确认生效时须重新读取，页面不会自动重试。只有设备自己网页控制台上的设备所有者会话能修改这些开关；Manager 和访问码会话不能。
 
-关闭开关会阻止后续未派发操作，不会撤销已经提交给浏览器或应用的操作。如需在 Gmail Web、Slack Web 等网页应用中协同操作，请结合内置平台 Skill（`gmail-web`、`slack-web`）使用通用浏览器工具（`browser_navigate`、`browser_navigate`、`browser_snapshot_page`、`browser_wait`、`browser_fill_form`、`browser_upload_file`、`browser_activate_element`）。
+关闭开关会阻止后续未派发操作，不会撤销已经提交给浏览器或应用的操作。如需在 Gmail Web、Slack Web 等网页应用中协同操作，请结合内置平台 Skill（`gmail-web`、`slack-web`）使用通用浏览器工具（`browser_navigate`、`browser_snapshot_page`、`browser_wait`、`browser_fill_form`、`browser_upload_file`、`browser_activate_element`）。
 
 是否推荐 Gmail 或 Slack 技能取决于所选设备能否在同一个浏览器中查看并操作网页。也可以主动选择技能。技能提供操作步骤，不能授予设备访问权限。需要审批时，系统会保存当前操作，获准后继续。拒绝后该操作不会执行。
 

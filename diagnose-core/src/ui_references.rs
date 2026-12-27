@@ -1780,7 +1780,7 @@ impl UiReferenceState {
                     | crate::tool_names::DESKTOP_SEND_RAW_INPUT
                     | crate::tool_names::DESKTOP_SEND_OUTPUT_INPUT
                     | crate::tool_names::DESKTOP_PREVIEW_ACTION
-            ) || crate::browser_model_ids::supports(tool);
+            ) || crate::browser_model_ids::is_browser_tool(tool);
             if ui {
                 if let Some(alias) = value
                     .pointer("/application_scope/application")

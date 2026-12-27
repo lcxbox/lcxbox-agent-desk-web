@@ -1825,7 +1825,15 @@ impl ToolSeam for SignalAiAgentTools {
             .provider_for_capability(&capability.wire.capability_id)
             .expect("registered capability has a provider");
         let (size_bytes, digest_sha256) = tool_output_fingerprint(output)?;
-        let browser_result = call.name.starts_with("browser_");
+        let browser_result = matches!(
+            call.name.as_str(),
+            desk_agent_protocol::tool_names::BROWSER_NAVIGATE
+                | desk_agent_protocol::tool_names::BROWSER_SNAPSHOT_PAGE
+                | desk_agent_protocol::tool_names::BROWSER_WAIT
+                | desk_agent_protocol::tool_names::BROWSER_FILL_FORM
+                | desk_agent_protocol::tool_names::BROWSER_UPLOAD_FILE
+                | desk_agent_protocol::tool_names::BROWSER_ACTIVATE_ELEMENT
+        );
         let created_artifact = serde_json::from_str::<ComputerActionCompleted>(&output.content)
             .ok()
             .and_then(|completion| match completion.output {

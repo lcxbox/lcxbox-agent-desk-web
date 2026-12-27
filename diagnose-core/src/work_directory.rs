@@ -110,7 +110,7 @@ pub fn valid_leaf(name: &str) -> bool {
 pub(crate) fn invalid() -> AgentError {
     AgentError {
         kind: AgentErrorKind::InvalidInput,
-        message: "Call create_work_directory alone with an existing canonical absolute parent, one new safe directory name and a purpose. No parent access was granted.".into(),
+        message: "Call directory_create alone with an existing canonical absolute parent, one new safe directory name and a purpose. No parent access was granted.".into(),
         retryable: false,
         safe_for_model: true,
         error_code: None,

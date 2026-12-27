@@ -152,7 +152,7 @@ pub(crate) fn resolve(
 
 /// macOS launches only application bundles, without a working directory or
 /// elevation.
-pub(crate) const MACOS_LAUNCH_OPTIONS: &str = "macOS launches only application bundles: use target.kind macos_bundle with the absolute .app path (as returned by list_applications); cwd and run_as_admin are not supported.";
+pub(crate) const MACOS_LAUNCH_OPTIONS: &str = "macOS launches only application bundles: use target.kind macos_bundle with the absolute .app path (as returned by app_list); cwd and run_as_admin are not supported.";
 
 /// This preflight is independent of catalog lookup and executes no application.
 #[allow(

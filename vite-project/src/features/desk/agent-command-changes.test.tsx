@@ -40,7 +40,7 @@ const restoreReview = {
 const exec = (fileChanges: unknown) => JSON.stringify({ Exec: {
     exit_code: 0, duration_ms: 5, streams: { type: 'split', stdout: '', stderr: '', stdout_truncated: false, stderr_truncated: false }, file_changes: fileChanges,
 } });
-const restoreReceipt = (outcomes: string[], result: string, fileChanges: unknown) => JSON.stringify({ result, output: { kind: 'file_restore_changes', value: {
+const restoreReceipt = (outcomes: string[], result: string, fileChanges: unknown) => JSON.stringify({ result, output: { kind: 'restore_changes', value: {
     results: outcomes.map((outcome, index) => ({ root:{kind:"cwd",path:"/work/repo"},authorization_source:"command_policy",rel_path: `f${index}.txt`, outcome })), file_changes: fileChanges,
 } } });
 const restoreChanges = { ...taken, roots: [taken.roots[0]], changes: [{ ...taken.changes[0], path: 'f0.txt' }], truncated: false };

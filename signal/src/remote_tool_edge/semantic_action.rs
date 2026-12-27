@@ -1038,7 +1038,7 @@ impl SignalAiAgentTools {
                 |binding| binding.resource_scope(),
             );
             let operation_scope = if shared_launch.is_some() {
-                vec!["launch_app".to_string()]
+                vec![desk_agent_protocol::tool_names::APP_LAUNCH.to_string()]
             } else if let Some(preflight) = shared_iwork.as_ref() {
                 preflight.operation_scope().to_vec()
             } else {

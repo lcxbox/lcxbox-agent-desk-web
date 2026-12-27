@@ -242,7 +242,7 @@ async fn reconcile_inner_on(
     let text: &'static str = if unknown {
         "The original command outcome is unknown. Do not retry automatically."
     } else if run_mode.is_background() {
-        "The original background command keeps running as a service. Use read_task_output or stop_task with its id; do not dispatch the command again."
+        "The original background command keeps running as a service. Use command_read_output or command_stop with its id; do not dispatch the command again."
     } else {
         "Awaiting the original command result. Do not dispatch the command again."
     };

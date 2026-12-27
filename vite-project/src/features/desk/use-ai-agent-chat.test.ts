@@ -1348,14 +1348,14 @@ describe('useAiAgentChat', () => {
 
     it.each([
         ['file_update_text', 'text_file_mutation'], ['file_delete_text', 'text_file_mutation'],
-        ['file_create_text', 'text_create'], ['file_restore_changes', 'file_restore_changes'],
+        ['file_create_text', 'text_create'], ['file_restore_changes', 'restore_changes'],
     ])('renders a successful %s recovery receipt outside the folded tool payload', async (name, kind) => {
         const recovery = { recovery_id: 'b'.repeat(64), created_at_unix_ms: 1000, expires_at_unix_ms: 2000, cleanup_pending: false };
         const values = {
             text_file_mutation: { operation: name === 'file_update_text' ? 'update' : 'delete', verified: true,
                 original_file_name: 'notes.txt', original_size_bytes: 3, original_sha256: 'a'.repeat(64), updated_file: null, recovery },
             text_create: { artifact: { file_name: 'notes.txt', size_bytes: 3, digest_sha256: 'a'.repeat(64) }, recovery },
-            file_restore_changes: { results: [{ root: { kind: 'cwd', path: '/project' }, authorization_source: 'command_policy',
+            restore_changes: { results: [{ root: { kind: 'cwd', path: '/project' }, authorization_source: 'command_policy',
                 rel_path: 'notes.txt', outcome: 'conflict' }], file_changes: { snapshot: { state: 'skipped', reason: 'storage_unavailable' },
                 recovery_id: null, started_at_unix_ms: 1, finished_at_unix_ms: 2, roots: [], changes: [], truncated: false } },
         };

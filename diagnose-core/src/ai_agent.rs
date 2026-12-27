@@ -1689,7 +1689,7 @@ fn browser_navigate_tool() -> RegisteredTool {
     RegisteredTool {
         spec: ToolSpec {
             name: crate::tool_names::BROWSER_NAVIGATE.into(),
-            description: "Open a new provider-owned Chrome page at an exact HTTP or HTTPS URL (omit page), or navigate one exact provider-owned page reference to an exact canonical URL (provide page). Cross-origin changes invalidate prior element references and are rechecked at the edge. Never exposes arbitrary tab inventory, cookies, storage, network logs, or raw DOM.".into(),
+            description: "Open a new provider-owned Chrome page at an exact HTTP or HTTPS URL (omit page_id), or navigate one exact provider-owned page reference to an exact canonical URL (provide page_id). Cross-origin changes invalidate prior element references and are rechecked at the edge. Never exposes arbitrary tab inventory, cookies, storage, network logs, or raw DOM.".into(),
             parameters_schema: json!({
                 "type": "object",
                 "properties": {

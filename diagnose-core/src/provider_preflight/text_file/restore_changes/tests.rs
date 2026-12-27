@@ -590,7 +590,7 @@ fn review_evidence_projection_strips_exec_and_restore_internal_fields() {
         "result": "verified",
         "facts": [],
         "output": {
-            "kind": "file_restore_changes",
+            "kind": "restore_changes",
             "value": {
                 "results": [{
                     "root": {

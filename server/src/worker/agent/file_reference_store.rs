@@ -1008,7 +1008,7 @@ pub fn inspect(
     {
         return Err(error(
             AgentErrorKind::InvalidInput,
-            "inspect_files max_depth exceeds the allowed tree depth",
+            "file_list max_depth exceeds the allowed tree depth",
             false,
         ));
     }

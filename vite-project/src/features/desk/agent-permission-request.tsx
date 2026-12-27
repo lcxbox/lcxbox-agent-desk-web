@@ -17,7 +17,7 @@ import { TextFileConfirmationCard, validTextFileReview, fileApprovalBlocked } fr
 import { CommandRestoreConfirmationCard, COMMAND_RESTORE_TOOL, validCommandRestoreReview } from './agent-command-changes';
 import { AgentInteractiveCommand, interactiveCommandItem, type InteractiveCommandContext } from './agent-interactive-command';
 import {
-    defaultApprovedItemIds, hasNativeUiAuthority, needsApplicationScope, permissionDecisionItems, permissionDenyItems,
+    defaultApprovedItemIds, hasNativeUiAuthority, isLaunchApp, launchApprovalBlocked, needsApplicationScope, permissionDecisionItems, permissionDenyItems,
     permissionItemApprovalBlocked, skillMaterializeApprovalBlocked, type PermissionItemEdit,
 } from './agent-permission-decision';
 
@@ -184,7 +184,7 @@ export function AgentPermissionRequest({ request, canDecide, disabled = false, b
                     const reusableWebHost = isReusableWebHost(item);
                     const commandConfirmation = item.commandConfirmation;
                     const outputBlocked = outputApprovalBlocked(item);
-                    const launchBlocked = item.toolName === 'launch_app' && !validLaunchReview(item.launchConfirmation);
+                    const launchBlocked = launchApprovalBlocked(item);
                     const skillMaterializeBlocked = skillMaterializeApprovalBlocked(item);
                     const approvalBlocked = permissionItemApprovalBlocked(item);
                     const edit = permissionEdits[request.requestId]?.[item.itemId]
@@ -373,8 +373,8 @@ export function AgentPermissionRequest({ request, canDecide, disabled = false, b
                                                     type="number"
                                                     min={1}
                                                     max={item.suggestedMaxUses}
-                                                    value={isOutputInput(item) ? 1 : (edit.maxUses ?? item.suggestedMaxUses)}
-                                                    disabled={isOutputInput(item)}
+                                                    value={isOutputInput(item) || isLaunchApp(item) ? 1 : (edit.maxUses ?? item.suggestedMaxUses)}
+                                                    disabled={isOutputInput(item) || isLaunchApp(item)}
                                                     onChange={(event) => updatePermissionItemEdit(
                                                         request.requestId,
                                                         item.itemId,

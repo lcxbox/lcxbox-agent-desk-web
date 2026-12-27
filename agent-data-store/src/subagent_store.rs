@@ -30,11 +30,11 @@ use sea_orm::{
     QueryFilter, QueryOrder, QuerySelect, Set,
 };
 
-pub const VERSION_CONFLICT: &str = "The subagent changed since it was read. Call list_subagents again and retry with the current version.";
+pub const VERSION_CONFLICT: &str = "The subagent changed since it was read. Call subagent_list (target=\"agents\") again and retry with the current version.";
 pub const REVISION_CONFLICT: &str = "The task changed since it was read. Call the task list again and retry with the current revision; no change was applied.";
 pub const TASK_ENDED: &str =
     "The task has already ended and cannot change. Assign a new task for further work.";
-pub const UNKNOWN_SUBAGENT: &str = "The subagent does not exist in this conversation or was deleted. Call list_subagents for the current subagents.";
+pub const UNKNOWN_SUBAGENT: &str = "The subagent does not exist in this conversation or was deleted. Call subagent_list (target=\"agents\") for the current subagents.";
 pub const UNKNOWN_TASK: &str =
     "The task does not exist for this subagent. Call the task list again for current task ids.";
 pub const CAPACITY: &str = "This conversation already has its maximum number of subagents. Reuse one for further tasks, or ask the owner to delete one.";

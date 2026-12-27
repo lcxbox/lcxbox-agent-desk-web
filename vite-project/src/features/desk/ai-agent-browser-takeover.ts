@@ -6,10 +6,10 @@ type BrowserTakeoverEntry = {
 
 const BROWSER_CAPABILITY_IDS = new Set([
     'browser.navigate',
-    'browser.snapshot',
+    'browser.snapshot.page',
     'browser.wait',
-    'browser.form',
-    'browser.element',
+    'browser.fill.form',
+    'browser.activate.element',
 ]);
 
 const TAKEOVER_REASONS = new Set([

@@ -127,7 +127,7 @@ export function parseFileChanges(value: unknown): FileChanges | null {
 export function parseCommandRestoreReceipt(raw: string): CommandRestoreReceipt | null {
     try {
         const completion: unknown = JSON.parse(raw);
-        if (!record(completion) || !record(completion.output) || completion.output.kind !== 'file_restore_changes'
+        if (!record(completion) || !record(completion.output) || completion.output.kind !== 'restore_changes'
             || !record(completion.output.value)) return null;
         const value = completion.output.value;
         if (!Array.isArray(value.results) || value.results.length === 0) return null;

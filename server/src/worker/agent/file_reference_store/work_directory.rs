@@ -12,7 +12,7 @@ mod windows;
 fn refused() -> AgentError {
     error(
         AgentErrorKind::PermissionDenied,
-        "Use a new safe directory name under an existing, unprotected canonical parent. For an existing directory use request_directory.",
+        "Use a new safe directory name under an existing, unprotected canonical parent. For an existing directory use directory_request.",
         false,
     )
 }

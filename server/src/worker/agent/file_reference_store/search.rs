@@ -354,14 +354,14 @@ pub(super) fn inspect_subtree(
     {
         return Err(error(
             AgentErrorKind::InvalidInput,
-            "inspect_files max_depth exceeds the allowed tree depth",
+            "file_list max_depth exceeds the allowed tree depth",
             false,
         ));
     }
     if params.paginate || params.cursor.is_some() {
         return Err(error(
             AgentErrorKind::InvalidInput,
-            "recursive or subdirectory inspect_files cannot combine with pagination",
+            "recursive or subdirectory file_list cannot combine with pagination",
             false,
         ));
     }
@@ -580,7 +580,7 @@ pub(super) fn search_directory_text(
     if params.directory.object_kind != ObjectKind::Directory {
         return Err(error(
             AgentErrorKind::InvalidInput,
-            "search_text_files requires a directory reference",
+            "file_search_text requires a directory reference",
             false,
         ));
     }
@@ -601,7 +601,7 @@ pub(super) fn search_directory_text(
     {
         return Err(error(
             AgentErrorKind::InvalidInput,
-            "search_text_files bounds exceed allowed limits",
+            "file_search_text bounds exceed allowed limits",
             false,
         ));
     }

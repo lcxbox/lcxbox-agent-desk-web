@@ -93,13 +93,13 @@ fn select<'a>(
 ) -> Result<&'a str, AgentError> {
     if let Some(requested) = requested {
         return displays.iter().find(|d| reference(&d.display) == requested).map(|d| d.display.as_str())
-            .ok_or_else(|| invalid("requested display is no longer available; refresh inspect_desktop_session, select a current displays[].display, and request screenshot permission again"));
+            .ok_or_else(|| invalid("requested display is no longer available; refresh desktop_inspect_session, select a current displays[].display, and request screenshot permission again"));
     }
     match displays {
         [only] => Ok(&only.display),
         [] => Err(invalid("no attached display is available for capture")),
         _ => Err(invalid(
-            "multiple displays are available; call inspect_desktop_session, choose one displays[].display, then request read_current_screen with that display; no screenshot was taken",
+            "multiple displays are available; call desktop_inspect_session, choose one displays[].display, then request desktop_capture_screen with that display; no screenshot was taken",
         )),
     }
 }

@@ -146,7 +146,7 @@ impl ResolvedCall {
         device: &str,
         now_ms: u64,
     ) -> Result<(), AgentError> {
-        if crate::browser_model_ids::browser_tool(&self.name) {
+        if crate::browser_model_ids::is_browser_tool(&self.name) {
             let request = crate::provider_preflight::browser_action_from_call(self, &self.id)?;
             crate::provider_preflight::require_browser_device_page(
                 &request, session, device, now_ms,
@@ -371,5 +371,89 @@ impl crate::session::AwaitingPermission {
             None => item.canonical_input_json.as_deref() == Some(&canonical),
             Some(digest) => action_digest(&canonical) == *digest,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use desk_agent_protocol::browser_control::{
+        BROWSER_CONTROL_SCHEMA_VERSION, BrowserAdapterRef, BrowserEngineKind, BrowserOrigin,
+        BrowserOriginKind, BrowserPageRef,
+    };
+
+    #[test]
+    fn require_observed_page_checks_browser_navigate_with_page_and_allows_open_page() {
+        let session = PersistedAgentSession::new(
+            "conv",
+            "owner",
+            "device-1",
+            1,
+            desk_agent_protocol::AgentScope {
+                granted: vec![],
+                expires_at: None,
+                policy_name: None,
+            },
+            "2026-12-26T00:00:00Z",
+        );
+        let origin = BrowserOrigin {
+            kind: BrowserOriginKind::Https,
+            host_ascii: "example.com".into(),
+            port: 443,
+        };
+        let open_call = ResolvedCall::fixture(&ToolCall {
+            id: "open".into(),
+            name: crate::tool_names::BROWSER_NAVIGATE.into(),
+            arguments_json: serde_json::json!({
+                "target": {
+                    "url": "https://example.com/",
+                    "origin": origin,
+                }
+            })
+            .to_string(),
+        });
+        assert!(
+            open_call
+                .require_observed_page(&session, "device-1", 1_000)
+                .is_ok()
+        );
+
+        let stale_page = BrowserPageRef {
+            schema_version: BROWSER_CONTROL_SCHEMA_VERSION,
+            adapter: BrowserAdapterRef {
+                engine: BrowserEngineKind::ChromeExtension,
+                device_id: "device-other".into(),
+                os_session_id: "session-1".into(),
+                browser_major_version: 151,
+                browser_version: "151.0.0.0".into(),
+                adapter_id: "lcxbox-browser-extension".into(),
+                adapter_version: "0.1.0".into(),
+                profile_incarnation: "profile-1".into(),
+                connection_revision: 1,
+            },
+            page_id: "stale-page".into(),
+            page_incarnation: "doc-1".into(),
+            origin: origin.clone(),
+            document_revision: 1,
+            url_sha256: "b".repeat(64),
+            observed_at_unix_ms: 100,
+        };
+        let navigate_call = ResolvedCall::fixture(&ToolCall {
+            id: "nav".into(),
+            name: crate::tool_names::BROWSER_NAVIGATE.into(),
+            arguments_json: serde_json::json!({
+                "page": stale_page,
+                "target": {
+                    "url": "https://example.com/next",
+                    "origin": origin,
+                }
+            })
+            .to_string(),
+        });
+        assert!(
+            navigate_call
+                .require_observed_page(&session, "device-1", 1_000)
+                .is_err()
+        );
     }
 }

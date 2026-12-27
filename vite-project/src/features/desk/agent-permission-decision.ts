@@ -27,10 +27,19 @@ export function skillMaterializeApprovalBlocked(item: GrantRequestItemDto) {
         && (!validSkillMaterializeReview(item.skillMaterializeConfirmation) || item.suggestedMaxUses !== 1);
 }
 
+export function isLaunchApp(item: Pick<GrantRequestItemDto, 'toolName' | 'expectedEffect'>) {
+    return item.toolName === 'app_launch' || item.expectedEffect === 'launch_app';
+}
+
+export function launchApprovalBlocked(item: GrantRequestItemDto) {
+    return isLaunchApp(item)
+        && (!validLaunchReview(item.launchConfirmation) || item.suggestedMaxUses !== 1);
+}
+
 /** True when the card cannot approve this item, so a submission denies it. */
 export function permissionItemApprovalBlocked(item: GrantRequestItemDto) {
     return (item.toolName === 'command_run' && !validCommandReview(item.commandConfirmation))
-        || (item.toolName === 'launch_app' && !validLaunchReview(item.launchConfirmation))
+        || launchApprovalBlocked(item)
         || skillMaterializeApprovalBlocked(item)
         || !hasNativeUiAuthority(item)
         || fileApprovalBlocked(item)
@@ -68,7 +77,7 @@ export function permissionDecisionItems(
             operation_scope: edit.operationScope ?? item.operationScope,
             export_destinations: item.exportDestinations.filter((_, index) =>
                 destinationIndexes.includes(index)),
-            max_uses: isReusableWebHost(item) || isOutputInput(item)
+            max_uses: isReusableWebHost(item) || isOutputInput(item) || isLaunchApp(item)
                 ? 1
                 : (edit.maxUses ?? item.suggestedMaxUses),
         };

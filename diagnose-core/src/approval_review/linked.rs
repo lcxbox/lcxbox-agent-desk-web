@@ -918,7 +918,7 @@ pub(super) fn select(
         if candidate.input_kind == ApprovalInputKind::ExactCall {
             selection.desktop_scope(tool, &input);
         }
-        if crate::browser_model_ids::browser_tool(tool) {
+        if crate::browser_model_ids::is_browser_tool(tool) {
             selection.browser(&input)
         }
         if (crate::file_handles::file_tool(tool)

@@ -397,4 +397,35 @@ describe('shared permission review', () => {
         fireEvent.click(submit());
         expect(onDecide.mock.calls[0][1][0].decision).toBe('deny');
     });
+    it('requires a valid launch confirmation and enforces one-shot approval for app_launch', () => {
+        const launchItem = {
+            itemId: 'launch', providerId: 'app.launch', toolName: 'app_launch',
+            expectedEffect: 'launch_app' as const, resourceScope: ['application_input:sha256:' + 'a'.repeat(64)],
+            operationScope: ['app_launch'], suggestedMaxUses: 1,
+        };
+        const launchConfirmation = {
+            target: { kind: 'executable' as const, value: 'C:\\Tools\\app.exe' },
+            resolvedTarget: 'C:\\Tools\\app.exe',
+            args: ['--flag'],
+            cwd: null,
+            runAsAdmin: false,
+            targetDeviceId: 'device-1',
+            targetSessionId: 'native:1',
+            oneShot: true,
+        };
+        const onDecide = vi.fn().mockResolvedValue(true);
+        const { unmount } = render(<AgentPermissionRequest request={request([item(launchItem)])} canDecide onDecide={onDecide} />);
+        expect(screen.getByText('pages.aiAgent.launchSummaryMissing')).toBeInTheDocument();
+        expect(screen.getByRole('checkbox', { name: 'pages.aiAgent.permissionItemToggle' })).toBeDisabled();
+        fireEvent.click(submit());
+        expect(onDecide.mock.calls[0][1][0].decision).toBe('deny');
+        unmount();
+        onDecide.mockClear();
+        render(<AgentPermissionRequest request={request([item({ ...launchItem, launchConfirmation })])} canDecide onDecide={onDecide} />);
+        expect(screen.getByRole('checkbox', { name: 'pages.aiAgent.permissionItemToggle' })).toBeEnabled();
+        expect(screen.getByRole('spinbutton')).toBeDisabled();
+        expect(screen.getByRole('spinbutton')).toHaveValue(1);
+        fireEvent.click(submit());
+        expect(onDecide.mock.calls[0][1][0]).toMatchObject({ decision: 'approve', max_uses: 1 });
+    });
 });

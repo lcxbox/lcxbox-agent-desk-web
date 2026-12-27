@@ -2654,7 +2654,10 @@ impl PermissionRequestDto {
                     let launch_confirmation = item
                         .launch_confirmation
                         .as_ref()
-                        .filter(|_| item.tool_name == "launch_app" && item.validate().is_ok())
+                        .filter(|_| {
+                            item.tool_name == desk_diagnose_core::tool_names::APP_LAUNCH
+                                && item.validate().is_ok()
+                        })
                         .map(|binding| LaunchConfirmationDto {
                             target: binding.request().target.clone(),
                             resolved_target: binding.identity().canonical_target.clone(),
@@ -4944,5 +4947,88 @@ mod snapshot_section_tests {
             digests_a["sectionDigests"]["messages"],
             digests_b["sectionDigests"]["messages"]
         );
+    }
+
+    #[test]
+    fn app_launch_projects_launch_confirmation_dto() {
+        use desk_agent_protocol::application_launch::{
+            ApplicationTarget, ApplicationTargetKind, LaunchApplicationRequest,
+            ResolvedApplicationIdentity,
+        };
+        use desk_agent_protocol::capability_provider::CapabilityEffect;
+        use desk_diagnose_core::application_launch::{
+            LaunchApprovalBinding, LaunchApprovalSubject,
+        };
+        use desk_diagnose_core::dynamic_run::{GrantRequestItem, PermissionRequest};
+        use sha2::{Digest, Sha256};
+
+        let input = LaunchApplicationRequest {
+            target: ApplicationTarget {
+                kind: ApplicationTargetKind::Executable,
+                value: "/app".into(),
+            },
+            args: vec!["--flag".into()],
+            cwd: None,
+            run_as_admin: false,
+        };
+        let identity = ResolvedApplicationIdentity {
+            canonical_target: "/app".into(),
+            identity_digest: "file-digest".into(),
+            resolved_cwd: Some("/home/owner".into()),
+            user_identity: "owner".into(),
+            session_identity: "session".into(),
+        };
+        let binding = LaunchApprovalBinding::prepare(
+            LaunchApprovalSubject {
+                actor_id: "owner".into(),
+                device_id: "device".into(),
+                session_id: "session".into(),
+                input_revision: 1,
+                policy_revision: 1,
+                readiness_revision: 1,
+            },
+            input.clone(),
+            identity,
+        )
+        .unwrap();
+        let canonical = serde_json::to_string(&input).unwrap();
+        let item = GrantRequestItem {
+            item_id: "launch".into(),
+            provider_id: "app.launch".into(),
+            tool_name: desk_diagnose_core::tool_names::APP_LAUNCH.into(),
+            expected_effect: CapabilityEffect::LaunchApp,
+            resource_scope: binding.resource_scope(),
+            operation_scope: vec![desk_diagnose_core::tool_names::APP_LAUNCH.into()],
+            export_destinations: vec![],
+            canonical_input_digest_sha256: Some(format!(
+                "{:x}",
+                Sha256::digest(canonical.as_bytes())
+            )),
+            canonical_input_json: Some(canonical),
+            command_confirmation: None,
+            selected_device_target: None,
+            launch_confirmation: Some(binding),
+            skill_materialize_confirmation: None,
+            suggested_max_uses: 1,
+            reason: "Open app".into(),
+        };
+        let req = PermissionRequest {
+            schema_version: desk_diagnose_core::dynamic_run::PERMISSION_REQUEST_SCHEMA_VERSION,
+            request_id: "req-launch".into(),
+            input_revision: 1,
+            state: desk_diagnose_core::dynamic_run::PermissionRequestState::Pending,
+            created_at: "2026-12-26T00:00:00Z".into(),
+            input_source: None,
+            group: None,
+            items: vec![item],
+        };
+        let dto = PermissionRequestDto::from(req);
+        let projected = dto.items[0]
+            .launch_confirmation
+            .as_ref()
+            .expect("app_launch must project launch_confirmation");
+        assert_eq!(projected.resolved_target, "/app");
+        assert_eq!(projected.args, vec!["--flag"]);
+        assert!(projected.one_shot);
     }
 }

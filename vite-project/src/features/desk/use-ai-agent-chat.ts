@@ -550,7 +550,7 @@ export function projectPersistedSnapshot(snapshot: Pick<PersistedSnapshot, 'mess
                 // receives the decision when the server resumes the turn.
                 const submitted = native && typeof native === 'object' ? decisionRequestOf(existing?.name, native) : null;
                 if (submitted) decision = resolveDecision(submitted.kind, submitted.requestId);
-                nativeFileResult = ['file_artifact', 'text_file_mutation', 'text_create', 'file_restore_changes'].includes(native.output?.kind);
+                nativeFileResult = ['file_artifact', 'text_file_mutation', 'text_create', 'restore_changes'].includes(native.output?.kind);
             } catch { /* Non-native results have no work binding. */ }
             tools = upsertTool(tools, {
                 callId: message.toolCallId,
